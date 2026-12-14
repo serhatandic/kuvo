@@ -2539,7 +2539,7 @@ test('accepted pace and available accounts determine cards and rail, even after 
     const response=await request(listener,'GET','kuvo/agents/api/kuvo/limits');assert.equal(response.status,200,response.text);
     const data=response.json.data;const [fast,slow,empty]=['codex-cli','codex-cli@a1','codex-cli@a2'].map(id=>data.rows.find(r=>r.provider===id));
     assert.ok(fast&&slow&&empty);
-    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.title,'Codex · Fast · Terminal account');
+    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.name,fast.plan);
     assert.deepEqual(unsaid(fast.card.lines[0].words),[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
     assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
     assert.equal(empty.card.dot,'danger');assert.deepEqual(unsaid(empty.card.lines[0].words),[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
@@ -4286,7 +4286,7 @@ test('an accepted quota expires on the open limits feed without starting another
   const reply=await request(listener,'POST',base+'/refresh',{});assert.equal(reply.status,200,reply.text);
   const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='claude-code');};
   const before=await until(async()=>{const r=await get();return r?.rings?.short?.used===.95&&r;},'The first short window did not arrive');
-  assert.equal(before.bar,'short');assert.equal(before.title,'Claude Code · Pro · Terminal account');
+  assert.equal(before.bar,'short');assert.equal(before.shortName,before.plan);
   assert.notEqual(before.extras,null,'An absent extra must not turn into a null array');
   const known=await request(listener,'POST','kuvo/agent-tools',{name:'plan_limits',arguments:{},session:id});assert.equal(known.status,200,known.text);assert.match(known.json.text,/5-hour window: 95% used/);
   const line=await openLine(listener,'',base+'/events',{},12000);t.after(()=>line.close());

@@ -49,6 +49,7 @@ enum Steering {
 }
 
 struct Script {
+    sink: Option<std::sync::Weak<dyn TurnSink>>,
     mode: Mode,
     steering: Steering,
     receipts: bool,
@@ -57,6 +58,7 @@ struct Script {
     /// Its thread opens (its agent started) only once this says so.
     opening: Option<Arc<Notify>>,
     resolve: Option<bool>,
+    signed_out: bool,
     fails_to_open: bool,
     /// Where its agents offer turns they begin on their own, once a thread opened.
     own_turns: Option<kuvo_agents::session::OwnTurns>,
@@ -83,11 +85,13 @@ type Shared = Arc<Mutex<Script>>;
 fn script() -> Shared {
     Arc::new(Mutex::new(Script {
         mode: Mode::Replies,
+        sink: None,
         steering: Steering::Never,
         receipts: false,
         gate: None,
         opening: None,
         resolve: None,
+        signed_out: false,
         fails_to_open: false,
         own_turns: None,
         runs: Vec::new(),
@@ -136,6 +140,12 @@ impl Agent for StandAgent {
     fn probe_account(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        if self.0.lock().unwrap().signed_out {
+            return Box::pin(async { Ok(AccountStatus {
+                installed: true, signed_in: false, label: None, identity: None,
+                label_describes_method: false, message: None, ended: false, unchecked: false,
+            }) });
+        }
         Box::pin(async { Err(CheckFailure::TimedOut) })
     }
 
@@ -211,6 +221,7 @@ impl Thread for StandThread {
             let (release, released) = oneshot::channel();
             let mode = {
                 let mut script = script.lock().unwrap();
+                script.sink = Some(Arc::downgrade(&sink));
                 script.runs.push(text.clone());
                 script.turns.push((input.id.clone(), input.model.id.clone()));
                 script.instructions.push(input.instructions.clone());
@@ -432,6 +443,10 @@ impl Case {
     }
 
     fn create(&self, id: &str) -> String {
+        self.create_on(id, "codex-cli")
+    }
+
+    fn create_on(&self, id: &str, provider: &str) -> String {
         let folder = self.root.join("agents/sessions").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -439,7 +454,7 @@ impl Case {
             json!({
                 "id": id, "projectID": "stand", "agent": "build",
                 "location": {"directory": self.root},
-                "model": {"providerID": "codex-cli", "id": "one"},
+                "model": {"providerID": provider, "id": "one"},
                 "time": {"created": 1, "updated": 1},
             })
             .to_string(),
@@ -1311,6 +1326,31 @@ async fn after_an_error_nothing_more_starts_on_its_own() {
 }
 
 // "an agent that couldn't start fails the message, and the next starts it again"
+#[tokio::test]
+async fn a_signed_out_letter_has_its_refusal_when_delivery_is_reported() {
+    let case = Case::new_on(AgentKind::Claude).await;
+    case.with(|script| script.signed_out = true);
+    let id = case.create_on("ses_helper", "claude-code");
+    let mut events = case.runs.events();
+    let mut input = Input::new("msg_letter".into(), "work".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"parts":{"mail":{"session":"ses_sender","name":"sender"},"words":"work"}}}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    answered(async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if let InboxEvent::Delivered { .. } = &event {
+                let (_, _, data) = event.engine_words();
+                assert_eq!(data["message"]["metadata"]["kuvo"]["parts"]["mail"]["session"], "ses_sender");
+                let after = data["inboxID"].as_str().unwrap().to_owned();
+                let page = case.store.message_page(&id, Some(after), 1, MessageOrder::OldestFirst).await.unwrap().unwrap();
+                assert_eq!(page.messages[0]["error"]["type"], "signin");
+                break;
+            }
+        }
+    }).await;
+    assert!(case.runs().is_empty());
+}
+
 #[tokio::test]
 async fn an_agent_that_cannot_start_fails_the_message_and_the_next_starts_again() {
     let mut case = Case::new().await;
@@ -3150,4 +3190,120 @@ async fn the_line_waits_for_the_boxs_answer_after_a_turn_and_holds_no_other_conv
     assert_eq!(case.runs(), ["first", "beside", "second", "third"]);
     let left: Vec<_> = case.inbox(&id).await.into_iter().map(|input| input.id).collect();
     assert_eq!(left, waiting[2..]);
+}
+
+async fn busy_mail(kind: AgentKind, initially: Steering) {
+    let mut case = Case::new_on(kind).await;
+    let id = case.create_on("ses_mail", kind.provider());
+    case.with(|s| {
+        s.mode = Mode::Works;
+        s.steering = initially;
+    });
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let turn = case.runs.current_turn(id.clone()).await.unwrap().unwrap();
+    let created = case.store.message_created(&id, &turn).await.unwrap().unwrap();
+    assert_eq!(case.rows(&id).await[0]["time"]["created"], created);
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    if initially == Steering::Takes {
+        assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    }
+    let queued = case.send(&id, "[Message from lead] next", Delivery::Queue).await;
+    if initially == Steering::Never {
+        let sink = case.with(|s| {
+            s.steering = Steering::Takes;
+            s.sink.take().unwrap().upgrade().unwrap()
+        });
+        sink.event(EventEnvelope {
+            position: None,
+            delivery: kuvo_agents::session::Delivery::Live,
+            event: TurnEvent::StepBoundary,
+        }).await.unwrap();
+        assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    }
+    assert_eq!(case.runs().len(), 1);
+    let line = case.inbox(&id).await;
+    assert_eq!(deliveries(&line), [Delivery::Queue]);
+    assert_eq!(line[0].id, queued);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+}
+
+#[tokio::test]
+async fn busy_mail_claude() {
+    busy_mail(AgentKind::Claude, Steering::Takes).await;
+}
+
+#[tokio::test]
+async fn busy_mail_codex() {
+    busy_mail(AgentKind::Codex, Steering::Takes).await;
+}
+
+#[tokio::test]
+async fn busy_mail_acp_when_steering_opens() {
+    busy_mail(AgentKind::Antigravity, Steering::Never).await;
+}
+
+#[tokio::test]
+async fn busy_mail_cursor_waits_for_the_end_without_interrupting() {
+    let mut case = Case::new_on(AgentKind::Cursor).await;
+    let id = case.create_on("ses_cursor", AgentKind::Cursor.provider());
+    case.with(|s| s.mode = Mode::Works);
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    let queued = case.send(&id, "[Message from lead] next", Delivery::Queue).await;
+    assert_eq!(deliveries(&case.inbox(&id).await), [Delivery::Steer, Delivery::Queue]);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 3).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+    assert_eq!(case.with(|s| (s.asked, s.stops)), (0, 0));
+}
+
+#[tokio::test]
+async fn busy_mail_opencode_interrupted_shell_followup_releases_the_queue() {
+    let mut case = Case::new_on(AgentKind::OpenCode).await;
+    let id = case.create_on("ses_shell", "opencode-go");
+    case.send(&id, "work", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|s| {
+        s.mode = Mode::Works;
+        s.steering = Steering::Takes;
+        s.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "opencode-go").await);
+    turn_started(&mut case.events, &id).await;
+    assert!(case.runs.running().contains(&id));
+    let mut events = case.runs.events();
+    let steer = case.send(&id, "[Message from lead] step", Delivery::Steer).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, steer);
+    let queued = "msg_report";
+    let mut input = Input::new(queued.into(), "report".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{
+        "note":{"sessions":["ses_worker"]}, "routineAt":kuvo_store::now_ms_u64(), "routineApproved":true
+    }}).as_object().cloned();
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    assert_eq!(deliveries(&case.inbox(&id).await), [Delivery::Queue]);
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Interrupted);
+    case.settled(&id, 3).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, queued);
+    assert!(case.inbox(&id).await.is_empty());
+    assert!(!case.runs.running().contains(&id));
+
+    // A real Stop on a later follow-up must still hold the line.
+    case.with(|s| s.mode = Mode::Works);
+    assert!(own.offer(&id, "opencode-go").await);
+    turn_started(&mut case.events, &id).await;
+    let held = case.send(&id, "later", Delivery::Queue).await;
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 4).await;
+    assert!(!case.runs.running().contains(&id));
+    assert_eq!(case.inbox(&id).await[0].id, held);
 }

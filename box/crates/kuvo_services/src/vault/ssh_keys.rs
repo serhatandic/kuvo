@@ -2,9 +2,8 @@
 //! blob and a signature in the SSH agent's length-prefixed encoding.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey, Verifier};
-use p256::pkcs8::DecodePrivateKey as _;
 use rsa::{
-    BoxedUint, PrivateKey as RsaPrivateKey,
+    PrivateKey as RsaPrivateKey,
     pkcs1::DecodeRsaPrivateKey as _,
     pkcs8::DecodePrivateKey as _,
     sha2::{Sha256, Sha512},
@@ -54,7 +53,7 @@ impl SshDescription {
         let (ssh_key_type, ssh_key_bits) = match key.algorithm() {
             Algorithm::Ed25519 => ("Ed25519", 256),
             Algorithm::Rsa { .. } => {
-                let bytes = key.key_data().rsa()?.n.as_positive_bytes()?;
+                let bytes = key.key_data().rsa()?.n().as_bytes();
                 let first = *bytes.first()?;
                 ("RSA", bytes.len() * 8 - first.leading_zeros() as usize)
             }
@@ -117,17 +116,7 @@ impl Key {
                 return Err(passphrase());
             }
             if let Some(rsa) = key.key_data().rsa() {
-                let number = |part: &ssh_key::Mpint| {
-                    let bytes = part.as_positive_bytes().ok_or_else(invalid)?;
-                    BoxedUint::from_be_slice(bytes, (bytes.len() as u32) * 8).map_err(|_| invalid())
-                };
-                let private = RsaPrivateKey::from_components(
-                    number(&rsa.public.n)?,
-                    number(&rsa.public.e)?,
-                    number(&rsa.private.d)?,
-                    vec![number(&rsa.private.p)?, number(&rsa.private.q)?],
-                )
-                .map_err(|_| invalid())?;
+                let private = RsaPrivateKey::try_from(rsa).map_err(|_| invalid())?;
                 return Ok(Self::rsa(private));
             }
             if !matches!(
@@ -173,8 +162,8 @@ impl Key {
                     .map_err(|_| ())
                     .or_else(|_| $curve::SecretKey::from_sec1_pem(text).map_err(|_| ()))
                 {
-                    use $curve::elliptic_curve::sec1::ToEncodedPoint as _;
-                    let point = secret.public_key().to_encoded_point(false);
+                    use $curve::elliptic_curve::sec1::ToSec1Point as _;
+                    let point = secret.public_key().to_sec1_point(false);
                     let key = $curve::ecdsa::SigningKey::from_slice(secret.to_bytes().as_ref())
                         .map_err(|_| invalid())?;
                     let mut blob = Vec::new();

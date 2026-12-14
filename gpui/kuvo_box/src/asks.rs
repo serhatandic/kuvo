@@ -38,6 +38,7 @@ impl<'de> Deserialize<'de> for Asks {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Ask {
     Permission(Permission),
+    #[serde(alias = "browser")]
     Question(Question),
     Vault(Vault),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
@@ -233,6 +234,9 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Asked {
     pub key: String,
+    /// Only browser fields specify masking. Neither kind is saved as a draft.
+    #[serde(default)]
+    pub masked: Option<bool>,
     pub title: Option<String>,
     pub question: String,
     #[serde(default)]

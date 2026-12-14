@@ -48,7 +48,7 @@ tempfile = "3"
 tar = "0.4"
 
 [dev-dependencies]
-rusqlite = "0.37"
+rusqlite = "0.41"
 flate2 = "1"
 tar = "0.4"
 http-body-util = "0.1"

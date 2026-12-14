@@ -43,11 +43,14 @@ HEADER
     section option-ext 0.2.0 https://github.com/soc/option-ext \
         "Linked unmodified into the GPUI client through GPUI's font loading (font-kit, dirs). Its source is at the location above and on crates.io (crates.io/crates/option-ext)." \
         Licenses/option-ext.txt
-    section x25519-dalek 2.0.1 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek \
+    section x25519-dalek 3.0.0 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek \
         "BSD-3-Clause. In the GPUI client: the keys and handshake of its link to your other computers." \
         Licenses/x25519-dalek.txt
-    section curve25519-dalek 4.1.3 https://github.com/dalek-cryptography/curve25519-dalek \
-        "BSD-3-Clause. In the GPUI client, through x25519-dalek." \
+    section ed25519-dalek 3.0.0 https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek \
+        "BSD-3-Clause. Verifies signatures on shared documents." \
+        Licenses/ed25519-dalek.txt
+    section curve25519-dalek 5.1.0 https://github.com/dalek-cryptography/curve25519-dalek \
+        "BSD-3-Clause. In the GPUI client, through x25519-dalek and ed25519-dalek." \
         Licenses/curve25519-dalek.txt
     section ring 0.17.14 https://github.com/briansmith/ring \
         "Apache-2.0 AND ISC. In the GPUI client: the cryptography of its TLS connection to the relay." \

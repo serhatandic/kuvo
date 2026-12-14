@@ -16,9 +16,9 @@
 //!   ([`Notice::mark`], a coding agent's mark) or its tone's icon.
 //! - [`Notice::callout`]: the inline row standing on its own on a page, over or under what it's
 //!   about rather than in a row of it, in a card's frame (no tint: the icon still says how
-//!   serious). A problem with a page as a whole, or what a flow ran into. What it's about can
-//!   sit under its words ([`Notice::below`]): the things it names, how something stands, a box
-//!   to tick, its buttons.
+//!   serious), its line under its title, its sides a card's. A problem with a page as a whole, or
+//!   what a flow ran into. What it's about can sit under its words ([`Notice::below`]): the
+//!   things it names, how something stands, a box to tick, its buttons.
 //!
 //! The words are the box's: this draws them, and decides nothing.
 
@@ -257,8 +257,20 @@ impl RenderOnce for Notice {
                         .flex()
                         .flex_col()
                         .gap(space::S2)
-                        .child(
-                            div()
+                        .child(match form {
+                            // Standing on its own, its line under its title: a page's notice says
+                            // more than one beside a row, and a long line beside its title and
+                            // buttons once squeezed the title to a letter's width.
+                            Form::Callout => div()
+                                .w_full()
+                                .min_w_0()
+                                .pt(px(1.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(title.w_full().min_w_0())
+                                .children(self.detail.map(|detail| div().w_full().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
+                            _ => div()
                                 .w_full()
                                 .min_w_0()
                                 .pt(px(1.))
@@ -268,11 +280,12 @@ impl RenderOnce for Notice {
                                 .gap_x(px(6.))
                                 .child(title.flex_none().max_w_full())
                                 .children(self.detail.map(|detail| div().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
-                        )
+                        })
                         .children(self.below),
                 )
                 .when_some(action, |d, action| d.child(div().flex_none().mt(px(-2.)).child(action)))
-                .when(form == Form::Callout, |d| d.px(space::S4).py(space::S3).bg(c.card).border_1().border_color(c.border).rounded(radius::POPOVER))
+                // (A card's side room, so its action ends where the buttons of the cards under it do.)
+                .when(form == Form::Callout, |d| d.px(crate::card::CARD_SIDE).py(space::S3).bg(c.card).border_1().border_color(c.border).rounded(radius::POPOVER))
                 .into_any_element(),
             Form::Listed => div()
                 .debug_selector(move || root.to_string())

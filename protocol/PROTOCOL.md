@@ -448,12 +448,21 @@ has `away.standby`. Opening it wakes it: the page's `wake` is `{state, message, 
 `delayed` after 15 s, `retry` after two minutes or when the wake was refused, with Try Again's
 label), shown where the user acted; the row says only `Waking…` meanwhile. Try Again is
 `POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
-`sandbox.line` (`tone: urgent` in its last three days, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
+`sandbox.line` (`tone: urgent` in its last day, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
-account (sales open and the plan available, as a grant makes it); `heading` (drawn under its name on
-its page, in red) only in its last days and not while an export runs. The panel's Files, file and
+account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
+`billingLabel` instead where it's unpaid or paused (the billing action); `heading` (drawn under its name on
+its page, in red) only in its last days and not while an export runs. Listed past its window, the
+service is keeping it as its owner's main computer: its line, banner and heading say that and how to
+hand main back (no past day, nothing to export or buy). The panel's Files, file and
 terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
-(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one.
+(on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one. Any other has
+`sandbox.planLine` (its plan, price and renewal), `notice` where something needs doing (with the
+billing action's `billingLabel`), `cancel` (its row and confirmation) and `size`; a client draws
+them as they are and draws no plan row the box hasn't said. Plans draws availability's `shown`
+words per plan (each billing's price, the line under it, the buy label and total for one to ten),
+`licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
+that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 the export as one tar, `Content-Length` its whole size, every chunk checked before the archive's end
@@ -1366,8 +1375,10 @@ What a client must know that the routes don't say.
   `over`) and the words; a client sets no threshold. `rail` has one item for an agent's one account,
   and one shared item from two (its `strip`, a row each). `card.name` names the account, independently of the computer
   suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
-  boxes: `card.line` (copied to `strip[].line`) is the window a closed row shows, with the
-  account's `left` (0 to 1) and `tone`. The rail item names the account in `ring` and supplies
+  boxes. Draw the account names and computers in the list and the selected account’s limits
+  below it. Older clients use `strip[].line` for a summary on each row. The box groups OpenCode Go
+  keys when all three current windows report the same usage and reset times.
+  The rail item names the account in `ring` and supplies
   its `meter` for the arc. Draw its `window`, `left`, and `tone` until its `freshUntil` when
   supplied (Unix milliseconds). `meter.tone: "unknown"` omits the figure. The box chooses an
   account with confirmed room first, then a used-up account with the soonest return. An older
@@ -1375,7 +1386,8 @@ What a client must know that the routes don't say.
   `rail[].pinned` is the effective pinned row ID or null. `rail[].pinOptions` lists eligible
   row IDs, including signed-in accounts waiting for readings. Their `card.ringPin` supplies
   `allowed`, the action `label` when allowed, and `status` when pinned. Send
-  `PUT kuvo/agents/api/kuvo/limits/ring-pin` with `{agent, row, based}`. Use the row ID or
+  `PUT kuvo/agents/api/kuvo/limits/ring-pin` with `{agent, row, based}`. Send the rail key as
+  `agent` for both coding agents and providers. Use the row ID or
   null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
   change returns the limits snapshot (200). A member awaiting the main computer returns
   `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
@@ -1607,7 +1619,9 @@ draw an empty meter for it. `cap` (`percent`, `from`) is the one in force, absen
 `limits/events`, which a new reading, a passed reset and a changed cap all send. PUT the same URL with
 `{window,value,based}` (window `session` or `weekly`; `value` as typed: `65`, `65%` or `off`, or
 `inherit`) or `{follow:true,based}` to clear both. The box parses and refuses in its own words, and
-answers 409 when `based` is stale; reread then. Settings › Usage rows are typed the same way.
+answers 409 when `based` is stale. Members send the edit to the main computer and return
+the accepted version. If confirmation takes too long, a 409 can still be followed by acceptance.
+Read again on 409 and keep following limits events. Settings › Usage rows are typed the same way.
 The box decides each effective cap and uses accepted readings, not projected Usage meters.
 A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection, and its
 optional `from` (`own`, `bot`, `default`, `account`, `lead`) says whose cap it is;

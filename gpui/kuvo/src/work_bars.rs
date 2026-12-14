@@ -249,7 +249,8 @@ impl WorkBars {
             if context {
                 self.read_context(cx);
             }
-            crate::plan_caps::show(self, context, cx);
+            let caps = shown && crate::activity_sections::shown(Section::PauseAt, cx);
+            crate::plan_caps::show(self, caps, cx);
             cx.notify();
         }
     }
@@ -310,7 +311,7 @@ impl WorkBars {
         self.rebuild_sessions();
         // (Its caps are the bot's now, not the session's.)
         crate::plan_caps::forget(self);
-        if self.shown && crate::activity_sections::shown(Section::Context, cx) {
+        if self.shown && crate::activity_sections::shown(Section::PauseAt, cx) {
             crate::plan_caps::show(self, true, cx);
         }
         cx.notify();
@@ -1176,9 +1177,10 @@ impl ActivityCard {
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
                 let context = this.shows(Section::Context, cx);
+                let caps = this.shows(Section::PauseAt, cx);
                 this.activity.update(cx, |bars, cx| {
                     if context && !bars.context_heard { bars.read_context(cx) }
-                    let shown = bars.shown && context;
+                    let shown = bars.shown && caps;
                     if bars.caps.shows() != shown { crate::plan_caps::show(bars, shown, cx) }
                 }).ok();
                 cx.notify();
@@ -2684,7 +2686,7 @@ impl ActivityCard {
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
-                shows(Section::Context).then(|| {
+                shows(Section::PauseAt).then(|| {
                     let activity = self.activity.clone();
                     crate::plan_caps::section(bars, move |cx| { activity.update(cx, |bars, cx| crate::plan_caps::follow(bars, cx)).ok(); }, cx)
                 }).flatten(),

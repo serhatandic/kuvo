@@ -21,7 +21,7 @@ use kuvo_ui::{
 
 use super::rows::{Act, Chip, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Step, Style, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
-use super::{AddMachine, Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
+use super::{Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
 use crate::time;
 
 
@@ -54,41 +54,75 @@ impl SettingsView {
             rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
         }
         let here = self.this_box().to_owned();
-        // (A sandbox still being made isn't a computer yet: nothing of it to open here.)
-        for computer in computers.into_iter().filter(|computer| !computer.key.starts_with("sandbox:")) {
+        // (A sandbox still being made is listed as it's made: its page says how it stands.)
+        for computer in computers {
             let key = (!computer.here).then(|| computer.key.clone());
             let is_shown = shown.as_ref() == Some(&key);
             let open = is_shown && !searching;
             let row_bg = open.then(|| c.sidebar.blend(c.selected));
             let reached = computer.here || computer.reach == "connected" && !computer.is_older();
             let name = if computer.here { here.clone() } else { computer.name.clone() };
-            let getting_ready = computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready());
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
-            // (What its dot means on hover, as the computer's own dot says it.)
-            let words = crate::computers::dot_words(&computer);
-            let dot_color = if reached { c.success } else { c.text_faint };
-            let dot_color = row_bg.map_or(dot_color, |bg| ensure_minimum_contrast(dot_color, bg, APCA_MARK));
-            let away_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
-            let dot = div()
-                .id(SharedString::from(format!("{selector}-dot-mark")))
-                .debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") })
-                .size(px(7.))
-                .rounded(radius::PILL)
-                .bg(dot_color)
-                .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)));
-            let row = NavRow::new(SharedString::from(selector.clone()), name)
-                .icon(crate::computers::system_icon(&computer))
-                .muted(!reached)
-                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child(if getting_ready { "getting ready".to_owned() } else { crate::computers::state_word(&computer) }))).child(dot))
+            // (A computer that's fine says nothing here; one that isn't says how it stands, as its
+            // box words it, with its mark.)
+            let standing = crate::computers::standing_mark(&computer).filter(|_| self.computers_unread().is_none());
+            let faint = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
+            let trailing = standing.map(|(words, mark)| {
+                let words_selector = format!("{selector}-standing");
+                let dot_selector = format!("{selector}-dot");
+                let mark: AnyElement = match mark {
+                    crate::computers::Mark::Busy => kuvo_ui::small::spinner(SharedString::from(format!("{selector}-spin")), kuvo_ui::IconSize::XSmall, c.text_muted).into_any_element(),
+                    crate::computers::Mark::Dot(tone) => {
+                        let color = match tone {
+                            crate::computers::DotTone::Away => c.text_faint,
+                            crate::computers::DotTone::Accent => c.accent,
+                            crate::computers::DotTone::Warning => c.warning,
+                        };
+                        let color = row_bg.map_or(color, |bg| ensure_minimum_contrast(color, bg, APCA_MARK));
+                        div().debug_selector(move || dot_selector).size(px(7.)).rounded(radius::PILL).bg(color).into_any_element()
+                    }
+                };
+                div().flex().items_center().gap(space::S2).child(div().debug_selector(move || words_selector).text_role(TextRole::Meta).text_color(faint).child(words)).child(mark)
+            });
+            let row = NavRow::new(SharedString::from(selector.clone()), name).icon(crate::computers::system_icon(&computer)).muted(!reached);
+            let row = match trailing {
+                Some(trailing) => row.trailing(trailing),
+                None => row,
+            };
+            let row = row
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.leave_search(cx);
                     cx.emit(Pick { place: place.clone(), record: true });
                 }));
             rows.push(nav(selector, row, open));
         }
-        let add = NavRow::new("settings-add-machine", "Add a Computer…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
-        rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());
+        // Machines still joining: quiet, the box's short words beside them; their page is this
+        // computer's, where they're said whole.
+        let joining = self.computers_page.as_ref().map(|page| page.read(cx).joining().to_vec()).unwrap_or_default();
+        for machine in joining {
+            let selector = format!("settings-joining-{}", machine.name);
+            let words_selector = format!("{selector}-standing");
+            let faint = c.text_faint;
+            let row = NavRow::new(SharedString::from(selector.clone()), machine.name.clone())
+                .icon(crate::computers::system_icon(&machine))
+                .muted(true)
+                .trailing(div().debug_selector(move || words_selector).text_role(TextRole::Meta).text_color(faint).child(machine.title.clone()))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Pick { place: box_key("", super::OVERVIEW), record: true })));
+            rows.push(nav(selector, row, false));
+        }
+        // The others, while they aren't read: said, never drawn as none.
+        match self.computers_unread() {
+            Some(Ok(())) => rows.push(div().px(space::S2).py(space::S1_5).child(kuvo_ui::small::LoadingLabel::new("settings-computers-loading", "Loading your computers…")).into_any_element()),
+            Some(Err(why)) => rows.push(div().px(space::S2).py(space::S1_5).child(kuvo_ui::CouldntLoad::new("settings-computers-failed", "Your other computers couldn’t be read.").then(why).dense()).into_any_element()),
+            None => {}
+        }
+        let adding = open.as_deref() == Some("add");
+        let add = NavRow::new("settings-add-machine", "Add a Computer…").icon(IconName::Plus).muted(!adding).selected(adding).on_click(cx.listener(|this, _, _, cx| {
+            this.leave_search(cx);
+            cx.emit(Pick { place: yours_key("add"), record: true });
+        }));
+        rows.push(div().debug_selector(|| "settings-add-machine".into()).pb(space::S0_5).child(add).into_any_element());
         let quiet = |words: String| div().px(space::S2).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         if let Some(why) = self.sections_problem() {
             let name = self.computer_name();
@@ -149,6 +183,8 @@ impl SettingsView {
                 .child(CouldntLoad::new("settings-tab-unanswered", title).selector("settings-tab-unanswered").icon(IconName::Computer).then(words).on_retry(cx.listener(|this, _, _, cx| this.try_again_tab(cx))).whole())
                 .into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
+            Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.part(crate::computers::Part::Page, cx))),
+            Item::ComputerManage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.part(crate::computers::Part::Manage, cx))),
         };
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
     }
@@ -534,41 +570,48 @@ impl SettingsView {
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
             Control::ModelChoice { shown, choices, chosen, at } => {
-                if at.row == "new-model" && let Some(chip) = self.session_chip(cx) {
-                    return chip;
-                }
+                let fallback = at.row == "new-model";
                 let this = cx.entity().downgrade();
-                crate::model_picker::setting_button(
-                    key,
-                    shown,
-                    move |window, cx| {
-                        let catalog = super::form::choice_catalog(&choices, &chosen);
-                        let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
-                        let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
-                        cx.new(|cx| {
-                            crate::model_picker::ModelPicker::new(
-                                std::sync::Arc::new(catalog),
-                                None,
-                                current,
-                                None,
-                                std::rc::Rc::new(move |picked: Option<kuvo_box::typed::ModelRef>, _, cx| {
-                                    let pick = choices.iter().find(|choice| match (&choice.model, &picked) {
-                                        (Some(model), Some(picked)) => model.provider_id == picked.provider_id && model.id == picked.id,
-                                        (None, None) => true,
-                                        _ => false,
-                                    });
-                                    if let Some(pick) = pick.filter(|pick| pick.id != chosen) {
-                                        let value = serde_json::json!(pick.id);
-                                        this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
+                let open = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                    let catalog = super::form::choice_catalog(&choices, &chosen);
+                    let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
+                    let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
+                    let session = fallback.then(|| this.upgrade()).flatten();
+                    cx.new(|cx| {
+                        let picker = crate::model_picker::ModelPicker::new(
+                            std::sync::Arc::new(catalog),
+                            None,
+                            current,
+                            None,
+                            std::rc::Rc::new(move |picked: Option<kuvo_box::typed::ModelRef>, _, cx| {
+                                let pick = choices.iter().find(|choice| match (&choice.model, &picked) {
+                                    (Some(model), Some(picked)) => model.provider_id == picked.provider_id && model.id == picked.id,
+                                    (None, None) => true,
+                                    _ => false,
+                                });
+                                if let Some(pick) = pick.filter(|pick| fallback || pick.id != chosen) {
+                                    if fallback {
+                                        this.update(cx, |this, cx| this.pick_default("new-model", &pick.id, cx)).ok();
+                                        return;
                                     }
-                                }),
-                                window,
-                                cx,
-                            )
-                        })
-                    },
-                    cx,
-                )
+                                    let value = serde_json::json!(pick.id);
+                                    this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
+                                }
+                            }),
+                            window,
+                            cx,
+                        );
+                        match session {
+                            Some(view) => super::defaults::with_thinking(picker, view, cx),
+                            None => picker,
+                        }
+                    })
+                };
+                if fallback && let Some(words) = self.session_chip() {
+                    crate::model_picker::session_button(words, open, cx)
+                } else {
+                    crate::model_picker::setting_button(key, shown, open, cx)
+                }
             }
             // (More than fit beside the row's words go on under each other, from its end.)
             Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
@@ -907,6 +950,10 @@ impl Render for SettingsView {
         if let Some(account) = self.account_page().cloned() {
             return div().id("settings-page").debug_selector(|| "settings-account".into()).size_full().bg(c.sidebar).child(account);
         }
+        // Add a Computer and Plans: your computers' view, the whole page.
+        if let Some(page) = self.computers_page().cloned().filter(|_| self.side() == Side::Yours) {
+            return div().id("settings-page").debug_selector(|| "settings-computers".into()).size_full().bg(c.sidebar).child(page);
+        }
         // The window's own box held for its update: its settings wait under the window's notice.
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
             return div().id("settings-page").debug_selector(|| "settings-held".into()).size_full().bg(c.sidebar);
@@ -920,9 +967,13 @@ impl Render for SettingsView {
         self.hear_blurs(window, cx);
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
+        let renames = self.computers_page().cloned();
+        // A computer's Overview: its page is in the list (`Item::ComputerPage`); its view draws
+        // only its confirm and sheets, over the page.
+        let computer_page = renames.clone();
         let head = self.head.clone().map(|head| {
             let computer = self.computer_key().map(str::to_owned);
-            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, cx)))
+            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, renames, cx)))
         });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
@@ -1144,6 +1195,7 @@ impl Render for SettingsView {
             .children(folder_picker)
             .children(why_skipped)
             .children(logs)
+            .children(computer_page)
     }
 }
 
@@ -1158,9 +1210,37 @@ fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: imp
 }
 
 /// A computer's page head: its name and what it is, then its tabs along the top.
-fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<SettingsView>) -> AnyElement {
+fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let super::Head { name, kind, tabs, open, line } = head;
+    // (On its page, its name is renamed in place, as its box offers.)
+    let renaming = renames.as_ref().and_then(|page| page.read(cx).renaming_field());
+    let rename = renames.as_ref().and_then(|page| page.read(cx).rename_offered().map(|key| (page.clone(), key)));
+    let name: AnyElement = match (renaming, renames.clone()) {
+        (Some((field, busy)), Some(page)) => {
+            let (save, cancel) = (page.clone(), page);
+            div()
+                .debug_selector(|| "rename-editor".into())
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(div().w(px(280.)).child(field))
+                .child(div().debug_selector(|| "rename-save".into()).child(Button::new("rename-save", "Save").primary().size(ButtonSize::Small).loading(busy).disabled(busy).on_click(move |_, _, cx| save.update(cx, |page, cx| page.save_rename(cx)))))
+                .child(div().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(move |_, _, cx| cancel.update(cx, |page, cx| page.cancel_rename(cx)))))
+                .into_any_element()
+        }
+        _ => div()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .child(div().debug_selector(|| "computer-head-name".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
+            .children(rename.map(|(page, key)| {
+                div().debug_selector(|| "action-rename".into()).child(
+                    Button::icon_only("action-rename-button", IconName::Pencil, "Rename").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| page.update(cx, |page, cx| page.start_rename(&key, cx))),
+                )
+            }))
+            .into_any_element(),
+    };
     // (Under its name: the quiet line while it isn't answering, #994.)
     let line = line.map(|(line, retrying)| crate::stale::bar("settings-stale", &line, retrying, cx.listener(|this, _, _, cx| this.try_again(cx)), cx));
     let tabs = tabs.into_iter().map(|(id, title)| {
@@ -1176,8 +1256,8 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
         .flex_col()
         .gap(space::S4)
         .child(
-            div().flex().items_baseline().gap(space::S2)
-                .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
+            div().flex().items_center().gap(space::S2)
+                .child(name)
                 .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
         )
         .children(line)

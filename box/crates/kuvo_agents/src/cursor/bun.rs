@@ -265,12 +265,13 @@ async fn download_and_verify(url: &str, expected_sha: &str, dest: &Path) -> io::
 fn extract_bun_binary(archive: &Path, staging: &Path, binary_name: &str) -> io::Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(archive)?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    zip.validate_header_consistency()?;
     for i in 0..zip.len() {
         let entry = zip
             .by_index(i)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let name = entry.name().replace('\\', "/");
-        if entry.is_dir()
+        let name = entry.name()?.replace('\\', "/");
+        if !entry.is_file()
             || name.contains("..")
             || name.starts_with('/')
             || !name
@@ -338,6 +339,39 @@ mod tests {
         let bytes = buf.into_inner();
         let sha = hex::encode(Sha256::digest(&bytes));
         (bytes, sha)
+    }
+
+    #[test]
+    fn a_symlink_cannot_be_installed_as_bun() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("bun.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        zip.add_symlink(
+            "bin/bun",
+            "../../outside",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        drop(zip.finish().unwrap());
+        assert!(extract_bun_binary(&archive, dir.path(), "bun").is_err());
+        assert!(!dir.path().join("bun").exists());
+    }
+
+    #[test]
+    fn a_conflicting_local_name_cannot_redirect_bun() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("stage");
+        std::fs::create_dir(&staging).unwrap();
+        let archive = dir.path().join("bun.zip");
+        let (mut bytes, _) = fake_zip("bun.exe", b"binary");
+        // Replace only the local name, keeping the central directory intact.
+        let name = b"bun-test/bun.exe";
+        let start = bytes.windows(name.len()).position(|w| w == name).unwrap();
+        bytes[start..start + name.len()].copy_from_slice(b"../redirectedexe");
+        std::fs::write(&archive, bytes).unwrap();
+        assert!(extract_bun_binary(&archive, &staging, "bun.exe").is_err());
+        assert!(!dir.path().join("redirectedexe").exists());
+        assert!(!staging.join("bun.exe").exists());
     }
 
     async fn serve_bytes(bytes: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {

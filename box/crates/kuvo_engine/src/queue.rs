@@ -226,7 +226,7 @@ pub(crate) struct Inbox {
     #[serde(default)]
     preparing: bool,
     #[serde(default)]
-    unconfirmed: bool,
+    pub(crate) unconfirmed: bool,
     #[serde(rename = "sendNow", default)]
     send_now: bool,
     #[serde(rename = "type")]
@@ -2941,7 +2941,7 @@ impl QueueEvents {
                 QueueEvent::Drain
             }
             "session.execution.interrupted" => match data["reason"].as_str() {
-                Some("superseded" | "inactivity" | "agent-exit") => QueueEvent::Drain,
+                Some("superseded" | "inactivity" | "agent-exit" | "followup-interrupted") => QueueEvent::Drain,
                 Some("restart") => return,
                 Some("stopped") => QueueEvent::Stopped,
                 _ => QueueEvent::Hold(None),

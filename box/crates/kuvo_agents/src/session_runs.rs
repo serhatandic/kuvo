@@ -283,6 +283,8 @@ struct Live {
     snapshots: crate::session_store::TurnSnapshots,
     /// A summary you asked for, not a turn of its own work.
     compacting: bool,
+    /// A native follow-up, with no user prompt to retry.
+    agent_started: bool,
 }
 
 /// The account the turn actually ran on, even if another model was
@@ -469,6 +471,7 @@ impl SessionRuns {
             location,
             update,
             Arc::new(crate::turn_projection::Unheard),
+            String::new(),
         )
     }
 
@@ -480,6 +483,7 @@ impl SessionRuns {
         location: ConfigLocation,
         update: Update,
         limits: Arc<dyn crate::PlanLimits>,
+        computer: String,
     ) -> Self {
         let (commands, requests) = mpsc::channel(32);
         // Turns agents begin on their own come here, as line requests.
@@ -568,6 +572,7 @@ impl SessionRuns {
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
         let service = Service {
+            computer,
             limits,
             line_gate: line_gate.clone(),
             idle_close: idle_close(),
@@ -1397,6 +1402,7 @@ impl SessionRuns {
 
 #[derive(Clone)]
 struct Service {
+    computer: String,
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
@@ -2524,11 +2530,16 @@ impl Service {
         // not on the conversation: a client writing a conversation's header holds no turn's end,
         // this one's or another's, and no number travels with a conversation (#5596).
         let sequence = self.ends.lock().await.note(session).await;
+        // An interrupted background follow-up isn't a Stop. Keep the real
+        // outcome, but let the next message start, including due reports.
+        let interrupted_followup = !stopped && matches!(outcome, Some(Outcome::Interrupted))
+            && live.as_ref().is_some_and(|turn| turn.agent_started);
         let _ = self.events.send(InboxEvent::Ended {
             session: session.to_owned(),
             outcome: outcome.clone(),
             stopped,
             resuming,
+            interrupted_followup,
             sequence,
         });
         let exited = !stopped && matches!(outcome, Some(Outcome::AgentExited(_)));
@@ -2552,7 +2563,7 @@ impl Service {
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
             self.handle(state, command).await;
         }
-        self.after_end(state, session, succeeded).await;
+        self.after_end(state, session, succeeded || interrupted_followup).await;
     }
 
     /// What follows a turn's end: the next in its line, or its conversation idle. Not while a
@@ -2562,10 +2573,10 @@ impl Service {
     /// (`Command::AfterEnd`, through `Service::handle`).
     /// Kept in `State::after_ends` meanwhile: followed once it's free, before a handover, or as a
     /// change to its files ends; let go of if a turn starts in it first.
-    async fn after_end(&self, state: &mut State, session: &str, succeeded: bool) {
+    async fn after_end(&self, state: &mut State, session: &str, advance: bool) {
         state.after_end_waits += 1;
         let wait = state.after_end_waits;
-        state.after_ends.insert(session.to_owned(), (succeeded, wait));
+        state.after_ends.insert(session.to_owned(), (advance, wait));
         let session = session.to_owned();
         Box::pin(self.handle(state, Command::AfterEnd { session, wait })).await;
     }
@@ -2576,14 +2587,14 @@ impl Service {
         if matches!(state.conversation(session).doing, Doing::Files) {
             return;
         }
-        let Some((succeeded, _)) = state.after_ends.remove(session) else { return };
+        let Some((advance, _)) = state.after_ends.remove(session) else { return };
         let summarize = state.summarize_after.remove(session);
         if !state.conversation(session).retired {
             // (First in line, ahead of the next message.)
-            if summarize && succeeded {
+            if summarize && advance {
                 self.summarize_when_full(state, session).await;
             }
-            self.advance(state, session, Some(succeeded)).await;
+            self.advance(state, session, Some(advance)).await;
             self.emit_idle(state, session);
         }
     }
@@ -2907,15 +2918,15 @@ impl Service {
             ))
         } else if let Some(name) = self.signed_out(&input.model.provider).await {
             // (Each computer signs in on its own: the one it runs on is named.)
-            let computer = std::env::var("KUVO_MACHINE_NAME")
-                .ok()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "this machine".into());
+            let computer = match self.computer.trim() {
+                "" => "this computer",
+                name => name,
+            };
             Some((
                 "signin",
                 ErrorKind::PermissionDenied,
                 format!(
-                    "{name} isn't signed in on {computer}, where this conversation runs: each machine signs in on its own."
+                    "{name} isn’t signed in on {computer}. Sign in there in Accounts or choose another model."
                 ),
             ))
         } else {
@@ -3036,6 +3047,7 @@ impl Service {
         let mut writer = writer.with_snapshots(snapshots.clone());
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact);
+        let agent_started = matches!(input.kind, TurnKind::AgentStarted);
         // Stop on a command it waits on stops the turn, as Stop does.
         let (commands, stopped, stopped_turn) = (self.commands.clone(), session.to_owned(), id.clone());
         let stop: crate::foreground::StopTurn = Arc::new(move || {
@@ -3115,6 +3127,7 @@ impl Service {
             directory,
             snapshots,
             compacting,
+            agent_started,
         })
     }
 }

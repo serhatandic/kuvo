@@ -2,7 +2,6 @@
 //! delivered to just the waiting tool, not to its model or the other tools.
 use kuvo_engine::{ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting};
 use kuvo_protocol::browser::passkey_card;
-use kuvo_protocol::routes::types::GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard;
 use kuvo_store::files;
 use serde_json::{Value, json};
 use std::{
@@ -36,6 +35,28 @@ struct State {
     waiting: HashMap<String, Pending>,
     sites: HashMap<String, Instant>,
 }
+fn card(params: &Value) -> Option<ExternalCard> {
+    // A recent passkey challenge for this site can outlive the page
+    // that asked. A sign-in with live fields still needs those fields.
+    if params["kind"] != "signIn" || (params["username"] != true && params["password"] != true) {
+        return passkey_card(params).map(ExternalCard::Browser);
+    }
+    let host = params["host"].as_str()?;
+    let mut questions = Vec::new();
+    for (key, label) in [("username", "Email or username"), ("password", "Password")] {
+        if params[key] == true {
+            questions.push(json!({"key":key,"question":label,"masked":key == "password",
+                "custom":true,"multiple":false,"required":true}));
+        }
+    }
+    let mut shown = json!({"kind":"browser","id":params["id"],"session":params["session"],
+        "title":format!("Sign in to {host}"),"questions":questions});
+    if params["group"].is_string() {
+        shown["group"] = params["group"].clone();
+    }
+    serde_json::from_value(shown).ok().map(ExternalCard::SignIn)
+}
+
 impl BrowserAsks {
     /// Session cards and the browser task share the same pending requests.
     pub fn for_home(home: &std::path::Path) -> Self {
@@ -46,7 +67,7 @@ impl BrowserAsks {
         self.0.events.clone()
     }
 
-    fn cards(&self, sessions: Option<&[String]>) -> Vec<(u64, PermissionCard)> {
+    fn cards(&self, sessions: Option<&[String]>) -> Vec<ExternalAsk> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         state
             .waiting
@@ -56,47 +77,54 @@ impl BrowserAsks {
                 if sessions.is_some_and(|ids| !ids.iter().any(|id| id == session)) {
                     return None;
                 }
-                Some((pending.at, passkey_card(&pending.params)?))
+                Some(ExternalAsk { at: pending.at, card: card(&pending.params)? })
             })
             .collect()
     }
 
-    pub fn passkey_cards(&self, sessions: &[String]) -> Vec<ExternalAsk> {
+    pub fn session_cards(&self, sessions: &[String]) -> Vec<ExternalAsk> {
         self.cards(Some(sessions))
-            .into_iter()
-            .map(|(at, card)| ExternalAsk {
-                at,
-                card: ExternalCard::Browser(card),
-            })
-            .collect()
     }
 
-    pub fn passkey_waiting(&self) -> Vec<ExternalWaiting> {
-        self.cards(None)
-            .into_iter()
-            .map(|(at, card)| ExternalWaiting {
-                at,
-                id: card.id,
-                session: card.session,
-                kind: ExternalAskKind::Browser,
-            })
-            .collect()
+    pub fn card_waiting(&self) -> Vec<ExternalWaiting> {
+        self.cards(None).into_iter().filter_map(|ask| {
+            let (id, session) = match ask.card {
+                ExternalCard::Browser(card) => (card.id, card.session),
+                ExternalCard::SignIn(card) => (card.id, card.session),
+                _ => return None,
+            };
+            Some(ExternalWaiting { at: ask.at, id, session, kind: ExternalAskKind::Browser })
+        }).collect()
     }
 
-    /// Claim the original ask just as kuvo/asks does. No password or code can be supplied here.
-    pub fn answer_passkey(&self, session: &str, id: &str, decision: ExternalDecision) -> bool {
-        let Some(claim) = self.claim(id) else {
-            return false;
-        };
-        if claim.params["session"] != session || passkey_card(&claim.params).is_none() {
+    /// Only the live request can take its own fields. They go straight to
+    /// the waiting browser, never to the agent's forms or transcript.
+    pub fn answer_card(&self, session: &str, id: &str, decision: ExternalDecision, fields: Option<&Value>) -> bool {
+        let Some(claim) = self.claim(id) else { return false };
+        if claim.params["session"] != session {
             return false;
         }
-        let answer = match decision {
-            ExternalDecision::Once if claim.params["kind"] == "action" => "done",
-            ExternalDecision::Reject => "declined",
+        let Some(shown) = card(&claim.params) else { return false };
+        let answer = match (decision, shown) {
+            (ExternalDecision::Reject, _) => json!({"type":"declined"}),
+            (ExternalDecision::Once, ExternalCard::Browser(_)) if claim.params["kind"] == "action" => json!({"type":"done"}),
+            (ExternalDecision::Once, ExternalCard::SignIn(card)) => {
+                let Some(values) = fields.and_then(Value::as_object) else { return false };
+                if values.len() != card.questions.len() {
+                    return false;
+                }
+                let mut answer = json!({"type":"signIn"});
+                for field in card.questions {
+                    let Some(value) = values.get(&field.key).and_then(Value::as_str).filter(|v| !v.is_empty()) else {
+                        return false;
+                    };
+                    answer[field.key] = json!(value);
+                }
+                answer
+            }
             _ => return false,
         };
-        claim.answer(json!({"type":answer}))
+        claim.answer(answer)
     }
 
     pub(super) fn new(run: PathBuf, events: broadcast::Sender<Value>) -> Self {
@@ -292,6 +320,36 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn browser_sign_in_reaches_the_asking_conversation_without_a_passkey() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::for_home(home.path());
+        let mut changes = asks.changes();
+        let pending = tokio::spawn({
+            let asks = asks.clone();
+            async move {
+                asks.ask(json!({"kind":"signIn","session":"ses_growth","host":"x.com",
+                    "username":true,"password":false}), &CancellationToken::new()).await
+            }
+        });
+        changes.changed().await.unwrap();
+        let id = asks.pending()[0]["id"].as_str().unwrap().to_owned();
+        assert!(asks.session_cards(&["ses_other".into()]).is_empty());
+        assert_eq!(asks.session_cards(&["ses_growth".into()]).len(), 1);
+        assert_eq!(asks.card_waiting()[0].id, id);
+        asks.mark_passkey("x.com");
+        let cards = asks.session_cards(&["ses_growth".into()]);
+        let ExternalCard::SignIn(sign_in) = &cards[0].card else { panic!() };
+        assert_eq!(sign_in.id, id);
+        assert_eq!(sign_in.questions[0].key, "username");
+        let answer = json!({"username":"fixture"});
+        assert!(!asks.answer_card("ses_other", &id, ExternalDecision::Once, Some(&answer)));
+        assert!(!asks.answer_card("ses_growth", &id, ExternalDecision::Once, Some(&json!({"password":"other"}))));
+        assert!(asks.answer_card("ses_growth", &id, ExternalDecision::Once, Some(&answer)));
+        assert_eq!(pending.await.unwrap(), json!({"type":"signIn","username":"fixture"}));
+        assert!(asks.card_waiting().is_empty());
+    }
+
+    #[tokio::test]
     async fn passkey_cards_only_answer_the_matching_live_browser_request() {
         let home = tempfile::tempdir().unwrap();
         let asks = BrowserAsks::new(home.path().join("run"), broadcast::channel(8).0);
@@ -310,13 +368,13 @@ mod tests {
         };
         let action = start("action");
         changes.changed().await.unwrap();
-        assert!(asks.passkey_cards(&sessions).is_empty());
+        assert!(asks.session_cards(&sessions).is_empty());
         asks.mark_passkey("other.test");
-        assert!(asks.passkey_cards(&sessions).is_empty());
+        assert!(asks.session_cards(&sessions).is_empty());
         asks.mark_passkey("fixture.test");
-        assert!(asks.passkey_cards(&["ses_elsewhere".into()]).is_empty());
+        assert!(asks.session_cards(&["ses_elsewhere".into()]).is_empty());
         let id = asks.pending()[0]["id"].as_str().unwrap().to_string();
-        let cards = asks.passkey_cards(&sessions);
+        let cards = asks.session_cards(&sessions);
         let ExternalCard::Browser(card) = &cards[0].card else {
             panic!()
         };
@@ -330,24 +388,24 @@ mod tests {
         );
         assert_eq!(card["choices"][0]["title"], "Done");
         assert_eq!(card["choices"][1]["title"], "Decline");
-        assert!(!asks.answer_passkey("ses_elsewhere", &id, ExternalDecision::Once));
-        assert!(asks.answer_passkey("ses_fixture", &id, ExternalDecision::Once));
+        assert!(!asks.answer_card("ses_elsewhere", &id, ExternalDecision::Once, None));
+        assert!(asks.answer_card("ses_fixture", &id, ExternalDecision::Once, None));
         assert_eq!(action.await.unwrap()["type"], "done");
-        assert!(asks.passkey_cards(&sessions).is_empty());
-        assert!(!asks.answer_passkey("ses_fixture", &id, ExternalDecision::Once));
+        assert!(asks.session_cards(&sessions).is_empty());
+        assert!(!asks.answer_card("ses_fixture", &id, ExternalDecision::Once, None));
 
         for kind in ["code", "signIn"] {
             changes.borrow_and_update();
             let pending = start(kind);
             changes.changed().await.unwrap();
-            let cards = asks.passkey_cards(&sessions);
+            let cards = asks.session_cards(&sessions);
             let ExternalCard::Browser(card) = &cards[0].card else {
                 panic!()
             };
             assert_eq!(card.choices.len(), 1);
             assert_eq!(json!(card)["choices"][0]["title"], "Decline");
-            assert!(!asks.answer_passkey("ses_fixture", &card.id, ExternalDecision::Once));
-            assert!(asks.answer_passkey("ses_fixture", &card.id, ExternalDecision::Reject));
+            assert!(!asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, None));
+            assert!(asks.answer_card("ses_fixture", &card.id, ExternalDecision::Reject, None));
             assert_eq!(pending.await.unwrap()["type"], "declined");
         }
     }

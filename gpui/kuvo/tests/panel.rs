@@ -982,7 +982,7 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_sig
             let area = workspace.area();
             (area, workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place())))
         });
-        assert!(matches!(area, kuvo::area::Area::Computers | kuvo::area::Area::Settings), "{label} opened {area:?}");
+        assert!(area == kuvo::area::Area::Settings, "{label} opened {area:?}");
         assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "{label}: devbox's accounts, not this computer's");
     }
 

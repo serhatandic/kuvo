@@ -1018,6 +1018,10 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.runs()?.interrupt_turns(id.to_owned(), turns).await })
     }
 
+    fn message_created<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(self.store.message_created(id, message))
+    }
+
     fn current_turn<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<String>> {
         Box::pin(async move { self.runs()?.current_turn(id.to_owned()).await })
     }

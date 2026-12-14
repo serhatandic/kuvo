@@ -706,6 +706,7 @@ impl Watcher {
         let (starter, wakes) = (started_by(&session).map(str::to_owned), wakes_of(&session));
         let stopped = self.kept().stopped().contains_key(&session_id);
         if kind == "session.inbox.delivered" {
+            self.work().report_letter_refusal(&session, data).await;
             return self
                 .written_to(&engine, &session, starter.is_some(), stopped)
                 .await;

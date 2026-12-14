@@ -579,9 +579,14 @@ impl<'a> Context<'a> {
     }
     async fn ask_user(&mut self, mut params: Value) -> io::Result<Value> {
         let finder = self.live.engine.work_engine();
-        if let Some(caller) = self.caller
-            && let Ok(data) = finder.session_data(caller).await
-            && data["metadata"]["kuvo"]["autopilot"] == true
+        let conversation = match self.caller {
+            Some(caller) => finder.session_data(caller).await.ok(),
+            None => None,
+        };
+        if params["kind"] == "signIn" && conversation.is_none() {
+            return Err(io::Error::other("Kuvo couldn’t show a sign-in card. Open the conversation and try again."));
+        }
+        if conversation.is_some_and(|data| data["metadata"]["kuvo"]["autopilot"] == true)
         {
             return Ok(json!({"type":"autopilot"}));
         }

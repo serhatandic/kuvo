@@ -16,7 +16,7 @@ import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
 import { buyerRefusal, createHold, endSandbox, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
-import type { Signedin } from "./sessions.ts";
+import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW } from "./rentals.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
@@ -617,7 +617,10 @@ function ownSubscription(deps: Deps, who: Signedin, id: string): SubscriptionRow
   return row;
 }
 
-async function callCreem<T>(work: () => Promise<T>): Promise<T> {
+// Check at dispatch, after waiting in the subscription queue and again
+// between the two provider calls an upgrade can need.
+async function callCreem<T>(deps: Deps, who: Signedin, work: () => Promise<T>): Promise<T> {
+  requireActiveSession(deps, who);
   try {
     return await work();
   } catch (error) {
@@ -638,7 +641,7 @@ export async function cancelSubscription(deps: Deps, who: Signedin, id: string):
     return subscriptionView(deps, ownSubscription(deps, who, id));
   }
   if (row.status === "canceled") throw new ApiError("subscription_ended");
-  await readBack(deps, id, () => callCreem(() => deps.creem.cancel(id, "scheduled")));
+  await readBack(deps, id, () => callCreem(deps, who, () => deps.creem.cancel(id, "scheduled")));
   return subscriptionView(deps, ownSubscription(deps, who, id));
 }
 
@@ -664,15 +667,15 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
   if (target.kind === "sandbox" && sandbox && target.plan !== sandbox.plan &&
       billed.some((s) => s.provider !== null && deps.providers.get(s.provider)?.capabilities.resize === false)) throw new ApiError("plan_change_unsupported");
   const upgrade = target.kind === "sandbox" && sandbox !== undefined && target.billing === sandbox.billing && PLANS[target.plan].units > PLANS[sandbox.plan].units;
-  await readBack(deps, id, () => callCreem(async () => {
+  await readBack(deps, id, async () => {
     if (upgrade && sandbox) {
       // A downgrade waiting for renewal is undone first, so the prorated charge starts from the plan in use.
       const running = productId(deps.config, { kind: "sandbox", plan: sandbox.plan, billing: sandbox.billing });
-      if (running !== row.product_id) await deps.creem.changeProduct(id, running, "proration-none");
-      return deps.creem.changeProduct(id, targetId, "proration-charge-immediately");
+      if (running !== row.product_id) await callCreem(deps, who, () => deps.creem.changeProduct(id, running, "proration-none"));
+      return callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, "proration-charge-immediately"));
     }
-    return deps.creem.changeProduct(id, targetId, "proration-none");
-  }));
+    return callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, "proration-none"));
+  });
   return subscriptionView(deps, ownSubscription(deps, who, id));
 }
 
@@ -684,7 +687,7 @@ function invalid(): never {
 export async function portalLink(deps: Deps, who: Signedin): Promise<string> {
   const customer = accountRow(deps, who.accountId).creem_customer_id;
   if (!customer) throw new ApiError("no_billing_account");
-  return callCreem(() => deps.creem.portalLink(customer));
+  return callCreem(deps, who, () => deps.creem.portalLink(customer));
 }
 
 export interface LicenceStatus {

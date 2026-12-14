@@ -408,8 +408,33 @@ impl Service {
             .map(|(id, name)| json!({"id":id,"name":name}))
             .collect::<Vec<_>>();
         drop(book);
-        let mut row_entries = vec![];
+        // Go can issue several keys for one subscription. Join only the displayed
+        // accounts, after reconciling each key's readings and entitlement independently.
+        let ring_pins = self.settings.ring_pins().ok();
+        let pinned_go = ring_pins.as_ref().and_then(|(pins, _)| pins.get("opencode")).and_then(Value::as_str);
+        let mut plans = Vec::<Group>::new();
+        let mut go = BTreeMap::new();
         for mut group in groups {
+            if !group.no_allowance && let Some(snapshot) = go_snapshot(&group.entry, now) {
+                let index = *go.entry(snapshot).or_insert(plans.len());
+                if let Some(plan) = plans.get_mut(index) {
+                    // Prefer a previously pinned key, otherwise the same key on every computer.
+                    let rank = |entry: &Entry| {
+                        let id = entry.account.row("");
+                        (Some(id.as_str()) != pinned_go, id)
+                    };
+                    if rank(&group.entry) < rank(&plan.entry) {
+                        std::mem::swap(&mut plan.entry, &mut group.entry);
+                    }
+                    plan.boxes.extend(group.boxes);
+                    plan.members.extend(group.members);
+                    continue;
+                }
+            }
+            plans.push(group);
+        }
+        let mut row_entries = vec![];
+        for mut group in plans {
             // A newer confirmed absence beats old windows another computer retained.
             if group.no_allowance {
                 continue;
@@ -583,7 +608,6 @@ impl Service {
             .filter(|n| n.forwarder.as_deref() == Some(self.key.as_str()))
             .cloned()
             .collect::<Vec<_>>();
-        let ring_pins = self.settings.ring_pins().ok();
         let empty_pins = serde_json::Map::new();
         let pins = ring_pins.as_ref().map(|(pins, _)| pins);
         for row in &mut rows {
@@ -614,6 +638,23 @@ impl Service {
         }
         (json!({"data":data}), own_notices)
     }
+}
+
+/// A Go response always includes all three windows. A read timestamp differs
+/// across computers, but each usage fraction and reset belongs to the plan.
+fn go_snapshot(entry: &Entry, now: u64) -> Option<[(u64, Option<u64>); 3]> {
+    if entry.account.service != Provider::Opencode || entry.account.identity.is_none()
+        || entry.account.account.is_some() || entry.trails.len() != 3 || entry.facts.partial
+    {
+        return None;
+    }
+    let window = |id: &str, minutes| {
+        let w = &entry.trails.get(id)?.current;
+        (w.minutes == Some(minutes) && w.source == super::super::readings::Source::Usage
+            && w.fresh(now) && (w.resets_at.is_some() || (id == "rolling" && w.used == 0.)))
+            .then_some((w.used.to_bits(), w.resets_at))
+    };
+    Some([window("rolling", 300)?, window("weekly", 10080)?, window("monthly", 43200)?])
 }
 
 pub(super) fn level(used: f64) -> &'static str {

@@ -8,6 +8,7 @@ import {
   creem,
   DAY,
   db,
+  deps,
   deliver,
   hold,
   HOUR,
@@ -20,8 +21,12 @@ import {
   setCapacity,
   sign,
   signIn,
+  startSignIn,
   useService,
 } from "./http.ts";
+import { cancelSubscription, changeSubscription } from "../src/billing.ts";
+import { authenticate } from "../src/sessions.ts";
+import { verifySignIn } from "../src/signin.ts";
 import { sample } from "./fake-creem.ts";
 
 useService();
@@ -223,6 +228,59 @@ describe("the lifecycle of a sandbox's plan", () => {
     // Someone else's subscription can't be cancelled.
     const other = await signIn("gus@example.com");
     assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/cancel`, { token: other })).status, 404);
+  });
+
+  it("recovery refuses upgrades and cancellations still queued under the retired session", async () => {
+    await setCapacity(10);
+    const email = "queued@example.com";
+    const setupId = "set_abcdefghijklmnopqrstuv";
+    const token = await signIn(email);
+    const { subscriptionId } = await buy(token, "starter");
+    const bound = await call("GET", "/v1/me", { token, headers: { "kuvo-account-holder": setupId + " " + "a".repeat(43) } });
+    const who = authenticate(deps(), "Bearer " + token);
+    clock.advance(HOUR);
+    const { json } = await startSignIn(email);
+
+    // Both changes enter the subscription queue now. Switch credentials in
+    // the same turn, before either queued operation can reach Creem.
+    const upgrade = changeSubscription(deps(), who, subscriptionId, "pro", "monthly");
+    const cancel = cancelSubscription(deps(), who, subscriptionId);
+    const replacement = verifySignIn(deps(), {
+      challengeId: json.challengeId, code: mail.codeFor(email), setupId, label: "Laptop",
+      ip: "198.51.100.1", holder: "b".repeat(43), replacement: "kas_" + "x".repeat(43),
+    });
+    assert.equal(replacement.account.id, bound.json.account.id);
+    assert.notEqual(replacement.sessionId, who.sessionId);
+    const results = await Promise.allSettled([upgrade, cancel]);
+    for (const result of results) {
+      assert.equal(result.status, "rejected");
+      assert.equal(result.reason.code, "signed_out");
+    }
+    assert.deepEqual(creem().upgrades(), []);
+    const [sub] = await subscriptions(replacement.token);
+    matches(sub, { id: subscriptionId, status: "active", sandbox: { plan: "starter", pendingPlan: null } });
+  });
+
+  it("a revoked session cannot charge after undoing a scheduled downgrade", async () => {
+    await setCapacity(10);
+    const token = await signIn("downgrade@example.com");
+    const { subscriptionId } = await buy(token, "pro");
+    const path = `/v1/subscriptions/${subscriptionId}/change`;
+    const down = await call("POST", path, { token, body: { plan: "starter", billing: "monthly" } });
+    assert.equal(down.json.sandbox.pendingPlan, "starter");
+    const { sessionId } = (await call("GET", "/v1/me", { token })).json;
+    const client = deps().creem;
+    const change = client.changeProduct.bind(client);
+    client.changeProduct = async (...args) => {
+      const answer = await change(...args);
+      if (args[1] === PRODUCT_IDS.pro_monthly) {
+        assert.equal((await call("DELETE", "/v1/sessions/" + sessionId, { token })).status, 204);
+      }
+      return answer;
+    };
+    const up = await call("POST", path, { token, body: { plan: "max", billing: "monthly" } });
+    assert.equal(up.status, 401);
+    assert.deepEqual(creem().upgrades().map(u => u.productId), [PRODUCT_IDS.starter_monthly, PRODUCT_IDS.pro_monthly]);
   });
 
   it("upgrade now, downgrade at renewal", async () => {
