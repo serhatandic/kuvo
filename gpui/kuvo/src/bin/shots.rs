@@ -6345,7 +6345,12 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("bot-wake-") => {
                 use serde_json::json;
                 let waking = screen.slug == "bot-wake-row-waking";
-                stand_in.set_bot_now("bot_mira", json!({ "working": usize::from(waking), "asking": 0, "waking": waking, "state": if waking { "working" } else { "idle" }, "since": NOW }));
+                let now = if waking {
+                    json!({ "working": 1, "asking": 0, "waking": true, "state": "working", "since": NOW })
+                } else {
+                    json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW })
+                };
+                stand_in.set_bot_now("bot_mira", now);
                 let count = match screen.slug {
                     "bot-wake-row-none" | "bot-wake-list-empty" => 0,
                     "bot-wake-list-many" => 9,
@@ -6356,7 +6361,11 @@ fn main() -> anyhow::Result<()> {
                     let summary = if screen.slug == "bot-wake-list-long-note" {
                         "Review this morning’s rollout across all regions, compare signup conversion with the last successful release, check the error rate for each browser and flag the steps that need another look."
                     } else { note };
-                    json!({ "id": format!("wake{index}"), "due": NOW / 1000. + 180. + index as f64 * 3600., "every": if index % 2 == 0 { Some("1d") } else { None }, "summary": summary, "cancelKey": format!("wake{index}") })
+                    let mut wake = json!({ "id": format!("wake{index}"), "due": NOW / 1000. + 180. + index as f64 * 3600., "summary": summary, "cancelKey": format!("wake{index}") });
+                    if index % 2 == 0 {
+                        wake["every"] = json!("1d");
+                    }
+                    wake
                 }).collect();
                 let watches = if count > 1 { vec![json!({ "letters": "ci", "every": "30m", "summary": "Watch the CI checks", "next": NOW / 1000. + 900. })] } else { Vec::new() };
                 stand_in.set_bot_wakes("bot_mira", wakes, watches);
@@ -6648,8 +6657,8 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_model_state(id, json!({ "model": { "providerID": provider, "id": model }, "runs": true }));
                 }
                 stand_in.set_subagents_done("ses_signup", vec![
-                    json!({ "session": "ses_sub8", "title": "Read the form's tests", "model": "claude-opus" }),
-                    json!({ "session": "ses_sub9", "title": "List the error messages", "model": "gpt-6" }),
+                    json!({ "session": "ses_sub8", "title": "Read the form's tests", "started": NOW - 480_000., "ended": NOW - 120_000., "state": "finished", "model": "claude-opus" }),
+                    json!({ "session": "ses_sub9", "title": "List the error messages", "started": NOW - 600_000., "ended": NOW - 240_000., "state": "finished", "model": "gpt-6" }),
                 ]);
                 stand_in.add_side_chat("ses_signup", "ses_side_q1", "Why does the taken-email check run twice?", false, Vec::new(), NOW - 590_000.0);
                 stand_in.add_side_chat("ses_signup", "ses_side_q2", "Is the rate limit per address or per IP?", false, Vec::new(), NOW - 110_000.0);
