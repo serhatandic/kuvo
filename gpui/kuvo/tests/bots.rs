@@ -1270,7 +1270,7 @@ mod live {
     }
 
     #[gpui::test]
-    fn a_queued_profile_field_is_dropped_when_the_owner_goes_offline(cx: &mut TestAppContext) {
+    fn a_queued_profile_field_can_be_retried_when_the_owner_reconnects(cx: &mut TestAppContext) {
         let local = StandIn::at(Replies::Never, NOW);
         let owner = local.peer_box("key_devbox").unwrap();
         local.move_bot("bot_docs", "devbox");
@@ -1299,7 +1299,15 @@ mod live {
         assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
         assert!(shown(cx, "bot-job-line"));
         let draft = page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned());
-        assert!(shown(cx, "bot-edit-error"), "No save warning after reconnect. Description now reads {draft:?}");
+        assert!(shown(cx, "bot-edit-error"));
+        assert_eq!(draft, "Draft notes");
+        click(cx, "bot-job-line");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"),
+            vec![json!({"name":"Docs Two"}), json!({"jobLine":"Draft notes"})]);
+        assert!(!shown(cx, "bot-edit-error"));
+        assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
     }
 
     #[gpui::test]

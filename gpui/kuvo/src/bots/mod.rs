@@ -508,8 +508,15 @@ impl BotsView {
         if self.said != said {
             let before = self.owner().cloned();
             self.said = said;
-            if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref()!=self.owner() {
-                self.overview.fresh=false;
+            if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref() != self.owner() {
+                // A new name or status on the same live conversation doesn't
+                // invalidate the page behind an edit. An offline read still does.
+                if before.as_ref().zip(self.owner()).is_none_or(|(old, new)| {
+                    old.computer_key != new.computer_key || old.session != new.session
+                        || old.away || old.updating || new.away || new.updating
+                }) {
+                    self.overview.fresh = false;
+                }
                 self.read(cx);
             }
             // A bot that disappeared from the list can no longer be edited.
@@ -757,7 +764,7 @@ impl BotsView {
 
     /// Works the page's items out again, from what it's drawn from now.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.discard_unavailable_saves(cx);
+        self.keep_unsent_drafts();
         self.sync_profile(cx);
         let items = match self.shown.clone() {
             Shown::Nothing => self.nothing_items(),
@@ -1439,38 +1446,42 @@ impl BotsView {
         cx.notify();
     }
 
-    // A save waiting behind another field belongs to the computer it was edited on.
-    // Drop it on disconnect, even if the first response arrives after a reconnect.
-    fn discard_unavailable_saves(&mut self, cx: &mut Context<Self>) {
-        let mut redraw = false;
-        let read_only = self.read_only();
+    // A change waiting behind another field belongs to the computer it was
+    // edited on. Stop automatic delivery on disconnect, but leave the draft
+    // and its generation intact for an explicit retry after reconnecting.
+    fn keep_unsent_drafts(&mut self) {
+        use crate::yours::SendWith;
+        if matches!(self.said, Reading::NotYet) {
+            return;
+        }
         for (id, fields) in &mut self.profiles {
-            for state in fields {
-                let Some(save) = &state.queued else { continue };
-                let Some(owner) = &save.owner else { continue };
-                if !(read_only && self.profile_shown.as_ref() == Some(id))
-                    && matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
-                        &bot.id == id && &bot.computer_key == owner && !bot.unlisted && !bot.away && !bot.updating))
+            for (field, state) in ProfileField::ALL.into_iter().zip(fields) {
+                let Some(owner) = state.queued.as_ref().and_then(|save| save.owner.as_ref()) else { continue };
+                let failed = self.profile_shown.as_ref() == Some(id) && self.overview.failed;
+                if !failed && matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
+                    &bot.id == id && &bot.computer_key == owner && !bot.unlisted && !bot.away && !bot.updating))
                 {
                     continue;
                 }
-                if save.generation == state.generation {
-                    state.text = state.pending.as_ref().map(|sent| sent.text.clone())
-                        .or_else(|| state.saved.clone()).unwrap_or_default();
-                    state.clean_generation = state.generation;
-                    redraw |= self.profile_shown.as_ref() == Some(id);
-                }
+                let (label, submit) = match field {
+                    ProfileField::Name => ("Name", SendWith::Return),
+                    ProfileField::Job => ("Description", SendWith::Return),
+                    ProfileField::Instructions => ("Job", SendWith::CommandReturn),
+                };
                 state.queued = None;
+                state.error = Some(FieldError {
+                    generation: state.generation,
+                    message: bot_words::unsaved_edit(label, submit.title()),
+                });
             }
-        }
-        if redraw {
-            self.draw_profile_fields(cx);
         }
     }
 
     fn drain_profile(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.discard_unavailable_saves(cx);
-        if self.change_pending(id) {
+        self.keep_unsent_drafts();
+        if self.change_pending(id) || matches!(self.said, Reading::NotYet)
+            || (self.profile_shown.as_deref() == Some(id) && self.read_only())
+        {
             return;
         }
         let Some(draft) = self.profiles.get_mut(id) else { return };
@@ -1523,12 +1534,14 @@ impl BotsView {
                         }
                         state.saved = Some(saved);
                     }
-                    Err(error) => {
+                    Err(error) if state.error.is_none() => {
                         state.error = Some(FieldError {
                             generation: sent.generation,
                             message: edit_problem(error, "Couldn’t save the change.", "Check the fields and try again."),
                         });
                     }
+                    // A newer draft already has its own retry notice.
+                    Err(_) => {}
                 }
             }
             if this.profile_shown.as_deref() == Some(&id) {
