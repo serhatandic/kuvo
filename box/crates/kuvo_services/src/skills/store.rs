@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::integrations::routes::EngineClient;
-use crate::marketplace::skill_sources::{ArchivedSkill, archive_skill, archived_skill_checked, local_only, owned_skill_path, restore_archive};
+use crate::marketplace::skill_sources::{ArchivedSkill, LOCAL_SKILL, archive_skill, archived_skill_checked, owned_skill_path, restore_archive};
 
 use super::names::{
     decode_uri_component, is_item_id, is_relative_file, is_skill_folder,
@@ -110,6 +110,11 @@ fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &
         let entry = entry.map_err(|e| SkillFailure::new(422, e.to_string()))?;
         let name = entry.file_name().into_string().map_err(|_| SkillFailure::new(422, "A skill file has an unsupported name."))?;
         if name.starts_with('.') {
+            // A local skill can have been moved inside a shared folder.
+            // Never package any part of it, even on a managed restore.
+            if name.eq_ignore_ascii_case(LOCAL_SKILL) {
+                return Err(SkillFailure::new(422, "This folder contains a skill restored only on this computer."));
+            }
             // An older skill's own: where it came from (read apart), and Finder's folder notes.
             let file = entry.file_type().is_ok_and(|kind| kind.is_file());
             let known = file && ((prefix.is_empty() && name == SKILL_SOURCE_FILE) || name == ".DS_Store");
@@ -334,9 +339,6 @@ impl SkillStore {
             _ => return Err(SkillFailure::new(409, "This old skill is not a regular folder.")),
         }
         if fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok() { return Ok(None); }
-        if require_absent(&local_only(&self.home, name)).is_err() {
-            return Err(SkillFailure::new(409, "This skill was restored only on this computer."));
-        }
         let mut list = Vec::new();
         let mut size = 0;
         read_local_dir(&folder, "", &mut list, &mut size, ReadKind::Legacy)?;
@@ -668,7 +670,9 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
         async move {
             s.clear_skill_trash(now_secs());
             let id = decode_param(raw.as_deref())?;
-            if skill_trash_entry(&id).is_some() && s.trash_record_path(&id).exists() { return Err(Refusal::new(StatusCode::CONFLICT, "Restore this setup-wide skill in Marketplace.")); }
+            if archived_skill_checked(&s.trash_dir, &id).is_ok_and(|record| record.is_some_and(|r| !r.key.is_empty())) {
+                return Err(Refusal::new(StatusCode::CONFLICT, "Restore this setup-wide skill in Marketplace."));
+            }
             let name = s.restore_trashed(&id).await.map_err(|(status, body)| Refusal::json(status, body))?;
             Ok(RouteReply::json::<200>(post_kuvo_skill_trash_id_restore::Status200 { name }))
         }

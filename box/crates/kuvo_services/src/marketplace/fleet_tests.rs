@@ -456,6 +456,7 @@ async fn ask_at(
     use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
     let mut routes = Registry::new();
     register(&mut routes, svc.clone());
+    crate::skills::store::register(&mut routes, svc.skills.clone());
     let dispatch = routes.build(LineTiming::default());
     let path = path.to_owned();
     let req = DispatchRequest {
@@ -1973,7 +1974,9 @@ mod older_skills {
     pub(super) async fn delivered(main: &MarketplaceService, to: &MarketplaceService) -> Vec<String> {
         let kept = |svc: &MarketplaceService| svc.home.join("box/marketplace/standalone-v1.json");
         std::fs::create_dir_all(kept(to).parent().unwrap()).unwrap();
-        std::fs::copy(kept(main), kept(to)).unwrap();
+        // A main that has never shared anything has no file yet.
+        let state = main.installations.read().unwrap();
+        std::fs::write(kept(to), serde_json::to_vec(&state).unwrap()).unwrap();
         to.reconcile(None, &[]).await
     }
 
@@ -1984,6 +1987,12 @@ mod older_skills {
             out.insert(rel, std::fs::read(&entry).unwrap());
         }
         out
+    }
+
+    pub(super) fn restored_local_files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut files = tree(folder);
+        assert_eq!(files.remove(".kuvo-local-skill"), Some(b"1".to_vec()));
+        files
     }
 
     fn walk(folder: &Path) -> Vec<PathBuf> {
@@ -2188,7 +2197,7 @@ async fn removing_a_shared_skill_leaves_a_computers_own_different_one() {
     let id = away.file_name().unwrap().to_str().unwrap();
     let (status, answer) = ask_at(&lab, http::Method::POST, "kuvo/marketplace/skills/restore", Some(json!({"id": id}))).await;
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(tree(&own), own_had);
+    assert_eq!(restored_local_files(&own), own_had);
     assert_eq!(off(&lab), Vec::<String>::new());
     assert_eq!(lab.installations.read().unwrap(), state);
     for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
@@ -2307,7 +2316,7 @@ async fn deleting_or_restoring_its_own_skill_follows_shared_changes_made_meanwhi
     drop(busy);
     let (status, answer) = restoring.await;
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(tree(&own), own_had);
+    assert_eq!(restored_local_files(&own), own_had);
     assert!(!folder.exists(), "the one removed meanwhile is gone");
     assert_eq!(off(), ["arrived-notes"]);
     let entries = lab.skills.skill_trash_entries();
@@ -2613,12 +2622,12 @@ async fn restore_notes_from_an_older_local_archive_never_shares_private_files() 
         assert_eq!(restore_notes(&desk, &id).await, 200);
         desk.share_legacy_skills().await;
         assert_eq!(desk.installations.read().unwrap(), removed);
-        assert_eq!(tree(&folder), private);
+        assert_eq!(restored_local_files(&folder), private);
         assert!(!studio.skills.skills_dir.join(&skill.name).exists());
         assert_eq!(restore_notes(&studio, &shared).await, 200);
         assert_eq!(studio.installations.read().unwrap().skills, vec![skill.clone()]);
         delivered(&studio, &desk).await;
-        assert_eq!(tree(&folder), private);
+        assert_eq!(restored_local_files(&folder), private);
         assert!(!studio.skills.skills_dir.join(&skill.name).join("private.txt").exists());
         a.stop().await;
         b.stop().await;
@@ -2741,7 +2750,7 @@ async fn restore_notes_to_the_original_local_parent_only() {
     }
     assert_eq!(restore_notes(&desk, &id).await, 200);
     assert!(!desk.skills.skills_dir.join(&skill.name).exists());
-    assert_eq!(tree(&folder), files);
+    assert_eq!(restored_local_files(&folder), files);
     std::fs::write(parent.join("SKILL.md"), "---\nname: team\ndescription: Parent\n---\n").unwrap();
     assert!(desk.skills.legacy_package("team").is_err());
     relay.stop().await;
@@ -2771,6 +2780,197 @@ async fn restore_notes_after_an_offline_edit_with_the_same_marker() {
     std::fs::write(folder.join("later.txt"), "later").unwrap();
     assert!(delivered(&studio, &desk).await.is_empty());
     assert_eq!(std::fs::read(folder.join("later.txt")).unwrap(), b"later");
+    a.stop().await;
+    b.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_local_legacy_route() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, client, server) = provider().await;
+    let (desk, _, relay) = computer(root.path(), "Desk", network(false), client, None).await;
+    let folder = desk.skills.skills_dir.join("kept-notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("SKILL.md"), "local").unwrap();
+    assert_eq!(ask_at(&desk, http::Method::DELETE, "kuvo/skills/kept-notes", None).await.0, 200);
+    let id = desk.skills.skill_trash_entries()[0]["id"].as_str().unwrap().to_owned();
+    let restore = format!("kuvo/skill-trash/{id}/restore");
+    std::fs::create_dir(&folder).unwrap();
+    assert_eq!(ask_at(&desk, http::Method::POST, &restore, None).await.0, 409);
+    std::fs::remove_dir(&folder).unwrap();
+    let result = ask_at(&desk, http::Method::POST, &restore, None).await;
+    assert_eq!(result.0, 200, "{result:?}");
+    assert_eq!(std::fs::read(folder.join("SKILL.md")).unwrap(), b"local");
+    relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_old_delete() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, client, server) = provider().await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let skill = install_notes(&studio).await;
+    let stale = json!({"was": skill_revision(&skill)});
+    let id = remove_notes(&studio, &skill).await;
+    assert_eq!(restore_notes(&studio, &id).await, 200);
+    let result = ask_at(&studio, http::Method::DELETE, "kuvo/marketplace/skills/kept-notes", Some(stale)).await;
+    assert_eq!(result.0, 409);
+    assert!(studio.skills.skills_dir.join(&skill.name).exists());
+    let path = "kuvo/marketplace/skills/kept-notes";
+    let (_, page) = ask_at(&studio, http::Method::GET, path, None).await;
+    assert_ne!(page["revision"], skill_revision(&skill));
+    let fresh = json!({"was":page["revision"]});
+    assert_eq!(ask_at(&studio, http::Method::DELETE, path, Some(fresh)).await.0, 200);
+    assert!(!studio.skills.skills_dir.join(&skill.name).exists());
+    relay.stop().await;
+    server.abort();
+}
+
+async fn probe_after_edit(offline: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, client, None).await;
+    let skill = install_notes(&studio).await;
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let folder = desk.skills.skills_dir.join(&skill.name);
+    std::fs::write(folder.join("desk.txt"), "unique").unwrap();
+    let edits = tree(&folder);
+    let id = remove_notes(&studio, &skill).await;
+    if !offline {
+        assert!(delivered(&studio, &desk).await.is_empty());
+    }
+    assert_eq!(restore_notes(&studio, &id).await, 200);
+    if !offline {
+        assert!(delivered(&studio, &desk).await.is_empty());
+        assert_deleted(&desk, desk.skills.skill_trash_entries()[0]["id"].as_str().unwrap()).await;
+    }
+    let mut next = skill.clone();
+    next.files.push(kuvo_setup::marketplace_data::pack_file("added.txt", b"studio"));
+    let result =
+        studio.shared_mutation("edit-skill", &json!({"original":skill.name,"was":skill_revision(&skill),"skill":next})).await;
+    assert_eq!(result.0, 200, "{result:?}");
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let entries = desk.skills.skill_trash_entries();
+    assert_eq!(entries.len(), 1, "active files {:?}", tree(&folder).keys());
+    let away = entries[0]["id"].as_str().unwrap();
+    assert_eq!(tree(&desk.skills.trash_dir.join(away)), edits);
+    assert_deleted(&desk, away).await;
+    let path = "kuvo/marketplace/skills/kept-notes";
+    let (_, page) = ask_at(&studio, http::Method::GET, path, None).await;
+    // Desk edits again after seeing the restore, before Studio's next save.
+    std::fs::write(folder.join("later.txt"), "later").unwrap();
+    let later = tree(&folder);
+    let mut update = next;
+    update.files.push(kuvo_setup::marketplace_data::pack_file("extra.txt", b"studio"));
+    assert_eq!(studio.shared_mutation("save-skill", &json!({"was":page["revision"],"skill":update})).await.0, 200);
+    assert!(delivered(&studio, &desk).await.is_empty());
+    assert_eq!(std::fs::read(folder.join("extra.txt")).unwrap(), b"studio");
+    assert_eq!(tree(&desk.skills.trash_dir.join(away)), edits);
+    assert_deleted(&desk, away).await;
+    let entries = desk.skills.skill_trash_entries();
+    assert_eq!(entries.len(), 2);
+    let second = entries.iter().find(|e| e["id"] != away).unwrap()["id"].as_str().unwrap();
+    assert_eq!(tree(&desk.skills.trash_dir.join(second)), later);
+    assert_deleted(&desk, second).await;
+    a.stop().await;
+    b.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_missed_restore() {
+    probe_after_edit(true).await;
+}
+#[tokio::test]
+async fn probe_visibility() {
+    probe_after_edit(false).await;
+}
+
+#[tokio::test]
+async fn probe_private_rollback() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (_lab, _, c) = computer(root.path(), "Lab", network, client, None).await;
+    let id = format!("kept-notes-{}", now_secs());
+    let away = studio.skills.trash_dir.join(&id);
+    std::fs::create_dir_all(&away).unwrap();
+    std::fs::write(away.join("SKILL.md"), "---\nname: kept-notes\ndescription: Personal\n---\nprivate").unwrap();
+    std::fs::write(away.join("private.txt"), "private").unwrap();
+    assert_eq!(restore_notes(&studio, &id).await, 200);
+    studio.share_legacy_skills().await;
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+    // Simulate the old importer's view without any path-based privacy records.
+    std::fs::create_dir_all(studio.home.join("box/marketplace/local-skills")).unwrap();
+    std::fs::rename(studio.home.join("box/marketplace/local-skills"), studio.home.join("box/marketplace/ignored")).unwrap();
+    studio.share_legacy_skills().await;
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+    assert_eq!(std::fs::read(studio.skills.skills_dir.join("kept-notes/private.txt")).unwrap(), b"private");
+    assert!(delivered(&studio, &desk).await.is_empty());
+    assert!(!desk.skills.skills_dir.join("kept-notes/private.txt").exists());
+    a.stop().await;
+    b.stop().await;
+    c.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_private_parent_move() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (_lab, _, c) = computer(root.path(), "Lab", network, client, None).await;
+    let nested = studio.skills.skills_dir.join("team/kept-notes");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("SKILL.md"), "---\nname: kept-notes\ndescription: Personal\n---\nprivate").unwrap();
+    std::fs::write(nested.join("private.txt"), "private").unwrap();
+    studio.skills.trash_own(&nested).unwrap();
+    let id = studio.skills.skill_trash_entries()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(restore_notes(&studio, &id).await, 200);
+    std::fs::rename(nested, studio.skills.skills_dir.join("kept-notes")).unwrap();
+    studio.share_legacy_skills().await;
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+    assert_eq!(std::fs::read(studio.skills.skills_dir.join("kept-notes/private.txt")).unwrap(), b"private");
+    assert!(delivered(&studio, &desk).await.is_empty());
+    assert!(!desk.skills.skills_dir.join("kept-notes/private.txt").exists());
+    a.stop().await;
+    b.stop().await;
+    c.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn probe_private_move_into_shared_package() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, client, None).await;
+    let private = older(&studio, "personal", "Personal");
+    std::fs::write(private.join("private.txt"), "private").unwrap();
+    studio.skills.trash_own(&private).unwrap();
+    let id = studio.skills.skill_trash_entries()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(restore_notes(&studio, &id).await, 200);
+    let skill = install_notes(&studio).await;
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let shared = studio.skills.skills_dir.join(&skill.name);
+    std::fs::rename(private, shared.join("personal")).unwrap();
+    let id = remove_notes(&studio, &skill).await;
+    assert_eq!(restore_notes(&studio, &id).await, 422);
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+    let saved = studio.skills.trash_dir.join(id).join("personal/private.txt");
+    assert_eq!(std::fs::read(saved).unwrap(), b"private");
+    assert!(delivered(&studio, &desk).await.is_empty());
+    assert!(!desk.skills.skills_dir.join(&skill.name).exists());
+    assert!(desk.installations.read().unwrap().skills.is_empty());
     a.stop().await;
     b.stop().await;
     server.abort();

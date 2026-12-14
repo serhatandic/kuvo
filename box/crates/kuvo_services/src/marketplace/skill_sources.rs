@@ -8,7 +8,7 @@ use kuvo_store::files;
 
 use crate::{
     integrations::routes::EngineClient,
-    skills::{names::{is_item_id, is_skill_folder, skill_about, skill_trash_entry}, store::{MARKETPLACE_SKILL, now_secs}},
+    skills::{names::{is_skill_folder, skill_about, skill_trash_entry}, store::{MARKETPLACE_SKILL, now_secs}},
 };
 
 pub const AGENT_PLACES: &[&str] = &[".claude", ".codex", ".agents", ".cursor", ".grok", ".gemini", ".opencode"];
@@ -426,9 +426,7 @@ pub fn archive_skill(home: &Path, skills: &Path, trash_dir: &Path, folder: &Path
     finish_move(trash_dir, &id, intent)
 }
 
-pub(crate) fn local_only(home: &Path, name: &str) -> PathBuf {
-    home.join("box/marketplace/local-skills").join(name)
-}
+pub(crate) const LOCAL_SKILL: &str = ".kuvo-local-skill";
 
 pub fn restore_archive(home: &Path, skills: &Path, trash_dir: &Path, id: &str, rec: &ArchivedSkill) -> io::Result<()> {
     let dest = Path::new(&rec.folder);
@@ -450,11 +448,11 @@ pub fn restore_archive(home: &Path, skills: &Path, trash_dir: &Path, id: &str, r
             }
             top = parent;
         }
-        // A restored private folder must never be taken for a legacy skill
-        // on the next startup or page read, even after the removal is gone.
-        if let Some(name) = top.file_name().and_then(|n| n.to_str()).filter(|n| is_item_id(n)) {
-            files::write_atomic(&local_only(home, name), b"1")?;
-        }
+        // Mark the folder before publishing it. Legacy import (including on
+        // older releases) refuses unknown hidden entries anywhere in a package.
+        // The mark travels with the skill if it is moved or renamed.
+        let local = trash_dir.join(id).join(LOCAL_SKILL);
+        if !exists(&local)? { files::write_new(&local, b"1")?; }
         // With unknown scope even a leftover marker cannot authorize
         // retirement or replacement by the shared library.
         let marker = trash_dir.join(id).join(MARKETPLACE_SKILL);

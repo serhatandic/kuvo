@@ -414,7 +414,7 @@ impl MarketplaceService {
 
         for s in &state.skills {
             if s.origin == "catalog" && cat_ids.contains(s.name.as_str()) { continue; }
-            let mut card = card_skill(s, true);
+            let mut card = card_skill(s, Some(&state));
             card["title"] = json!(opt(&card, "name").unwrap_or(&s.name));
             card["summary"] = json!(str_at(&card, "description"));
             card["category"] = json!(YOUR_SKILLS);
@@ -579,8 +579,7 @@ impl MarketplaceService {
                 if old.is_some_and(|s| s.source.is_some() || s.origin == "catalog") { return Err(no(409, "This skill cannot be edited.")); }
                 if original != Some(skill.name.as_str()) && state.skills.iter().any(|s| s.name == skill.name) || self.files_on_this_box(&skill.name) { return Err(no(409, "There’s a skill with that name already.")); }
                 state.skills.retain(|s| Some(s.name.as_str()) != original);
-                if let Some(rems) = &mut state.removed_skills { rems.retain(|r| r.name != skill.name); }
-                state.skills.push(skill);
+                install_skill(&mut state, skill);
                 Ok(state)
             }
             "save-skill" => {
@@ -589,11 +588,14 @@ impl MarketplaceService {
                 let old = state.skills.iter().find(|s| s.name == skill.name);
                 if body["rejectTaken"] == true && (old.is_some() || self.files_on_this_box(&skill.name) || stored_skills(&self.home, &self.skills.skills_dir, None).iter().any(|f| f.id == skill.name)) { return Err(no(409, "A skill already uses that name.")); }
                 if old.is_some_and(|o| skill_revision(o) == skill_revision(&skill)) { return Err((200, json!({ "installed": true }))); }
-                if old.map(skill_revision).as_deref() != opt(body, "was") { return Err(no(409, "The installed skill changed. Read it again first.")); }
+                // A card supplies the installation revision. Older clients
+                // still send the package revision when saving an update.
+                if old.map(|s| installation_revision(&state, s)).as_deref() != opt(body, "was")
+                    && old.map(skill_revision).as_deref() != opt(body, "was")
+                { return Err(no(409, "The installed skill changed. Read it again first.")); }
                 if self.files_on_this_box(&skill.name) { return Err(no(409, "A skill with that name already exists on the main computer.")); }
                 state.skills.retain(|s| s.name != skill.name);
-                if let Some(rems) = &mut state.removed_skills { rems.retain(|r| r.name != skill.name); }
-                state.skills.push(skill);
+                install_skill(&mut state, skill);
                 Ok(state)
             }
             "agent-skills" => {
@@ -634,7 +636,7 @@ impl MarketplaceService {
                 let id = opt(body, "id").filter(|s| is_skill_folder(s)).ok_or_else(|| no(404, MISSING))?;
                 let old = state.skills.iter().find(|s| s.name == id).cloned();
                 if removal_for(&state, id).is_some() || (item == "remove-skill" && old.is_none()) { return Err((200, json!({ "installed": false }))); }
-                let ok = match &old { Some(o) => opt(body, "was") == Some(skill_revision(o).as_str()), None => body.get("managed").and_then(Value::as_bool) != Some(true) };
+                let ok = match &old { Some(o) => opt(body, "was") == Some(installation_revision(&state, o).as_str()), None => body.get("managed").and_then(Value::as_bool) != Some(true) };
                 if !ok { return Err(no(409, "The installed skill changed. Read it again first.")); }
                 let builtin = body.get("builtin").and_then(|v| serde_json::from_value::<BuiltinSkill>(v.clone()).ok())
                     .filter(|b| b.id == id && !b.title.is_empty() && b.title.len() <= 1024 && b.summary.len() <= 4096);
@@ -850,7 +852,7 @@ impl MarketplaceService {
             }
             map.insert(id.clone(), PreviewEntry { skill: skill.clone(), expires: now + Duration::from_secs(15 * 60) });
         }
-        (200, json!({ "preview": id, "skill": card_skill(&skill, false), "installed": false, "files": skill_md_first(&skill.files), "action": { "id": "install", "title": "Install Skill" } }))
+        (200, json!({ "preview": id, "skill": card_skill(&skill, None), "installed": false, "files": skill_md_first(&skill.files), "action": { "id": "install", "title": "Install Skill" } }))
     }
 
     fn find_preview(&self, raw: Option<&str>) -> Option<InstalledSkill> {
@@ -1014,7 +1016,7 @@ impl MarketplaceService {
         let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id);
         if skill.is_some() || listed.is_some() {
             let info = skill.cloned().unwrap_or_else(|| Self::offer_skill(listed.as_ref().unwrap()));
-            let mut card = card_skill(&info, skill.is_some());
+            let mut card = card_skill(&info, skill.map(|_| &state));
             let title = listed.as_ref().map(|l| l.title.clone()).or_else(|| opt(&card, "name").map(str::to_owned)).unwrap_or_else(|| id.into());
             let summary = listed.as_ref().map(|l| l.summary.clone()).or_else(|| opt(&card, "description").map(str::to_owned));
             let mut actions = Vec::new();
@@ -1216,9 +1218,29 @@ fn skill_md_first(files: &[SkillFile]) -> Vec<&SkillFile> {
 fn skill_md_file(text: &str) -> Value { json!({ "path": "SKILL.md", "data": STANDARD.encode(text.as_bytes()), "sha256": sha256_hex(text.as_bytes()) }) }
 fn pair_refusal((st, v): (u16, Value)) -> Refusal { Refusal::json(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY), v) }
 
-fn card_skill(skill: &InstalledSkill, installed: bool) -> Value {
+// Keep restore keys across updates. Computers that missed the removal
+// still need the key to save their edits and show conflicts in Recently Deleted.
+fn install_skill(state: &mut Installations, skill: InstalledSkill) {
+    if let Some(rems) = &mut state.removed_skills {
+        rems.retain(|r| r.name != skill.name || r.restored == Some(true));
+    }
+    state.skills.push(skill);
+}
+
+// The package revision identifies bytes on disk. A delete also has to
+// identify this installation, even when Restore brought back identical bytes.
+fn installation_revision(state: &Installations, skill: &InstalledSkill) -> String {
+    let revision = skill_revision(skill);
+    match state.removed_skills.iter().flatten().find(|r| r.name == skill.name && r.restored == Some(true)) {
+        Some(r) => sha256_hex(format!("{revision}:{}", r.key).as_bytes()),
+        None => revision,
+    }
+}
+
+fn card_skill(skill: &InstalledSkill, installed: Option<&Installations>) -> Value {
     let about = skill_about(&skill_text(skill));
-    let mut v = json!({ "id": skill.name, "origin": skill.origin, "revision": skill_revision(skill), "installed": installed });
+    let revision = installed.map_or_else(|| skill_revision(skill), |state| installation_revision(state, skill));
+    let mut v = json!({ "id": skill.name, "origin": skill.origin, "revision": revision, "installed": installed.is_some() });
     if let Some(n) = about.name { v["name"] = json!(n); }
     if let Some(d) = about.description { v["description"] = json!(d); }
     if let Some(ver) = &skill.version { v["version"] = json!(ver); }

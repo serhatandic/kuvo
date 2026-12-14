@@ -274,12 +274,13 @@ impl InstallationsStore {
             let folder = self.skills.skills_dir.join(&skill.name);
             let marker = kuvo_store::files::text_of(&folder.join(MARKETPLACE_SKILL));
             // A computer that missed the removal may still have edits under
-            // the very same revision marker. Check once per restore, so that
-            // later reconciliations leave edits made after the restore alone.
+            // the very same revision marker. Check once on restore, then
+            // again only when an update would replace the folder.
             let receipt = self.marketplace_dir.join("restored-skills").join(&skill.name);
-            let restore = restored.values().find(|r| r.name == skill.name)
-                .filter(|r| kuvo_store::files::text_of(&receipt).as_deref() != Some(r.key.as_str()));
+            let restore = restored.values().find(|r| r.name == skill.name);
+            let pending = restore.filter(|r| kuvo_store::files::text_of(&receipt).as_deref() != Some(r.key.as_str()));
             let mut current = marker.as_deref() == Some(rev.as_str());
+            if current && pending.is_none() { continue; }
             if let Some(rem) = restore && marker.is_some() && !replaceable_copy(&folder, skill) {
                 if archive_skill(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &folder, &skill.name, &rem.key).is_err() {
                     problems.push(format!("Couldn’t move {} to Recently Deleted on this computer.", skill.name));
@@ -294,7 +295,7 @@ impl InstallationsStore {
                     continue;
                 }
             }
-            if let Some(rem) = restore && let Err(e) = kuvo_store::files::write_atomic(&receipt, rem.key.as_bytes()) {
+            if let Some(rem) = pending && let Err(e) = kuvo_store::files::write_atomic(&receipt, rem.key.as_bytes()) {
                 problems.push(format!("Couldn’t record the restore of {}: {e}", skill.name));
             }
         }
