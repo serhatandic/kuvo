@@ -5,6 +5,7 @@ pub mod bot_words;
 pub mod browser;
 mod check;
 pub mod display_words;
+pub mod elicitation;
 pub mod gate;
 pub mod release_version;
 pub mod update_menu;

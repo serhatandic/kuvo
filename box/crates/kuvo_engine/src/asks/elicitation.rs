@@ -1,6 +1,7 @@
 //! Only offer a form when every field and constraint can be checked here.
 //! The agent's older, display-only fields lose the distinction between text and numbers.
 use super::{Form, Refusal, invalid};
+use kuvo_protocol::elicitation::{Choice, Input, Kind, sign_in_address};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -25,68 +26,42 @@ struct Schema {
     _additional: Option<bool>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Input {
-    #[serde(skip_deserializing)]
-    key: String,
-    #[serde(skip_deserializing)]
-    required: bool,
+struct RawInput {
     #[serde(rename = "type")]
     kind: Kind,
-    #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     default: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     min_length: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     max_length: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     minimum: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     maximum: Option<f64>,
-    #[serde(rename = "enum", skip_serializing)]
+    #[serde(rename = "enum")]
     values: Option<Vec<String>>,
-    #[serde(skip_serializing)]
     enum_names: Option<Vec<String>>,
-    #[serde(skip_serializing, alias = "anyOf")]
-    one_of: Option<Vec<Choice>>,
-    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
-    options: Vec<Choice>,
+    #[serde(alias = "anyOf")]
+    one_of: Option<Vec<RawChoice>>,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    String,
-    Integer,
-    Number,
-    Boolean,
-    #[serde(skip_deserializing)]
-    Enum,
-}
-
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Choice {
-    #[serde(rename(deserialize = "const"))]
+struct RawChoice {
+    #[serde(rename = "const")]
     value: String,
-    #[serde(rename(deserialize = "title"))]
-    label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    title: String,
     description: Option<String>,
 }
 
-impl Input {
-    fn parse(key: String, raw: Value, required: bool) -> Option<Self> {
+impl RawInput {
+    fn parse(key: String, raw: Value, required: bool) -> Option<Input> {
         let mut field: Self = serde_json::from_value(raw).ok()?;
-        field.key = key;
-        field.required = required;
+        if field.kind == Kind::Enum {
+            return None;
+        }
+        let mut options = Vec::new();
         if let Some(values) = field.values.take() {
             if field.one_of.is_some()
                 || field
@@ -101,20 +76,27 @@ impl Input {
                 values
                     .into_iter()
                     .zip(labels)
-                    .map(|(value, label)| Choice {
+                    .map(|(value, label)| RawChoice {
                         value,
-                        label,
+                        title: label,
                         description: None,
                     })
                     .collect(),
             );
         }
-        if let Some(options) = field.one_of.take() {
-            if options.is_empty() || field.kind != Kind::String {
+        if let Some(choices) = field.one_of.take() {
+            if choices.is_empty() || field.kind != Kind::String {
                 return None;
             }
             field.kind = Kind::Enum;
-            field.options = options;
+            options = choices
+                .into_iter()
+                .map(|choice| Choice {
+                    value: choice.value,
+                    label: choice.title,
+                    description: choice.description,
+                })
+                .collect();
         }
         if field.enum_names.is_some()
             || field
@@ -133,31 +115,31 @@ impl Input {
                 .minimum
                 .zip(field.maximum)
                 .is_some_and(|(min, max)| min > max)
-            || field
-                .default
-                .as_ref()
-                .is_some_and(|value| !field.valid(value))
         {
             return None;
         }
-        Some(field)
-    }
-
-    fn valid(&self, value: &Value) -> bool {
-        match self.kind {
-            Kind::Boolean => value.is_boolean(),
-            Kind::Enum => self.options.iter().any(|option| value == &option.value),
-            Kind::String => value.as_str().is_some_and(|text| {
-                let len = text.chars().count();
-                self.min_length.is_none_or(|min| len >= min)
-                    && self.max_length.is_none_or(|max| len <= max)
-            }),
-            Kind::Integer | Kind::Number => value.as_f64().is_some_and(|number| {
-                (self.kind == Kind::Number || value.is_i64() || value.is_u64())
-                    && self.minimum.is_none_or(|min| number >= min)
-                    && self.maximum.is_none_or(|max| number <= max)
-            }),
+        let input = Input {
+            key,
+            required,
+            kind: field.kind,
+            title: field.title,
+            description: field.description,
+            format: field.format,
+            default: field.default,
+            min_length: field.min_length,
+            max_length: field.max_length,
+            minimum: field.minimum,
+            maximum: field.maximum,
+            options,
+        };
+        if input
+            .default
+            .as_ref()
+            .is_some_and(|value| !input.valid(value))
+        {
+            return None;
         }
+        Some(input)
     }
 }
 
@@ -170,14 +152,9 @@ impl Elicitation {
             return None;
         }
         let request = match meta["mode"].as_str()? {
-            "url" => {
-                let url = url::Url::parse(meta["url"].as_str()?).ok()?;
-                if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
-                {
-                    return None;
-                }
-                Self::Url { url: url.into() }
-            }
+            "url" => Self::Url {
+                url: sign_in_address(meta["url"].as_str()?)?,
+            },
             "form" => {
                 let schema: Schema =
                     serde_json::from_value(meta["requestedSchema"].clone()).ok()?;
@@ -194,7 +171,7 @@ impl Elicitation {
                     .into_iter()
                     .map(|(key, raw)| {
                         let required = schema.required.contains(&key);
-                        Input::parse(key, raw, required)
+                        RawInput::parse(key, raw, required)
                     })
                     .collect::<Option<_>>()?;
                 Self::Form { fields }

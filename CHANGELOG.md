@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- The conversation API now accepts form answers and sign-in decisions for integrations.
+- You can fill out an integration’s form or open its sign-in link right in the conversation. Kuvo hides passwords as you type.
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
 - Restarting the browser skips form results, including those opened in new tabs.

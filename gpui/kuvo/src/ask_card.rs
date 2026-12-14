@@ -6,6 +6,7 @@
 //! "2 of 3" pages through them; the one shown stays while others come and go (KuvoClient's
 //! `AskPlace`).
 
+mod integration;
 mod key;
 
 use std::collections::HashMap;
@@ -170,6 +171,7 @@ pub struct AskCard {
     /// own answer. Open while it shows.
     words: Entity<TextField>,
     key: Option<key::KeyFields>,
+    controls: Vec<integration::Control>,
     instead: bool,
     /// A vault card's command shown whole, by its ask (folded to its first lines otherwise).
     whole_command: Option<String>,
@@ -254,6 +256,7 @@ impl AskCard {
             drafts: HashMap::new(),
             words,
             key: None,
+            controls: Vec::new(),
             instead: false,
             whole_command: None,
             command_width: Rc::default(),
@@ -297,6 +300,7 @@ impl AskCard {
 
     pub(crate) fn take_for(&mut self, mut asks: Asks, group: Option<&str>, cx: &mut Context<Self>) {
         let before = self.place.shown().map(str::to_owned);
+        let old_request = self.integration_request().cloned();
         let old_offer = self.key_offer().cloned();
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
@@ -315,7 +319,7 @@ impl AskCard {
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer.as_ref() {
+        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer.as_ref() || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         }
         cx.notify();
@@ -380,6 +384,7 @@ impl AskCard {
     /// Restore only editable text on the same pending question. No choices or actions.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.moved_on();
+        self.controls = self.integration_controls(cx);
         self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(offer, cx));
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
@@ -678,7 +683,7 @@ impl AskCard {
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         // What's typed in the card's line is words, never an answer.
-        if modified || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) {
+        if modified || self.integration_request().is_some() || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) {
             return;
         }
         let answers = key == "enter" || key == "escape" || (key.len() == 1 && key.as_bytes()[0].is_ascii_digit());
@@ -749,7 +754,12 @@ impl AskCard {
             .child(div().flex_none().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(c.warning)))
             .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
             .children(pager.map(|p| div().flex_none().child(p)))
-            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))))
+            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(|this, _, window, cx| {
+                if this.integration_request().is_some() {
+                    window.focus(&this.focus, cx);
+                }
+                this.dismiss(cx);
+            })))))
             .into_any_element()
     }
 
@@ -994,6 +1004,7 @@ impl Render for AskCard {
             Some(Ask::Permission(permission)) => self.permission(&permission, cx),
             Some(Ask::Question(question)) => self.question(&question, cx),
             Some(Ask::Vault(vault)) => self.vault(&vault, cx),
+            Some(Ask::Elicitation(ask)) => self.integration(&ask, window, cx),
             Some(Ask::Other { title, message, dismiss, .. }) => vec![
                 self.header(IconName::Question, title.into(), dismiss, cx),
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message).into_any_element(),
@@ -1011,17 +1022,17 @@ impl Render for AskCard {
             .key_context("AskCard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
-            .flex()
-            .flex_col()
-            .gap(space::S3)
-            .p(space::S4)
-            .rounded(radius::CARD)
-            .bg(c.surface)
-            .border_1()
-            .border_color(c.border_strong)
-            .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
-            .children(parts)
-            .children(failed)
+            .map(|frame| {
+                if self.integration_request().is_some() {
+                    let body = div().flex().flex_col().gap(space::S3).p(space::S4).children(parts).children(failed);
+                    frame.child(kuvo_ui::Card::new().flush().child(body))
+                } else {
+                    frame.flex().flex_col().gap(space::S3).p(space::S4)
+                        .rounded(radius::CARD).bg(c.surface).border_1().border_color(c.border_strong)
+                        .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
+                        .children(parts).children(failed)
+                }
+            })
     }
 }
 

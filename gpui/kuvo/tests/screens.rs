@@ -632,6 +632,80 @@ fn quiet(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn integration_form_sends_typed_answers_and_returns_the_keyboard(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![json!({
+        "session":"ses_limits", "id":"ticket", "kind":"elicitation", "mode":"form",
+        "server":"tickets", "title":"tickets", "message":"assign", "dismiss":true,
+        "fields":[
+            {"key":"number","type":"integer","minimum":1,"required":true},
+            {"key":"urgent","type":"boolean","default":false,"required":false},
+            {"key":"team","type":"enum","required":true,"default":"ops",
+             "options":[{"value":"eng","label":"T1"},{"value":"ops","label":"T2"}]},
+            {"key":"note","type":"string","format":"password","required":false},
+            {"key":"rate","type":"number","default":1.5,"required":false}
+        ]
+    })]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/ticket");
+    click(cx, "integration-send");
+    assert!(replies().is_empty());
+    click(cx, "integration-field-0");
+    cx.simulate_input("0");
+    cx.run_until_parked();
+    assert!(bounds(cx, "integration-error-0").is_some());
+    click(cx, "integration-send");
+    assert!(replies().is_empty());
+    click(cx, "integration-field-0");
+    cx.simulate_keystrokes("backspace 4 2");
+    cx.run_until_parked();
+    assert!(bounds(cx, "integration-error-0").is_none());
+    click(cx, "integration-field-1");
+    click(cx, "integration-field-2");
+    click(cx, "menu-item-T1");
+    click(cx, "integration-field-3");
+    cx.simulate_input("sample");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("sentinel"));
+    click(cx, "integration-send");
+    assert_eq!(replies().len(), 1);
+    assert_eq!(replies()[0].body, Some(json!({"answer":"accept","answers":{
+        "number":42,"urgent":true,"team":"eng","note":"sample","rate":1.5
+    }})));
+    assert!(bounds(cx, "ask-card").is_none());
+    assert!(bounds(cx, "composer-card").is_some());
+    let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
+    assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn integration_links_can_open_decline_or_cancel_and_other_requests_only_dismiss(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let link = |id| json!({"session":"ses_limits","kind":"elicitation","mode":"url","id":id,
+        "server":"tickets","message":"login","title":"tickets","url":"https://tickets.example/login","dismiss":true});
+    stand_in.set_asks("ses_limits", vec![link("a"),link("b"),link("c"),
+        json!({"session":"ses_limits","kind":"other","id":"d","message":"login","title":"tickets","dismiss":true})]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    let reply = |id| stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}"))[0].body.clone();
+    assert!(bounds(cx, "integration-url").is_some());
+    click(cx, "integration-open");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://tickets.example/login"));
+    assert_eq!(reply("a"), Some(json!({"answer":"accept"})));
+    click(cx, "integration-decline");
+    assert_eq!(reply("b"), Some(json!({"answer":"decline"})));
+    click(cx, "ask-dismiss");
+    assert_eq!(reply("c"), Some(json!({"dismiss":true})));
+    for id in ["integration-url","integration-open","integration-decline","integration-send"] {
+        assert!(bounds(cx, id).is_none());
+    }
+    click(cx, "ask-dismiss");
+    assert_eq!(reply("d"), Some(json!({"dismiss":true})));
+}
+
+#[gpui::test]
 fn a_permission_shows_in_the_composers_place_and_is_answered_through_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
