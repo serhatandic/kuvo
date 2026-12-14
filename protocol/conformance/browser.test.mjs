@@ -2331,3 +2331,32 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
   assert.doesNotMatch(resident.log(),new RegExp(secret+"|"+manual));
 });
+
+test("browser_text keeps the last row of a long page in the result file", { timeout: 90000, skip: !chromeBuild }, async t => {
+  const { computer } = await bench(t);
+  const fs = await import("node:fs");
+  const { pathToFileURL } = await import("node:url");
+  const { write } = await import("./adapter.mjs");
+  const box = await computer("Chrome");
+  const work = path.join(box.home, "work");
+  const file = path.join(work, "rows.html");
+  const rows = Array.from({ length: 1200 }, (_, i) => `project-${i} 2026-12-14 account-${i}`).join("\n");
+  write(file, `<!doctype html><pre>${rows}</pre>`);
+  conversation(box, { id: "ses_browser", title: "Browser", directory: work });
+  fs.mkdirSync(path.join(box.home, "browser"), { recursive: true });
+  fs.symlinkSync(fs.realpathSync(chromeBuild), path.join(box.home, "browser", "current"), "junction");
+  const ask = box.connect(await box.start().ready());
+  assert.equal((await ask("GET", "kuvo/info")).status, 200);
+  const mcp = await browserMcp(box);
+  try {
+    said(await mcp.call("browser_navigate", { url: pathToFileURL(file).href }));
+    const text = said(await mcp.call("browser_text"));
+    assert.ok(Buffer.byteLength(text) < 6000, Buffer.byteLength(text));
+    const saved = text.split("\n").at(-1);
+    assert.ok(path.isAbsolute(saved));
+    t.diagnostic(`browser_text returned ${Buffer.byteLength(text)} bytes for ${fs.statSync(saved).size} bytes on disk`);
+    assert.equal(fs.readFileSync(saved, "utf8").trim(), rows);
+  } finally {
+    await mcp.close();
+  }
+});

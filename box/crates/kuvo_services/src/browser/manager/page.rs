@@ -55,14 +55,6 @@ fn fresh() -> String {
     let _ = getrandom::fill(&mut bytes);
     hex::encode(bytes)
 }
-fn trimmed(text: &str, limit: usize, tail: &str) -> String {
-    let mut chars = text.chars();
-    let mut out = chars.by_ref().take(limit).collect::<String>();
-    if chars.next().is_some() {
-        out.push_str(tail);
-    }
-    out
-}
 fn home() -> PathBuf {
     kuvo_os::platform::Account::current()
         .and_then(|a| {
@@ -454,15 +446,7 @@ impl<'a> Context<'a> {
         let below = result["below"].as_i64().unwrap_or(0);
         let above = result["above"].as_i64().unwrap_or(0);
         let body = words(&result["text"]);
-        let body = if body.is_empty() {
-            "(no visible content)".into()
-        } else {
-            trimmed(
-                body,
-                18_000,
-                "\n… (cut; scroll or use browser_text for more)",
-            )
-        };
+        let body = if body.is_empty() { "(no visible content)" } else { body };
         let passkey = self
             .live
             .tabs
