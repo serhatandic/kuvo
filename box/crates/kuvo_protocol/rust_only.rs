@@ -38,6 +38,7 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/projects/placements/:id/action", None),
     ("POST kuvo/projects/bring-back", None),
     ("GET kuvo/projects/bring-back/:id", None),
+    ("GET kuvo/projects/startable", None),
     ("GET kuvo/computers/stale", None),
     ("GET kuvo/removal", None),
     ("POST kuvo/removal", None),

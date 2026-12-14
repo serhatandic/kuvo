@@ -216,6 +216,7 @@ projects.place
 projects.remote
 projects.remove
 projects.remove.remote
+projects.startable
 providers.models
 pty.socket
 queue
