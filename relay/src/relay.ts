@@ -34,6 +34,12 @@ export interface Refusals {
   slow: number;
 }
 
+interface Capacity {
+  connections: number;
+  bytes_in: number;
+  bytes_out: number;
+}
+
 export interface RelayOptions {
   leases?: SetupLeases;
   custody?: Custody;
@@ -101,7 +107,7 @@ function clientAddress(request: IncomingMessage, trustProxy: boolean): string {
   return last || request.socket.remoteAddress || '?';
 }
 
-export function createRelay(options: RelayOptions): { server: Server; connections: () => number; refusals: () => Refusals; close: () => Promise<void> } {
+export function createRelay(options: RelayOptions): { server: Server; connections: () => number; takeCapacity: () => Capacity; refusals: () => Refusals; close: () => Promise<void> } {
   const log = options.log ?? (() => {});
   // A phone sending a 10 MB file is ~220 messages at once, so the bucket holds a few such bursts.
   const rate = options.messagesPerSecond ?? 500;
@@ -189,6 +195,10 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   });
   const sockets = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD + ADDRESS_LENGTH + 1 });
 
+  // Whole WebSocket messages across the server, including hellos and relay replies.
+  let bytesIn = 0;
+  let bytesOut = 0;
+
   // ---- Keeping connections honest: pings, and a token bucket per device ----
   // A connection is there while it answers pings, or sends: a phone sending a picture on a slow
   // connection has its pong behind it, later than the next ping (#144).
@@ -203,6 +213,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     const line = lines.get(socket);
     if (line) line.sent += bytes.length;
     socket.send(bytes);
+    bytesOut += bytes.length;
   };
   // Each connection is checked once every interval, a share of them at a time, so a check of all
   // never holds up what's being passed on. A new one joins the smallest share, the one checked
@@ -324,6 +335,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     socket.on('message', (data, isBinary) => {
       noteActivity(socket);
       const message = Buffer.isBuffer(data) ? data : Buffer.concat(data as Buffer[]);
+      bytesIn += message.length;
       if (!isBinary || message.length === 0) return socket.close(Close.Malformed, 'binary only');
       const kind = message[0];
 
@@ -417,6 +429,11 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   return {
     server,
     connections: () => devices.size,
+    takeCapacity: () => {
+      const totals = { connections: sockets.clients.size, bytes_in: bytesIn, bytes_out: bytesOut };
+      bytesIn = bytesOut = 0;
+      return totals;
+    },
     // Who was turned away or cut off since the last time this was asked.
     refusals: () => {
       const taken = refused;

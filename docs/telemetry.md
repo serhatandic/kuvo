@@ -424,6 +424,15 @@ When the analytics switch changes; turning it off sends this last, then nothing.
 
 ## Sent by the app, through its computer
 
+### `app_started`
+
+When the app opens with the Sessions sidebar visible, time from launch to a usable window and to the first Sessions list drawn.
+
+| Property | Values |
+|---|---|
+| `window_ms` | milliseconds, 0 to 604800000 |
+| `first_list_ms` | milliseconds, 0 to 604800000 |
+
 ### `update_now_shown`
 
 When the app shows Update Now.
@@ -436,3 +445,11 @@ When you click a notification.
 |---|---|
 | `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `bot`, `other` |
 <!-- events:end -->
+
+## Relay capacity
+
+Once a minute the relay writes one `relay_capacity` line to its server log. It counts open
+WebSocket connections (`connections`) and the bytes in WebSocket messages received (`bytes_in`)
+and sent (`bytes_out`) since the previous line, including relay protocol messages but excluding
+WebSocket framing and control frames. These server-wide totals have no breakdown by person,
+computer, account or address. They are independent of the app's usage switch and stay out of OpenPanel.
