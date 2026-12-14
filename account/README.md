@@ -599,7 +599,7 @@ unless it says root):
 10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
     /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).
     Run the isolation checks above from a terminal on it (`sudo -iu kuvo` from boat's shell).
-11. **Idle-stop**: close its terminals and conversations. 15 minutes (and up to two more) later
+11. **Idle-stop**: close its terminals and conversations. An hour (and up to two minutes more) later
     boat shows it `archived`; Computers still lists it, not Offline.
 12. **Wake on open**: open a conversation on it or send it a message. It shows "Starting…" and
     answers within about 30 seconds; the message arrives once.
@@ -669,7 +669,7 @@ rental's wake answers 409 as before.
 The heartbeat's reply says,
 besides whether it's paid and may work, `idleSleepSeconds`: how long the computer waits with
 nothing to do before draining to sleep (3600; null for a provider that can't sleep, so it never
-drains). A box that doesn't read it keeps its own 15 minutes. It also says `endsAt` (ms) while a
+drains). A box told nothing waits an hour (a release before beta.66, 15 minutes). It also says `endsAt` (ms) while a
 paid plan won't renew (a scheduled cancel): when its period ends, so that a rental that's its
 owner's main computer hands main back while it still runs; null otherwise. The export answer
 gives short-lived provider chunk links to the owner during the data window only; the service never

@@ -237,7 +237,7 @@ pub(super) struct Runtime {
 
 /// How long it stays idle before it drains, as its broker's heartbeat answer says
 /// (`idleSleepSeconds`): a number of seconds (a minute at least), or null for never. An older
-/// broker says nothing, and that's fifteen minutes; so is anything it can't mean.
+/// broker says nothing, and that's an hour; so is anything it can't mean.
 fn idle_of(answer: &Value) -> Option<Duration> {
     const LEAST: Duration = Duration::from_secs(60);
     match answer.get("idleSleepSeconds") {
@@ -306,7 +306,7 @@ pub(super) fn start(
         if let Some(updates) = &updates { updates.woke().await; }
         // Only a debug process fixture can shorten the clock or supply a non-Linux process
         // census. Real guests always require their private service cgroup, and wait the idle
-        // time their broker gives (fifteen minutes where it says none).
+        // time their broker gives (an hour where it says none).
         #[cfg(debug_assertions)]
         let fixture_idle = (std::env::var("KUVO_TEST_PATH_ONLY").as_deref() == Ok("1"))
             .then(|| std::env::var("KUVO_TEST_RENTAL_IDLE_MS").ok()?.parse::<u64>().ok())
@@ -532,11 +532,11 @@ mod tests {
         assert!(grant(&gate, &paid(json!({"idleSleepSeconds": null})), Duration::ZERO));
         assert_eq!(gate.idle(), None, "null: never drains");
         assert!(grant(&gate, &paid(json!({})), Duration::ZERO));
-        assert_eq!(gate.idle(), Some(Duration::from_secs(900)), "missing: an older broker's fifteen minutes");
+        assert_eq!(gate.idle(), Some(Duration::from_secs(3600)), "missing: an hour, as an older broker gets");
         assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 5})), Duration::ZERO));
         assert_eq!(gate.idle(), Some(Duration::from_secs(60)), "a minute at least");
         assert!(grant(&gate, &paid(json!({"idleSleepSeconds": "soon"})), Duration::ZERO));
-        assert_eq!(gate.idle(), Some(Duration::from_secs(900)));
+        assert_eq!(gate.idle(), Some(Duration::from_secs(3600)));
         // An unpaid answer leaves the last idle time as it was.
         gate.set_idle(None);
         assert!(!grant(&gate, &json!({"paid": false, "idleSleepSeconds": 60}), Duration::ZERO));

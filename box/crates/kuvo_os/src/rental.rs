@@ -3,7 +3,7 @@
 use std::{sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 /// How long a guest stays idle before it drains, when its broker doesn't say (an older one).
-pub const IDLE: Duration = Duration::from_secs(15 * 60);
+pub const IDLE: Duration = Duration::from_secs(60 * 60);
 const MAX_LEASE: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,11 +171,13 @@ mod tests {
         gate.authorize(MAX_LEASE, 1);
         let lease = gate.enter(true).unwrap();
         let now = Instant::now();
-        assert!(!gate.drain_at(false, now + IDLE, Some(IDLE)));
+        // (An idle time well inside the lease: the fence, not the lease, is what's tested.)
+        let idle = Duration::from_secs(15 * 60);
+        assert!(!gate.drain_at(false, now + idle, Some(idle)));
         drop(lease);
-        assert!(!gate.drain_at(true, now + IDLE, Some(IDLE)));
-        assert!(!gate.drain_at(false, now + IDLE * 2 - Duration::from_secs(1), Some(IDLE)));
-        assert!(gate.drain_at(false, now + IDLE * 2, Some(IDLE)));
+        assert!(!gate.drain_at(true, now + idle, Some(idle)));
+        assert!(!gate.drain_at(false, now + idle * 2 - Duration::from_secs(1), Some(idle)));
+        assert!(gate.drain_at(false, now + idle * 2, Some(idle)));
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
         gate.authorize(MAX_LEASE, 1);
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
@@ -196,7 +198,7 @@ mod tests {
         let now = Instant::now();
         assert!(!gate.drain_at(false, now + minute - Duration::from_secs(1), gate.idle()));
         gate.set_idle(None);
-        assert!(!gate.drain_at(false, now + IDLE * 4, gate.idle()), "never drains");
+        assert!(!gate.drain_at(false, now + MAX_LEASE - minute, gate.idle()), "never drains");
         assert_eq!(gate.blocked(), None);
         gate.set_idle(Some(minute));
         assert!(gate.drain_at(false, now + minute, gate.idle()));
