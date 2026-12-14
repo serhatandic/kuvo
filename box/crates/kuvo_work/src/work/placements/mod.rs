@@ -814,6 +814,20 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_goes_in_the_projects_folder_whatever_its_project_is_called_there() {
+        // (The name comes from the computer the project is on: any name a person gave it.)
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let root = home.path().join("account").join("Projects");
+        let outside = home.path().join("elsewhere");
+        for name in ["../../elsewhere", outside.to_str().unwrap(), ".."] {
+            let folder = here.new_folder(name);
+            assert!(folder.starts_with(&root), "{name}: {}", folder.display());
+            assert_eq!(folder.parent(), Some(root.as_path()), "{name}: {}", folder.display());
+        }
+    }
+
+    #[test]
     fn only_a_refused_way_in_waits_for_a_key() {
         for said in ["git@github.com: Permission denied (publickey).", "remote: Repository not found.",
             "fatal: could not read Username for 'https://github.com': terminal prompts disabled"] {

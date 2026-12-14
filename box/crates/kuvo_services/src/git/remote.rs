@@ -110,4 +110,11 @@ mod tests {
         let none = tempfile::tempdir().unwrap();
         assert_eq!(of(none.path()), None);
     }
+
+    #[test]
+    fn an_ssh_remote_with_a_password_in_it_is_listed_without_the_password() {
+        let config = "[remote \"origin\"]\n\turl = ssh://ada:hunter2@host.example/team/app.git\n";
+        let listed = origin_of(config);
+        assert!(listed.as_deref().is_none_or(|listed| !listed.contains("hunter2")), "{listed:?}");
+    }
 }
