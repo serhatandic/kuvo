@@ -151,6 +151,72 @@ fn an_attachments_tile_is_inset_alike_on_every_side(cx: &mut TestAppContext) {
     assert_eq!(at(cx, "composer-field-line").left(), field.left(), "the field line didn't move");
 }
 
+/// Keep the draft text constant so wrapping file references can't move the field.
+#[gpui::test]
+fn many_attachments_scroll_in_one_row_clear_of_the_count_and_field(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx, StandIn::at(Replies::Never, NOW));
+    cx.simulate_resize(size(px(960.), px(900.)));
+    let composer = open(&workspace, "ses_signup", cx);
+    cx.simulate_input("Draft");
+    let folder = tempfile::tempdir().unwrap();
+    let scroll = |cx: &mut VisualTestContext, by: f32| {
+        let position = at(cx, "attachment-tiles").center();
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(by), px(0.))), ..Default::default() });
+        cx.run_until_parked();
+    };
+    let mut baseline = None;
+    let mut added = 0;
+    for count in [1, 8, 20] {
+        let files: Vec<_> = (added..count).map(|i| {
+            if i % 2 == 0 {
+                let path = folder.path().join(format!("shot-{i}.png"));
+                image::RgbImage::new(40, 30).save(&path).unwrap();
+                path
+            } else {
+                let path = folder.path().join(format!("notes-{i}.txt"));
+                std::fs::write(&path, b"notes").unwrap();
+                path
+            }
+        }).collect();
+        composer.update(cx, |composer, cx| composer.attach(files, cx));
+        added = count;
+        cx.run_until_parked();
+
+        let card = at(cx, "composer-card");
+        let strip = at(cx, "attachments");
+        let field = at(cx, "composer-field");
+        assert_eq!(*baseline.get_or_insert((card, strip, field)), (card, strip, field));
+        assert!(inside(strip, card) && inside(field, card) && strip.bottom() <= field.top());
+        let first = at(cx, "attached-0");
+        let viewport = at(cx, "attachment-tiles");
+        assert!(inside(viewport, strip) && inside(first, viewport));
+        assert!(field.right() <= at(cx, "send").left());
+        let mut right = viewport.left();
+        for i in 0..count {
+            let tile = at(cx, &format!("attached-{i}"));
+            assert_eq!(tile.top(), first.top());
+            assert_eq!(tile.size, first.size);
+            assert!(tile.left() >= right);
+            assert!(inside(at(cx, &format!("detach-{i}")), tile));
+            right = tile.right();
+        }
+        if count == 1 {
+            assert!(!shown(cx, "attachments-count"));
+            continue;
+        }
+
+        let badge = at(cx, "attachments-count");
+        assert!(inside(badge, strip) && viewport.right() <= badge.left());
+        assert!(right > viewport.right());
+        scroll(cx, -3000.);
+        let last = at(cx, &format!("attached-{}", count - 1));
+        assert!(inside(last, viewport), "{last:?} in {viewport:?}");
+        assert_eq!(at(cx, "attachments-count"), badge);
+        assert_eq!(at(cx, "composer-field"), field);
+        scroll(cx, 3000.);
+    }
+}
+
 /// A conversation whose box gives no context reading (lokum's GPT-6.1 Terra bot, #5381): the
 /// row's controls end where the ring would have, with no empty slot after them.
 #[gpui::test]
