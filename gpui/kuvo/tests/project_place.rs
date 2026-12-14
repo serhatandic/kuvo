@@ -67,7 +67,7 @@ fn over_composer(cx: &mut VisualTestContext, selector: &str) -> bool {
 }
 
 fn project(state: &str, shown: Value) -> Value {
-    json!({ "placement": "plc_1", "computer": "key_studio", "directory": "/home/kuvo/website", "state": state,
+    json!({ "placement": "plc_1", "computer": "key_studio", "from": "key_stand_in", "directory": "/home/kuvo/website", "state": state,
         "progress": null, "waiting": null, "error": null, "shown": shown, "env": { "found": [], "copied": false, "asked": false, "shown": null }, "changes": null, "bringBack": null })
 }
 

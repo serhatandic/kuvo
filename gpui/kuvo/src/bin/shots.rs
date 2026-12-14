@@ -6033,7 +6033,7 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("project-place-") => {
                 use serde_json::json;
-                let mut project = json!({ "placement": "plc_1", "computer": "key_studio", "directory": "/home/kuvo/website", "state": "copying",
+                let mut project = json!({ "placement": "plc_1", "computer": "key_studio", "from": "key_stand_in", "directory": "/home/kuvo/website", "state": "copying",
                     "progress": { "doneBytes": 45, "totalBytes": 100 }, "waiting": null, "error": null, "env": { "found": [], "copied": false, "asked": false, "shown": null }, "changes": null, "bringBack": null,
                     "shown": { "tone": "working", "words": "Getting website ready on Studio… 45%", "short": "Getting website ready on Studio… 45%", "card": false } });
                 match screen.slug {
