@@ -137,6 +137,7 @@ impl Publisher {
                             {
                                 if let Some(lists) = view.local_lists.as_ref().filter(|lists| view.local.knows_its_own() && lists.bots.is_some()) {
                                     for key in acknowledged {
+                                        if view.away(&key) { continue; }
                                         if !view.announced.get(&encode(&key)).is_some_and(|known| known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE)) {
                                             continue;
                                         }
@@ -364,10 +365,17 @@ async fn publish_round(
                 !(0..ANNOUNCEMENT_REFRESH).contains(&now.saturating_sub(at))
             })
         });
-        if refresh.heartbeat && stale {
+        let away = view.away(&peer.key);
+        if refresh.heartbeat && (stale || away) {
             let _ = relay
                 .mail(host.clone(), envelope(json!({"at": now, "ask": "agents"})))
                 .await;
+        }
+        // While the relay says the peer is away, probe with just the request above.
+        // Explicit connect/wake still announces us. Its first authenticated mail
+        // clears away and forces a complete refresh, including edits made meanwhile.
+        if away && !forced {
+            continue;
         }
         if forced
             || before.is_none_or(|sent| {
@@ -419,6 +427,9 @@ async fn publish_round(
                 known.insert(peer.key, sent);
                 true
             });
+        }
+        if away {
+            continue;
         }
         let activity_key = (peer.key, "activity");
         let before = previous.get(&activity_key);

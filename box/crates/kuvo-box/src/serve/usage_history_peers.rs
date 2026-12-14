@@ -274,7 +274,9 @@ pub async fn follow(
                 } else if let Some(at) = pulled.get(id) {
                     wake(at.saturating_add(delay));
                 }
-                if tell_pages {
+                // An absent computer cannot advance its cursor. Replaying the
+                // same page on every local change only fills the relay.
+                if tell_pages && !view.away(&host.key) {
                     let worker = service.clone();
                     let id_copy = id.clone();
                     if let Some(Some(cursor)) =
