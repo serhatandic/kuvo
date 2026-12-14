@@ -312,7 +312,7 @@ impl Resident {
         if let Some(version) = &given.saved
             && item.as_ref().is_none_or(|item| &item.version() != version)
         {
-            return Err(Error::refused(409, "The saved key changed. Ask again."));
+            return Err(Error::refused(409, "The saved item changed. Ask again."));
         }
         let Some(item) = item.filter(|item| given.decision != Decision::No && item.for_agents()) else {
             given.acknowledge()?;
@@ -417,7 +417,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. They pick one or say no; you get its name. If the turn stops waiting, the request stays open and you get the answer in a later turn. Withdraw it with vault_withdraw if you no longer need it.",
+            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. Give the kind and suggested name so they can save a new item, pick one or say no; you get its name. If the turn stops waiting, the request stays open and you get the answer in a later turn. Withdraw it with vault_withdraw if you no longer need it.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -841,6 +841,74 @@ mod tests {
         let mut registry = Registry::new();
         resident.register(&mut registry);
         (resident, registry.build(Default::default()), id)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_save_gives_only_the_new_id_even_when_the_requested_name_exists() {
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        use super::super::pool_load_tests::post;
+
+        for (kind, mut body) in [
+            ("api-key", json!({"kind":"key","values":{"value":TOKEN}})),
+            ("sign-in", json!({"kind":"login","sites":["example.test"],"values":{"password":PASSWORD}})),
+            ("ssh-key", json!({"kind":"key","generate":"ed25519"})),
+            ("file", json!({"kind":"file","fileName":"fixture","values":{"file":"YWJj"}})),
+            ("note", json!({"kind":"note","values":{"text":OTHER}})),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let resident = resident(root.path());
+            resident.with(|local| local.vault.make().map(drop)).unwrap();
+            body["name"] = json!("Existing");
+            let old = add(&resident, body.clone(), Some(&[]));
+            let mut registry = Registry::new();
+            resident.register(&mut registry);
+            let routes = registry.build(Default::default());
+            let request = DispatchRequest {
+                method: http::Method::GET,
+                path: format!("kuvo/sessions/{SESSION}/asks"),
+                headers: Default::default(),
+                body: Default::default(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            };
+            for name in ["Missing", "Existing"] {
+                let args = json!({"kind":kind,"name":name,"need":"a new item","why":"Test"});
+                let (id, _) = leave(&resident, "vault_ask", args).await;
+                let path = format!("kuvo/vault/asks/{id}");
+                let cards = resident.session_asks(&[SESSION.to_owned()], &request).await.ok().unwrap();
+                let card = &cards[0].card;
+                assert_eq!(card.id, id);
+                assert!(card.choices.iter().any(|choice| choice.item.as_ref() == Some(&old.id)));
+                let offered = serde_json::to_value(card).unwrap();
+                let form = if kind == "api-key" { &offered["addApiKey"] } else {
+                    assert!(offered["addApiKey"].is_null());
+                    assert_eq!(offered["addItem"]["kind"], kind);
+                    &offered["addItem"]["form"]
+                };
+                let suggested = form["name"].as_str().expect("inline entry");
+                assert_ne!(suggested, old.name);
+                if name == "Missing" { assert_eq!(suggested, name); }
+                assert_eq!(post(&routes, &path, json!({"answer":"once"})).await.0, 400);
+                assert_eq!(post(&routes, &path, json!({"answer":"reserveKey","session":SESSION,"ticket":"test"})).await.0, 200);
+                assert!(!resident.broker.has_once(&scout(), &old, false));
+                let stale = json!({"answer":"allowKey","ticket":"test","item":old.id,"changed":old.changed});
+                assert_eq!(post(&routes, &path, stale).await.0, 409);
+                assert_eq!(resident.broker.asks.list()[0].id, id);
+                body["name"] = json!(suggested);
+                body["who"] = json!([]);
+                body["inlineKey"] = json!(true);
+                let (status, saved) = post(&routes, "kuvo/vault/items", body.clone()).await;
+                assert_eq!(status, 200);
+                let item = &saved["item"];
+                let saved = resident.with(|local| local.vault.item(item["id"].as_str().unwrap())).unwrap().unwrap();
+                assert_ne!(saved.id, old.id);
+                assert!(!resident.broker.has_once(&scout(), &saved, false));
+                let finish = json!({"answer":"allowKey","ticket":"test","item":saved.id,"changed":saved.changed});
+                assert_eq!(post(&routes, &path, finish).await.0, 200);
+                assert!(resident.broker.has_once(&scout(), &saved, true));
+                assert!(!resident.broker.has_once(&scout(), &old, false));
+                assert!(resident.broker.asks.list().is_empty());
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

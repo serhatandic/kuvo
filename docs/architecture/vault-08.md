@@ -126,9 +126,10 @@ elsewhere.
   that kind's add sheet with the name filled in and only that bot chosen. Give… on a conversation's ask,
   or for a bot the page doesn't list, gives it once to the one that asked and chooses nobody more.
 - A conversation's card for a `vault_ask` that names a `kind` offers only items of that kind (an API
-  key is a key without an SSH private key). When an authenticated client requests the card and
-  the unlocked Vault has no API keys to offer, `addApiKey` supplies the suggested name and the
-  copy setting. The owner verifies the live caller and reserves the request before the save.
+  key is a key without an SSH private key). An authenticated client with an unlocked Vault also
+  gets an inline form for a new item of that kind. The requested name is a suggestion, numbered
+  if already taken. A site can order the choices but never selects one. Giving an existing item
+  requires its ID. The owner verifies the live caller and reserves the request before the save.
   Decline, withdrawal and Save compete for that same decision. A definite refusal releases
   the reservation. Across a restart or lost acknowledgement the journal holds only a notice
   of interrupted consent, never a reusable permission. The masked field keeps no undo history
@@ -137,8 +138,7 @@ elsewhere.
   The main stages it for recovery only if its exact revision is published. The owner's Vault
   waits for that copy before answering. One use binds the conversation to the item id, changed
   stamp and revision. Commands check the same version under the value reader's writer lock.
-  Older clients and other missing kinds keep the
-  `note` pointing to Give… under Waiting for You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
+  When no item matches, older clients still get the `note` pointing to Give… under Waiting for You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
   that stops first is told it stopped (a bot's ask stays waiting), never that nothing was given.
 - The Backup row and the import and restore steps are offered only to the app on the same computer. A
   page from an older box keeps its older shape (Website Sign-ins, SSH Keys, Other Saved Items), which

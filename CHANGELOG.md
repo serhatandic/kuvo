@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can save a new API key, sign-in, SSH key, text file or note right on a Vault request, even when you already have one. You can also pick a saved item or decline.
+
 - When a computer reconnects, its Work Queue checks for missed changes right away, including labels removed while it was offline.
 - Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
 - Kuvo uses less bandwidth while another computer is asleep or offline.

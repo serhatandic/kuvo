@@ -789,7 +789,7 @@ fn validate_for_add(
     None
 }
 
-fn unique_name(base: &str, username: Option<&str>, existing: &HashSet<String>) -> String {
+pub(super) fn unique_name(base: &str, username: Option<&str>, existing: &HashSet<String>) -> String {
     let base = one_line(base, 120).trim().to_owned();
     let base = if base.is_empty() {
         "Untitled sign-in".to_owned()

@@ -8,7 +8,9 @@ use kuvo_protocol::{
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItem as Choice,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItemAnswer as ChoiceAnswer,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultNeed as Need,
-        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddApiKey as AddApiKey,
+        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddApiKey as Form,
+        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddItem as AddItem,
+        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddItemKind as Input,
     },
 };
 use kuvo_server::{DispatchRequest, Refusal};
@@ -111,7 +113,7 @@ impl Resident {
             let locked = local.vault.locked();
             let items =
                 if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item)) {
-                    local.vault.items()?.into_iter().filter(Item::for_agents).collect()
+                    local.vault.items()?
                 } else {
                     Vec::new()
                 };
@@ -355,6 +357,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
     let title = title(ask);
     let mut choices = Vec::new();
     let mut add_api_key = None;
+    let mut add_item = None;
     let note = if !client {
         Some(NOT_A_CLIENT.into())
     } else {
@@ -404,33 +407,15 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                 None
             }
             AskKind::Item if locked => Some(LOCKED.into()),
-            // (Only what it asked for: never a sign-in for an API key.)
-            AskKind::Item if !items.iter().any(|item| ask.accepts(item)) => {
-                if ask.want_kind.as_deref() == Some("api-key") {
-                    let need = ask.need.as_deref().unwrap_or("an API key");
-                    // Same copy default as Vault Add. Older clients still have the Settings note.
-                    add_api_key = Some(AddApiKey {
-                        name: ask.want_name.clone().unwrap_or_default(),
-                        title: format!("Let {who} use {need} once?"),
-                        placeholder: "Paste API key".into(),
-                        save_as: "Save in Vault as".into(),
-                        rename: "Rename".into(),
-                        done: "Done".into(),
-                        only_here: super::ADD_ONLY_HERE,
-                        storage: if super::ADD_ONLY_HERE {
-                            "Kuvo will keep the key only on this computer."
-                        } else {
-                            "Kuvo will keep the key on all your computers."
-                        }.into(),
-                        save: "Save and Allow Once".into(),
-                        save_failed: "Kuvo couldn’t confirm the save. Check Vault before trying again.".into(),
-                        answer_failed: "The key is saved. Check the request in Vault to see if it still needs an answer.".into(),
-                    });
-                }
-                Some(missing_note(ask))
-            },
             AskKind::Item => {
-                let mut by_site: Vec<_> = items.iter().filter(|item| ask.accepts(item)).collect();
+                if let Some(offer) = inline_offer(ask, who, items) {
+                    if offer.kind == Input::ApiKey {
+                        add_api_key = Some(offer.form);
+                    } else {
+                        add_item = Some(offer);
+                    }
+                }
+                let mut by_site: Vec<_> = items.iter().filter(|item| item.for_agents() && ask.accepts(item)).collect();
                 by_site.sort_by_cached_key(|item| {
                     let matches = ask.site.as_deref().is_some_and(|site| {
                         item.sites.iter().any(|each| {
@@ -456,7 +441,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                             Some(format!("Always give {name}")), Some(item)));
                     }
                 }
-                None
+                choices.is_empty().then(|| missing_note(ask))
             }
         };
         choices.push(choice(
@@ -479,12 +464,52 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         site: nullable(ask.site.clone()),
         note: nullable(note),
         add_api_key,
+        add_item,
         choices,
         // (Said as the conversation's asks are read: the answers its keys give, where it is.)
         keys: None,
         of: None,
         group: ask.group.clone(),
     }
+}
+
+/// A requested name is a suggestion for a new item, never a selection or an overwrite.
+fn inline_offer(ask: &Question, who: &str, items: &[Item]) -> Option<AddItem> {
+    let (kind, placeholder) = match ask.want_kind.as_deref()? {
+        "api-key" => (Input::ApiKey, "Paste API key"),
+        "sign-in" => (Input::SignIn, "Password"),
+        "ssh-key" => (Input::SshKey, "Paste SSH private key"),
+        "file" => (Input::File, "Paste file contents"),
+        "note" => (Input::Note, "Note"),
+        _ => return None,
+    };
+    let name = ask.want_name.as_deref().map(|name| {
+        let taken = items.iter().map(|item| item.name.to_lowercase()).collect();
+        super::import::unique_name(name, None, &taken)
+    }).unwrap_or_default();
+    let need = ask.need.as_deref().unwrap_or("a Vault item");
+    Some(AddItem {
+        kind,
+        site_label: (kind == Input::SignIn && ask.site.is_none()).then(|| "Website".into()),
+        username_label: (kind == Input::SignIn).then(|| "Username (optional)".into()),
+        form: Form {
+            name,
+            title: format!("Let {who} use {need} once?"),
+            placeholder: placeholder.into(),
+            save_as: "Save in Vault as".into(),
+            rename: "Rename".into(),
+            done: "Done".into(),
+            only_here: super::ADD_ONLY_HERE,
+            storage: if super::ADD_ONLY_HERE {
+                "Kuvo will keep this item only on this computer."
+            } else {
+                "Kuvo will keep this item on all your computers."
+            }.into(),
+            save: "Save and Allow Once".into(),
+            save_failed: "Kuvo couldn’t confirm the save. Check Vault before trying again.".into(),
+            answer_failed: "The item is saved. Check the request in Vault to see if it still needs an answer.".into(),
+        },
+    })
 }
 
 /// Why a request for an item offers none here, and where to add it: the Vault's Waiting for You
@@ -565,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_confirmed_missing_api_key_offers_entry() {
+    fn only_an_unlocked_client_can_add_an_api_key_for_an_api_key_request() {
         let mut question = Question { kind: AskKind::Item, want_kind: Some("api-key".into()), ..Question::default() };
         let offers = |ask: &Question, client, locked| {
             let shown = card(ask, "ses_runner".into(), client, locked, &[]);
@@ -653,7 +678,7 @@ mod tests {
         let key = add(serde_json::json!({"kind":"key","name":"FIXTURE_API_KEY","values":{"value":"fixture-key-value"}}));
         let shown = card(resident.session_asks(&sessions, &request).await.ok().unwrap());
         assert_eq!(offered(&shown), [key.id.clone(), key.id.clone()], "Give and Always Give, of the key alone");
-        assert!(serde_json::to_value(&shown).unwrap()["addApiKey"].is_null());
+        assert!(serde_json::to_value(&shown).unwrap()["addApiKey"].is_object());
         assert!(matches!(shown.note, Nullable::Null(_)));
         resident.decide_session_ask(reply(VaultDecision::Once, Some(&key.id))).await.ok().expect("given");
         let mut delivered = answer.await.unwrap().ok().expect("the answer");
