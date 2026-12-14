@@ -176,6 +176,18 @@ impl MarketplaceService {
         let roster = self.peers.computers(&self.computer_name);
         let token = app.auth == "token";
         let mut sign_ins: Vec<Value> = rows.iter().map(|row| sign_in_row(row, roster.iter().find(|c| c.key == row.key), token)).collect();
+        if app.vault_header.is_some() {
+            for (value,row) in sign_ins.iter_mut().zip(&rows) {
+                value["actions"] = json!([]);
+                match row.connection.state {
+                    ConnectionState::Connected => value["words"] = json!("Connected"),
+                    ConnectionState::Unavailable if row.connection.problem.is_some() => {
+                        value["words"] = json!(format!("Waiting for the key on {}",row.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
         let seats: Vec<Seat> = rows.iter().zip(&sign_ins).map(|(row, value)| Seat {
             key: &row.key,
             name: &row.name,

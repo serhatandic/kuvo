@@ -1111,10 +1111,7 @@ impl Fleet {
                     .filter(|setup| setup.id == change.setup)
                     .ok_or_else(offline)?;
                 let catalogue = Catalogue::of(&setup)?;
-                if change.how.is_some() && catalogue.item(&change.item).is_some_and(|i| !i.integration_approvals.is_empty()) {
-            return Err(Error::refused(409, "Set access in Integrations."));
-        }
-        if change.accepted(&catalogue) {
+                if change.accepted(&catalogue) {
                     return Ok(catalogue);
                 }
                 if !change.fits(&catalogue) {

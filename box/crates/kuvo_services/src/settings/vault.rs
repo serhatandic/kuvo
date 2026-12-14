@@ -830,6 +830,42 @@ fn size_words(bytes: u64) -> String {
 }
 /// An item's one quiet line: where it signs in and as whom, what kind of key, a file's name and
 /// size.
+// A rename or unlink also invalidates an open edit's list of affected services.
+fn edit_stamp(item: &Item, details: &Value) -> u64 {
+    if details["integrationOnly"] != true { return item.changed; }
+    use sha2::{Digest,Sha256};
+    let digest = Sha256::digest(json!([item.changed,details["integrations"]]).to_string());
+    u64::from_be_bytes(digest[..8].try_into().unwrap())
+}
+
+fn show_key_uses(row: &mut Value, item: &Item, details: &Value) {
+    let Some(integrations) = details["integrations"].as_array() else {
+        row["line"] = json!("Couldn’t check which integrations use this key. Waiting for the main computer.");
+        row["actions"] = json!([]);
+        return;
+    };
+    let uses = integrations.iter()
+        .map(|app| format!("{} ({})", text(&app["title"]), text(&app["url"])))
+        .collect::<Vec<_>>().join(", ");
+    row["line"] = if uses.is_empty() { json!("For integrations only") } else { json!(format!("Used by {uses}")) };
+    let actions = row["actions"].as_array_mut().expect("Vault item actions");
+    actions.retain(|action| action["id"] != "who");
+    for action in actions {
+        match action["id"].as_str() {
+            Some("edit") => {
+                action["itemChanged"] = json!(edit_stamp(item,details));
+                if !uses.is_empty() {
+                    action["form"]["note"] = json!(format!("Changing this key updates {uses}. Leave it blank to keep the current key."));
+                }
+            }
+            Some("delete") if !uses.is_empty() => {
+                action["confirm"]["body"] = json!(format!("{uses} will stop working until you add another key."));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn quiet_line(item: &Item, details: &Value) -> String {
     let parts: Vec<String> = match item.kind {
         _ if item.ssh_public_key.is_some() => {
@@ -1116,19 +1152,6 @@ pub async fn read(ctx: &Context) -> Value {
             {"id":"who","title":"Who Can Use It…","form":who_form(&known,item,confirms)},
             {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the Vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
         ]});
-        if details["integrationOnly"] == true {
-            tags.clear();
-            row["actions"].as_array_mut().unwrap().retain(|a| a["id"] != "who");
-            let uses = details["integrations"].as_array().into_iter().flatten()
-                .map(|a| format!("{} ({})",text(&a["title"]),text(&a["url"]))).collect::<Vec<_>>().join(", ");
-            if !uses.is_empty() {
-                row["line"] = json!(format!("Used by {uses}"));
-                row["actions"][0]["form"]["note"] = json!(format!("Changing this key updates {uses}. Leave it blank to keep the current key."));
-                row["actions"][1]["confirm"]["body"] = json!(format!("{uses} will stop working until you add another key."));
-            } else {
-                row["line"] = json!("For integrations only");
-            }
-        }
         if let Some(public) = &item.ssh_public_key {
             row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
             row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));
@@ -1173,6 +1196,10 @@ pub async fn read(ctx: &Context) -> Value {
                     }
                 }
             }
+        }
+        if details["integrationOnly"] == true {
+            tags.clear();
+            show_key_uses(&mut row, item, details);
         }
         if !tags.is_empty() { row["tags"] = json!(tags); }
         if state.paused_items.contains_key(&item.id) {
@@ -1735,6 +1762,18 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let Some(item) = known.items.iter().find(|i| i.id == id) else {
         return Err(stale(read(ctx).await));
     };
+    let details = &known.item_details[&item.id];
+    if details["integrationOnly"] == true {
+        if !details["integrations"].is_array() || !matches!(action, "edit" | "delete") {
+            return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
+        }
+        // The row was read for this action. Compare its stamped edit even
+        // when deleting, so a newly linked integration needs fresh consent.
+        if let Some(edit) = kit::find_action(at, "edit")
+            && !kit::form_still_current(&edit["form"],edit_stamp(item,details)) {
+            return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
+        }
+    }
     // Only another computer keeps it (#5646): its edit and delete go there, through the vault's
     // route; who can use it is set where it's held.
     let elsewhere = item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());
@@ -1746,7 +1785,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         "edit" => {
             // A direct Vault write can race the settings page read, then again
             // while we compare unchanged fields. Check both snapshots.
-            if !kit::form_still_current(form, item.changed) {
+            if !kit::form_still_current(form, edit_stamp(item,&known.item_details[&item.id])) {
                 return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
             }
             let checked = checked(&known, Some(item), values, true);
@@ -2026,6 +2065,35 @@ mod tests {
         let mut item = json!({"id":"v_abcdefghij","kind":kind,"name":"Thing","sites":[],"fields":[],"created":0,"changed":0});
         item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         serde_json::from_value(item).unwrap()
+    }
+
+    #[test]
+    fn marketplace_vault_header_edit_and_delete_show_all_current_uses() {
+        let key = item("key",json!({"fields":["value"]}));
+        let mut row = json!({"id":"item-v_abcdefghij","kind":"actions","actions":[
+            {"id":"edit","form":{"fields":form_fields(Some(&key),"here",false)}},
+            {"id":"who"},{"id":"delete","confirm":{}}
+        ]});
+        let mut details = json!({"integrationOnly":true,"integrations":[
+            {"id":"stats","title":"Stats","url":"https://stats.example.com/mcp"},
+            {"id":"reports","title":"Reports","url":"https://reports.example.com/mcp"}
+        ]});
+        show_key_uses(&mut row,&key,&details);
+        let current = kit::row(row.clone());
+        let form = &kit::find_action(&current,"edit").unwrap()["form"];
+        let confirm = &kit::find_action(&current,"delete").unwrap()["confirm"];
+        assert!(kit::find_action(&current,"who").is_none());
+        for app in details["integrations"].as_array().unwrap() {
+            let destination = app["url"].as_str().unwrap();
+            assert!(text(&form["note"]).contains(destination));
+            assert!(text(&confirm["body"]).contains(destination));
+        }
+        assert!(kit::form_still_current(form,edit_stamp(&key,&details)));
+        details["integrations"].as_array_mut().unwrap().pop();
+        assert!(!kit::form_still_current(form,edit_stamp(&key,&details)));
+        details["integrations"] = Value::Null;
+        show_key_uses(&mut row,&key,&details);
+        assert_eq!(row["actions"],json!([]));
     }
 
     /// A row says only what isn't the default: nothing for My Bots on their own, else who and

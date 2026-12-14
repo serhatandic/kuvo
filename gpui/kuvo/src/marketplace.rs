@@ -769,6 +769,9 @@ impl MarketplaceView {
     }
 
     fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        if let Some(Sheet::Add(sheet)) = &self.sheet {
+            sheet.key.update(cx, |field,cx| field.set_text(String::new(),cx));
+        }
         if let Some(Sheet::App(sheet)) = &self.sheet {
             // (A token still in its field goes with the sheet.)
             if let Some(field) = sheet.checklist.token_field.clone() {
@@ -851,17 +854,17 @@ impl MarketplaceView {
         let words = AddWords { title: form.title.clone(), label: input_field.title.clone(), submit: form.submit.clone() };
         let input = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("https://… or npx …"));
         let name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
-        let key = cx.new(|cx| TextField::new(cx).in_frame().masked().submits_on_enter(true));
+        let key = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Paste your API key").masked().without_history().submits_on_enter(true));
         let key_name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let header = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Authorization"));
         cx.subscribe_in(&key, window, |this, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
-                    if sheet.key_name.read(cx).text().is_empty() {
+                    if !sheet.key.read(cx).text().is_empty() && sheet.key_name.read(cx).text().is_empty() {
                         let name = sheet.name.read(cx).text().to_owned();
                         sheet.key_name.update(cx, |field,cx| field.set_text(name,cx));
                     }
-                    this.sheet_problem = None;
+                    if !sheet.key.read(cx).text().is_empty() { this.sheet_problem = None; }
                     cx.notify();
                 }
             }
@@ -1085,6 +1088,14 @@ impl MarketplaceView {
         self.run(
             move |client| client.add_integration(&add, false),
             |this, added, window, cx| match added {
+                Ok(added) if added.saved_key.is_some() => {
+                    if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                        sheet.chosen = added.saved_key;
+                        sheet.key.update(cx, |field,cx| field.set_text(String::new(),cx));
+                        this.sheet_problem = Some("The key is in the Vault. Check the integration and try again.".into());
+                        cx.notify();
+                    }
+                }
                 Ok(added) if added.needs_key => {
                     if let Some(Sheet::Add(sheet)) = &mut this.sheet {
                         sheet.needs_key = true;
@@ -2294,11 +2305,14 @@ impl MarketplaceView {
                 .children(detected)
                 .children(problem)
                 .into_any_element(),
-            div().flex().flex_col().gap(space::S1).child(self.label("Name".into(), cx)).child(self.input("market-add-name".into(), &name, false, cx)).children(taken).into_any_element(),
+            div().flex().flex_col().gap(space::S1)
+                .when(kind.as_deref() == Some("web"), |field| field.debug_selector(|| "market-add-web".into()))
+                .child(self.label("Name".into(), cx))
+                .child(self.input("market-add-name".into(), &name, false, cx)).children(taken).into_any_element(),
         ];
         let pasted = !sheet.key.read(cx).text().is_empty();
         if let Some(host) = &sheet.host {
-            let mut field = div().debug_selector(|| "market-add-web".into()).flex().flex_col().gap(space::S1)
+            let mut field = div().flex().flex_col().gap(space::S1)
                 .child(self.label(if sheet.needs_key || pasted || sheet.chosen.is_some() { "API key" } else { "API key (optional)" }.into(), cx));
             if let Some(item) = &sheet.chosen {
                 field = field.child(Button::new("market-key-clear",format!("{} ×", item.name)).ghost().on_click(cx.listener(|this,_,window,cx| {
@@ -2328,7 +2342,7 @@ impl MarketplaceView {
                 } else {
                     if sheet.needs_key { field = field.child(note("This service needs a key.".into()).debug_selector(|| "market-key-needed".into())); }
                     if let Some(item) = &sheet.suggestion {
-                        field = field.child(Button::new("market-key-use",format!("Use “{}” from the Vault",item.name)).ghost().size(ButtonSize::Small)
+                        field = field.child(Button::new("market-key-use",format!("Use “{}” from the Vault",item.name)).ghost().icon(IconName::Key).size(ButtonSize::Small)
                             .on_click(cx.listener(|this,_,_,cx| {
                                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
                                     sheet.chosen = sheet.suggestion.clone();

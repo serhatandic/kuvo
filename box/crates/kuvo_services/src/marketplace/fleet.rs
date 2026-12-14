@@ -314,7 +314,7 @@ impl MarketplaceService {
     /// kept where: no credential crosses.
     pub(super) async fn kept_tokens(&self) -> (u16, Value) {
         let apps: Vec<InstalledApp> = match self.read_state() {
-            Ok(state) => state.apps.into_iter().filter(|app| app.auth != "open").collect(),
+            Ok(state) => state.apps.into_iter().filter(|app| app.auth != "open" && app.vault_header.is_none()).collect(),
             Err(no) => return no,
         };
         let roster = self.peers.computers(&self.computer_name);

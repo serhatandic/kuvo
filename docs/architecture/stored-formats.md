@@ -15,6 +15,7 @@ How to read the "Rule" column:
 | Family | Where | Rule |
 | --- | --- | --- |
 | Link state | `run/link.json` | v1. The reader adopts the legacy shape and checks the version before changing it. `marketplaceKept` names the larger skills a member holds for a main that lost them; older versions ignore it. |
+| Custom integration keys | Marketplace installations in signed setup data or `box/marketplace/standalone-v1.json` | Only when all computers advertise `marketplace.vault-key`. The new `vault` auth mode requires `vault_header` (item ID, header name and bearer flag) and installation UUID. Earlier validators reject the unknown auth mode. No key value travels with the installation. |
 | Signed documents | `run/link.json` documents, leadership history, signed exports | Signed v1, `n` orders revisions. Local and wire readers check the version before trusting the signed bytes. Later layouts add leadership certificates, standby delegation (`run/setup-lease.json`, `setup-takeover.json`) and the signed shared-save proposal and receipt. |
 | Phone trust and sync | `run/phone-trust.json` | Folder. The signed membership and phone lists inside are v1. |
 | Setup discovery and welcome | `run/setup-card.json`, `run/welcomed.json` | v1. A card with a future version refuses discovery, so it is never mistaken for an empty computer. |
@@ -53,7 +54,7 @@ How to read the "Rule" column:
 | Personalities | `bots/personalities.json`, legacy `personalities{,-removed}.json` | `kuvo:1`, gated on live writes and staged import. Edit versions and tombstones order merges. The wire document is signed v1. |
 | Time zone | `time-zone.json` | `kuvo:1`; the parser declines an unknown marker. A change count orders accepted changes. |
 | Vault key wrapper | `vault/key.json`, `vault/unlock.key` (32 raw bytes; Linux and Macs without Kuvo Helper) | `v:1`. An unknown version cannot unlock the key. Releases before `unlock.key` do not read it. |
-| Vault integrity records | `vault/{items,grants}.json` | Signed envelope `v:2`; legacy plain JSON is still imported. The generation counts integrity, not schema. |
+| Vault integrity records | `vault/{items,grants}.json` | Signed envelope `v:2`; legacy plain JSON is still imported. The generation counts integrity, not schema. Optional `integrationApprovals` contains digests of approved custom integrations. A nonempty list keeps the API key out of commands after uninstall. |
 | Vault values, activity and pause | `vault/values/`, `activity.jsonl`, `paused.json` | Activity lines write v1. The signed pause envelope is gated on `v:2` and accepts older ones. Sealed value files have their own encryption contract. |
 | SSH trust and agent sockets | `known_hosts`, local agent sockets | External. OpenSSH owns them. |
 | Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. Private Kuvo Account sessions in `run/account/` use the folder version. The optional `recovered` flag keeps a replacement on its computer. Older readers ignore it. |

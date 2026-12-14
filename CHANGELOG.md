@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Add Integration can save an API key in the Vault or use one already saved for the same host. Bots can use the integration without seeing the key.
+
 - Claude errors now show when a token has expired while keeping the token hidden.
 
 - Settings stops showing a usage reset countdown when it reaches zero.

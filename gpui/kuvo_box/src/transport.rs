@@ -19,12 +19,19 @@ pub(crate) fn check_route_version(given: Option<&str>) -> Result<()> {
 /// A request for one of a box's routes (PROTOCOL.md, "Messages in a session"): its method, its
 /// path without a leading slash (`kuvo/info`, `api/session/ses_1/message?limit=50`), the headers
 /// a box reads (`x-opencode-directory`, `idempotency-key`) and a JSON body.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Request {
     pub method: String,
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<serde_json::Value>,
+}
+
+// Request headers and bodies can contain Vault values and local credentials.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request").field("method",&self.method).field("route",&self.route()).finish_non_exhaustive()
+    }
 }
 
 impl Request {

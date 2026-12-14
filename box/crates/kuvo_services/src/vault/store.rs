@@ -383,7 +383,7 @@ impl Vault {
     }
 
     /// Hold the same writer lock for the version check and secret read.
-    pub(super) fn values_for_use(&mut self, expected: &Item) -> Result<Values> {
+    pub(crate) fn values_for_use(&mut self, expected: &Item) -> Result<Values> {
         self.read_values(&expected.id, Some(expected))
     }
 
@@ -657,7 +657,7 @@ impl Vault {
         let mut current: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let previous = current.iter().find(|item| item.id == id).ok_or_else(missing)?.clone();
         let mut item = previous.clone().apply(&given, &current, now)?;
-        if !item.integration_approvals.is_empty() && self.grants()?.iter().any(|grant| grant.item == id) {
+        if !item.integration_approvals.is_empty() && self.read_for_change::<Vec<Grant>>(File::Grants)?.unwrap_or_default().iter().any(|grant| grant.item == id) {
             return Err(Error::refused(409, "Bots can read this key in commands. Paste a fresh key."));
         }
         let changes = items::changes(given.remove("values"), true)?;

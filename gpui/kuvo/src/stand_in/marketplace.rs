@@ -251,8 +251,8 @@ impl Market {
             if check {
                 let mut answer = json!({ "kind": "web", "ready": true, "title": title, "name": title, "id": id, "url": input, "host": host });
                 answer["keySupported"] = json!(true);
-                if host == "stats.example.com" {
-                    answer["suggestedKey"] = json!({"name":"Stats","id":"v_stats","changed":12,"shared":false});
+                if matches!(host.as_str(), "stats.example.com" | "shared.example.com") {
+                    answer["suggestedKey"] = json!({"name":"Stats","id":"v_stats","changed":12,"shared":host == "shared.example.com"});
                 }
                 answer["nameTaken"] = json!(taken);
                 return (200, answer);

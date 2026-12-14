@@ -42,6 +42,8 @@ use super::{
 
 #[path = "checklist.rs"]
 mod checklist;
+#[path = "keys.rs"]
+pub(super) mod keys;
 #[path = "custom.rs"]
 pub(super) mod custom;
 #[path = "fleet.rs"]
@@ -258,13 +260,14 @@ impl MarketplaceService {
         let status = match (installed, conn) {
             (true, _) if self.installations.removed_here(app) => Some(json!({"words":"Removed from this computer","tone":"quiet"})),
             (true, Some("ready")) => Some(json!({ "words": if app.auth == "open" { "Added" } else { "Connected" }, "tone": "good" })),
+            (true, Some("unavailable")) if app.vault_header.is_some() => Some(json!({"words":"Waiting for the key","tone":"quiet"})),
             (true, Some("locked")) => Some(json!({ "words": "Vault locked", "tone": "warning" })),
             (true, Some("sign-in")) => Some(json!({ "words": "Needs sign-in", "tone": "warning" })),
             _ => None,
         };
         let actions = if installed {
             let mut list = Vec::new();
-            if app.auth != "open" {
+            if app.auth != "open" && app.vault_header.is_none() {
                 list.push(json!({ "id": "connect", "title": if conn == Some("ready") { "Reconnect" } else { "Sign In" }, "enabled": conn != Some("locked") }));
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
@@ -1467,7 +1470,12 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),
         Err(_) => (200, json!({ "refreshed": false, "message": "The catalog couldn’t be refreshed. Showing the last available copy." })),
     });
-    reg!(routes, svc, post_kuvo_marketplace_apps_custom::Spec, |s, _q, b| s.custom(&b).await);
+    let _ = svc.connections.vault.integrations.set(Arc::downgrade(&svc));
+    let custom = svc.clone();
+    routes.register::<post_kuvo_marketplace_apps_custom::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let service = custom.clone();
+        async move { reply(service.custom(&call.request, &parse_body(&call.request.body)).await) }
+    });
     {
         let s = svc.clone();
         routes.register::<get_kuvo_marketplace_apps_id_logo::Spec, _, _>(Access::DesktopOrPaired, move |call| {

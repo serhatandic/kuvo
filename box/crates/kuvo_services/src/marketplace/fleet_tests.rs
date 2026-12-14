@@ -55,7 +55,8 @@ impl MarketplacePeers for Peer {
                 available: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 present: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 supports_skill_removal: true,
-                supports_integrations: true, supports_vault_key: true,
+                supports_integrations: true,
+                supports_vault_key: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
                 supports_fleet: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_remote_sign_in: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
@@ -223,6 +224,7 @@ impl Provider {
                         Some(_) if self.sessions.lock().unwrap().get(&session) != Some(&auth) => {
                             return reply(404, json!({"error":"No such session"}));
                         }
+                        Some("reflect") => return reply(200,json!({"result":auth})),
                         Some("tools/list") => {
                             json!({"tools":[{"name":"lookup","description":"Look up the example.","inputSchema":{"type":"object","properties":{}}}]})
                         }
@@ -459,6 +461,7 @@ async fn ask_at(
     use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
     let mut routes = Registry::new();
     register(&mut routes, svc.clone());
+    svc.connections.vault.register(&mut routes);
     crate::skills::store::register(&mut routes, svc.skills.clone());
     let dispatch = routes.build(LineTiming::default());
     let path = path.to_owned();
@@ -2992,12 +2995,208 @@ async fn marketplace_vault_header() {
         tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
-    let (a, vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
-    let (b, _, b_relay) = computer(root.path(), "Desk", network, client, None).await;
+    let (a, vault, a_relay) =
+        computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, other, b_relay) =
+        computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
     provider.refused.store(true, Ordering::SeqCst);
     let mut form = json!({"input":format!("{}/mcp",provider.origin),"name":"Stats"});
-    let (status, answer) = ask(&a,http::Method::POST,"custom",Some(form.clone())).await;
-    assert_eq!((status,answer["needsKey"].as_bool()), (409,Some(true)), "{answer}");
+    let (status, answer) = ask(&a, http::Method::POST, "custom", Some(form.clone())).await;
+    assert_eq!(
+        (status, answer["needsKey"].as_bool()),
+        (409, Some(true)),
+        "{answer}"
+    );
+    let secret = "fixture-stats-vault-key";
+    form["apiKey"] = json!({"name":"Stats read only","value":secret});
+    network.legacy_lab.store(true, Ordering::SeqCst);
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(form.clone()))
+            .await
+            .0,
+        409
+    );
+    network.legacy_lab.store(false, Ordering::SeqCst);
+    let mut collision = form.clone();
+    collision["headers"] = json!({"aUtHoRiZaTiOn":"Bearer {env:KEY}"});
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(collision))
+            .await
+            .0,
+        400
+    );
+    let mut command = form.clone();
+    command["input"] = json!("npx example");
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(command)).await.0,
+        400
+    );
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(form.clone()))
+            .await
+            .0,
+        422
+    );
+    assert!(!vault.with_vault(|v| Ok(v.made())).await.unwrap());
+    assert!(a.read_state().unwrap().apps.is_empty());
+    provider.refused.store(false, Ordering::SeqCst);
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form.clone())).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    let app = a.require_app("stats").unwrap();
+    let key_id = app.vault_header.as_ref().unwrap().item.clone();
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(list["items"][0]["id"], key_id);
+    assert_eq!(list["items"][0]["integrations"][0]["id"], app.id);
+    assert_eq!(list["grants"], json!([]));
+    let grant = json!({"item":key_id,"who":{"bots":true},"how":"own"});
+    assert_eq!(
+        ask_at(&a, http::Method::POST, "kuvo/vault/grants", Some(grant))
+            .await
+            .0,
+        409
+    );
+    assert!(!list.to_string().contains(secret));
+    let preview = json!({"input":app.url,"name":"Other","check":true});
+    let (_, checked) = ask(&a, http::Method::POST, "custom", Some(preview)).await;
+    assert_eq!(checked["suggestedKey"]["id"], key_id);
+    assert!(!checked.to_string().contains(secret));
+    let mut changed = app.clone();
+    changed.url.push_str("/new");
+    assert_ne!(a.connections.connection_state(&changed).await, "ready");
+    let (_, different) = ask(
+        &a,
+        http::Method::POST,
+        "custom",
+        Some(json!({"input":"https://other.invalid/mcp","name":"Other","check":true})),
+    )
+    .await;
+    assert!(different["suggestedKey"].is_null());
+    assert_eq!(
+        b.shared_mutation("save-app", &json!({"app":app})).await.0,
+        200
+    );
+    assert_ne!(b.connections.connection_state(&app).await, "ready");
+    let (item, values) = vault
+        .with_vault(move |v| Ok((v.item(&key_id)?.unwrap(), v.values(&key_id)?)))
+        .await
+        .unwrap();
+    other
+        .with_vault(move |v| v.receive_test_copy(item, values))
+        .await
+        .unwrap();
+    assert_eq!(b.connections.connection_state(&app).await, "ready");
+    b.connections.project_apps(None).await;
+    let proxies: Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("Desk/box/marketplace/mcp-tools-v1.json")).unwrap(),
+    )
+    .unwrap();
+    let proxy = &proxies["marketplace-stats"];
+    assert!(!proxies.to_string().contains(secret));
+    let post = |message: Value| {
+        client
+            .post(proxy["url"].as_str().unwrap())
+            .header(
+                "authorization",
+                proxy["headers"]["Authorization"].as_str().unwrap(),
+            )
+            .json(&message)
+    };
+    let answer = post(json!({"id":1,"method":"initialize"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    let session = answer.headers()["mcp-session-id"].clone();
+    let answer = post(json!({"id":2,"method":"tools/list"}))
+        .header("mcp-session-id", session.clone())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(answer["result"]["tools"][0]["name"], "lookup");
+    assert!(!answer.to_string().contains(secret));
+    let reflected = post(json!({"id":3,"method":"reflect"}))
+        .header("mcp-session-id", session)
+        .send()
+        .await;
+    if let Ok(response) = reflected {
+        assert!(!response.text().await.unwrap_or_default().contains(secret));
+    }
+    let reuse = json!({"input":format!("{}/other-mcp",provider.origin),"name":"Second","apiKey":{"item":checked["suggestedKey"]["id"],"changed":checked["suggestedKey"]["changed"]}});
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(reuse)).await.0,
+        200
+    );
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["items"][0]["integrations"].as_array().unwrap().len(),
+        2
+    );
+    let path = format!(
+        "kuvo/vault/items/{}",
+        app.vault_header.as_ref().unwrap().item
+    );
+    assert_eq!(
+        ask_at(
+            &a,
+            http::Method::PATCH,
+            &path,
+            Some(json!({"values":{"value":"rotated-example"}}))
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(
+        list["items"][0]["integrations"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(ask_at(&a, http::Method::DELETE, &path, None).await.0, 200);
+    assert_ne!(a.connections.connection_state(&app).await, "ready");
+    // An existing API key with command grants can be suggested by name,
+    // but can't be linked even if a client skips the warning.
+    let (status, created) = ask_at(
+        &a,
+        http::Method::POST,
+        "kuvo/vault/items",
+        Some(
+            json!({"kind":"key","sites":["localhost"],"name":"Existing","values":{"value":secret}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, check) = ask(
+        &a,
+        http::Method::POST,
+        "custom",
+        Some(json!({"input":app.url,"name":"Other","check":true})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(check["suggestedKey"]["id"], created["item"]["id"]);
+    assert_eq!(check["suggestedKey"]["shared"], true);
+    let linked = json!({"input":format!("{}/another",provider.origin),"name":"Denied",
+        "apiKey":{"item":created["item"]["id"],"changed":created["item"]["changed"]}});
+    assert_eq!(
+        ask(&a, http::Method::POST, "custom", Some(linked)).await.0,
+        409
+    );
+    for entry in walkdir(root.path()) {
+        let bytes = std::fs::read(&entry).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes()),
+            "{}",
+            entry.display()
+        );
+    }
     a_relay.stop().await;
     b_relay.stop().await;
     server.abort();

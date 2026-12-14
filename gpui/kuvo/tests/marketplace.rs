@@ -1643,3 +1643,41 @@ fn integration_key_reference(cx: &mut TestAppContext) {
     assert_eq!(key["item"], "v_stats");
     assert!(key["value"].is_null());
 }
+
+#[gpui::test]
+fn integration_key_is_discarded_when_destination_changes(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-api-key");
+    cx.simulate_input("fake-secret");
+    click(cx, "market-add-input");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("https://other.example.com/api/mcp");
+    assert!(!shown(cx, "market-key-name") && !shown(cx, "market-key-use"));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert!(sent.iter().all(|body| body["apiKey"].is_null()));
+}
+
+#[gpui::test]
+fn integration_key_readable_in_commands_needs_a_fresh_paste(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://shared.example.com/mcp");
+    click(cx, "market-key-use");
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-key-fresh"));
+    click(cx, "market-key-fresh");
+    cx.simulate_input("fixture-new-secret");
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let adds: Vec<_> = sent.iter().filter(|body| body["check"] == false).collect();
+    assert_eq!(adds.len(), 1);
+    assert!(adds[0]["apiKey"]["item"].is_null());
+    assert_eq!(adds[0]["apiKey"]["value"], "fixture-new-secret");
+}

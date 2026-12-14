@@ -95,3 +95,23 @@ MCP apps. A developer who replaces Kuvo's tool server with an explicitly configu
 external program is replacing its tool surface, including this catalog. Local command
 servers and older independently configured MCP servers continue through their own
 existing transport; legacy SSE-only endpoints require their existing protocol adapter.
+
+## API keys for custom HTTPS services
+
+In Add Integration, paste an API key or choose the named Vault suggestion for the exact host.
+The default sends `Authorization: Bearer <key>`. For a service that expects `X-API-Key`, set
+the header name in Advanced and turn off Bearer token. Existing integrations can still use
+`Bearer {env:NAME}` in Authorization. That reads NAME on each computer running the integration.
+
+Only add services you trust. The service receives the key during the connection check and
+on each request. Kuvo checks initialize and tools/list before saving a new key. The Vault
+keeps the value and distributes encrypted copies according to the item's location settings.
+A key that bots can read in commands needs a fresh replacement. Linked keys stay unavailable
+to commands even after removal of the integration.
+
+The setup's installation names the Vault item. Approval on the item covers the installation
+ID, service ID, exact endpoint, header name, formatting and other headers. A computer waits
+for its current Vault copy before publishing the local proxy. The proxy reads that copy again
+on use, refuses redirects and checks response headers and streamed bytes for a literal echo.
+A service can deliberately encode or transform the key, so these checks cannot make an
+untrusted service safe.

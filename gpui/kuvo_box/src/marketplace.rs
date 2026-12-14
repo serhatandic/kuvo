@@ -548,6 +548,8 @@ pub struct IntegrationAdded {
     pub host: Option<String>,
     #[serde(rename = "suggestedKey")]
     pub suggested_key: Option<KeySuggestion>,
+    #[serde(rename = "savedKey")]
+    pub saved_key: Option<KeySuggestion>,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -1059,7 +1061,7 @@ impl BoxClient {
         }
         let response = self.send(&Request::post(format!("{ROOT}/apps/custom"), body))?;
         if response.status == 409 && let Ok(answer) = serde_json::from_slice::<IntegrationAdded>(&response.body)
-            && answer.needs_key {
+            && (answer.needs_key || answer.saved_key.is_some()) {
             return Ok(answer);
         }
         crate::client::decode(&response)
