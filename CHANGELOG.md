@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
+
 - Claude errors now show when a token has expired while keeping the token hidden.
 
 - Settings stops showing a usage reset countdown when it reaches zero.
