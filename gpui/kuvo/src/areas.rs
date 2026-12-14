@@ -1472,7 +1472,7 @@ impl AreaView {
         // it has no row. It's no label: nothing to edit or remove.
         let key = crate::queue::NO_LABEL_KEY;
         let selected = self.is_selected(key);
-        if let Some(n) = counts.no_label_open.filter(|n| !queue.labels.is_empty() && (*n > 0 || selected)) {
+        if let Some(n) = counts.no_label_open.filter(|n| *n > 0 || selected) {
             let row = NavRow::new("label-none", "No Label")
                 .leading(div().flex().items_center().justify_center().size(px(16.)).child(no_label_dot(cx)))
                 .trailing(open("label-none".into(), Some(n), selected))

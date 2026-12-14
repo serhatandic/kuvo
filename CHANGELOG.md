@@ -10,6 +10,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A Work Queue edit that was waiting during an update now leaves a newer queue format untouched.
 - You can add a computer over SSH even if it has Kuvo Code 0.7 sessions. Those sessions stay where they are.
+- When you remove a computer-only skill, Kuvo names the computer and leaves skills with the same name on other computers alone.
+- The Work Queue keeps No Label and its open count when you remove the last label.
 
 - Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
 - Wake-up times, canceled wake-up summaries and Work Queue numbers stay on conversation steps when an agent rewords the reply.
