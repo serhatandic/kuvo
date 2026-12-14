@@ -499,9 +499,10 @@ start-guard)
   valid_bin "$old" && valid_bin "$selected" && [ "$old" != "$selected" ] || { echo "No Kuvo release is on trial." >&2; exit 0; }
   release=${selected#versions/}; release=${release%/bin}
   version=${release%-*}; digest=${release##*-}
-  # This log spans releases. Separate this trial from earlier startup failures.
-  echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') Checking Kuvo $version ($digest)." >&2
-  deadline=$(($(date +%s) + 120))
+  started_at=$(date +%s) || exit 1
+  deadline=$((started_at + 120))
+  # Use the trial clock for the log, as for the failure record below.
+  echo "$started_at Checking Kuvo $version ($digest)." >&2
   still_selected() {
     [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; } &&
       [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ]
