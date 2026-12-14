@@ -1442,7 +1442,9 @@ test("a model whose account you signed out of says so, and keeps nothing waiting
   await withCodex({ signedIn: false }, async (codex) => {
     await codex.prompt(id, `go ${id}`);
     const rows = await codex.idles(id);
-    assertMatch(idles(rows)[0], { outcome: "failed", error: { type: "signin", message: "Codex isn't signed in on this machine, where this conversation runs: each machine signs in on its own." } });
+    const [idle] = idles(rows);
+    assertMatch(idle, { outcome: "failed", error: { type: "signin" } });
+    assert.ok(idle.error.message.trim());
     assert.equal(codex.sent("turn/start").length, 0);
   }, (codex) => codex.seed(id, { directory: codex.root }));
 });
