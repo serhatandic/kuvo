@@ -446,7 +446,17 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         drawn.aside = Some(unit.display(value));
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
-    if let Some(mark) = &described.mark {
+    use super::rows::AccountLayout;
+    drawn.account_layout = match described.section.as_deref().filter(|_| drawing.section == "accounts") {
+        Some("agentsDown") => Some(AccountLayout::Banner),
+        Some("program") => Some(AccountLayout::Program(described.value.as_ref()
+            .and_then(|value| value.get("details")).and_then(|details| serde_json::from_value(details.clone()).ok()))),
+        Some("signIn") => Some(AccountLayout::SignIn),
+        _ => None,
+    };
+    if matches!(drawn.account_layout, Some(AccountLayout::SignIn | AccountLayout::Banner)) {
+        // The card head already carries the mark.
+    } else if let Some(mark) = &described.mark {
         drawn = drawn.leading(Leading::Mark(mark.clone()));
     } else if let Some(route) = &described.logo {
         drawn = drawn.leading(Leading::Logo { route: route.clone(), name: described.title.clone() });

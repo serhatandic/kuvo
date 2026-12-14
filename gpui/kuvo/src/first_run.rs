@@ -1201,8 +1201,8 @@ impl Focusable for FirstRun {
 fn mark(service: Option<&str>, name: &str) -> AnyElement {
     let size = kuvo_ui::AvatarSize::XLarge;
     match service.and_then(kuvo_ui::icon::Mark::of_service) {
-        Some(mark) => kuvo_ui::AvatarFrame::new(size).edge().child(mark.in_tile(size.pixels())).into_any_element(),
-        None => kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element(),
+        Some(mark) => kuvo_ui::AvatarFrame::new(size).child(mark.in_tile(size.pixels())).into_any_element(),
+        None => kuvo_ui::AvatarFrame::new(size).child(kuvo_ui::Avatar::initial(name)).into_any_element(),
     }
 }
 

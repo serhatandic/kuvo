@@ -148,6 +148,8 @@ struct Settings {
     mcp_sign_ins: mcp_sign_in::SignIns,
     /// Removing Kuvo from this computer, where it was asked (`removal.rs`).
     removal: removal::Standing,
+    /// Local account slots to keep visible read-only during a restart.
+    last_agents: std::sync::Mutex<Vec<Value>>,
     /// Your computers' integration tokens as last heard, for the Vault (#5638).
     integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
     /// This Mac's screen, where Open System Settings asked from another computer opens its pane.
@@ -774,6 +776,7 @@ pub fn register(
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
+        last_agents: Default::default(),
         integration_tokens: Default::default(),
         screen: crate::mac_permissions::screen(),
         opened: Default::default(),

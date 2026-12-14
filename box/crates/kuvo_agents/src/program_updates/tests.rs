@@ -510,6 +510,51 @@ mod programs {
     }
 
     #[tokio::test]
+    async fn stalled_download_retries_once_and_failure_keeps_the_installed_program() {
+        for (error, attempts) in [("StallTimeoutError: Download stalled", 2), ("permission denied", 1)] {
+            let home = tempfile::tempdir().unwrap();
+            let definition = program(home.path(), None);
+            let executable = definition.executable.clone();
+            let count = home.path().join("attempts");
+            let script = std::fs::read_to_string(&executable).unwrap().replace(
+                "echo 'no network'",
+                &format!("echo x >> '{}'; echo 'TOKEN=private_fixture'; echo 'Token: private_fixture'; echo 'npm_private_fixture ghp_private_fixture github_pat_private_fixture'; echo '{error}'", count.display()),
+            );
+            std::fs::write(&executable, script).unwrap();
+            let account = Arc::new(Stand { definition: Some(definition), told: AtomicUsize::new(0) });
+            let (updates, _) = updates(&home, account.clone());
+            let result = updates.update(account).await;
+            assert_eq!(std::fs::read_to_string(count).unwrap().lines().count(), attempts);
+            assert_eq!(installed_version(&executable).await.as_deref(), Some("1.0.0"));
+            assert_eq!(result.version.as_deref(), Some("1.0.0"));
+            assert!(!result.updated);
+            let Some(ProgramUpdate::Failed { message, reason, .. }) = updates.update_of("stand", None) else {
+                panic!("expected a recorded failure");
+            };
+            assert!(!message.contains("private_fixture"));
+            assert_eq!(reason.unwrap().lines().count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_download_can_finish_without_publishing_a_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let definition = program(home.path(), Some("1.1.0"));
+        let executable = &definition.executable;
+        let script = std::fs::read_to_string(executable).unwrap().replace(
+            "then printf 1.1.0",
+            "then if [ ! -f started ]; then touch started; echo 'Download stalled' >&2; exit 1; fi; printf 1.1.0",
+        );
+        std::fs::write(executable, script).unwrap();
+        let account = Arc::new(Stand { definition: Some(definition), told: AtomicUsize::new(0) });
+        let (updates, _) = updates(&home, account.clone());
+        let result = updates.update(account.clone()).await;
+        assert_eq!(result.version.as_deref(), Some("1.1.0"));
+        assert!(matches!(updates.update_of("stand", None), Some(ProgramUpdate::Updated { .. })));
+        assert_eq!(account.told.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn one_left_as_it_was_says_why_in_the_installers_words() {
         let home = tempfile::tempdir().unwrap();
         let account = Arc::new(Stand {
