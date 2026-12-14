@@ -200,6 +200,7 @@ impl Work {
                 delivery: None,
                 started_session: answer.started_session,
                 answered_session: answer.answered_session,
+                wake: Default::default(),
                 send_result: None,
             }),
             Ok(Outcome::Failed(why)) => Went::Failed(why),

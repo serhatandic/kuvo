@@ -204,8 +204,17 @@ fn listed(folder: &Path, zone: &TimeZone) -> String {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wake_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancel_summary: Option<String>,
+}
+
 /// A wake-up or watch canceled by its ID (or a wake-up's letters, which a repeating one keeps).
-async fn canceled(folder: &Path, id: &str) -> Result<String, String> {
+async fn canceled(folder: &Path, id: &str, result: &mut WakeResult) -> Result<String, String> {
     let _firing = super::fire::lock(folder, ".firing", std::time::Duration::from_secs(2)).await
         .map_err(|_| "A wake-up is being sent. Try again in a moment.".to_owned())?;
     let _watching = super::fire::lock(folder, ".watching", std::time::Duration::from_secs(2)).await
@@ -225,7 +234,8 @@ async fn canceled(folder: &Path, id: &str) -> Result<String, String> {
         super::inbox::cancel_summary(folder, &key)
     });
     super::inbox::cancel(folder, &key).map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
-    Ok(match summary {
+    result.cancel_summary = summary;
+    Ok(match &result.cancel_summary {
         Some(summary) => format!("Canceled {id} ({summary})."),
         None => format!("Canceled {id}."),
     })
@@ -239,11 +249,12 @@ impl Wakes {
         bot: Option<&Path>,
         session: &str,
         verb: Verb,
+        result: &mut WakeResult,
     ) -> Result<String, String> {
         let own = self.roots().sessions.join(session);
         let folder = bot.map_or(own, Path::to_path_buf);
         let fresh = bot.is_none() && !folder.join("session").is_file();
-        let said = verb_in(folder, fresh, verb, || self.folder_for(session)).await;
+        let said = verb_in(folder, fresh, verb, result, || self.folder_for(session)).await;
         if said.is_ok() {
             self.changed();
         }
@@ -257,6 +268,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
     folder: PathBuf,
     fresh: bool,
     verb: Verb,
+    result: &mut WakeResult,
     make: impl FnOnce() -> F,
 ) -> Result<String, String> {
     let zone = clock::zone_of(&folder);
@@ -271,7 +283,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
     match verb {
         Verb::List if fresh => Ok("No wake-ups scheduled.".into()),
         Verb::List => Ok(listed(&folder, &zone)),
-        Verb::Cancel { id } => canceled(&folder, &id).await,
+        Verb::Cancel { id } => canceled(&folder, &id, result).await,
         Verb::Add {
             when,
             every,
@@ -305,6 +317,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
             let folder = made().await?;
             let id = Wakes::add_wake(&folder, due, every, summary.as_deref(), &note)
                 .map_err(|Said(words)| words)?;
+            result.wake_at = shifted.checked_mul(1000);
             let then = every
                 .map(|every| format!(", then every {every} until canceled"))
                 .unwrap_or_default();
@@ -372,7 +385,7 @@ mod tests {
         let folder = home.path();
         std::fs::create_dir_all(folder.join("wakes")).unwrap();
         std::fs::write(folder.join("wakes/1894000000-Cancel"), "Check the build. Then report.").unwrap();
-        let said = canceled(folder, "Cancel").await.unwrap();
+        let said = canceled(folder, "Cancel", &mut WakeResult::default()).await.unwrap();
         assert_eq!(said, "Canceled Cancel (Check the build.).");
         assert!(!folder.join("wakes/1894000000-Cancel").exists());
 
@@ -380,7 +393,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("inbox/summaries")).unwrap();
         std::fs::write(folder.join("inbox/wakes/1894000000-Stage1"), "More detail").unwrap();
         std::fs::write(folder.join("inbox/summaries/Stage1"), "Check staged work").unwrap();
-        assert_eq!(canceled(folder, "Stage1").await.unwrap(), "Canceled Stage1 (Check staged work).");
+        assert_eq!(canceled(folder, "Stage1", &mut WakeResult::default()).await.unwrap(), "Canceled Stage1 (Check staged work).");
         assert!(!folder.join("wakes/1894000000-Stage1").exists());
     }
 
@@ -522,7 +535,7 @@ mod tests {
         };
         let mut wrong = Vec::new();
         for (args, verb) in cases {
-            let native = verb_in(here.clone(), false, verb, || async { None }).await;
+            let native = verb_in(here.clone(), false, verb, &mut WakeResult::default(), || async { None }).await;
             let native = (native.is_ok(), native.unwrap_or_else(|why| why));
             let theirs = script_says(&there, &args);
             if (native.0, plain(&native.1)) != (theirs.0, plain(&theirs.1)) {
@@ -542,6 +555,7 @@ mod tests {
                     Verb::Cancel {
                         id: letters.clone(),
                     },
+                    &mut WakeResult::default(),
                     || async { None },
                 )
                 .await;
@@ -549,7 +563,7 @@ mod tests {
             };
             assert_eq!(said, (true, if theirs { format!("Canceled {letters}.") } else { format!("Canceled {letters} (CI).") }));
         }
-        let listed_here = verb_in(here.clone(), false, Verb::List, || async { None })
+        let listed_here = verb_in(here.clone(), false, Verb::List, &mut WakeResult::default(), || async { None })
             .await
             .unwrap();
         let listed_there = script_says(&there, &["list"]).1;

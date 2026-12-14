@@ -65,6 +65,7 @@ fn ran_words(ran: std::io::Result<std::process::Output>, program: &Path) -> Said
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                wake: Default::default(),
                 send_result: None,
             }
         }
@@ -149,21 +150,13 @@ impl Work {
                 let Some(note) = given("note") else {
                     return refused("Add a note for yourself (note): what to do when you wake up.");
                 };
-                let mut verb = vec!["add", when];
-                if let Some(every) = given("every") {
-                    verb.extend(["--every", every]);
-                }
-                if let Some(summary) = given("summary") {
-                    verb.extend(["--summary", summary]);
-                }
-                verb.push(note);
                 let native = Verb::Add {
                     when: owned(when),
                     every: given("every").map(owned),
                     summary: given("summary").map(owned),
                     note: owned(note),
                 };
-                (verb, native)
+                (vec![], native)
             }
             "watch_for_change" => {
                 // A watch runs a command whenever it's due: in Ask First, only once the user was asked.
@@ -240,13 +233,15 @@ impl Work {
         // tombstone; an unlink by the legacy command cannot retire an inbox replay.
         // Native Windows also runs the other verbs here.
         // Goes when all supported peers, clients and rollback releases use the replacement.
-        let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. });
+        // Schedule here too so the saved due time travels with the command receipt.
+        let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. } | Verb::Add { .. });
         let run: Pin<Box<dyn Future<Output = Said> + Send>> = if directly {
             let (bot, owner) = (bot.map(|bot| bot.folder), owner.to_owned());
             Box::pin(async move {
                 let _schedule = schedule;
-                match wakes.run_verb(bot.as_deref(), &owner, native).await {
-                    Ok(text) => said(text),
+                let mut wake = Default::default();
+                match wakes.run_verb(bot.as_deref(), &owner, native, &mut wake).await {
+                    Ok(text) => Said { wake, ..said(text) },
                     Err(why) => refused(why),
                 }
             })
@@ -328,6 +323,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                wake: serde_json::from_value(result["wake"].clone()).unwrap_or_default(),
                 send_result: None,
             })
         };
@@ -370,7 +366,7 @@ impl Work {
         tokio::spawn(async move {
             let ran = run.await;
             let code = i32::from(ran.refused);
-            let result = json!({ "pid": std::process::id(), "result": { "output": ran.text, "code": code, "timedOut": false } });
+            let result = json!({ "pid": std::process::id(), "result": { "wake": ran.wake, "output": ran.text, "code": code, "timedOut": false } });
             let _ = kuvo_store::files::write_secret(&file, result.to_string().as_bytes());
             let _ = done.send(ran);
         });
