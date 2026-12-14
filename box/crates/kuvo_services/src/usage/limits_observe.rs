@@ -450,6 +450,13 @@ impl Service {
                     {
                         entry.facts.values_read = entry.facts.meter_read();
                     }
+                    // An idle check can carry a current plan forward, never revive one
+                    // invalidated by a failed sign-in or a newer incomplete reading.
+                    if problem.reason == Some(super::super::plan_facts::ProblemReason::NoSource)
+                        && entry.current_plan(now).is_none()
+                    {
+                        entry.facts.plan = None;
+                    }
                     entry.facts.problem = facts.problem;
                     entry.facts.checked = facts.checked;
                     entry.facts.next = facts.next;
