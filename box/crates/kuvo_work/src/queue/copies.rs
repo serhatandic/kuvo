@@ -193,6 +193,8 @@ impl Pages {
 
 #[derive(Default)]
 struct MemberSide {
+    /// The main we've checked our position with on this connection.
+    contacted: Option<ComputerKey>,
     asked: Option<Instant>,
     merge_sent: Option<Instant>,
     pages: Pages,
@@ -447,13 +449,15 @@ impl Copies {
                         *self.0.main.lock().await = MainSide::default();
                     }
                 }
-                // (One with no copy of this main's yet asks for it, rather than wait to be told.)
+                // A quick restart can go unnoticed by the main. Check even a saved copy
+                // once on connection, or a missed change waits for the next periodic copyAt.
                 let view = self.0.peers.view();
                 let sender = kuvo_wire::keys::encode(&main);
                 if view.relay_connected && !view.away(&main) && view.advertises(&main, FEATURE) {
                     let held_setup = setup.clone();
                     let pending = self.blocking(move |store| files::pending_merges(store, &held_setup)).await?;
                     let mut member = self.0.member.lock().await;
+                    let connecting = member.contacted != Some(main);
                     let send = !pending.is_empty() && member.merge_sent.is_none_or(|sent| sent.elapsed() >= ASKING_AGAIN);
                     if send { member.merge_sent = Some(Instant::now()); }
                     if pending.is_empty() { member.merge_sent = None; }
@@ -464,11 +468,15 @@ impl Copies {
                             self.send_to(&main, json!({"copyMerge":{"setup":setup,"rows":page}}));
                         }
                     }
-                    let ask = self.blocking(files::checked_mark).await?.is_none_or(|mark| mark.setup != setup || mark.main != sender);
-                    if ask { self.ask(&setup, &main).await?; }
-                    if ask || waiting_merges {
+                    let missing = self.blocking(files::checked_mark).await?.is_none_or(|mark| mark.setup != setup || mark.main != sender);
+                    if connecting || missing { self.ask(&setup, &main).await?; }
+                    if missing || waiting_merges {
                         return Ok(Some(kuvo_store::now_ms() + ASKING_AGAIN.as_millis() as i64));
                     }
+                } else {
+                    let mut member = self.0.member.lock().await;
+                    member.contacted = None;
+                    member.asked = None;
                 }
                 Ok(None)
             }
@@ -938,9 +946,10 @@ impl Copies {
 
     async fn ask(&self, setup: &str, main: &ComputerKey) -> Result<(), Error> {
         let mut member = self.0.member.lock().await;
-        if member.asked.is_some_and(|asked| asked.elapsed() < ASKING_AGAIN) {
+        if member.contacted == Some(*main) && member.asked.is_some_and(|asked| asked.elapsed() < ASKING_AGAIN) {
             return Ok(());
         }
+        member.contacted = Some(*main);
         member.asked = Some(Instant::now());
         drop(member);
         let sender = kuvo_wire::keys::encode(main);
