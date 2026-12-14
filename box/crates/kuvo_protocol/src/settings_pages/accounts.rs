@@ -142,7 +142,7 @@ fn sign_in(entry: &Value, here: bool) -> Value {
     } else {
         ""
     };
-    row["section"] = json!("signIn");
+    row["value"]["layout"] = json!("signIn");
     row["title"] = json!(title);
     if !title.is_empty() && state == "problem" && let Some(reason) = line.strip_suffix(&format!(" · {title}")) {
         row["line"] = json!(reason);
@@ -179,7 +179,7 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
     let engine = own["service"] == "opencode";
     let mut head = account_row(own, here, "agents");
     head["id"] = json!(format!("program-{id}"));
-    head["section"] = json!("program");
+    head["value"]["layout"] = json!("program");
     head["line"] = json!("");
     head.as_object_mut().unwrap().remove("tone");
     let mut accounts = Vec::new();
@@ -253,7 +253,7 @@ pub fn page(catalog: &Value, here: bool) -> Value {
         let retry = action["label"].as_str().filter(|_| action["route"] == "kuvo/agents/start")
             .map(|label| json!({"id":"startAgents","title":label,"placement":"button","busyWords":"Restarting…"}));
         groups.push(json!({"id":"agents-status","rows":[{"id":"coding-agents-unavailable","title":why,
-            "section":"agentsDown","kind":"actions","tone":"warning","actions":retry.into_iter().collect::<Vec<_>>()}]}));
+            "value":{"layout":"agentsDown"},"kind":"actions","tone":"warning","actions":retry.into_iter().collect::<Vec<_>>()}]}));
     }
     if down && !programs.iter().any(|r| r["service"] == "opencode") {
         let rows: Vec<_> = entries.clone().filter(|r| r["side"] == "engine").map(|r| sign_in(r, here)).collect();
@@ -275,12 +275,12 @@ pub fn page(catalog: &Value, here: bool) -> Value {
         }).collect::<Vec<_>>();
         groups.push(agent_card(own, &children, here, &catalog["engineDown"]));
     }
-    if let Some(first) = groups.iter_mut().find(|g| g["rows"][0]["section"] == "program") {
+    if let Some(first) = groups.iter_mut().find(|g| g["rows"][0]["value"]["layout"] == "program") {
         first["title"] = json!("Coding Agents");
     }
     if down {
         for row in groups.iter_mut().flat_map(|g| g["rows"].as_array_mut().unwrap()).chain(&mut more) {
-            if row["section"] == "agentsDown" { continue; }
+            if row["value"]["layout"] == "agentsDown" { continue; }
             row["actions"] = json!([]);
             row.as_object_mut().unwrap().remove("busy");
         }

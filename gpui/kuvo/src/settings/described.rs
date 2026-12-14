@@ -447,9 +447,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
     use super::rows::AccountLayout;
-    drawn.account_layout = match described.section.as_deref().filter(|_| drawing.section == "accounts") {
+    let account = described.value.as_ref().filter(|_| drawing.section == "accounts");
+    drawn.account_layout = match account.and_then(|value| value["layout"].as_str()) {
         Some("agentsDown") => Some(AccountLayout::Banner),
-        Some("program") => Some(AccountLayout::Program(described.value.as_ref()
+        Some("program") => Some(AccountLayout::Program(account
             .and_then(|value| value.get("details")).and_then(|details| serde_json::from_value(details.clone()).ok()))),
         Some("signIn") => Some(AccountLayout::SignIn),
         _ => None,
