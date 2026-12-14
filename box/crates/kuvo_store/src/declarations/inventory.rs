@@ -1474,6 +1474,30 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // The resident atomically saves and syncs tab order and verified
+    // addresses in run/pages.json for the next launch on this computer.
+    DataDeclaration {
+        kind: "browserTabs",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Browser tabs"],
+        shared: None,
+        external: None,
+    },
+    // Before removing a download, the resident syncs run/deleted-downloads/<id>
+    // and run/deleted-downloads-v1.json. Seven-day Undo needs the local key.
+    DataDeclaration {
+        kind: "deletedBrowserDownloads",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Deleted browser downloads"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "browserProfile",
         owner: Authority::Fixed(Owner::LocalComputer),
