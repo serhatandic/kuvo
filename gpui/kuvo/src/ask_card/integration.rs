@@ -140,12 +140,12 @@ impl AskCard {
         fields.iter().map(|field| Control::new(field, cx)).collect()
     }
 
-    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.answering.is_some() {
+    fn accept(&mut self, id: &str, displayed_url: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answering.is_some() || self.place.shown() != Some(id) {
             return;
         }
         let answers = match self.integration_request() {
-            Some(IntegrationRequest::Form { fields }) => {
+            Some(IntegrationRequest::Form { fields }) if displayed_url.is_none() => {
                 let mut answers = Map::new();
                 for (field, control) in fields.iter().zip(&self.controls) {
                     match control.value(field, cx) {
@@ -160,10 +160,13 @@ impl AskCard {
             }
             Some(IntegrationRequest::Url { url }) => {
                 let Some(url) = sign_in_address(url) else { return };
+                if displayed_url != Some(url.as_str()) {
+                    return;
+                }
                 cx.open_url(&url);
                 None
             }
-            None => return,
+            _ => return,
         };
         // Focus survives the editors being dropped, so the conversation
         // can hand the keyboard back to the composer after the reply.
@@ -189,7 +192,7 @@ impl AskCard {
         let busy = self.answering.is_some();
         let mut disabled = busy;
         let mut actions = div().flex().items_center().justify_end().gap(space::S2);
-        let (id, label) = match &ask.request {
+        let (id, label, displayed_url) = match &ask.request {
             IntegrationRequest::Form { fields } => {
                 if !fields.is_empty() {
                     let mut rows = div().id("integration-fields").max_h(window.viewport_size().height * 0.6).overflow_y_scroll();
@@ -200,20 +203,22 @@ impl AskCard {
                     }
                     parts.push(rows.into_any_element());
                 }
-                ("integration-send", "Send Answer")
+                ("integration-send", "Send Answer", None)
             }
             IntegrationRequest::Url { url } => {
                 let Some(url) = sign_in_address(url) else { return parts };
                 actions = actions.child(
                     div().min_w_0().flex_1().child(
-                        TextRow::wrapping("integration-url", url)
+                        TextRow::wrapping("integration-url", url.clone())
                             .debug_selector("integration-url")
                             .text_color(c.accent_text),
                     ),
                 );
-                ("integration-open", "Open Link")
+                ("integration-open", "Open Link", Some(url))
             }
         };
+        let presentation = self.presentation;
+        let ask_id = ask.id.clone();
         parts.push(
             actions
                 .child(
@@ -221,7 +226,10 @@ impl AskCard {
                         .outlined()
                         .size(ButtonSize::Small)
                         .disabled(busy)
-                        .on_click(cx.listener(|card, _, window, cx| {
+                        .on_click(cx.listener(move |card, _, window, cx| {
+                            if card.presentation != presentation {
+                                return;
+                            }
                             window.focus(&card.focus, cx);
                             card.answer(
                                 Answer::Integration {
@@ -237,7 +245,11 @@ impl AskCard {
                         .primary()
                         .size(ButtonSize::Small)
                         .disabled(disabled)
-                        .on_click(cx.listener(|card, _, window, cx| card.accept(window, cx))),
+                        .on_click(cx.listener(move |card, _, window, cx| {
+                            if card.presentation == presentation {
+                                card.accept(&ask_id, displayed_url.as_deref(), window, cx);
+                            }
+                        })),
                 )
                 .into_any_element(),
         );

@@ -172,6 +172,9 @@ pub struct AskCard {
     words: Entity<TextField>,
     key: Option<key::KeyFields>,
     controls: Vec<integration::Control>,
+    // A press belongs to one presentation, even when a replacement
+    // request has the same controls or reuses the ID with a new URL.
+    presentation: usize,
     instead: bool,
     /// A vault card's command shown whole, by its ask (folded to its first lines otherwise).
     whole_command: Option<String>,
@@ -257,6 +260,7 @@ impl AskCard {
             words,
             key: None,
             controls: Vec::new(),
+            presentation: 0,
             instead: false,
             whole_command: None,
             command_width: Rc::default(),
@@ -384,6 +388,7 @@ impl AskCard {
     /// Restore only editable text on the same pending question. No choices or actions.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.moved_on();
+        self.presentation = self.presentation.wrapping_add(1);
         self.controls = self.integration_controls(cx);
         self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(offer, cx));
         self.quiet_since = Some(cx.background_executor().now());
@@ -726,6 +731,7 @@ impl AskCard {
 
     fn header(&self, icon: IconName, title: SharedString, dismiss: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
+        let presentation = self.presentation;
         let count = self.place.count();
         let index = self.place.index().unwrap_or(0);
         // A locally shortened list (answered or unsupported asks) has its own positions
@@ -754,7 +760,10 @@ impl AskCard {
             .child(div().flex_none().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(c.warning)))
             .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
             .children(pager.map(|p| div().flex_none().child(p)))
-            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(|this, _, window, cx| {
+            .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| {
+                if this.presentation != presentation {
+                    return;
+                }
                 if this.integration_request().is_some() {
                     window.focus(&this.focus, cx);
                 }
@@ -1024,7 +1033,7 @@ impl Render for AskCard {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
             .map(|frame| {
                 if self.integration_request().is_some() {
-                    let body = div().flex().flex_col().gap(space::S3).p(space::S4).children(parts).children(failed);
+                    let body = div().id(("integration-card", self.presentation)).flex().flex_col().gap(space::S3).p(space::S4).children(parts).children(failed);
                     frame.child(kuvo_ui::Card::new().flush().child(body))
                 } else {
                     frame.flex().flex_col().gap(space::S3).p(space::S4)

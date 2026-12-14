@@ -2819,3 +2819,28 @@ fn integration_open_uses_the_validated_address_even_with_a_link_in_the_label(cx:
     click(cx, "integration-open");
     assert_eq!(cx.opened_url().as_deref(), Some("https://xn--80a.example.test/login"));
 }
+
+#[gpui::test]
+fn integration_form_buttons_never_answer_a_replacement_card(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let form = |id| json!({"session":"ses_limits","kind":"elicitation","mode":"form","id":id,
+        "server":id,"message":id,"title":id,"fields":[],"dismiss":true});
+    let mut forms = vec![form("a"), form("b"), form("c"), form("d")];
+    stand_in.set_asks("ses_limits", forms.clone());
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    for action in ["integration-send", "integration-decline", "ask-dismiss"] {
+        let at = bounds(cx, action).unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        forms.remove(0);
+        stand_in.set_asks("ses_limits", forms.clone());
+        let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
+        view.update(cx, |view, cx| view.take_asks(asks, cx));
+        cx.run_until_parked();
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let id = forms[0]["id"].as_str().unwrap();
+        assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}")).is_empty());
+    }
+}
