@@ -124,7 +124,7 @@ async fn inline_key(
         return resident.on_lane(move |_| book.release_key(&id, &ticket)).await;
     }
     let session = ask.session.as_deref().ok_or_else(invalid)?;
-    if ask.kind != super::asks::AskKind::Item || ask.want_kind.as_deref() != Some("api-key") {
+    if ask.kind != super::asks::AskKind::Item || ask.wanted_words().is_none() {
         return Err(invalid());
     }
     let caller = resident.broker.reader.caller(session).await;
@@ -140,10 +140,9 @@ async fn inline_key(
         return resident.block(move |local| {
             local.require_unlocked()?;
             local.vault.check_whole()?;
-            if local.vault.items()?.iter().any(|item| item.for_agents() && ask.accepts(item)) {
-                return Err(invalid());
-            }
-            book.reserve_key(&id, ticket, runtime)
+            let existing = local.vault.fleet_items()?.into_iter().map(|item| item.id)
+                .chain(local.vault.listed_items().map(|(id, _)| id.to_owned())).collect();
+            book.reserve_key(&id, ticket, existing, runtime)
         }).await;
     }
     let saved = super::items::ItemVersion {
@@ -155,7 +154,7 @@ async fn inline_key(
         local.require_unlocked()?;
         // A catalogue entry isn't a copy. Until the item and its encrypted
         // value are installed, leave the reservation intact for a retry.
-        let item = local.vault.item(&saved.id)?.ok_or_else(|| Error::refused(425, "Waiting for the saved key on this computer."))?;
+        let item = local.vault.item(&saved.id)?.ok_or_else(|| Error::refused(425, "Waiting for the saved item on this computer."))?;
         if !ask.accepts(&item) || !item.for_agents() || item.version() != saved { return Err(invalid()); }
         drop(local.vault.values_for_use(&item)?);
         book.reply_with_ticket(&id, ask.session.as_deref(), Answer {

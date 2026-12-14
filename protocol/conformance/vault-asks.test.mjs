@@ -106,6 +106,42 @@ test("a bot's request for a Vault item is in the bell as Needs You, by name only
   await box.agents.finishTurn(session.id);
 });
 
+test("an existing key stays optional while a bot waits for a new named key", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const session = scout(box);
+  const proc = box.start();
+  const ask = box.connect(await proc.ready());
+  const old = await addKey(ask, "BOAT_API_KEY", randomBytes(18).toString("base64url"));
+  const args = { kind: "api-key", name: "BOAT_SERVICE_KEY", need: "a new key", why: "Check limits." };
+  await asking(box, session, args);
+  const pending = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_ask", arguments: args });
+  pending.catch(() => {});
+  const route = `kuvo/sessions/${session.id}/asks`;
+  const current = async () => (await ask("GET", route, undefined, header)).json?.asks?.find(card => card.kind === "vault");
+  const card = await until(current, "Missing request");
+  assert.equal(card.addApiKey?.name, args.name);
+  assert.ok(card.choices.some(choice => choice.item === old.id));
+  assert.ok(!card.keys?.return);
+  assert.equal((await ask("POST", route + "/" + card.id, { answer: "once" }, header)).status, 400);
+  const receipt = { session: session.id, ticket: "fixture-ticket" };
+  const reply = body => ask("POST", VAULT + "/asks/" + card.id, { ...receipt, ...body }, header);
+  assert.equal((await reply({ answer: "reserveKey" })).status, 200);
+  const value = randomBytes(18).toString("base64url");
+  const saved = await ask("POST", VAULT + "/items", {
+    kind: "key", name: card.addApiKey.name, values: { value }, who: [], onlyHere: card.addApiKey.onlyHere, inlineKey: true,
+  }, header);
+  assert.equal(saved.status, 200);
+  const { item, revision } = saved.json;
+  assert.notEqual(item.id, old.id);
+  assert.equal((await current())?.id, card.id);
+  assert.equal((await reply({ answer: "allowKey", item: item.id, changed: item.changed, revision })).status, 200);
+  const answer = (await pending).json;
+  assert.ok(answer.text.includes(item.name) && !answer.text.includes(old.name));
+  assert.ok(!answer.text.includes(value) && !proc.log().includes(value));
+  await box.agents.finishTurn(session.id);
+});
+
 test("a request asked on one computer and answered from the app on another leaves both bells", {
   skip: !hasWire(), timeout: 180000,
 }, async t => {

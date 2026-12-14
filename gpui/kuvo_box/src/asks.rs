@@ -214,6 +214,8 @@ pub struct Vault {
     pub note: Option<String>,
     #[serde(rename = "addApiKey")]
     pub add_api_key: Option<AddApiKey>,
+    #[serde(rename = "addItem")]
+    pub add_item: Option<AddItem>,
     pub choices: Vec<Choice>,
     /// The command it would run with them (`vault_run`), whole.
     #[serde(default)]
@@ -225,6 +227,35 @@ pub struct Vault {
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
     #[serde(default)]
     pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItemKind { ApiKey, SignIn, SshKey, File, Note }
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddItem {
+    pub form: AddApiKey,
+    pub kind: ItemKind,
+    pub site_label: Option<String>,
+    pub username_label: Option<String>,
+}
+
+impl Vault {
+    pub fn entry(&self) -> Option<AddItem> {
+        self.add_item.clone().or_else(|| self.add_api_key.clone().map(|form| AddItem {
+            form, kind: ItemKind::ApiKey, site_label: None, username_label: None,
+        }))
+    }
+}
+
+/// Input from the open card. Never part of an ask reply or a draft.
+pub struct NewItem {
+    pub name: String,
+    pub value: String,
+    pub site: Option<String>,
+    pub username: Option<String>,
 }
 
 /// The box offers this action only after checking the requested kind. Never carries a secret.
@@ -375,9 +406,12 @@ impl BoxClient {
         local.here().then_some(local)
     }
 
-    /// Reserve the request at its owner before handing the key to this computer.
+    /// Reserve the request at its owner before handing the item to this computer.
     /// The owner sees only a ticket and the saved item's identity, never the value.
-    pub fn save_requested_key(&self, session: &str, ask: &str, offer: AddApiKey, name: String, value: String) -> std::result::Result<(), String> {
+    pub fn save_requested_item(&self, session: &str, ask: &str, entry: AddItem, input: NewItem) -> std::result::Result<(), String> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let offer = entry.form;
+        let NewItem { name, value, site, username } = input;
         #[derive(Deserialize)]
         struct Saved { item: Item, revision: Option<String> }
         #[derive(Deserialize)]
@@ -394,8 +428,23 @@ impl BoxClient {
             return Err(offer.save_failed);
         }
         let release = || { let _ = self.send(&Request::post(&path, action("releaseKey"))); };
-        let mut body = json!({ "kind":"key", "name":name, "who":[], "onlyHere":offer.only_here, "inlineKey":true, "values":{} });
-        body["values"]["value"] = Value::String(value);
+        let mut body = json!({"name":name, "who":[], "onlyHere":offer.only_here, "inlineKey":true, "values":{}});
+        let (kind, field, value) = match entry.kind {
+            ItemKind::ApiKey => ("key", "value", value),
+            ItemKind::SshKey => ("key", "private_key", value),
+            ItemKind::Note => ("note", "text", value),
+            ItemKind::SignIn => {
+                body["sites"] = json!([site]);
+                body["username"] = json!(username);
+                ("login", "password", value)
+            }
+            ItemKind::File => {
+                body["fileName"] = json!(name);
+                ("file", "file", STANDARD.encode(value))
+            }
+        };
+        body["kind"] = json!(kind);
+        body["values"][field] = Value::String(value);
         let saved: Saved = match local.value(&Request::post("kuvo/vault/items", body)) {
             Ok(saved) => saved,
             Err(error) => {
