@@ -277,12 +277,21 @@ impl Resident {
             return Ok(Answer::failure("Say what you need and why."));
         }
         // (Hidden first, then trimmed and cut to length: a value cut short would no longer be found.)
-        let heard = self.hear(caller, [need.to_owned(), why.to_owned()]).await?;
-        let (need, why) = match heard.shown {
-            Some([need, why]) => (Some(one_line(&need, 200).trim().to_owned()), one_line(&why, 300).trim().to_owned()),
-            None => (None, UNCHECKED.to_owned()),
+        let name = text(args, "name").unwrap_or_default();
+        let site = text(args, "site").unwrap_or_default();
+        let host = super::site_of(site).filter(|host| host.len() <= 253).unwrap_or_default();
+        // The suggestion and site are kept in the same journal as the reason.
+        // Check the original site too, before URL parsing can change a value.
+        let heard = self.hear(caller, [need.to_owned(), why.to_owned(), name.to_owned(), site.to_owned(), host.clone()]).await?;
+        let (need, why, want_name, site) = match heard.shown {
+            Some([need, why, shown_name, shown_site, shown_host]) => (
+                Some(one_line(&need, 200).trim().to_owned()),
+                one_line(&why, 300).trim().to_owned(),
+                (shown_name == name).then(|| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty()),
+                (shown_site == site && shown_host == host && !host.is_empty()).then_some(host),
+            ),
+            None => (None, UNCHECKED.to_owned(), None, None),
         };
-        let site = text(args, "site").and_then(super::site_of);
         let place = Where {
             site: site.clone(),
             program: None,
@@ -294,7 +303,7 @@ impl Resident {
         let mut question = self.broker.question(AskKind::Item, caller).await;
         question.need = need;
         question.want_kind = text(args, "kind").filter(|kind| ASKED_KINDS.contains(kind)).map(str::to_owned);
-        question.want_name = text(args, "name").map(|name| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty());
+        question.want_name = want_name;
         question.why = Some(why);
         question.words = Some(heard.mark);
         question.site = site;
@@ -522,7 +531,7 @@ mod tests {
         });
         tokio::select! {
             changed = waiting.changed() => changed.unwrap(),
-            ended = &mut asking => panic!("{tool} ended without asking: {}", ended.unwrap().unwrap().text),
+            _ = &mut asking => panic!("{tool} ended without asking"),
         }
         let notice = waiting.borrow_and_update()[0].clone();
         let question = resident.broker.asks.list().remove(0);
@@ -976,4 +985,38 @@ mod tests {
         assert!(resident.authorize(&replacement, &scout(), &Where::default(), false, &CancellationToken::new()).await.unwrap().is_err());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_standing_grant_never_answers_another_item_request() {
+        let root = tempfile::tempdir().unwrap();
+        let here = resident(root.path());
+        here.with(|local| local.vault.make().map(drop)).unwrap();
+        let old = add(&here, json!({"kind":"key","name":"BOAT_API_KEY","sites":["boat.test"],"values":{"value":TOKEN}}), Some(&[]));
+        let mut args = json!({"kind":"api-key","name":"BOAT_API_KEY","need":"a key","why":"Check limits."});
+        let give = asks::Answer { decision: Decision::Always, item: Some(old.id.clone()), ..Default::default() };
+        ask(root.path(), &here, "vault_ask", args.clone(), give).await;
+        let grants = here.with(|local| local.vault.grants()).unwrap();
+        assert!(scout().grant(&old, &grants, false) == Some(How::Own));
+        args["name"] = json!("BOAT_SERVICE_KEY");
+        for site in [json!("boat.test"), Value::Null, json!("api.boat.test")] {
+            args["site"] = site;
+            let (_, answer) = ask(root.path(), &here, "vault_ask", args.clone(), asks::Answer::default()).await;
+            assert!(!answer.text.contains(&old.name));
+            assert!(!here.broker.has_once(&scout(), &old, false));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn request_metadata_keeps_values_out_of_activity_and_pending_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let here = resident(root.path());
+        here.with(|local| local.vault.make().map(drop)).unwrap();
+        let value = "fixturehidden123";
+        add(&here, json!({"kind":"key","name":"Old","values":{"value":value}}), None);
+        for (field, input) in [("name", format!("../{value}")), ("site", format!("{value}.example.test"))] {
+            let mut args = json!({"need":"a key","why":"Check limits.","kind":"api-key"});
+            args[field] = json!(input);
+            let (asked, _) = ask(root.path(), &here, "vault_ask", args, asks::Answer::default()).await;
+            assert!(!asked.everywhere.contains(value), "value escaped through {field}");
+        }
+    }
 }

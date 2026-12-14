@@ -321,6 +321,11 @@ impl Question {
         if one.words.is_some() && other.words.is_some() {
             one.need = other.need.clone();
             one.why = other.why.clone();
+            if one.kind == AskKind::Item {
+                // The mark covers the original name and site, including any hidden parts.
+                one.want_name = other.want_name.clone();
+                one.site = other.site.clone();
+            }
         }
         &one == other
     }
