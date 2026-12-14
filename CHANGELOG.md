@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
+
 - Small browser downloads keep their file names and appear in Storage even when Chrome reserves a temporary name first.
 - Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
 - When your main computer is away, Kuvo tells you immediately if you try to rename or unlink a computer or add one over SSH. It also tells you when to try again.

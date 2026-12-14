@@ -742,12 +742,12 @@ fn finder() -> [Value; 2] {
     [
         json!({
             "name": own_tools::FIND,
-            "description": "Finds Kuvo's tools that aren't in your list and describes them: the browser, the Vault, wake-ups, sessions, projects, models, help with Kuvo, the Work Queue's labels and more. Give a tool's name or a few words for its description and arguments; with nothing, it lists them all. Run one with call_tool.",
+            "description": "Finds Kuvo's tools that aren't in your list and describes them: the browser, the Vault, wake-ups, sessions, projects, models, help with Kuvo, the Work Queue's labels and more. Give a tool's name or a few words for its description and arguments; with nothing, it lists them all. Run one with call_tool. Long answers include a local file path.",
             "inputSchema": {"type":"object","properties":{"query":{"type":"string","description":"Tool names or words, like \"browser\" or \"list_projects\"."}}}
         }),
         json!({
             "name": own_tools::CALL,
-            "description": "Runs one of Kuvo's tools that isn't in your list (find_tools gives its name and arguments). It does just what the tool does when called directly.",
+            "description": "Runs one of Kuvo's tools that isn't in your list (find_tools gives its name and arguments). It does just what the tool does when called directly. Long answers include a local file path.",
             "inputSchema": {"type":"object","properties":{"name":{"type":"string","description":"The tool's name, like \"browser_navigate\"."},"arguments":{"type":"object","description":"The tool's arguments."}},"required":["name"]}
         }),
     ]

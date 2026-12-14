@@ -99,6 +99,13 @@ async function listsAndFinds(tools) {
   const described = JSON.parse(found.text.split("\n")[0]);
   assert.equal(described[0].name, "queue_labels", found.text);
   assert.equal(described[0].inputSchema?.type, "object", found.text);
+  const many = await tools.call("find_tools", { query: "queue" });
+  assert.equal(many.isError, false);
+  assert.ok(Buffer.byteLength(many.text) < 6000);
+  const first = JSON.parse(many.text.split("\n")[0]);
+  assert.ok(first.some(tool => tool.name === "queue_list"));
+  const complete = fs.readFileSync(many.text.split("\n").at(-1), "utf8");
+  assert.ok(JSON.parse(complete.split("\n")[0]).some(tool => tool.name === "queue_update"));
 }
 
 /** The conversation's call_tool step, shown as the tool it ran with that tool's arguments. */
@@ -463,4 +470,37 @@ test("Claude Code's native child keeps its own role's permission on an indirect 
   assert.match(blocked.text, /permissions don't allow kuvo_help/);
   write(path.join(box.env.HOME, "go-child"), "");
   await until(async () => (await transcript(box.listener, box.route)).some(row => row.type === "idle"), "The turn never ended.", 30000);
+});
+
+test("a long conversation gives its latest message and a file with the middle too", { timeout: 90000 }, async t => {
+  const of = "ses_history";
+  const messages = Array.from({ length: 180 }, (_, i) => ({
+    id: "msg_" + i, type: "user", text: `record-${1000+i} ` + "Check the project on São Paulo’s computer. ".repeat(5),
+  }));
+  const box = await onBox(t,
+    (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
+    (home, id, directory) => {
+      seedSession(home, id, { directory, model: "default", ...allowed });
+      seedSession(home, of, { directory });
+      write(path.join(home, "agents/sessions", of, "messages.json"), JSON.stringify(messages));
+    });
+  write(path.join(box.env.HOME, "claude-script.json"), JSON.stringify({
+    "read": [{ until: "go" }, result(["$UUID"])],
+  }));
+  const sent = await request(box.listener, "POST", box.route + "/prompt", { id: "msg_read", text: "read" }, headers, 45000);
+  assert.equal(sent.status, 200);
+  const server = await until(() => heard(path.join(box.env.HOME, "claude-heard.jsonl"))
+    .find(line => line.request?.servers?.kuvo)?.request.servers.kuvo, "No tool connection", 30000);
+  const tools = new Tools(server, box.env);
+  t.after(() => tools.close());
+  await tools.open();
+  const answer = await tools.call("read_conversation", { of });
+  write(path.join(box.env.HOME, "go"), "");
+  assert.equal(answer.isError, false, answer.text?.slice(0, 300));
+  assert.ok(answer.text.includes("record-1179"), answer.text.slice(-300));
+  assert.ok(Buffer.byteLength(answer.text) < 6000, Buffer.byteLength(answer.text));
+  const file = answer.text.split("\n").at(-1);
+  assert.ok(fs.realpathSync(file).startsWith(fs.realpathSync(box.home) + path.sep));
+  const full = fs.readFileSync(file, "utf8");
+  for (const row of messages) assert.ok(full.includes(row.text.trim()), row.id);
 });

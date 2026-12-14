@@ -199,7 +199,7 @@ pub(super) async fn run_tool(
             say(if value.is_empty() {
                 "(no text)".into()
             } else {
-                trimmed(value, 30_000, "\n… (cut)")
+                value.to_owned()
             })
         }
         "browser_click" => {
