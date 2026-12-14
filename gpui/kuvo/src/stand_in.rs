@@ -4477,7 +4477,7 @@ impl StandIn {
             ("POST", ["kuvo", "projects", "bring-back"]) => {
                 state.project_calls.push(json!({ "route": route, "body": body }));
                 answer(202, json!({ "bringBack": { "id": "bb_1", "state": "fetching", "branch": null, "commits": 0, "files": 0, "error": null,
-                    "shown": { "tone": "working", "words": "Bringing the changes to This Mac…", "short": "Bringing…", "card": false } } }))
+                    "shown": { "tone": "working", "words": "Bringing the changes to MacBook Pro…", "short": "Bringing…", "card": false } } }))
             }
             ("POST", ["kuvo", "sessions", session, "delivery"]) => {
                 let owner = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());

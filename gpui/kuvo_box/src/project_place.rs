@@ -1,4 +1,4 @@
-//! A session's project being put on another computer (a sandbox), as its message page carries it
+//! A session's project being put on another of your computers, as its message page carries it
 //! (`project`, `projects.place`): what to say over its composer, in its box's words, and the one
 //! call for each of its actions, all made to this computer's own box, which forwards them.
 
@@ -113,7 +113,7 @@ mod tests {
         let project: Project = serde_json::from_value(serde_json::json!({
             "placement": "plc_1", "computer": "key_sb", "directory": "/home/kuvo/website", "state": "copying",
             "progress": { "doneBytes": 45, "totalBytes": 100 }, "waiting": null, "error": null,
-            "shown": { "tone": "info", "words": "Getting website ready on Sandbox… 45%", "short": "45%", "card": false },
+            "shown": { "tone": "info", "words": "Getting website ready on Studio… 45%", "short": "45%", "card": false },
             "env": { "found": [".env"], "asked": false, "copied": false, "shown": { "tone": "info", "words": "website has files Git doesn’t keep: …", "card": true, "action": { "id": "copy_env", "label": "Also copy .env files" } } },
             "changes": null, "bringBack": null,
         }))

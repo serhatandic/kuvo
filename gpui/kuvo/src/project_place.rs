@@ -1,4 +1,4 @@
-//! A session's project being put on the computer it runs on (a sandbox), said over its composer
+//! A session's project being put on the computer it runs on (another of yours), said over its composer
 //! as its box words it (`project` on its page): getting it ready, the choice to copy its `.env`
 //! files, what's in the way, and its changes brought back to this computer. A card where the person
 //! has something to decide or fix; a line otherwise. Each action is one call to this computer's
