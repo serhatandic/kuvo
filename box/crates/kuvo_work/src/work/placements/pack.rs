@@ -180,11 +180,19 @@ pub async fn own_changes(folder: &Path, placed: &super::model::Placed) -> bool {
     let is_git = folder.join(".git").exists();
     let head = if is_git { git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
     if head != placed.head { return true; }
-    let then: BTreeMap<&String, &String> = placed.files.iter().filter(|(path, _)| !source::env_like(path)).collect();
-    match working(folder, is_git).await {
-        Ok((files, _)) => files.iter().filter(|(path, _)| !source::env_like(path)).collect::<BTreeMap<_, _>>() != then,
-        Err(_) => true,
+    let Ok((files, _)) = working(folder, is_git).await else { return true };
+    // (A `.env`-style file git tracks is one of its files like any other: an edit to it here is
+    // this computer's own. One git doesn't track is never among the working files now, so it's
+    // left out of what was placed too.)
+    let mut then: BTreeMap<&String, &String> = BTreeMap::new();
+    for (path, digest) in &placed.files {
+        if source::env_like(path) && !files.contains_key(path) {
+            let tracked = is_git && git(folder, &["cat-file", "-e", &format!("HEAD:{path}")], &[]).await.is_some();
+            if !tracked { continue; }
+        }
+        then.insert(path, digest);
     }
+    files.iter().collect::<BTreeMap<_, _>>() != then
 }
 
 /// Every file in a folder that isn't a repository, but build and cache folders and `.env`-style
