@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct Tree {
     project: PathBuf,
     root: PathBuf,
@@ -36,6 +36,16 @@ struct Tree {
 }
 
 impl Tree {
+    fn view(&self, rows: &[WorktreeConversation]) -> Value {
+        let here: Vec<_> = rows.iter().filter(|row| self.contains(row)).collect();
+        let mut view = json!({"path":self.root,"folder":self.folder(),"project":self.project,"projectName":self.project.file_name().unwrap_or_default().to_string_lossy(),
+                "branch":self.branch,"sessions":here.len(),"archived":here.iter().filter(|row| row.archived).count(),"working":here.iter().any(|row| row.running)});
+        if let Some(base) = &self.base {
+            view["base"] = json!(base);
+        }
+        view
+    }
+
     fn folder(&self) -> &Path {
         self.folder.as_deref().unwrap_or(&self.root)
     }
@@ -493,6 +503,128 @@ async fn listed_saved(saved: &Saved) -> Value {
     row
 }
 
+/// Projects and Storage share one bounded Git scan. The settings streams wake when
+/// it finishes. Replacing the records drops the receiver and cancels the old scan.
+#[derive(Default)]
+pub(crate) struct Checks {
+    scan: std::sync::Mutex<Option<Scan>>,
+    pub(crate) changed: tokio::sync::watch::Sender<()>,
+}
+
+#[derive(Default)]
+struct Status {
+    uncommitted: Option<bool>,
+    ahead: Option<u64>,
+}
+
+impl Status {
+    async fn read(tree: Tree) -> Self {
+        if !tree.root.exists() {
+            return Self::default();
+        }
+        Self {
+            uncommitted: dirty(&tree).await,
+            ahead: ahead(&tree).await,
+        }
+    }
+
+    fn apply(&self, view: &mut Value) {
+        if let Some(value) = self.uncommitted {
+            view["uncommitted"] = json!(value);
+        }
+        if let Some(value) = self.ahead {
+            view["ahead"] = json!(value);
+        }
+    }
+}
+
+async fn check(trees: Vec<Tree>) -> Vec<Status> {
+    use futures_util::{StreamExt, stream};
+    stream::iter(trees)
+        .map(Status::read)
+        .buffered(2)
+        .collect()
+        .await
+}
+
+struct Scan {
+    trees: Vec<Tree>,
+    result: tokio::sync::watch::Receiver<Option<(std::time::Instant, Vec<Status>)>>,
+}
+
+impl Checks {
+    pub(crate) async fn list(
+        &self,
+        home: &Path,
+        engine: &Engine,
+        whole_tab: bool,
+    ) -> Result<(Value, Value), Refusal> {
+        let records = WORKTREE_RECORDS
+            .read(&home.join("box/worktrees.json"))
+            .map_err(super::unsupported)?
+            .map(|record| record.fields)
+            .unwrap_or_default();
+        let trees: Vec<Tree> = records
+            .get("worktrees")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(storage)?
+            .unwrap_or_default();
+        let rows = match trees.first() {
+            Some(first) => engine
+                .worktree_sessions()
+                .await
+                .map_err(|error| inventory_unknown(first, error))?,
+            None => Vec::new(),
+        };
+        let mut views: Vec<_> = trees.iter().map(|tree| tree.view(&rows)).collect();
+        // Only a tab can use the background scan. Actions must recheck every row
+        // before accepting a revision, and older section readers expect a complete page.
+        let checking = if whole_tab {
+            !trees.is_empty() && !self.apply(trees, &mut views)
+        } else {
+            for (view, status) in views.iter_mut().zip(check(trees).await) {
+                status.apply(view);
+            }
+            false
+        };
+        Ok((
+            json!({"worktrees":views,"checking":checking}),
+            Value::Object(records),
+        ))
+    }
+
+    fn apply(&self, trees: Vec<Tree>, views: &mut [Value]) -> bool {
+        let mut current = self.scan.lock().expect("worktree checks");
+        if let Some(scan) = current.as_ref().filter(|scan| scan.trees == trees) {
+            let result = scan.result.borrow();
+            let Some((at, values)) = result.as_ref() else {
+                return false;
+            };
+            if at.elapsed() < Duration::from_secs(60) {
+                for (view, status) in views.iter_mut().zip(values) {
+                    status.apply(view);
+                }
+                return true;
+            }
+        }
+        let (send, result) = tokio::sync::watch::channel(None);
+        *current = Some(Scan {
+            trees: trees.clone(),
+            result,
+        });
+        let changed = self.changed.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = send.closed() => (),
+                values = check(trees) => if send.send(Some((std::time::Instant::now(), values))).is_ok() { changed.send_replace(()); }
+            }
+        });
+        false
+    }
+}
+
 #[derive(Clone)]
 struct Owner {
     engine: Engine,
@@ -519,12 +651,7 @@ impl Owner {
                 worktrees.push(json!(tree));
                 continue;
             }
-            let here: Vec<_> = rows.iter().filter(|row| tree.contains(row)).collect();
-            let mut view = json!({"path":tree.root,"folder":tree.folder(),"project":tree.project,"projectName":tree.project.file_name().unwrap_or_default().to_string_lossy(),
-                "branch":tree.branch,"sessions":here.len(),"archived":here.iter().filter(|row| row.archived).count(),"working":here.iter().any(|row| row.running)});
-            if let Some(base) = &tree.base {
-                view["base"] = json!(base);
-            }
+            let mut view = tree.view(&rows);
             if tree.root.exists() {
                 if let Some(value) = dirty(&tree).await {
                     view["uncommitted"] = json!(value);

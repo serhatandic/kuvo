@@ -20,7 +20,7 @@ struct Tile {
 fn tiles(panel: &SidePanel, computer: &BoxClient, place: Option<&Place>) -> Vec<Tile> {
     let mut tiles = Vec::new();
     // (A side chat starts on the conversation's computer: one that has them.)
-    if panel.key.is_some() && computer.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
+    if panel.session().is_some() && computer.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
         tiles.push(Tile { id: "tile-side-chat", icon: IconName::Message, label: "Side chat", kind: Kind::SideChat(None) });
     }
     // A terminal on the conversation's computer: another computer's over the relay, this Mac's

@@ -55,14 +55,6 @@ fn fresh() -> String {
     let _ = getrandom::fill(&mut bytes);
     hex::encode(bytes)
 }
-fn trimmed(text: &str, limit: usize, tail: &str) -> String {
-    let mut chars = text.chars();
-    let mut out = chars.by_ref().take(limit).collect::<String>();
-    if chars.next().is_some() {
-        out.push_str(tail);
-    }
-    out
-}
 fn home() -> PathBuf {
     kuvo_os::platform::Account::current()
         .and_then(|a| {
@@ -104,14 +96,15 @@ impl Living {
         if !input.contains(' ')
             && (input.contains('.') || input.starts_with("localhost") || input.contains(':'))
         {
-            return Some(format!(
-                "{}://{input}",
-                if input.starts_with("localhost") || input.starts_with("127.") {
-                    "http"
-                } else {
-                    "https"
-                }
-            ));
+            let scheme = if input.starts_with("localhost") || input.starts_with("127.") {
+                "http"
+            } else {
+                "https"
+            };
+            // Match the address Chrome commits, including a bare host's trailing slash.
+            return Url::parse(&format!("{scheme}://{input}"))
+                .ok()
+                .map(|url| url.to_string());
         }
         let settings: Value = kuvo_store::files::text_of(&self.home.join("browser/settings.json"))
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -200,6 +193,10 @@ impl Living {
             } else {
                 readable = None;
             }
+            // A page that closed itself has nothing to wait for.
+            if !self.tabs.lock().await.open(&p.target) {
+                break;
+            }
             sleep(Duration::from_millis(150)).await;
         }
         sleep(Duration::from_millis(if navigated { 500 } else { 350 })).await;
@@ -209,6 +206,11 @@ impl Living {
         let target = self
             .destination(input)
             .ok_or_else(|| bad(format!("Not an address or search: {input}")))?;
+        self.navigate(p, &target).await
+    }
+
+    pub(super) async fn navigate(&self, p: &Page, target: &str) -> io::Result<Value> {
+        self.tabs.lock().await.restore_urls.insert(p.target.clone(), target.to_owned());
         self.pipe
             .call("Page.navigate", json!({"url":target}), Some(&p.session))
             .await
@@ -338,6 +340,8 @@ impl<'a> Context<'a> {
         }
         self.guard.take();
         self.live.tabs.lock().await.working.remove(&self.p.target);
+        // The step may have changed the page's title with no navigation.
+        self.live.learn_title(&self.p.target).await;
         self.live.tell(
             "Kuvo.status",
             json!({"working":false,"pages":[],"workers":[]}),
@@ -345,6 +349,31 @@ impl<'a> Context<'a> {
         self.live.publish().await;
         self.live.dirty(&self.p.target);
         self.live.restore_after_idle(&self.p.target).await;
+    }
+    /// Lets the page settle after a step in it. A page the step closed (a sign-in window's last
+    /// button) leaves the agent on the tab it goes on in, as its next step would.
+    async fn settle(&mut self, navigated: bool) -> io::Result<()> {
+        self.live.settle(&self.p, navigated).await;
+        if self.left_closed().await? {
+            self.live.settle(&self.p, false).await;
+        }
+        Ok(())
+    }
+    /// Whether the page had closed, and the agent is on another now.
+    async fn left_closed(&mut self) -> io::Result<bool> {
+        if self
+            .live
+            .refresh_targets()
+            .await?
+            .iter()
+            .any(|t| t.target_id == self.p.target)
+        {
+            return Ok(false);
+        }
+        self.disengage().await;
+        self.p = self.live.choose(self.caller, &self.rights, &mut self.permit).await?;
+        self.engage().await?;
+        Ok(true)
     }
     async fn pause(&mut self) {
         self.disengage().await;
@@ -454,15 +483,7 @@ impl<'a> Context<'a> {
         let below = result["below"].as_i64().unwrap_or(0);
         let above = result["above"].as_i64().unwrap_or(0);
         let body = words(&result["text"]);
-        let body = if body.is_empty() {
-            "(no visible content)".into()
-        } else {
-            trimmed(
-                body,
-                18_000,
-                "\n… (cut; scroll or use browser_text for more)",
-            )
-        };
+        let body = if body.is_empty() { "(no visible content)" } else { body };
         let passkey = self
             .live
             .tabs
@@ -612,47 +633,31 @@ fn describe(target: &Target, rights: &Access) -> String {
     }
 }
 async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::Result<String> {
-    let targets = live.refresh_targets().await?;
+    live.refresh_targets().await?;
+    live.publish().await;
     let state = live.tabs.lock().await;
-    let active = caller
-        .and_then(|caller| {
-            state
-                .claims
-                .iter()
-                .filter(|(_, c)| c.session == caller)
-                .max_by_key(|(_, c)| c.used)
-                .map(|(id, _)| id)
-        })
-        .or(state
-            .active
-            .as_ref()
-            .filter(|id| !state.panel_tabs.contains_key(*id)));
-    if targets.is_empty() {
-        return Ok("No tabs are open.".into());
+    // Preserve the computer's tab numbers so a hidden tab cannot shift
+    // the number the user points to. Filter before reading titles or URLs.
+    let mut listed = Vec::new();
+    for (i, target) in state.targets.iter().enumerate() {
+        let id = &target.target_id;
+        if !state.available_to(id, caller) || state.held.contains_key(id) {
+            continue;
+        }
+        let personal = state.panel_tabs.contains_key(id);
+        let active = state.active.as_ref() == Some(id);
+        listed.push(format!(
+            "[{}] {}{}{}",
+            i + 1,
+            describe(target, rights),
+            if personal { " (user’s tab)" } else { "" },
+            if active { " (in use)" } else { "" },
+        ));
     }
-    Ok(format!(
-        "Tabs:\n{}",
-        targets
-            .iter()
-            .enumerate()
-            .map(|(i, t)| format!(
-                "[{}] {}{}{}",
-                i + 1,
-                describe(t, rights),
-                if state.panel_tabs.contains_key(&t.target_id) {
-                    " (user’s tab)"
-                } else {
-                    ""
-                },
-                if active == Some(&t.target_id) {
-                    " (in use)"
-                } else {
-                    ""
-                }
-            ))
-            .collect::<Vec<_>>()
-            .join("\n")
-    ))
+    if listed.is_empty() {
+        return Ok("No tabs are available to this conversation.".into());
+    }
+    Ok(format!("Tabs:\n{}", listed.join("\n")))
 }
 impl Browser {
     pub(crate) async fn call(
@@ -674,6 +679,11 @@ impl Browser {
             Ok(lease) => lease,
             Err(error) => return text(format!("The browser couldn't start: {error}"), true),
         };
+        if let Some(session) = session
+            && server.bot_session(session).await
+        {
+            lease.live.tabs.lock().await.tasks.insert(session.to_owned());
+        }
         let result = perform(&lease.live, server, session, session_bound, params, &cancel).await;
         match result {
             Ok(value) => value,

@@ -22,8 +22,9 @@ pub struct Group {
 pub struct Session {
     pub id: String,
     pub title: Option<String>,
-    /// When it was last used (`updated`, in milliseconds), and in words (`WHEN`).
-    pub updated: Value,
+    /// The session as read by `kuvo/sessions/deletes` (`each[id].was`).
+    pub was: Value,
+    /// When it was last used, in words (`WHEN`).
     pub when: String,
     /// Its menu (`kuvo/sessions/<id>/actions`).
     pub menu: Value,
@@ -38,18 +39,16 @@ pub fn page(groups: &[Group], delete_all: Option<&Value>) -> Value {
     for group in groups {
         let mut items = Vec::new();
         for session in &group.sessions {
-            let mut was = json!({"updated":session.updated,"archived":true});
+            let was = &session.was;
             let mut actions = Vec::new();
             for action in session.menu["actions"].as_array().into_iter().flatten() {
                 let mut item = json!({"id":action["id"],"title":action["label"]});
                 if action["destructive"] == true {
                     item["style"] = json!("destructive");
                 }
-                if let Some(confirm) = action.get("confirm") {
+                let confirm = if action["id"] == "delete" { was.get("confirm") } else { action.get("confirm") };
+                if let Some(confirm) = confirm {
                     item["confirm"] = json!({"title":confirm["title"],"body":confirm["message"],"button":confirm["label"]});
-                    if action["id"] == "delete" {
-                        was["confirm"] = confirm.clone();
-                    }
                 }
                 if let Some(held) = session.menu["held"].as_str() {
                     item["can"] = json!({"why":held});

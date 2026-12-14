@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 pub const NO_VIEW_ON_MAC: &str = "Kuvo on a Mac has no browser of its own yet: its agents browse in Kuvo Code's panel on that Mac.";
 
 pub struct Browser {
+    pub overview: bool,
     /// Its keeper runs: the socket opens.
     pub running: bool,
     /// Its box answers the socket's request plainly instead, with this status and these words.
@@ -32,7 +33,18 @@ pub struct Browser {
 
 impl Default for Browser {
     fn default() -> Browser {
-        Browser { running: true, refused: None, pages: json!({ "active": null, "pages": [] }), viewports: Vec::new(), socket: None, sent: Vec::new(), opened: 0, closed: false, refuses_prompts: None }
+        Browser {
+            overview: false,
+            running: true,
+            refused: None,
+            pages: json!({ "active": null, "pages": [] }),
+            viewports: Vec::new(),
+            socket: None,
+            sent: Vec::new(),
+            opened: 0,
+            closed: false,
+            refuses_prompts: None,
+        }
     }
 }
 

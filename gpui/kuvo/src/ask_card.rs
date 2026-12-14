@@ -301,7 +301,7 @@ impl AskCard {
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
         self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
-            Ask::Question(q) if q.questions.iter().all(|asked| asked.masked.is_none()) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
+            Ask::Question(q) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
             _ => None,
         }).collect();
         // (Nor against one its box says isn't all there is: what's missing may still wait.)
@@ -342,7 +342,7 @@ impl AskCard {
 
     fn shown_question(&self) -> Option<&kuvo_box::asks::Asked> {
         match self.shown()? {
-            Ask::Question(question) => question.questions.get(self.question),
+            Ask::Question(question) | Ask::Browser(question) => question.questions.get(self.question),
             _ => None,
         }
     }
@@ -537,7 +537,7 @@ impl AskCard {
 
     /// Navigation only switches the field and keyboard focus. It never answers the ask.
     pub fn show_question(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(Ask::Question(question)) = self.shown() else { return };
+        let Some(Ask::Question(question) | Ask::Browser(question)) = self.shown() else { return };
         let Some(asked) = question.questions.get(index) else { return };
         if index == self.question || self.answering.is_some() {
             return;
@@ -609,7 +609,7 @@ impl AskCard {
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
-        let Some(Ask::Question(question)) = self.shown() else { return };
+        let Some(Ask::Question(question) | Ask::Browser(question)) = self.shown() else { return };
         if self.question + 1 < question.questions.len() {
             return self.show_question(self.question + 1, cx);
         }
@@ -711,7 +711,7 @@ impl AskCard {
                 self.pick_option(digit.parse::<usize>().unwrap_or(1) - 1, true, cx);
             }
             // (Only as the button would: something picked or written.)
-            (Some(Ask::Question(_)), "enter") if self.can_go() => self.next_question(cx),
+            (Some(Ask::Question(_) | Ask::Browser(_)), "enter") if self.can_go() => self.next_question(cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -992,7 +992,7 @@ impl Render for AskCard {
         let c = &theme.colors;
         let parts: Vec<AnyElement> = match self.shown().cloned() {
             Some(Ask::Permission(permission)) => self.permission(&permission, cx),
-            Some(Ask::Question(question)) => self.question(&question, cx),
+            Some(Ask::Question(question) | Ask::Browser(question)) => self.question(&question, cx),
             Some(Ask::Vault(vault)) => self.vault(&vault, cx),
             Some(Ask::Other { title, message, dismiss, .. }) => vec![
                 self.header(IconName::Question, title.into(), dismiss, cx),

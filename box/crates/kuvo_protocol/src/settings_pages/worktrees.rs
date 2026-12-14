@@ -36,8 +36,11 @@ pub fn tree_path(id: &str) -> Option<String> {
 
 /// Whether a worktree (as `kuvo/worktrees` lists it) is safe to remove: no session at work in it,
 /// and git sees nothing in it that isn't committed, nor a commit on its branch not in its base.
-pub fn safe(tree: &Value) -> bool {
-    tree["working"] != true && tree["uncommitted"] == false && tree["ahead"].as_u64() == Some(0)
+pub fn safe(tree: &Value) -> Option<bool> {
+    if tree["working"] == true || tree["uncommitted"] == true || tree["ahead"].as_u64().is_some_and(|n| n > 0) {
+        return Some(false);
+    }
+    Some(!tree["working"].as_bool()? && !tree["uncommitted"].as_bool()? && tree["ahead"].as_u64()? == 0)
 }
 
 /// What removing a worktree sends (`kuvo/worktrees/remove`'s `path` and `was`): the box leaves it
@@ -103,7 +106,17 @@ pub fn page(read: &Read) -> Value {
         "line":"Unused: Git sees nothing in it that isn’t committed, and its sessions are archived.","kind":"actions","value":gone,
         "actions":[{"id":"remove-unused","title":"Remove…","style":"destructive","can":true,
             "confirm":{"title":format!("Remove {them}?"),"body":"Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.","button":"Remove"}}]});
-    if n == 0 {
+    let checking = listed["checking"] == true;
+    if checking {
+        unused_row = json!({"id":"unused-worktrees","title":"Checking for unused worktrees…","kind":"status"});
+    } else if trees.iter().any(|tree| !tree["uncommitted"].is_boolean()) {
+        let line = "Git couldn’t check all the worktrees. Only those it checked can be counted as unused.";
+        if n == 0 {
+            unused_row = json!({"id":"unused-worktrees","title":"Unused worktrees","line":line,"kind":"status","tone":"warning"});
+        } else {
+            unused_row["line"] = json!(line);
+        }
+    } else if n == 0 {
         unused_row["actions"][0]["can"] = json!({"why":"None now."});
     } else if !inventory_known {
         unused_row["actions"][0]["can"] = json!({"why":"The coding agents aren't ready, so worktrees stay. Try again once they're ready."});
@@ -115,6 +128,10 @@ pub fn page(read: &Read) -> Value {
             let path = tree["path"].as_str().unwrap_or_default();
             let name = tree["projectName"].as_str().unwrap_or_default();
             let sessions = tree["sessions"].as_u64().unwrap_or_default();
+            let line = format!("{name} · {sessions} {}",if sessions==1{"session"}else{"sessions"});
+            if checking {
+                return json!({"id":tree_id(path),"title":branch,"line":line,"kind":"status"});
+            }
             let mut value = json!({});
             // (Matched by its path as text: one without a path matches no record.)
             if let Some(record) = record(&json!(path)) {
@@ -142,7 +159,7 @@ pub fn page(read: &Read) -> Value {
                 words.push_str(&format!(" {branch} keeps its {ahead} {} not merged yet.", if ahead == 1 { "commit" } else { "commits" }));
             }
             words.push_str(" Its sessions stay, without a folder to run in.");
-            json!({"id":tree_id(path),"title":branch,"line":format!("{name} · {sessions} {}",if sessions==1{"session"}else{"sessions"}),"kind":"actions","value":value,"actions":[{"id":"remove","title":"Remove…","style":"destructive","can":can,"confirm":{"title":format!("Remove the worktree for {branch}?"),"body":words,"button":"Remove"}}]})
+            json!({"id":tree_id(path),"title":branch,"line":line,"kind":"actions","value":value,"actions":[{"id":"remove","title":"Remove…","style":"destructive","can":can,"confirm":{"title":format!("Remove the worktree for {branch}?"),"body":words,"button":"Remove"}}]})
         })
         .collect::<Vec<_>>();
     let mut card = titled(

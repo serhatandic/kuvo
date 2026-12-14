@@ -281,12 +281,14 @@ impl SignIn {
         self
     }
 
-    /// This computer, as a sentence to `caller` names it: "this Mac" to the Mac's own app, else
-    /// by its name.
+    /// Use the Settings heading for the local app and the computer's name elsewhere.
     fn computer(&self, caller: &Caller) -> String {
-        let mac = kuvo_os::mac_box::started_by_mac_app();
-        if mac && local_work_queue_app(caller) {
-            return "this Mac".into();
+        if local_work_queue_app(caller) {
+            return if kuvo_os::platform::ON_MAC || kuvo_os::platform::ON_WINDOWS {
+                format!("This {}", kuvo_os::platform::KIND_NAME)
+            } else {
+                "This Computer".into()
+            };
         }
         match (self.name)() {
             name if name.is_empty() => "this computer".into(),

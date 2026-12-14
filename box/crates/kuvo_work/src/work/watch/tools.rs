@@ -810,21 +810,22 @@ impl Work {
             return said(format!("There are no projects on {place} yet.{folder}"));
         }
         let mut lines = Vec::new();
-        for each in projects.into_iter().take(60) {
+        for (index, each) in projects.into_iter().enumerate() {
             let directory = each
                 .get("directory")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let inside = super::super::projects::git(
-                std::path::Path::new(directory),
-                &["rev-parse", "--is-inside-work-tree"],
-                &[],
-            )
-            .await;
-            let git = if inside.as_deref() == Some("true") {
-                "git"
+            // Keep the existing limit on git processes without dropping later projects.
+            let git = if index < 60 {
+                let inside = super::super::projects::git(
+                    std::path::Path::new(directory),
+                    &["rev-parse", "--is-inside-work-tree"],
+                    &[],
+                )
+                .await;
+                if inside.as_deref() == Some("true") { " (git)" } else { " (not git)" }
             } else {
-                "not git"
+                ""
             };
             let base = std::path::Path::new(directory)
                 .file_name()
@@ -840,7 +841,7 @@ impl Work {
                 .map(|by| format!(", made by {by}"))
                 .unwrap_or_default();
             lines.push(format!(
-                "- {name}: {} ({git}){made}",
+                "- {name}: {}{git}{made}",
                 super::super::projects::shown_path(directory, home)
             ));
         }

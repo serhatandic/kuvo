@@ -178,7 +178,7 @@ test("two accounts of one agent offer short names that keep their logins", { tim
     assert.equal(listed.line, short);
     assert.equal(found.agents.find(row => row.id === id).name, full);
     assert.equal(found.agents.find(row => row.id === id).shortName, short);
-    const setting = settings.groups.find(group => group.id === "coding-agents").rows.find(row => row.id === `account-agents-${id}`);
-    assert.equal(setting.line, short);
+    const setting = settings.groups.flatMap(group => group.rows).find(row => row.id === `account-agents-${id}`);
+    assert.equal(setting.title, short);
   }
 });

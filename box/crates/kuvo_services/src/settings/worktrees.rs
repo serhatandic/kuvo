@@ -9,10 +9,10 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     let (config, work, listed) = tokio::join!(
         ctx.ask(Method::GET, "kuvo/config", None),
         ctx.ask(Method::GET, "kuvo/work/settings", None),
-        ctx.ask(Method::GET, "kuvo/worktrees", None)
+        ctx.settings.checks.list(&ctx.settings.home, &ctx.settings.engine, ctx.whole_tab)
     );
-    let (config, work, listed) = (config?, work?, listed?);
-    for name in ["box/work.json", "box/worktrees.json", "box/projects.json"] {
+    let (config, work, (listed, records)) = (config?, work?, listed?);
+    for name in ["box/work.json", "box/projects.json"] {
         if let Some(problem) =
             crate::config::read_settings_file(&ctx.settings.home.join(name)).problem()
         {
@@ -32,10 +32,6 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     let where_ = ctx
         .ask(Method::GET, &format!("kuvo/worktrees/where{query}"), None)
         .await?;
-    let records: Value = std::fs::read(ctx.settings.home.join("box/worktrees.json"))
-        .ok()
-        .and_then(|v| serde_json::from_slice(&v).ok())
-        .unwrap_or_default();
     let default = where_["default"].as_str().unwrap_or_default();
     Ok(stamped(worktrees::page(&worktrees::Read {
         config: &config,

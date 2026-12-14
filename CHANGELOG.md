@@ -7,13 +7,34 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Type @ to mention a bot or session. The list shows each bot’s avatar and leaves out files. & is plain text in new messages.
+- Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
+
+- Small browser downloads keep their file names and appear in Storage even when Chrome reserves a temporary name first.
+- Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
+- When your main computer is away, Kuvo tells you immediately if you try to rename or unlink a computer or add one over SSH. It also tells you when to try again.
+- Accounts numbers unnamed accounts before sign-in and shows which account you’re removing.
+- Bots hear when a session pauses at a usage limit and get its report once it resumes and finishes.
+
+- A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
+- Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
+- Restarting the browser skips form results, including those opened in new tabs.
+- After upgrading, personal tabs saved by older versions reopen blank because those versions could save form results as ordinary addresses.
+- Each computer has one Browser tab. Preview, pin and rearrange pages there. Popups open as tabs, and Kuvo remembers your tabs and selection after a restart.
+- Browser tabs follow title changes after loading. When a popup closes, Kuvo returns to the page that opened it.
+- The Browser now streams changes from Chrome at your display’s resolution on the same computer.
+- Storage shows the size of deleted browser downloads. You can undo cleanup for 7 days.
 - Full Access uses a key icon. The lightning bolt still means Fast.
 - Browser sign-in requests now appear in the conversation that asked, including when it runs on another computer.
 - When a bot can’t start because its account is signed out, the conversation names the computer and explains how to get going again. The sender also hears why the bot couldn’t start.
+- Accounts groups sign-ins under each coding agent, with one version and Update button per agent. OpenCode providers appear together. Stalled downloads retry once, and Details shows what went wrong.
+
+- Projects lists your worktrees while Git checks them. Storage checks which ones are safe to remove without waiting for folder sizes.
+- Each conversation remembers whether its side panel is open, how wide it is and which tab you last used, even after you restart Kuvo. New conversations start with the panel closed.
 - When the computer signed in to your Kuvo Account is off, you can sign in again on the computer you’re using to manage plans and your work licence.
 - Pick an account in Usage to see its limits below the list. You can pin accounts for every provider. Matching OpenCode Go readings now share one row across computers.
 
 - Set Pause At on a bot or session’s Activity card from any computer. Customize lets you show or hide it independently of Context.
+- Deleted bots stay off your computers’ Bots lists and stop running wake-ups and watches even if Kuvo restarts before moving their folders to the trash.
 
 - Agents can tell when a message reached a busy agent or is still waiting, and how long its turn or current command has run.
 - If a background task starts a follow-up turn that gets interrupted, queued messages go through automatically unless you pressed Stop.
@@ -22,6 +43,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Fixed a race that could leave Kuvo unable to return to the previous version when an update failed to start.
 - A rented sandbox that's still your main computer when its data window ends is kept up to 7 more days, and you get one mail asking you to open Kuvo on your Mac so it can take over.
 - If you open Marketplace or another page while a computer is restarting, Kuvo now tells you when to try again instead of leaving the page waiting indefinitely.
+- A new usage reading from a turn stays current if the next account check fails.
+- Files attached to waiting messages and pending drafts survive cleanup even after you edit them out of the original conversation.
+- Branching a conversation and editing the original during startup keeps the new branch’s attachments intact.
+- A computer with many conversations answers sooner after a restart or update: files left by deleted conversations are cleared after it starts answering, not before.
+- Agents get the Work Queue in shorter pages and can open any item for details.
 
 - Each computer can update as soon as the release is ready, without waiting 15 minutes after publication.
 - When one computer prepares an update, your other computers check for it right away.

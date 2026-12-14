@@ -131,6 +131,7 @@ fn retain_uri(attachments: &Path, session: &str, uri: &str, mime: &str) -> Optio
     if data.is_empty() || data.len() > LARGEST_FILE {
         return None;
     }
+    let _change = kuvo_store::attachment_changes::begin();
     let hash = hex::encode(Sha256::digest(&data));
     let file = attachments
         .join(session)

@@ -56,12 +56,12 @@ impl Said {
     }
 }
 
-pub(super) fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     const VALUE: &str = r#""[^"]*"|'[^']*'|[^\s"',;}]+"#;
     const NAME: &str = r"[\w-]*(?:key|token|secret|password|passwd)[\w-]*";
     let mut filtered = text.to_owned();
     for (pattern, replacement) in [
-        (r"sk-ant-[A-Za-z0-9_-]+", "sk-ant-…"),
+        (r"\b(sk-(?:ant-)?|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]+", "${1}…"),
         (r"://[^\s/]*@", "://…@"),
         (
             r#"(?i)\b((?:proxy-)?authorization["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token)\s+)?[^\s"',;]+)"#,
@@ -84,7 +84,7 @@ pub(super) fn redact(text: &str) -> String {
         })
         .into_owned();
     let pattern = format!(
-        r#"(?i)\b({NAME})(\s*=\s*)(?:{VALUE})|(["'])({NAME})(["']\s*:\s*)(?:{VALUE})|(--{NAME})(\s+|=)(?:{VALUE})|\b([\w-]*(?:password|passwd|secret)|[\w-]+[-_](?:api[-_]?key|token))(\s*:\s*)(?:{VALUE})"#
+        r#"(?i)\b({NAME})(\s*=\s*)(?:{VALUE})|(["'])({NAME})(["']\s*:\s*)(?:{VALUE})|(--{NAME})(\s+|=)(?:{VALUE})|\b([\w-]*(?:password|passwd|secret)|token|[\w-]+[-_](?:api[-_]?key|token))(\s*:\s*)(?:{VALUE})"#
     );
     Regex::new(&pattern)
         .expect("named credential pattern")

@@ -372,15 +372,22 @@ pub struct Spot {
     /// for one at its latest, following it.
     #[serde(deserialize_with = "or_default")]
     pub reading: std::collections::BTreeMap<String, ReadAt>,
-    /// The side panel open beside the conversation, and its width (none: as it first opens).
+    /// The side panel beside each conversation, keyed like its tab strip.
     #[serde(deserialize_with = "or_default")]
-    pub panel_open: bool,
-    #[serde(deserialize_with = "or_default")]
-    pub panel_width: Option<f32>,
+    pub panels: std::collections::BTreeMap<String, PanelPlace>,
     /// The settings place last shown (`yours/…` or `box/<key>/<section>`), which the Settings
     /// button opens.
     #[serde(deserialize_with = "or_default")]
     pub settings: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelPlace {
+    pub open: bool,
+    pub width: Option<f32>,
+    #[serde(deserialize_with = "or_default")]
+    pub(crate) tab: Option<crate::panel::Selection>,
 }
 
 /// A conversation scrolled up from its latest: the row at the top of its view (by its key, as

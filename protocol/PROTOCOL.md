@@ -987,8 +987,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
   word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
   it's sent. A message that waited for the session's turn to end is a separate request
-  with its own report. A failure or a stop answers
-  it too. Kuvo begins no turn for what ended that Claude Code already handed its model: one that
+  with its own report. When a usage limit pauses work that Kuvo will resume automatically,
+  the starter hears `[Session paused]` with the reset time if known. The request stays open
+  through retries. Continuing after the reset belongs to that request and its finish answers
+  it once. A limit without automatic resume, another failure or a stop answers the request.
+  Kuvo begins no turn for what ended that Claude Code already handed its model: one that
   ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
   running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
@@ -1270,6 +1273,9 @@ What a client must know that the routes don't say.
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
   `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
+  On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
+  group title. Its `signIn` rows keep their own action IDs. A program’s `value.details` holds the
+  redacted diagnostic and modal labels. Show the output only on request. `agentsDown` is a banner.
   Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
   send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`, with
   `wordsChangeAt` (Unix ms), when `resetWords` next read otherwise: a followed page or tab comes
@@ -1497,11 +1503,23 @@ closes the socket.
   resolve that tab ID in page facts (`panelTab`) and use its current target, not the global active target. Repeating creation with the same tab ID returns the existing target. `Kuvo.closePanelTab {tab}` closes only
   personal tabs. Disconnecting does not close them. Opening the same socket route with
   `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
-  without launching an unused browser. Agents list personal tabs but cannot claim or close them.
+  without launching an unused browser. Personal tabs stay personal and survive the task.
+- Viewer input, uploads and dialog answers apply only to that socket’s current view.
+- A panel showing a personal page sends its conversation ID as `session` in `Kuvo.view`.
+  Only that conversation can use the personal page through this view. Switching pages,
+  stopping the view or disconnecting ends that access. A task tab stays private to its
+  owner even when a different conversation shows it. Tool arguments cannot grant access.
+- With `browser.tab-overview`, one panel view follows the computer's selection. `Kuvo.pages`
+  reports ordered pages with `label`, `placeholder` and `pinned`. Use `Kuvo.newPanelTab` with
+  a fresh stable tab ID for each new address from the overview. `Kuvo.view` selects the page
+  unless `follow: true` requests pictures without selecting. `Kuvo.preview {targetId, url}`
+  returns `{preview: {targetId, url, data}}` with a base64 JPEG or null for unavailable data.
+  `Kuvo.pinTab {targetId, pinned}`, `Kuvo.moveTab {targetId, before?}` and `Kuvo.closeTab {targetId}`
+  act on Chrome target IDs. Omit `before` to move to the end of the pinned or unpinned group.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
-  unacknowledged frames. Local HTTP viewers get up to 30 fps at display scale (up to 4× and
+  unacknowledged frames. Local HTTP viewers get up to 60 fps at display scale (up to 4× and
   7680 × 4320 pixels). Remote viewers get up to 15 fps.
 - While an agent works in a page, a viewer can't change the page's size. Otherwise the latest local
   view or input sets it while a local viewer is present, and remote pictures fit that viewport.

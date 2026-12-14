@@ -121,6 +121,16 @@ impl Work {
             .unwrap_or_default()
     }
 
+    pub(super) fn paused_line(&self, session: &Value, resume: &kuvo_engine::LimitResume) -> String {
+        let named = self.named_of(session);
+        let when = match resume {
+            kuvo_engine::LimitResume::Reset(at) => kuvo_engine::reset_time(&self.home, *at),
+            kuvo_engine::LimitResume::Check => None,
+        };
+        let when = when.map(|time| format!(" at {time}")).unwrap_or_default();
+        format!("[Session paused] {named} reached its usage limit. It will continue automatically when the limit resets{when}. You'll get its report when it finishes.")
+    }
+
     /// A failed session's line: why, and what to do; one at its account or its limit fails the same
     /// way again there, so it says which model can't answer now.
     pub(super) fn failed_line(
@@ -244,6 +254,7 @@ fn line_shown(line: &str) -> String {
     };
     let kinds = [
         ("finished", "finished"),
+        ("paused", "paused at a usage limit"),
         ("failed", "stopped with an error"),
         ("stopped", "stopped by you"),
         ("asks", "asks something"),

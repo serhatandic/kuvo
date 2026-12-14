@@ -19,94 +19,13 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
     )
 }
 
-fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
-    let id = entry["id"].as_str().unwrap_or_default();
-    let name = entry["name"].as_str().unwrap_or_default();
-    let side = entry["side"].as_str().unwrap_or(fallback_side);
-    let update = &entry["metadata"]["programUpdate"];
-    let version = update["version"]
-        .as_str()
-        .or_else(|| entry["metadata"]["version"].as_str());
-    let detail = entry["line"].as_str().unwrap_or_default();
-    let offered: Vec<_> = entry["actions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| {
-            (here || a["here"] != true)
-                && entry["state"] != "unchecked"
-                && entry["metadata"]["unchecked"] != true
-        })
-        .collect();
-    let mut others = offered.iter().filter(|a| a["id"] != "update");
-    let more = entry["state"] == "signedIn"
-        && others
-            .next()
-            .is_some_and(|first| first["confirm"].is_null() || others.next().is_some());
-    let actions: Vec<_> = offered.into_iter().map(|a| {
-        let action = a["id"].as_str().unwrap_or_default();
-        let menu = (more && action != "update") || (action == "remove" && entry["added"] != true);
-        let mut title = a["label"].as_str().unwrap_or_default().to_owned();
-        if menu && (!a["confirm"].is_null() || matches!(action,"signIn"|"signInAgain"|"addAnother"|"rename")) && !title.ends_with('…') {
-            title.push('…');
-        }
-        let mut result = json!({"id":action,"title":title,"placement":if menu {"menu"} else {"button"},
-            "style":if matches!(action,"disconnect"|"signOut"|"remove") {"destructive"} else {"default"},
-            "busyWords":match action {
-                "install"=>"Installing…","update"=>"Starting update…","disconnect"=>"Disconnecting…",
-                "signOut"=>"Signing out…","remove"=>"Removing…","rename"=>"Renaming…",_=>"Signing in…"
-            }});
-        if matches!(action,"signIn"|"signInAgain"|"addAnother") {
-            result["accountAction"] = json!({"kind":if action == "addAnother" && side == "agents" {"addAccount"} else {"signIn"},"account":id,"side":side,"name":name,"label":entry["metadata"]["accountLabel"].as_str().unwrap_or(name)});
-        }
-        if action == "rename" {
-            result["form"] = json!({"title":format!("Rename {name}"),"submit":"Rename","fields":[{"id":"label","title":"Name","kind":"text","value":entry["metadata"]["accountLabel"].as_str().unwrap_or(name)}]});
-        }
-        if let Some(confirm) = a.get("confirm") { result["confirm"] = json!({"title":confirm["title"],"body":confirm["message"],"button":confirm["label"]}); }
-        if result.get("accountAction").is_some() && let Some(title) = a.get("sheetTitle") { result["accountAction"]["sheetTitle"] = title.clone(); }
-        result
-    }).collect();
-    let mut row = json!({"id":format!("account-{side}-{id}"),"title":name,"line":detail,"kind":"actions","actions":actions,"value":{"id":id,"side":side,"state":entry["state"],"label":entry["metadata"]["accountLabel"]}});
-    if let Some(mark) = entry.get("service") {
-        row["mark"] = mark.clone();
-    }
-    if matches!(entry["state"].as_str(), Some("ended" | "problem")) {
-        row["tone"] = json!("warning");
-    }
-    if let Some(notice) = accounts::update_failed_notice(name, update) {
-        row["notice"] = notice;
-    } else if update["state"] == "updating" {
-        row["busy"] = json!("Updating…");
-    } else if side == "engine" && entry["metadata"]["unchecked"] == true {
-        // (Last confirmed, and being read again: in its row, with nothing to do until then.)
-        row["busy"] = json!("Checking…");
-    }
-    if version.is_none()
-        && entry["metadata"]["versionChecked"].is_boolean()
-        && side == "agents"
-        && entry["added"] != true
-        && entry["section"] != "addCodingAgent"
-        && entry["state"] != "notInstalled"
-    {
-        row["versionWords"] = json!(if entry["metadata"]["versionChecked"] == true {
-            "Version couldn’t be checked"
-        } else {
-            "Checking version…"
-        });
-    }
-    if let Some(version) = version.filter(|_| side == "agents" && entry["added"] != true) {
-        row["versionWords"] = json!(version);
-    }
-    row
-}
-
 pub async fn accounts(ctx: &Context) -> Value {
     let route = if ctx.searching {
         "kuvo/accounts/catalog?layout=rows&passive=1"
     } else {
         "kuvo/accounts/catalog?layout=rows&deferVersions=1"
     };
-    let catalog = match ctx.ask(Method::GET, route, None).await {
+    let mut catalog = match ctx.ask(Method::GET, route, None).await {
         Ok(catalog) => catalog,
         Err(e) => {
             return page(
@@ -120,48 +39,11 @@ pub async fn accounts(ctx: &Context) -> Value {
             );
         }
     };
-    let here = super::pages::from_here(ctx);
-    let agents = catalog["agents"].as_array().into_iter().flatten();
-    let mut groups = Vec::new();
-    let rows = agents
-        .clone()
-        .filter(|entry| entry["section"] != "addCodingAgent")
-        .map(|entry| {
-            let mut account = account_row(entry, here, "agents");
-            if entry["state"] == "unchecked" {
-                account["tone"] = json!("warning");
-            }
-            account
-        })
-        .collect::<Vec<_>>();
-    let mut coding = card("coding-agents", "Coding Agents", rows);
-    if let Some(why) = catalog["agentsDown"]["message"].as_str() {
-        coding["rows"].as_array_mut().unwrap().insert(0, row(json!({"id":"coding-agents-unavailable","title":why,"kind":"status","tone":"warning"})));
+    if !ctx.searching {
+        let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");
+        accounts::remember_agents(&mut catalog, &mut last);
     }
-    groups.push(coding);
-    let removed = agents
-        .filter(|entry| entry["section"] == "addCodingAgent")
-        .map(|entry| account_row(entry, here, "agents"))
-        .collect::<Vec<_>>();
-    if !removed.is_empty() {
-        groups.push(card("add-agent", "Add a Coding Agent", removed));
-    }
-    let apart = catalog["engine"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|entry| account_row(entry, here, "engine"))
-        .collect::<Vec<_>>();
-    if !apart.is_empty() {
-        groups.push(card("providers", "Plans and Providers", apart));
-    }
-    // (Every provider being read again is in its row, which says so itself.)
-    if catalog["engineDown"]["reason"] != "providersRefreshing"
-        && let Some(why) = catalog["engineDown"]["message"].as_str()
-    {
-        groups.push(unavailable("engine", "OpenCode’s Providers", why));
-    }
-    page("accounts", "Accounts", groups)
+    stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 
 const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
@@ -457,6 +339,10 @@ pub async fn act_account(
     action: &Value,
     values: &Value,
 ) -> Result<(), Refusal> {
+    if action["id"] == "startAgents" {
+        ctx.ask(Method::POST, "kuvo/agents/start", Some(json!({}))).await?;
+        return Ok(());
+    }
     let id = row["value"]["id"].as_str().ok_or_else(no_action)?;
     let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
     let (method, path, body) = match action["id"].as_str() {
@@ -515,34 +401,66 @@ pub async fn act_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accounts::account_row;
 
     #[test]
-    fn version_reading_fills_the_same_account_row_and_the_box_places_actions() {
-        let mut entry = json!({
-            "id":"codex-cli", "name":"Codex", "service":"codex",
-            "state":"signedIn", "line":"Signed in",
-            "metadata":{"versionChecked":false},
-            "actions":[
-                {"id":"addAnother","label":"Add Another Account","sheetTitle":"Sign In to Codex"},
-                {"id":"signOut","label":"Sign Out","confirm":{"title":"Sign out?","message":"Your sessions stay.","label":"Sign Out"}},
-                {"id":"update","label":"Update"}
-            ]
-        });
-        let first = row(account_row(&entry, true, "agents"));
-        assert_eq!(first["versionWords"], "Checking version…");
-        assert_eq!(first["actions"][0]["placement"], "menu");
-        assert_eq!(first["actions"][0]["title"], "Add Another Account…");
-        assert_eq!(
-            first["actions"][1]["confirm"]["body"],
-            "Your sessions stay."
-        );
-        assert_eq!(first["actions"][2]["placement"], "button");
-        entry["metadata"]["version"] = json!("1.2.3");
-        entry["metadata"]["versionChecked"] = json!(true);
-        let later = row(account_row(&entry, true, "agents"));
-        assert_eq!(first["id"], later["id"]);
-        assert_eq!(first["revision"], later["revision"]);
-        assert_eq!(later["versionWords"], "1.2.3");
+    fn one_update_per_install_and_only_its_sign_ins_underneath() {
+        let mut catalog = json!({"agents":[
+            {"id":"opencode-agent","service":"opencode","name":"OpenCode","state":"signedOut",
+                "actions":[{"id":"signIn"}]},
+            {"id":"opencode-go","name":"OpenCode Go","side":"engine","state":"signedIn",
+                "actions":[{"id":"disconnect"}]},
+            {"id":"grok-cli","service":"grok","state":"notInstalled","actions":[{"id":"install"}]},
+            {"id":"codex-cli","service":"codex","state":"unchecked","actions":[{"id":"signIn"}]},
+            {"id":"claude-code","service":"claude","state":"signedOut","metadata":{"versionChecked":false},
+                "actions":[{"id":"signIn"},{"id":"update"},{"id":"remove"}]},
+            {"id":"claude-code@a","added":true,"service":"claude","state":"signedIn",
+                "metadata":{"accountShortName":"fixture-a"},"actions":[{"id":"addAnother"},{"id":"rename"},{"id":"remove"}]}
+        ], "engine":[{"id":"github-work-queue","state":"signedIn"}]});
+        let describe = |catalog: &Value| stamped(accounts::page(catalog, true));
+        let first = describe(&catalog);
+        let groups = first["groups"].as_array().unwrap();
+        assert_eq!(groups.iter().map(|g|g["id"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["agent-claude-code","agent-codex-cli","agent-opencode-agent","providers","add-agent"]);
+        let rows = groups[0]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let head = &rows[0];
+        assert_eq!(head["id"], "program-claude-code");
+        assert!(head["versionWords"].is_string());
+        assert_eq!(head["actions"][0]["id"], "update");
+        assert_eq!(head["actions"][1]["id"], "remove");
+        assert_eq!(head["actions"][2]["id"], "addAnother");
+        assert_eq!(head["actions"][2]["placement"], "button");
+        assert_eq!(rows[1]["id"], "account-agents-claude-code@a");
+        assert_eq!(rows[1]["title"], catalog["agents"][5]["metadata"]["accountShortName"]);
+        assert!(rows[1]["versionWords"].is_null());
+        assert_eq!(rows[1]["actions"].as_array().unwrap().len(), 2);
+        assert_eq!(rows[1]["actions"][1]["id"], "remove");
+        assert_eq!(groups[1]["rows"][1]["actions"], json!([]));
+        assert_eq!(groups[2]["rows"][0]["actions"][0]["accountAction"]["account"], "opencode-agent");
+        assert_eq!(groups[2]["rows"][1]["id"], "account-engine-opencode-go");
+        catalog["agents"][4]["metadata"] = json!({"versionChecked":true,"version":"1.2.3"});
+        let later = describe(&catalog);
+        let filled = &later["groups"][0]["rows"][0];
+        assert_eq!(head["revision"], filled["revision"]);
+        assert_eq!(filled["versionWords"], "1.2.3");
+    }
+
+    #[test]
+    fn restarting_keeps_the_previous_cards_read_only_until_recovery() {
+        let mut last = vec![];
+        let mut catalog = json!({"agents":[{"id":"codex-cli","service":"codex","state":"signedIn",
+            "actions":[{"id":"addAnother"},{"id":"signOut"}]}]});
+        accounts::remember_agents(&mut catalog, &mut last);
+        let mut restart = json!({"agents":[],"agentsDown":{"message":"fixture"}});
+        accounts::remember_agents(&mut restart, &mut last);
+        let during = accounts::page(&restart, true);
+        assert_eq!(during["groups"][0]["rows"][0]["id"], "coding-agents-unavailable");
+        assert_eq!(during["groups"][1]["rows"][1]["id"], "account-agents-codex-cli");
+        assert!(during["groups"][1]["rows"].as_array().unwrap().iter().all(|r|r["actions"] == json!([])));
+        accounts::remember_agents(&mut catalog, &mut last);
+        let recovered = accounts::page(&catalog, true);
+        assert_eq!(recovered["groups"][0]["rows"][0]["actions"][0]["id"], "addAnother");
     }
 
     #[test]
@@ -571,7 +489,7 @@ mod tests {
             notice(json!({"state":"failed","version":"1.0.0",
                 "message":"Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex\nOPENAI_API_KEY=sk-fixture",
                 "reason":"Codex is still 1.0.0 after “codex update”."})),
-            json!({"words":"Couldn’t update Codex\nCodex is still 1.0.0 after “codex update”.","tone":"warning"})
+            json!({"words":"Codex is still 1.0.0 after “codex update”.","tone":"warning"})
         );
         // A diagnostic alone, however short and plain it reads, is never the reason: an older box
         // says only that, and a program's line can be anything.

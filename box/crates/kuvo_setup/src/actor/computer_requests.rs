@@ -464,6 +464,40 @@ impl Owner {
             }
             request.bind_operation()?;
         }
+        if self.handle.heard.get().is_some_and(|peers| peers.view().away(&target.key)) {
+            let roster = self.roster()?;
+            let name = |key: &str| {
+                roster.boxes.iter().find(|peer| peer.key == key)
+                    .map(|peer| peer.name.as_str()).filter(|name| !name.is_empty())
+            };
+            let main = name(&position.primary).unwrap_or("your main computer");
+            let change = match &request {
+                ComputerRequest::Rename { key, .. } => Some((
+                    "renameMainAway", format!("{} wasn't renamed", name(key).unwrap_or("that computer")),
+                )),
+                ComputerRequest::Unlink { key, .. } => Some((
+                    "unlinkMainAway", format!("{} wasn't unlinked", name(key).unwrap_or("that computer")),
+                )),
+                ComputerRequest::Ssh(Action::Start(_)) => Some((
+                    "addMainAway", "the computer wasn't added".to_owned(),
+                )),
+                ComputerRequest::Ssh(Action::Answer { .. }) => Some((
+                    "answerMainAway", "your answer wasn't sent".to_owned(),
+                )),
+                ComputerRequest::Ssh(Action::Cancel(_)) => Some((
+                    "cancelMainAway", "the request to add a computer wasn't canceled".to_owned(),
+                )),
+                _ => None,
+            };
+            if let Some((kind, outcome)) = change {
+                let message = format!("This computer can't reach {main}, so {outcome}. Try again once {main} is back.");
+                let _ = reply.send(Ok(Response {
+                    status: 503,
+                    value: json!({"kind": kind, "message": message}),
+                }));
+                return Ok(());
+            }
+        }
         let sent = Instant::now();
         let deadline = sent + request.allowed_for();
         let id = format!("wqa_{}", encode(&random::<16>()?));

@@ -1120,6 +1120,63 @@ test("Vault Settings forms never return values and edits keep the empty secret u
     assert.notEqual((await ask("PATCH",route,body,signed)).status,200);
   }
 });
+async function archiveAfterTurn(t) {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Archive");
+  const id = "ses_manualArchive";
+  box.agents.seed(id);
+  const ask = box.connect(await box.start().ready());
+  await box.agents.holdTurn(id);
+  await box.agents.finishTurn(id);
+  const archive = async () => {
+    const result = await ask("POST", `kuvo/sessions/${id}/archive`, { archived: true });
+    assert.equal(result.status, 200, result.text);
+    const { activity, updated } = kept(box, id).time;
+    assert.ok(updated > activity);
+  };
+  await archive();
+  const read = () => until(async () => {
+    const page = await ask("GET", "kuvo/settings/archived");
+    assert.equal(page.status, 200, page.text);
+    return item(page.json, "session-" + id) && page.json;
+  }, id);
+  return { box, id, ask, archive, read };
+}
+
+test("Archived Sessions can unarchive and delete a session archived by hand after a turn", async t => {
+  const { box, id, ask, archive, read } = await archiveAfterTurn(t);
+  const original = item(await read(), "session-" + id);
+  const restore = await perform(ask, "archived", original, "unarchive");
+  assert.equal(restore.status, 200, restore.text);
+  assert.equal(kept(box, id).metadata["kuvo.archived"], false);
+  await box.agents.holdTurn(id);
+  await box.agents.finishTurn(id);
+  await archive();
+  assert.equal((await perform(ask, "archived", original, "delete")).status, 409);
+  assert.equal(kept(box, id).id, id);
+  const remove = await perform(ask, "archived", item(await read(), "session-" + id), "delete");
+  assert.equal(remove.status, 200, remove.text);
+  assert.deepEqual(keptAll(box).map(s => s.id), []);
+});
+
+test("Archived Sessions refuses stale actions after a change that leaves last use alone", async t => {
+  const { box, id, ask, read } = await archiveAfterTurn(t);
+  const page = await read();
+  const before = kept(box, id).time;
+  const pin = await ask("POST", `kuvo/sessions/${id}/pin`, { pinned: true });
+  assert.equal(pin.status, 200, pin.text);
+  const after = kept(box, id).time;
+  assert.equal(after.activity, before.activity);
+  assert.ok(after.updated > before.updated);
+  const current = await read();
+  for (const action of ["delete", "unarchive", "delete-all"]) {
+    const at = item(page, action === "delete-all" ? action : "session-" + id);
+    assert.notEqual(item(current, at.id).revision, at.revision);
+    assert.equal((await perform(ask, "archived", at, action)).status, 409);
+    assert.equal(kept(box, id).metadata["kuvo.archived"], true);
+  }
+});
+
 test("Archived Sessions publishes owner menus and checks a remote change again on its computer", {timeout:90000}, async t => {
   const {computer,leases}=await bench(t,{agents:true});
   const main = await computer("Studio");
@@ -3146,7 +3203,7 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
   const before = await read(tab);
   const known = row(before.sections[0], agent);
   assert.equal(known.value.state, "signedIn");
-  assert.match(known.line, /OpenAI API key/);
+  assert.match(known.title, /OpenAI API key/);
   const healthy = row(before.sections[0], provider);
   assert.equal(healthy.value.state, "signedIn");
   const config = path.join(codex, "config.toml");
@@ -3169,7 +3226,7 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     const pending = (await frames.next()).value;
     assert.equal(pending.retryAfter, 2000);
     const account = row(pending.sections[0], agent);
-    assert.match(known.line, /^OpenAI API key/);
+    assert.match(known.title, /^OpenAI API key/);
     assert.equal(account.line, UNCONFIRMED_CODEX);
     assert.equal(account.value.state, "unchecked");
     assert.equal(account.tone, "warning");
@@ -3200,7 +3257,7 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
       continue;
     }
     assert.equal(recovered.value.state, "signedIn");
-    assert.equal(recovered.line, known.line);
+    assert.equal(recovered.title, known.title);
     assert.notEqual(recovered.tone, "warning");
     assert.deepEqual(recovered.actions, known.actions);
     assert.equal(row(after.sections[1], "cap-accounts-waiting"), undefined);
@@ -3275,7 +3332,7 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
       continue;
     }
     assert.equal(recovered.value.state, "signedIn");
-    assert.equal(recovered.line, known.line);
+    assert.equal(recovered.title, known.title);
     assert.deepEqual(recovered.actions, known.actions);
     assert.deepEqual(warnings(after).filter(id => !warnings(labBefore).includes(id)), []);
     return;
@@ -3315,8 +3372,9 @@ test("a whole Accounts tab returns while OpenCode's providers are still being re
     assert.equal(answer.status, 200, answer.text);
     assert.deepEqual(answer.json.sections.map(s => s.id), ["accounts", "usage"]);
     const accounts = answer.json.sections[0];
-    assert.ok(accounts.groups.find(g => g.id === "coding-agents")?.rows.length, answer.text);
-    assert.match(accounts.groups.find(g => g.id === "engine")?.rows[0]?.title ?? "", /Reading|time/i);
+    const head = row(accounts, "program-opencode-agent");
+    assert.equal(head.tone, "warning");
+    assert.ok(!head.actions.some(action => action.id === "signIn"));
     const notices = answer.json.sections[1].groups.find(g => g.id === "notices");
     assert.ok(notices, answer.text);
     const almost = notices.rows.find(row => row.id === "underTenPercent");
@@ -3376,7 +3434,7 @@ async function accountsWithProviders(t, computer, name, providers, delay = 0) {
   return { box, record, ask, read };
 }
 const providerRow = (tab, id) => row(tab.sections[0], "account-engine-" + id);
-const providersNotice = tab => tab.sections[0].groups.find(group => group.id === "engine");
+const providersNotice = tab => row(tab.sections[0], "program-opencode-agent")?.line || undefined;
 
 test("a signed-in OpenCode provider keeps its row after each change and when several read Accounts at once", {
   timeout: 60000,
@@ -3437,7 +3495,7 @@ test("OpenCode's providers being read again stay in their rows, marked, and a si
   unconfirmed(pending, "openai");
   unconfirmed(pending, "xai");
   assert.ok(!providerRow(pendingLab, "openai"));
-  assert.match(providersNotice(pendingLab)?.rows[0]?.title ?? "", /Reading/);
+  assert.match(providersNotice(pendingLab) ?? "", /Reading/);
   slowLab.release();
 
   // Signed out while that read is still held: gone, and its late answer doesn't bring it back.
@@ -3466,7 +3524,7 @@ test("OpenCode's providers being read again stay in their rows, marked, and a si
   const adding = await studio.read();
   assert.ok(!providerRow(adding, "openai"));
   unconfirmed(adding, "xai");
-  assert.match(providersNotice(adding)?.rows[0]?.title ?? "", /Reading/);
+  assert.match(providersNotice(adding) ?? "", /Reading/);
   last.release();
   const confirmed = await until(async () => {
     const tab = await studio.read();

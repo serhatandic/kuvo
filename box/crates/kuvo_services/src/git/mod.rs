@@ -15,7 +15,7 @@ mod routes;
 pub mod safe;
 mod trees;
 mod where_trees;
-mod worktrees;
+pub(crate) mod worktrees;
 pub use worktrees::{Git as WorktreeGit, first_commit};
 
 use std::path::PathBuf;

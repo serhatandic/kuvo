@@ -3,6 +3,7 @@
 //! what a row offers to do, and a page followed as it changes. A client draws each row by its
 //! [`Kind`], in the box's words; nothing here knows what any setting is.
 
+pub use kuvo_protocol::settings_pages::accounts::UpdateDetails;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

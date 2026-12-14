@@ -13,6 +13,7 @@
 mod integration_recovery;
 mod integrations;
 mod places;
+mod results;
 mod servers;
 mod settings_servers;
 pub mod sign_ins;
@@ -301,6 +302,7 @@ struct State {
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
     integrations: integrations::IntegrationSessions,
+    last_result_cleanup: Option<Instant>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -979,7 +981,10 @@ impl ToolRelay {
                     }
                     let _guard = NativeCall { relay: relay.clone(), key, cancel: cancel.clone() };
                     let caller = if session == ENGINE_SESSION { message["params"]["_meta"]["ai.opencode/sessionID"].as_str().filter(|id| id.strip_prefix("ses_").is_some_and(|rest| (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()))).map(str::to_owned) } else { Some(session.to_owned()) };
-                    let answer = async {
+                    let tool = (message["method"] == "tools/call").then(|| {
+                        kuvo_store::own_tools::runs(&message["params"]).unwrap_or_default().to_owned()
+                    });
+                    let dispatch = async {
                         // A fresh integration catalog is independent of the
                         // native tool server's own definitions.
                         let exclusive = native.exclusive(caller.as_deref());
@@ -999,6 +1004,15 @@ impl ToolRelay {
                             tools.extend(extra.iter().cloned());
                         }
                         answer
+                    };
+                    let answer = async {
+                        let mut reply = dispatch.await;
+                        if let Some(tool) = tool
+                            && let Some(result) = reply.get_mut("result")
+                        {
+                            relay.shorten(&tool, result).await;
+                        }
+                        reply
                     };
                     tokio::pin!(answer);
                     tokio::select! {

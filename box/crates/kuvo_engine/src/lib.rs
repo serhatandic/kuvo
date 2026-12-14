@@ -93,7 +93,7 @@ pub use agent_sessions::{
     HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
-pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};
+pub use attachment_retention::{AttachmentRead, AttachmentSource};
 pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
@@ -102,7 +102,7 @@ pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops, sending_offer};
 pub use read::Read;
-pub use queue::limit::{limit_reached, reset_time, resets_in};
+pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
 pub use models::{ModelSpeed, OfferedModels, SettingsModel, is_search_integration};
 pub use notes::NoteEdits;

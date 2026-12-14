@@ -121,9 +121,12 @@ test("a quiet bot stays listed on another computer past 120 newer conversations,
   assert.equal(deleted.status, 200, deleted.text);
   await until(async () => !(await two.there()).some((row) => row.id === QUIET), "Lab still lists the deleted bot.", 60000, 100);
   await two.record("deleted");
+  await two.restarted(() => {});
+  await two.record("restarted");
   assert.deepEqual(two.steps, {
     "at first": both, "120 in all": both, "one more": both, "40 more": both, "after a turn of its own": both,
     deleted: { studio: [LEAD], lab: [LEAD] },
+    restarted: { studio: [LEAD], lab: [LEAD] },
   });
 });
 
@@ -133,4 +136,29 @@ test("a quiet bot stays listed on another computer when its computer's list does
   await two.restarted(() => two.converse(0, 90, (n) => `Task ${n} ${"words ".repeat(170)}`));
   await two.record("90 long titles");
   assert.deepEqual(two.steps, { "at first": both, "90 long titles": both });
+});
+
+test("a committed delete keeps the bot off both lists across restarts while trash is unavailable", { timeout: 180000 }, async t => {
+  const two = await twoComputers(t);
+  const home = two.studio.home;
+  // Fail the compatibility write after the deletion was saved, before the folder moved.
+  const ledger = path.join(home, "bots", "deleted.json");
+  write(ledger, "{");
+  const result = await two.main("DELETE", `kuvo/bots/${QUIET}`, undefined, app);
+  assert.equal(result.status, 503);
+  const intent = readJSON(path.join(home, "run", "bots-deleting", QUIET + ".json"));
+  assert.equal(intent.id, QUIET);
+  assert.equal(intent.retired, false);
+  const wake = path.join("wakes", "1700000000-Ab1-1d");
+  const folder = path.join(home, "bots", QUIET);
+  await two.restarted(() => write(path.join(folder, wake), "Due"));
+  await two.record("pending");
+  assert.deepEqual({ ...two.steps.pending, scheduled: fs.existsSync(path.join(folder, wake)) },
+    { studio: [LEAD], lab: [LEAD], scheduled: true });
+
+  await two.restarted(() => write(ledger, JSON.stringify({ deleted: [] })));
+  await two.record("finished");
+  assert.deepEqual(two.steps.finished, { studio: [LEAD], lab: [LEAD] });
+  await until(() => fs.existsSync(path.join(home, "trash", intent.trash, QUIET, wake)),
+    "The pending wake did not move to trash", 20000, 100);
 });

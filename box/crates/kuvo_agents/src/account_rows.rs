@@ -694,9 +694,7 @@ impl AccountRows {
         // status. Do not use this observation to change what models can run.
         if kind == AgentKind::OpenCode {
             account.installed = entry.agent.program().is_some() || self.0.updates.is_updating("opencode");
-            account.message = maintained.as_ref().and_then(|value| value.compatibility.clone())
-                .or_else(|| crate::opencode::retained_sign_ins(&self.0.home).then(||
-                    "Some old OpenCode sign-ins were kept safely. Sign in again where needed.".into()));
+            account.message = maintained.as_ref().and_then(|value| value.compatibility.clone());
             account.unchecked = account.installed && maintained.is_none() && !defer_versions;
         }
         let label = account.signed_in.then(|| name.clone());

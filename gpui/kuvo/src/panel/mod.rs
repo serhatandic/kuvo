@@ -1,8 +1,8 @@
 //! The side panel beside the conversation (#796). It follows the conversation you're in: each
 //! conversation has its own strip of tabs, and every tool opens as one (a file, the changes, a
 //! process's output, the subagents, a side chat, a terminal, a page); `+` opens the New tab page.
-//! It opens and closes (⌘⌥0, the title bar's button, or its own ×), keeps its width while it's
-//! closed and as conversations change, and is resized by its edge; in a window too narrow for it
+//! It opens and closes (⌘⌥0, the title bar's button, or its own ×), keeps each conversation's
+//! width and selected tab, and is resized by its edge; in a window too narrow for it
 //! beside the conversation, it slides over the conversation instead.
 //!
 //! Which tabs are open is the window's; what each shows it reads from the box, and changes through
@@ -135,7 +135,14 @@ enum View {
     Branches(Entity<BranchesView>),
 }
 
-enum BrowserPage {
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Selection {
+    Tab(Kind),
+    Browser(BrowserPage),
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum BrowserPage {
     Personal(Option<String>),
     Agent(String),
 }
@@ -268,7 +275,7 @@ impl SidePanel {
         let key = self.key.clone();
         let group = key.clone().unwrap_or_default();
         let client = self.current().and_then(|c| c.client.clone()).unwrap_or_else(|| self.client.clone());
-        if !client.advertises(kuvo_box::browser_view::PANEL_TABS) { return; }
+        if client.advertises(kuvo_box::browser_view::OVERVIEW) || !client.advertises(kuvo_box::browser_view::PANEL_TABS) { return; }
         let conversation = self.conversation(cx);
         if conversation.browser_discovered || conversation.browser_discovering { return; }
         conversation.browser_discovering = true;
@@ -327,11 +334,15 @@ impl SidePanel {
         }).detach();
     }
 
+    fn session(&self) -> Option<&str> {
+        self.key.as_deref().filter(|key| !crate::areas::is_group_key(key))
+    }
+
     /// The conversation in view's side chats, as its box lists them: each one's tab comes back
     /// beside the others, the tab showing left as it is. Asked once a conversation (and again where
     /// its computer changes); a tab closed since stays closed.
     fn discover_side_chats(&mut self, cx: &mut Context<Self>) {
-        let Some(main) = self.key.clone() else { return };
+        let Some(main) = self.session().map(str::to_owned) else { return };
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
         if !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
             return;
@@ -415,6 +426,29 @@ impl SidePanel {
     /// The conversation in view's tabs.
     pub fn strip(&self) -> Option<&Strip> {
         self.current().map(|conversation| &conversation.strip)
+    }
+
+    pub(crate) fn selection(&self, cx: &App) -> Option<Selection> {
+        let conversation = self.current().filter(|c| c.started)?;
+        if let Some(browser) = self.browser() {
+            let view = browser.read(cx);
+            let page = match view.agent_target() {
+                Some(target) => BrowserPage::Agent(target.to_owned()),
+                None => BrowserPage::Personal(view.panel_id().map(str::to_owned)),
+            };
+            return Some(Selection::Browser(page));
+        }
+        Some(Selection::Tab(conversation.strip.active().kind.clone()))
+    }
+
+    /// Seed a fresh strip once. Existing tabs and their live views win on later visits.
+    pub(crate) fn restore_selection(&mut self, selection: &Selection, cx: &mut Context<Self>) {
+        if self.conversation(cx).started { return; }
+        self.asked(cx);
+        match selection {
+            Selection::Tab(kind) => self.open(kind.clone(), cx),
+            Selection::Browser(page) => self.show_browser_page(page.clone(), cx),
+        }
     }
 
     /// The tab showing.
@@ -615,9 +649,34 @@ impl SidePanel {
         cx.notify();
     }
 
+    fn existing_browser(&self, kind: &Kind) -> Option<u64> {
+        if !matches!(kind, Kind::Browser(_)) {
+            return None;
+        }
+        let current = self.current()?;
+        if !current
+            .client
+            .as_ref()
+            .unwrap_or(&self.client)
+            .advertises(kuvo_box::browser_view::OVERVIEW)
+        {
+            return None;
+        }
+        current
+            .strip
+            .tabs()
+            .iter()
+            .find(|tab| matches!(tab.kind, Kind::Browser(_)))
+            .map(|tab| tab.id)
+    }
+
     /// Shows `kind` in the conversation in view: its tab, or a new one.
     pub fn open(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.asked(cx);
+        if let Some(id) = self.existing_browser(&kind) {
+            self.select(id, cx);
+            return;
+        }
         let next = &mut self.next;
         self.conversations.get_mut(&self.key).expect("made above").strip.open(kind, next);
         self.after_move(cx);
@@ -633,6 +692,13 @@ impl SidePanel {
 
     /// Puts `kind` in the showing tab's place (a tile on the New tab page, a file picked in Files).
     pub fn replace_active(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if let Some(id) = self.existing_browser(&kind) {
+            if let Some(new) = self.active().filter(|tab| tab.kind == Kind::New).map(|tab| tab.id) {
+                self.close(new, cx);
+            }
+            self.select(id, cx);
+            return;
+        }
         let next = &mut self.next;
         let conversation = self.conversations.get_mut(&self.key).expect("a strip shows");
         let was = conversation.strip.active().id;
@@ -898,12 +964,14 @@ impl SidePanel {
         use crate::browser_view::{BrowserEvent, BrowserView};
         let group = key.clone().unwrap_or_default();
         let managed = client.advertises(kuvo_box::browser_view::PANEL_TABS);
+        let overview = client.advertises(kuvo_box::browser_view::OVERVIEW);
         let view = cx.new(|cx| match page {
+            _ if overview => BrowserView::for_conversation(client, live, key.clone(), cx),
             BrowserPage::Agent(target) => BrowserView::new_agent_page(client, live, group, target, cx),
             BrowserPage::Personal(tab) if managed => BrowserView::new_panel(client, live, group, tab, cx),
             BrowserPage::Personal(_) => BrowserView::new(client, live, cx),
         });
-        view.update(cx, |view, cx| view.set_shown(false, cx));
+        if !overview {view.update(cx, |view, cx| view.set_shown(false, cx));}
         conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &BrowserEvent, cx| {
             match event {
                 BrowserEvent::Changed => cx.notify(),

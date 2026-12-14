@@ -810,3 +810,50 @@ fn download_parent_swap_preserving_the_downloads_inode_stops_removal() -> io::Re
     assert_eq!(fs::read(home.join(name))?, b"original");
     Ok(())
 }
+
+/// Preserve the operating system's warning on a downloaded file across Undo.
+pub fn copy_download_origin(from: &File, to: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let name = c"com.apple.quarantine";
+        let mut value = [0u8; 4096];
+        // SAFETY: name is terminated, both descriptors are held, and the buffer
+        // holds the advertised number of bytes throughout each call.
+        let length = unsafe {
+            libc::fgetxattr(
+                from.as_raw_fd(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        if length < 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ENOATTR) {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+        // SAFETY: length is the successful read's size within value.
+        if unsafe {
+            libc::fsetxattr(
+                to.as_raw_fd(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                length as usize,
+                0,
+                0,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (from, to);
+    Ok(())
+}

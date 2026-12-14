@@ -318,7 +318,10 @@ async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::Path
             Ok(()) => {
                 let path = directory.join(basename);
                 let (target, bytes) = (path.clone(), bytes.to_vec());
-                tokio::task::spawn_blocking(move || kuvo_store::files::write_new(&target, &bytes))
+                tokio::task::spawn_blocking(move || {
+                    let _change = kuvo_store::attachment_changes::begin();
+                    kuvo_store::files::write_new(&target, &bytes)
+                })
                     .await.ok()?.ok()?;
                 return Some(path);
             }

@@ -76,13 +76,13 @@ impl Wakes {
     }
 
     /// Sends this computer's wake-ups and watches at their time, until stopped.
-    pub fn start(&self) -> Firing {
+    pub fn start(&self, bots: crate::bots::Bots) -> Firing {
         let (stop, stopping) = watch::channel(false);
-        let task = tokio::spawn(self.clone().fire(stopping));
+        let task = tokio::spawn(self.clone().fire(stopping, bots));
         Firing { stop, task }
     }
 
-    async fn fire(self, mut stopping: watch::Receiver<bool>) {
+    async fn fire(self, mut stopping: watch::Receiver<bool>, bots: crate::bots::Bots) {
         let env = check::environment();
         let mut changes = self.changes();
         let mut pace = Pace::new(Instant::now());
@@ -106,7 +106,7 @@ impl Wakes {
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
-                    self.round(now, &env, &mut watching).await;
+                    self.round(now, &env, &mut watching, &bots).await;
                 }
             }
             if *stopping.borrow() {
@@ -123,6 +123,7 @@ impl Wakes {
         now: i64,
         env: &kuvo_os::platform::Environment,
         watching: &mut Option<JoinHandle<()>>,
+        bots: &crate::bots::Bots,
     ) {
         let roots = self.inner.roots.clone();
         let wanted = tokio::task::spawn_blocking(move || fire::wanted_by(&roots, now))
@@ -135,8 +136,18 @@ impl Wakes {
             return;
         };
         let engine = Arc::new(engine);
+        let mut roots = self.inner.roots.clone();
+        if folder::names(&roots.bots).iter().any(|id| crate::bots::here::bot_id(id)) {
+            for id in bots.scheduled_deletes().await {
+                let session = folder::text(&roots.bots.join(&id).join("session"));
+                if !session.trim().is_empty() {
+                    roots.held.insert(session.trim().to_owned());
+                }
+                roots.held.insert(id);
+            }
+        }
         fire::Round {
-            roots: &self.inner.roots,
+            roots: &roots,
             reach: engine.as_ref(),
             now,
         }
@@ -151,7 +162,7 @@ impl Wakes {
         *watching = Some(tokio::spawn(async move {
             let fence = home.as_deref().map_or(check::Fence::Off, check::Fence::of);
             fire::Round {
-                roots: &wakes.inner.roots,
+                roots: &roots,
                 reach: engine.as_ref(),
                 now,
             }

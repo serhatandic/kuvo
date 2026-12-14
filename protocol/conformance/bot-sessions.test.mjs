@@ -150,6 +150,14 @@ describe("ask notifications", () => {
   });
 });
 
+// The wire marker identifies the notice. The saved receipt identifies which request it answered.
+const notices = (wakes, session) => wakes(session).map(line => /^\[Session ([^\]]+)\]/.exec(line)?.[1]);
+const receipt = (claude, session) => JSON.parse(fs.readFileSync(path.join(claude.home, "run/work/told.json"))).sessions[session];
+const usageLimit = seconds => result(["$UUID"], "error_during_execution", {
+  result: "Claude AI usage limit reached" + (seconds ? "|" + Math.floor(Date.now() / 1000 + seconds) : ""),
+  errors: ["Claude AI usage limit reached"],
+});
+
 describe("a bot and the sessions it starts", () => {
   const h = botHarness();
   const { ask, tool, said, wakes, start, answered, heardSoFar } = h;
@@ -512,17 +520,12 @@ describe("a bot and the sessions it starts", () => {
     assert.equal(failed().length, 2, `told again after a restart:\n${failed().join("\n---\n")}`);
   });
 
-  // A report, a follow-up its plan's limit stops partway, a try at the same limit, then a turn it
-  // begins by itself (what it left running ends): the follow-up is told failed, once, and the
-  // report before it is never told again as its finish (#5748).
-  test("a follow-up stopped at a usage limit is told failed once, and never finished with the report before it", { timeout: 150000 }, async () => {
+  // A retry at the same limit and a background completion mustn't replay the previous report.
+  test("a follow-up stopped at a usage limit twice is paused once, without a stale report", { timeout: 150000 }, async () => {
     const report = `Report: ${"the importer reads every file in the folder and checks each row against the schema; ".repeat(3)}nothing left.`;
     const notified = "Claude Code reported these background task notifications:";
-    const limited = seconds => ({ type: "result", subtype: "error_during_execution", is_error: true, session_id: "$SESSION", user_message_uuids: ["$UUID"],
-      result: "Claude AI usage limit reached|" + Math.floor(Date.now() / 1000 + seconds), errors: ["Claude AI usage limit reached"] });
     const session = await start("Look at the importer", [say("Looked: it's in src/import."), result(["$UUID"])]);
     const finished = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
-    const failed = () => wakes(session).filter(text => text.startsWith("[Session failed]"));
     const told = () => `told:\n${wakes(session).join("\n---\n")}`;
     await until(() => finished().length === 1, () => `Its task's finish never came.\n${told()}`, 30000, 100);
     claude.script("Check the imports", [say(report), result(["$UUID"])]);
@@ -531,11 +534,11 @@ describe("a bot and the sessions it starts", () => {
     assert.ok(finished()[1].endsWith(`:\n${report}`), finished()[1]);
     // The follow-up: it works on it, leaves a watcher running, and its limit stops it partway.
     claude.script("Now the exports", [say("Writing the exports."), bash("tool_x1", "npm run watch"), started("t_x1", "tool_x1"), live(["t_x1"]),
-      limited(25), { background: [ended("t_x1", "tool_x1"), live([])], afterFile: "x1-ends" }]);
+      usageLimit(25), { background: [ended("t_x1", "tool_x1"), live([])], afterFile: "x1-ends" }]);
     assert.equal((await tool("send_message", { to: session, text: "Now the exports" })).isError, false);
-    await until(() => failed().length === 1, () => `Its failure never came.\n${told()}`, 30000, 100);
+    await until(() => wakes(session).length === 3, () => `No limit notice.\n${told()}`, 30000, 100);
     // The bot writes again: it waits for the limit's reset, goes, and ends at the same limit.
-    claude.script("Go on with the exports", [limited(25)]);
+    claude.script("Go on with the exports", [usageLimit(25)]);
     assert.equal((await tool("send_message", { to: session, text: "Go on with the exports" })).isError, false);
     // (It goes only at the reset, 25 s after the follow-up's script: waited for from then on, not
     // for a fixed while from now.)
@@ -555,8 +558,7 @@ describe("a bot and the sessions it starts", () => {
     const rows = await claude.idles(session, 5, "Its own turn never ended.");
     assert.deepEqual(rows.filter(row => row.type === "user").slice(4).map(row => row.id), [completion.id]);
     await heardSoFar();
-    assert.equal(failed().length, 1, told());
-    assert.equal(finished().length, 2, told());
+    assert.deepEqual(notices(wakes, session), ["finished", "finished", "paused"]);
   });
 
   test("a running session's conversation reads while it works, and a message to it goes", async () => {
@@ -638,7 +640,7 @@ describe("a bot and the sessions it starts", () => {
     await until(async () => (await claude.rows(session)).some(row => row.type === "assistant"), "It never started.", 20000, 100);
     const sent = await tool("send_message", { to: session, text: "Also update the docs." });
     assert.equal(sent.isError, false, sent.text);
-    assert.match(sent.text, /Delivery: steered|Sent to/);
+    assert.equal(sent.delivery, "steered");
     await until(() => said().some(text => text.includes("Also update the docs.")), "It never reached the running turn.", 20000, 100);
     claude.go("long-task-goes");
     const rows = await claude.idles(session, 1);
@@ -672,6 +674,47 @@ describe("a bot and the sessions it starts", () => {
     assert.ok(!feed.finished.some(row => [working, bot.session].includes(row.session)), JSON.stringify(feed.finished));
     claude.go("watch-ends");
     await claude.idles(working, 1);
+  });
+});
+
+describe("session reports at a usage limit", () => {
+  const h = botHarness();
+  const { ask, tool, wakes, start, heardSoFar } = h;
+  let claude;
+  before(() => { claude = h.claude; });
+
+  test("a usage limit pauses the follow-up until reset and its report answers that request once", async () => {
+    const session = await start("import-01", [say("report-01"), result(["$UUID"])]);
+    await until(() => wakes(session).length, "No initial report", 30000);
+    claude.script("export-02", [say("step-02"), usageLimit(12)]);
+    claude.script("[Limit reset] Your usage limit reset. Go on with what you were doing.", [say("report-02"), result(["$UUID"])]);
+    assert.equal((await tool("send_message", { to: session, text: "export-02" })).isError, false);
+    await until(() => wakes(session).length >= 2, "No limit notice", 30000);
+    const [first, second] = (await claude.rows(session)).filter(row => row.type === "user");
+    assert.deepEqual(notices(wakes, session), ["finished", "paused"]);
+    assert.equal(receipt(claude, session).request, first.id);
+    await until(() => wakes(session).length >= 3, "No resumed report", 45000);
+    await heardSoFar();
+    assert.deepEqual(notices(wakes, session), ["finished", "paused", "finished"]);
+    assert.equal(receipt(claude, session).request, second.id);
+    assert.equal(wakes(session)[2].split("\n").at(-1), "report-02");
+  });
+
+  test("a usage limit without automatic resume answers the request as failed", async () => {
+    // No reset time on an account where a retry could spend money.
+    write(path.join(claude.env.HOME, "claude-usage.json"), JSON.stringify({
+      subscription_type: "max", rate_limits_available: true,
+      rate_limits: { five_hour: { utilization: 100 }, extra_usage: { is_enabled: true, used_credits: 100, monthly_limit: 5000 } },
+    }));
+    const limits = "kuvo/agents/api/kuvo/limits";
+    assert.equal((await ask("POST", limits + "/refresh", {})).status, 200);
+    await until(async () => (await ask("GET", limits)).json.data.accounts
+      .find(account => account.provider === provider)?.extras?.length, "No extra usage", 30000);
+    const session = await start("manual-03", [usageLimit()]);
+    await until(() => wakes(session).length, "No limit notice", 30000);
+    assert.equal((await ask("GET", `kuvo/sessions/${session}/queue`)).json.limit.goesOn, "you");
+    assert.deepEqual(notices(wakes, session), ["failed"]);
+    assert.equal(receipt(claude, session).request, (await claude.rows(session)).find(row => row.type === "user").id);
   });
 });
 

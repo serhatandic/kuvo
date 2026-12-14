@@ -290,6 +290,7 @@ impl SessionStore {
             }
             let cut = message.to_owned();
             let saved = self.mutate_during_edit(id, move |folder| {
+                let _change = kuvo_store::attachment_changes::begin();
                 let mut db = open_transcript(&folder.join(TRANSCRIPT))?;
                 db.pragma_update(None, "synchronous", "FULL").map_err(io::Error::other)?;
                 let tx = db.transaction().map_err(io::Error::other)?;
