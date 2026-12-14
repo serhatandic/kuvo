@@ -147,7 +147,8 @@ pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, St
         let changed = changed.ok_or("git couldn't say what changed")?;
         paths.extend(split_z(&changed).map(str::to_owned));
         let untracked = git(folder, &["ls-files", "-z", "--others", "--exclude-standard"], &[]).await.ok_or("git couldn't say what's new")?;
-        paths.extend(split_z(&untracked).filter(|path| !path.split('/').any(skipped)).map(str::to_owned));
+        // (A `.env`-style file goes only where the project says, git ignoring it or not.)
+        paths.extend(split_z(&untracked).filter(|path| !path.split('/').any(skipped) && !source::env_like(path)).map(str::to_owned));
     } else {
         let folder = folder.to_owned();
         let found = tokio::task::spawn_blocking(move || walk(&folder)).await.map_err(|error| error.to_string())?;
@@ -171,6 +172,19 @@ pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, St
         }
         Ok((files, exec))
     }).await.map_err(|error| error.to_string())?
+}
+
+/// Whether `folder` changed here since `placed` was put there: its commit, or its working files
+/// (not counting `.env`-style ones). Taken as changed where it can't be told.
+pub async fn own_changes(folder: &Path, placed: &super::model::Placed) -> bool {
+    let is_git = folder.join(".git").exists();
+    let head = if is_git { git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
+    if head != placed.head { return true; }
+    let then: BTreeMap<&String, &String> = placed.files.iter().filter(|(path, _)| !source::env_like(path)).collect();
+    match working(folder, is_git).await {
+        Ok((files, _)) => files.iter().filter(|(path, _)| !source::env_like(path)).collect::<BTreeMap<_, _>>() != then,
+        Err(_) => true,
+    }
 }
 
 /// Every file in a folder that isn't a repository, but build and cache folders and `.env`-style
@@ -393,14 +407,20 @@ fn put_file(from: &Path, to: &Path, exec: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Unpacks `pack` into `folder` (made here, or placed before with the working files
-/// `previous`): its commits, then its working files. `staging` is this placement's own folder
-/// to unpack in.
-pub async fn apply(pack: &Path, staging: &Path, folder: &Path, previous: Option<&BTreeMap<String, String>>, remote: Option<&str>) -> Result<Applied, String> {
+/// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
+/// working files. `staging` is this placement's own folder to unpack in. None where `folder`
+/// changed here since it was placed (while the pack came, say): it's left as it is.
+pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>) -> Result<Option<Applied>, String> {
     let unpacked = staging.join("unpacked");
     let (pack_, unpacked_) = (pack.to_owned(), unpacked.clone());
     let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+    // (Looked at again just before anything here is written: a session's edits since stay.)
+    if let Some(placed) = placed && own_changes(folder, placed).await {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return Ok(None);
+    }
+    let previous = placed.map(|placed| &placed.files);
     let first = previous.is_none() && !folder.join(".git").exists();
     // (What's there already and goes on as it is, kept aside before git changes the folder.)
     let keep = staging.join("keep");
@@ -460,11 +480,11 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, previous: Option<
     }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
     let _ = std::fs::remove_dir_all(&unpacked);
     let _ = std::fs::remove_dir_all(&keep);
-    Ok(Applied {
+    Ok(Some(Applied {
         head: manifest.head.clone(),
         files: manifest.files.iter().filter(|(_, entry)| !entry.env).map(|(path, entry)| (path.clone(), entry.digest.clone())).collect(),
         env_copied: manifest.files.values().any(|entry| entry.env && entry.digest != DELETED),
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -500,5 +520,44 @@ mod tests {
         let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked")).unwrap();
         assert!(manifest.files.contains_key("notes.txt"));
         assert!(!manifest.files.contains_key(".env"), "{:?}", manifest.files.keys().collect::<Vec<_>>());
+    }
+
+    /// A refresh pulled while a session here edits the project: the edit made meanwhile stays,
+    /// and the refresh is left for later; with nothing changed here it goes.
+    #[tokio::test]
+    async fn an_edit_made_here_while_a_refresh_came_is_kept() {
+        let test = tempfile::tempdir().unwrap();
+        let (mac, there, home) = (test.path().join("mac"), test.path().join("there"), test.path().join("home"));
+        std::fs::create_dir_all(&mac).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&mac).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(mac.join("README.md"), "app\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": mac.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let source = mac.to_str().unwrap();
+
+        let first = build(&home, source, "x", &Ask::default()).await.unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None).await.unwrap().unwrap();
+        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+
+        // The Mac edits; a refresh is packed, and meanwhile a session here edits the same file.
+        std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
+        let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let refresh = build(&home, source, "x", &ask).await.unwrap();
+        std::fs::write(there.join("README.md"), "the session's edit\n").unwrap();
+        let kept = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None).await.unwrap();
+        assert!(kept.is_none());
+        assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the session's edit\n");
+
+        // Nothing changed here: it goes.
+        std::fs::write(there.join("README.md"), "app\n").unwrap();
+        let went = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None).await.unwrap();
+        assert!(went.is_some());
+        assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the mac's edit\n");
     }
 }

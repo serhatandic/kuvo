@@ -696,9 +696,15 @@ impl Placements {
             }
         };
         let staging = self.staging(id);
-        let applied = pack::apply(&part, &staging, &folder, placed.as_ref().map(|p| &p.files), placement.remote.as_deref()).await;
+        let applied = pack::apply(&part, &staging, &folder, placed.as_ref(), placement.remote.as_deref()).await;
         let applied = match applied {
-            Ok(applied) => applied,
+            Ok(Some(applied)) => applied,
+            // (Changed here while the pack came: its own work stays, and it says so.)
+            Ok(None) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                self.update(id, |p| { p.state = State::Ready; p.progress = None; p.pulling = None; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
+                return;
+            }
             Err(why) => {
                 // (A first copy leaves nothing behind; a folder its sessions are in stays, empty.)
                 if first && made_here { let _ = std::fs::remove_dir_all(&folder); } else if first { Self::emptied(&folder); }
@@ -740,11 +746,7 @@ impl Placements {
         let placed = placement.placed.clone().unwrap_or_default();
         let is_git = folder.join(".git").exists();
         let head = if is_git { projects::git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
-        let own = match pack::working(folder, is_git).await {
-            Ok((files, _)) => files != placed.files || head != placed.head,
-            Err(_) => true,
-        };
-        if own {
+        if pack::own_changes(folder, &placed).await {
             self.update(id, |p| { p.state = State::Ready; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
             return;
         }
