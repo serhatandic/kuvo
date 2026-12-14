@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Agents get a short preview of long tool answers and can read the full result from a temporary file on the same computer.
+
 - Full Access uses a key icon. The lightning bolt still means Fast.
 - Browser sign-in requests now appear in the conversation that asked, including when it runs on another computer.
 - When a bot can’t start because its account is signed out, the conversation names the computer and explains how to get going again. The sender also hears why the bot couldn’t start.

@@ -198,13 +198,13 @@ impl ToolRelay {
                 let mut tools = vec![
                     definition(
                         LIST,
-                        "Discover currently connected Kuvo integrations and their tools. Use this when a service's tools are missing from your current tool list.",
+                        "Discover currently connected Kuvo integrations and their tools. Use this when a service's tools are missing from your current tool list. Long results include a file path.",
                         json!({"integration":{"type":"string","description":"Optional integration name to list"}}),
                         json!([]),
                     ),
                     definition(
                         CALL,
-                        "Call a tool of a currently connected Kuvo integration. Use integration_list first for its name and argument schema; use this when the individual integration tool isn't available in your current tool list.",
+                        "Call a tool of a currently connected Kuvo integration. Use integration_list first for its name and argument schema; use this when the individual integration tool isn't available in your current tool list. Long results include a file path.",
                         json!({"integration":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}}),
                         json!(["integration", "tool", "arguments"]),
                     ),
