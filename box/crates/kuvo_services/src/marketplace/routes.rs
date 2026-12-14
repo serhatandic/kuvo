@@ -436,7 +436,7 @@ impl MarketplaceService {
             let own = owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder);
             let mut card = json!({
                 "id": f.id, "title": f.title, "summary": f.summary, "location": f.folder.to_string_lossy(),
-                "category": YOUR_SKILLS, "origin": "found", "installed": true, "actions": if own { vec![remove_action(&f.title, false)] } else { vec![] },
+                "category": YOUR_SKILLS, "origin": "found", "installed": true, "actions": if own { vec![remove_action(&f.title, SkillRemoval::Computer(&self.computer_name))] } else { vec![] },
             });
             if !own { card["switchWhy"] = json!("Project skills are managed in the project."); }
             // (Not in the shared library: one older than it, or one that differs from another
@@ -453,7 +453,7 @@ impl MarketplaceService {
             skill_cards.push(json!({
                 "id": b.id, "title": b.title, "summary": b.summary, "location": "Built in",
                 "category": if is_rem { "Built In" } else { YOUR_SKILLS }, "origin": if is_rem { "catalog" } else { "found" },
-                "installed": !is_rem, "actions": if !is_rem { json!([remove_action(&b.title, true)]) } else if known { json!([{ "id": "add", "title": "Install" }]) } else { json!([]) },
+                "installed": !is_rem, "actions": if !is_rem { json!([remove_action(&b.title, SkillRemoval::Builtin)]) } else if known { json!([{ "id": "add", "title": "Install" }]) } else { json!([]) },
             }));
         }
 
@@ -1018,7 +1018,7 @@ impl MarketplaceService {
             let summary = listed.as_ref().map(|l| l.summary.clone()).or_else(|| opt(&card, "description").map(str::to_owned));
             let mut actions = Vec::new();
             if let Some(sk) = skill {
-                actions.push(remove_action(&title, false));
+                actions.push(remove_action(&title, SkillRemoval::Shared));
                 if sk.source.is_some() { actions.push(json!({ "id": "update-preview", "title": "Check for Update" })); }
                 if sk.source.is_none() && sk.origin != "catalog" { actions.push(json!({ "id": "edit", "title": "Edit", "form": edit_form(&title, &skill_text(sk)) })); }
             } else { actions.push(json!({ "id": "add", "title": "Install Skill" })); }
@@ -1041,7 +1041,7 @@ impl MarketplaceService {
         if let Some(f) = folders.into_iter().find(|x| x.id == id) {
             let own = f.folder == self.skills.skills_dir.join(id);
             let source = own.then(|| self.skills.skill_sources().remove(id)).flatten();
-            let mut actions = if owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { vec![remove_action(&f.title, false)] } else { vec![] };
+            let mut actions = if owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { vec![remove_action(&f.title, SkillRemoval::Computer(&self.computer_name))] } else { vec![] };
             if own && source.is_none() && !f.text.is_empty() { actions.push(json!({ "id": "edit", "title": "Edit", "form": edit_form(&f.title, &f.text) })); }
             let mut out = json!({
                 "id": id, "title": f.title, "summary": f.summary, "category": YOUR_SKILLS,
@@ -1056,7 +1056,7 @@ impl MarketplaceService {
         }
         if let Some(b) = builtins.into_iter().find(|x| x.skill.id == id) {
             let files: Vec<Value> = b.text.as_deref().map(skill_md_file).into_iter().collect();
-            return (200, json!({ "id": b.skill.id, "title": b.skill.title, "summary": b.skill.summary, "category": YOUR_SKILLS, "origin": "found", "location": "Built in", "installed": true, "revision": builtin_rev(id), "files": files, "actions": [remove_action(&b.skill.title, true)] }));
+            return (200, json!({ "id": b.skill.id, "title": b.skill.title, "summary": b.skill.summary, "category": YOUR_SKILLS, "origin": "found", "location": "Built in", "installed": true, "revision": builtin_rev(id), "files": files, "actions": [remove_action(&b.skill.title, SkillRemoval::Builtin)] }));
         }
         no(404, MISSING)
     }
@@ -1122,9 +1122,16 @@ impl MarketplaceService {
         if state.skills.iter().any(|x| x.name == id) {
             return self.save("remove-skill-everywhere", json!({ "id": id, "was": body.get("was"), "managed": true }), &[]).await;
         }
-        if removal_for(&state, id).is_some() {
-            // The shared one is gone already; this computer's own of that name is deleted here only.
+        let (builtins, folders) = self.discover_skills().await;
+        let folder = if removal_for(&state, id).is_some() {
+            // Only this computer's own copy can remain after shared removal.
             let Some(f) = self.installations.kept_own(&state).into_iter().find(|f| f.id == id) else { return no(404, MISSING) };
+            Some(f)
+        } else {
+            folders.into_iter().find(|x| x.id == id)
+        };
+        if let Some(f) = folder {
+            if !owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { return no(409, "Project skills aren’t changed by Kuvo."); }
             if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
             let skills = self.skills.clone();
             return match tokio::task::spawn_blocking(move || skills.trash_own(&f.folder)).await {
@@ -1133,12 +1140,6 @@ impl MarketplaceService {
                 Ok(Err(e)) => no(e.status, &e.message),
                 Err(e) => no(502, &e.to_string()),
             };
-        }
-        let (builtins, folders) = self.discover_skills().await;
-        if let Some(f) = folders.into_iter().find(|x| x.id == id) {
-            if !owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { return no(409, "Project skills aren’t changed by Kuvo."); }
-            if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
-            return self.save("remove-skill-everywhere", json!({ "id": id }), &[]).await;
         }
         if let Some(b) = builtins.into_iter().find(|x| x.skill.id == id) {
             if opt(body, "was") != Some(builtin_rev(id).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
@@ -1258,10 +1259,19 @@ fn instr_field(v: Option<String>) -> Value { field("instructions", "Instructions
 fn edit_form(title: &str, md: &str) -> Value { json!({ "title": format!("Edit {title}"), "submit": "Save", "fields": [use_when(Some(skill_about(md).description.unwrap_or_default())), instr_field(Some(strip_frontmatter(md)))] }) }
 fn create_form() -> Value { json!({ "title": "New Skill", "submit": "Create Skill", "fields": [{ "id": "name", "title": "Name", "placeholder": "release-notes" }, use_when(None), instr_field(None)] }) }
 fn preview_form() -> Value { json!({ "title": "Add a Skill", "submit": "Preview", "fields": [{ "id": "from", "title": "GitHub link or folder", "placeholder": "https://github.com/owner/repository/tree/main/skill" }] }) }
-fn remove_action(title: &str, builtin: bool) -> Value {
-    let body = if builtin { "This built-in skill will be removed from all your computers. You can add it again from the Kuvo catalog." }
-        else { "This skill will be removed from all your computers. You can restore its files from Recently Deleted for 30 days." };
-    json!({ "id": "remove", "title": "Remove", "style": "destructive", "confirm": { "title": format!("Remove {title}?"), "button": "Remove", "body": body } })
+enum SkillRemoval<'a> {
+    Computer(&'a str),
+    Shared,
+    Builtin,
+}
+
+fn remove_action(title: &str, removal: SkillRemoval<'_>) -> Value {
+    let (scope, body) = match removal {
+        SkillRemoval::Computer(name) => ("computer", format!("Remove this skill from {name} only?")),
+        SkillRemoval::Shared => ("all", "This skill will be removed from all your computers. You can restore its files from Recently Deleted for 30 days.".into()),
+        SkillRemoval::Builtin => ("all", "This built-in skill will be removed from all your computers. You can add it again from the Kuvo catalog.".into()),
+    };
+    json!({ "id": "remove", "title": "Remove", "style": "destructive", "confirm": { "scope": scope, "title": format!("Remove {title}?"), "button": "Remove", "body": body } })
 }
 fn plural(n: usize, w: &str) -> String { format!("{n} {w}{}", if n == 1 { "" } else { "s" }) }
 

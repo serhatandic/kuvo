@@ -931,3 +931,34 @@ async fn skill_editor_contract_keeps_a_new_draft_and_reads_the_saved_package() {
     skills.stop();
     mp.stop().await;
 }
+
+#[tokio::test]
+#[cfg(unix)]
+async fn skill_removal_scope_matches_the_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
+    let folder = skills.store.skills_dir.join("local-example");
+    put_skill(&folder, "local-example");
+    // A nonportable file keeps this legacy folder out of the shared library.
+    fs::write(folder.join("CON.txt"), "local").unwrap();
+    let route = "kuvo/marketplace/skills/local-example";
+    let (_, detail) = dispatch_json(&disp, Method::GET, route, None).await;
+    assert_eq!(detail["actions"][0]["confirm"]["scope"], "computer");
+    let (_, list) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
+    let row = list["areas"][2]["items"].as_array().unwrap().iter().find(|s| s["id"] == "local-example").unwrap();
+    assert_eq!(row["actions"][0]["confirm"]["scope"], "computer");
+    assert_eq!(dispatch_json(&disp, Method::DELETE, route, Some(json!({"was":detail["revision"]}))).await.0, 200);
+    assert!(!folder.exists());
+    assert!(mp.service.installations.read().unwrap().removed_skills.iter().flatten().all(|r| r.name != "local-example"));
+
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/create", Some(json!({
+        "name":"shared-example", "description":"Test", "instructions":"Test"
+    }))).await.0, 200);
+    let route = "kuvo/marketplace/skills/shared-example";
+    let (_, detail) = dispatch_json(&disp, Method::GET, route, None).await;
+    assert_eq!(detail["actions"][0]["confirm"]["scope"], "all");
+    assert_eq!(dispatch_json(&disp, Method::DELETE, route, Some(json!({"was":detail["revision"]}))).await.0, 200);
+    assert!(mp.service.installations.read().unwrap().removed_skills.iter().flatten().any(|r| r.name == "shared-example"));
+    skills.stop();
+    mp.stop().await;
+}
