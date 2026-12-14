@@ -54,6 +54,10 @@ impl Traffic {
     pub(super) fn record(&mut self, direction: &'static str, kind: &'static str, payload: usize) {
         self.flush();
         let bytes = payload as u64 + 17;
+        #[cfg(debug_assertions)]
+        if direction == "out" && std::env::var_os("KUVO_TEST_RELAY_TRAFFIC").is_some() {
+            eprintln!("relay-frame {kind} {bytes}");
+        }
         self.bytes += bytes;
         let entry = self.kinds.entry((direction, kind)).or_default();
         entry.0 += 1;
