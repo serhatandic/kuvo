@@ -21,10 +21,10 @@ use crate::{
     sign_in::{Attempt, Mode, Page, Status},
 };
 
-pub const CURSOR_SDK: &str = "1.5.3";
+pub const CURSOR_SDK: &str = "1.6.0";
 // COMPAT(2027-03-11): Retire this compatibility entry only once no supported predecessor holder remains.
 // Goes when no supported predecessor holder can remain running or be resumed.
-pub(crate) const PREVIOUS_CURSOR_SDK: &str = "1.0.35";
+pub(crate) const PREVIOUS_CURSOR_SDK: &str = "1.5.3";
 
 const WORKER_SCRIPT: &str = r#"import { dirname, join } from "node:path"
 import { createRequire } from "node:module"
