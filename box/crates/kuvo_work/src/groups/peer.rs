@@ -274,7 +274,7 @@ pub enum Mail {
 #[serde(rename_all = "camelCase")]
 pub struct WorkGiven {
     /// An older host cannot distinguish a lead's go signal from the user's.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub user_started: bool,
     pub task: String,
     pub wrap_up: String,
@@ -2001,6 +2001,12 @@ mod letter_tests {
         let Mail::Work { work } = serde_json::from_value(earlier.clone()).unwrap() else { panic!("work") };
         assert_eq!(work.from(), "Group chat");
         assert_eq!(serde_json::to_value(Mail::Work { work: work.clone() }).unwrap(), earlier);
+        assert!(!work.user_started);
+        let started = WorkGiven { user_started: true, ..work.clone() };
+        let sent = serde_json::to_value(Mail::Work { work: started }).unwrap();
+        assert_eq!(sent["work"]["userStarted"], true);
+        let Mail::Work { work: received } = serde_json::from_value(sent).unwrap() else { panic!() };
+        assert!(received.user_started);
         let named = WorkGiven { name: Some("Team".into()), ..work.clone() };
         assert_eq!(named.from(), "Team");
         assert_eq!(serde_json::to_value(Mail::Work { work: named }).unwrap()["work"]["name"], "Team");
