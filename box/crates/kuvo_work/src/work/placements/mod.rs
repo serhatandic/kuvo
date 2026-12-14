@@ -867,8 +867,9 @@ impl Placements {
         if let Some(decided) = ask.get("envDecided") {
             let directory = decided["directory"].as_str().ok_or("Name the folder.")?;
             let copy = decided["copy"].as_bool().ok_or("Say whether.")?;
-            // (Only an unasked one: the person's own word stays.)
-            self.set_copy_env(directory, copy, true);
+            // (Only that they stay, and only for an unasked one: that they go is the person's own
+            // word, said on this computer.)
+            if !copy { self.set_copy_env(directory, false, true); }
             return Ok(json!({}));
         }
         if let Some(action) = ask.get("action") {
