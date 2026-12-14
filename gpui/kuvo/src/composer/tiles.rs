@@ -24,8 +24,8 @@ use kuvo_ui::{
 /// A tile's width, and its preview's height.
 pub const TILE: f32 = 88.;
 const PREVIEW: f32 = 60.;
-/// Past this many, a count says how many there are at the row's end.
-const COUNTED: usize = 6;
+const TILE_GAP: gpui::Pixels = px(3.);
+const NAME_INSET: gpui::Pixels = px(1.);
 
 /// What's known of each attachment's tile, by its path: what its box said, and its preview's
 /// picture once read.
@@ -197,21 +197,38 @@ pub fn strip<V: 'static>(
             tile(face, Some(open), Some(Box::new(remove)), cx)
         })
         .collect();
-    let count = (attached.len() > COUNTED).then(|| {
-        div()
-            .absolute()
-            .top(px(PREVIEW / 2. - 11.))
-            .right(px(0.))
-            .child(kuvo_ui::Chip::new("attachments-count", format!("{} files", attached.len())).pill().quiet())
-    });
+    // Reserve both caption lines even while the previews are still loading. Only the
+    // viewport shrinks when the count is needed, so the last × can scroll clear of it.
+    let height = px(PREVIEW) + NAME_INSET + (TILE_GAP + TypeSize::Caption.line_height()) * 2.;
+    let count = tiles.len();
+    let width = px(TILE) * count as f32 + space::S2 * (count - 1) as f32;
     Some(
-        div()
-            .debug_selector(|| "attachments".into())
-            .relative()
-            .w_full()
-            .child(div().id("attachment-tiles").w_full().overflow_x_scroll().flex().gap(space::S2).pr(space::S1).children(tiles))
-            .children(count)
-            .into_any_element(),
+        gpui::container_query(move |size, _, _| {
+            div()
+                .debug_selector(|| "attachments".into())
+                .size_full()
+                .flex()
+                .gap(space::S2)
+                .child(
+                    div()
+                        .id("attachment-tiles")
+                        .debug_selector(|| "attachment-tiles".into())
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .flex()
+                        .gap(space::S2)
+                        .children(tiles),
+                )
+                .when(width > size.width, |row| {
+                    row.child(div().flex_none().flex().items_center().h(px(PREVIEW)).child(
+                        kuvo_ui::Chip::new("attachments-count", format!("{count} files")).pill().quiet(),
+                    ))
+                })
+        })
+        .flex_none()
+        .h(height)
+        .into_any_element(),
     )
 }
 
@@ -308,11 +325,11 @@ pub fn tile(face: Face, open: Option<Open>, remove: Option<Open>, cx: &App) -> A
         .w(px(TILE))
         .flex()
         .flex_col()
-        .gap(px(3.))
+        .gap(TILE_GAP)
         .when_some(open, |d, open| d.cursor_pointer().on_click(open))
         .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
         .child(preview)
-        .child(div().debug_selector(move || named).pt(px(1.)).truncate().text_ui(TypeSize::Caption).text_color(c.text).child(caption(&name, cx)))
+        .child(div().debug_selector(move || named).pt(NAME_INSET).truncate().text_ui(TypeSize::Caption).text_color(c.text).child(caption(&name, cx)))
         .children(detail.map(|detail| {
             let selector = format!("attached-detail-{at}-{detail}");
             div().debug_selector(move || selector).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)

@@ -3304,7 +3304,7 @@ pub fn field_line(field: impl IntoElement, send: impl IntoIterator<Item = AnyEle
         .flex()
         .items_end()
         .gap(space::S1)
-        .child(div().flex_1().min_w_0().py(px(6.)).pl(space::S2).child(field))
+        .child(div().debug_selector(|| "composer-field".into()).flex_1().min_w_0().py(px(6.)).pl(space::S2).child(field))
         .child(div().flex_none().flex().items_center().gap(space::S1).children(send))
 }
 
