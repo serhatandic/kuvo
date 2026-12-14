@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
 - When your main computer is away, Kuvo tells you immediately if you try to rename or unlink a computer or add one over SSH. It also tells you when to try again.
 - Accounts numbers unnamed accounts before sign-in and shows which account you’re removing.
+- Bots hear when a session pauses at a usage limit and get its report once it resumes and finishes.
 
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.

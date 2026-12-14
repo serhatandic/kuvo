@@ -987,8 +987,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
   word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
   it's sent. A message that waited for the session's turn to end is a separate request
-  with its own report. A failure or a stop answers
-  it too. Kuvo begins no turn for what ended that Claude Code already handed its model: one that
+  with its own report. When a usage limit pauses work that Kuvo will resume automatically,
+  the starter hears `[Session paused]` with the reset time if known. The request stays open
+  through retries. Continuing after the reset belongs to that request and its finish answers
+  it once. A limit without automatic resume, another failure or a stop answers the request.
+  Kuvo begins no turn for what ended that Claude Code already handed its model: one that
   ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
   running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions

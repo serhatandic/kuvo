@@ -101,7 +101,7 @@ pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops, sending_offer};
 pub use read::Read;
-pub use queue::limit::{limit_reached, reset_time, resets_in};
+pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
 pub use models::{ModelSpeed, OfferedModels, SettingsModel, is_search_integration};
 pub use notes::NoteEdits;
