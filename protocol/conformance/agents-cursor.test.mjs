@@ -629,8 +629,8 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
     const route = `kuvo/agents/api/session/${session}`;
     const env = { ...base, KUVO_CURSOR_BUN: resolveCursorBun(path.join(root, "bin")), KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_TEST_PRICE_FEEDS: "off" };
     writeStandInCursorSdk(home, sdk);
-    // beta.55 still used the unversioned 1.0.35 runtime layout the TypeScript box had. Seed both
-    // layouts so neither release fetches packages.
+    // Seed the previous release and the unversioned layout through beta.55 so neither fetches packages.
+    writeStandInCursorSdk(home, sdk, { sdkVersion: "1.5.3" });
     writeStandInCursorSdk(home, sdk, { typescript: true });
     seedCursorAuth(home);
     seedCursorSession(home, session);

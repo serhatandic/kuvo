@@ -382,7 +382,7 @@ fn run_cursor_holder_scenario() {
                 let record = runtime_a.holders().records().await.unwrap().pop().unwrap();
                 let note = record.turns().unwrap().into_values().next().unwrap();
                 let mut old = runtime_a.holders().adopt(&record, Replay::Complete(note.from)).await.unwrap();
-                old.input.note(serde_json::Map::from_iter([("sdk".into(), serde_json::json!("1.0.35"))])).await.unwrap();
+                old.input.note(serde_json::Map::from_iter([("sdk".into(), serde_json::json!("1.5.3"))])).await.unwrap();
                 old.input.prepare(note.from).await.unwrap();
                 loop {
                     if let Output::Prepared { prepared } = old.output.next().await.unwrap() {
