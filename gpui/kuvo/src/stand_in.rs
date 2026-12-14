@@ -1780,19 +1780,26 @@ impl StandIn {
     pub fn set_bot_wakes(&self, bot: &str, wakes: Vec<Value>, watches: Vec<Value>) {
         let mut state = self.state();
         let made = state.made.unwrap_or_else(now_ms);
+        let set_next = |row: &mut Value| {
+            if let Some(wake) = wakes.first() {
+                row["wakes"] = wake["due"].clone();
+            } else {
+                row.as_object_mut().expect("bot row").remove("wakes");
+            }
+        };
         // One on another computer: its row carries what that computer told this box of them.
         if let Some(there) = state.bots.elsewhere.iter_mut().find(|each| each["id"] == bot) {
             // (As the box words it: with what it's doing there, idle unless told otherwise.)
             if there.get("now").is_none_or(Value::is_null) {
                 there["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": made });
             }
-            there["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
+            set_next(there);
             state.sync_bots();
             return;
         }
         let Some(listed) = state.bots.bots.iter_mut().find(|each| each["id"] == bot) else { return };
         let session = listed["session"].as_str().expect("bot session").to_owned();
-        listed["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
+        set_next(listed);
         listed["watching"] = json!(watches.len());
         state.wakes.insert(session.clone(), json!({ "wakes": wakes, "watches": watches, "paused": false }));
         state.sync_bots();
