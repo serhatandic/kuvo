@@ -2,6 +2,21 @@
 
 use serde_json::{Value, json};
 
+/// A sign-in can carry the plan, login and label together. Prefer the chosen label.
+pub fn remove_account_title(agent: &str, label: &str, login: &str) -> String {
+    // Older agents included the account label in the program name.
+    let agent = agent.split_once(" · ").map_or(agent, |(base, _)| base);
+    let identity = if label.is_empty() {
+        login.split(" · ").find(|part| part.contains('@'))
+    } else {
+        Some(label)
+    };
+    match identity {
+        Some(who) => format!("Remove the {agent} account “{who}”?"),
+        None => format!("Remove this {agent} account?"),
+    }
+}
+
 /// Why a program's update failed, as the person can be told: the reason the updater gave in Kuvo's
 /// own words (`programUpdate.reason`), never its `message`, which can hold what the program printed.
 /// A box from before it said one, or one that isn't a line of words, leaves the notice plain.
@@ -186,7 +201,18 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
     if !engine && (own["state"] != "signedOut" || children.is_empty()) {
         accounts.push(sign_in(own, here));
     }
-    accounts.extend(children.iter().map(|entry| sign_in(entry, here)));
+    // The agent's own account occupies the first slot even when its row is hidden.
+    for (index, entry) in children.iter().enumerate() {
+        let mut row = sign_in(entry, here);
+        if entry["added"] == true && entry["state"] == "signedOut" {
+            let label = entry["metadata"]["accountLabel"].as_str().filter(|s| !s.trim().is_empty());
+            row["title"] = match label {
+                Some(label) => json!(label),
+                None => json!(format!("{} account {}", own["name"].as_str().unwrap_or_default(), index + 2)),
+            };
+        }
+        accounts.push(row);
+    }
     let failed = head["notice"].is_object();
     actions(&mut head).retain_mut(|a| match a["id"].as_str() {
         Some("update") => {
@@ -293,4 +319,22 @@ pub fn page(catalog: &Value, here: bool) -> Value {
         groups.push(json!({"id":"add-agent","title":"More Coding Agents","rows":more}));
     }
     json!({"id":"accounts","title":"Accounts","groups":groups})
+}
+
+#[test]
+fn added_accounts_keep_distinct_rows_before_sign_in() {
+    let mut catalog = json!({"agents":[
+        {"id":"codex-cli","name":"Codex","service":"codex","state":"signedOut"},
+        {"id":"codex-cli@a","name":"Codex","service":"codex","state":"signedOut","added":true},
+        {"id":"codex-cli@b","name":"Codex","service":"codex","state":"signedOut","added":true}
+    ]});
+    let first = page(&catalog, true);
+    let rows = &first["groups"][0]["rows"];
+    assert_eq!(rows[1]["value"]["id"], "codex-cli@a");
+    assert_eq!(rows[2]["value"]["id"], "codex-cli@b");
+    assert_ne!(rows[1]["title"], rows[2]["title"]);
+    catalog["agents"][1]["metadata"] = json!({"accountLabel":"fixture-a"});
+    let renamed = page(&catalog, true);
+    assert_eq!(renamed["groups"][0]["rows"][1]["title"], "fixture-a");
+    assert_eq!(renamed["groups"][0]["rows"][2]["title"], rows[2]["title"]);
 }

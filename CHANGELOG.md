@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts numbers unnamed accounts before sign-in and shows which account you’re removing.
+
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.
 - Clicks and typing go only to the page you’re viewing, even when someone else is viewing a different tab.
 - Restarting the browser skips form results, including those opened in new tabs.

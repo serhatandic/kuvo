@@ -2029,7 +2029,7 @@
      "id": "remove",
      "label": "Remove Account",
      "confirm": {
-      "title": "Remove Claude Code · Work?",
+      "title": "Remove the Claude Code account “Work”?",
       "message": "This account is signed out and forgotten on Studio: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in.",
       "label": "Remove Account"
      }
@@ -2101,7 +2101,7 @@
      "id": "remove",
      "label": "Remove Account",
      "confirm": {
-      "title": "Remove Claude Code · Work?",
+      "title": "Remove the Claude Code account “Work”?",
       "message": "This account is signed out and forgotten on Studio: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in.",
       "label": "Remove Account"
      }
@@ -3791,7 +3791,7 @@
      "id": "remove",
      "label": "Remove Account",
      "confirm": {
-      "title": "Remove Claude Code · Work?",
+      "title": "Remove the Claude Code account “Work”?",
       "message": "This account is signed out and forgotten on Studio: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in.",
       "label": "Remove Account"
      }
@@ -3868,7 +3868,7 @@
      "id": "remove",
      "label": "Remove Account",
      "confirm": {
-      "title": "Remove Cursor · Work?",
+      "title": "Remove the Cursor account “Work”?",
       "message": "This account is signed out and forgotten on Studio: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in.",
       "label": "Remove Account"
      }
