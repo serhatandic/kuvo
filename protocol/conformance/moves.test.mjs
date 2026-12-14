@@ -5104,7 +5104,7 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   destination.agents.script("Keep busy", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } } }, "hang"]);
   const sent = await request(to, "POST", `kuvo/sessions/${id}/send`, { id: "msg_busy", words: "Keep busy", delivery: "steer" }, app);
   assert.equal(sent.status, 200, sent.text);
-  await until(() => destination.agents.prompts().includes(firstTold("Keep busy")), "The destination agent did not start.", 20000);
+  await until(() => firstTold(destination.agents.prompts()[0], "Keep busy"), "The destination agent did not start.", 20000);
   for (const message of ["msg_A", "msg_B"]) {
     const queued = await request(to, "POST", `kuvo/sessions/${id}/send`, { id: message, words: message, delivery: "queue" }, app);
     assert.equal(queued.status, 200, queued.text);

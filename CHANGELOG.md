@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Claude errors now show when a token has expired while keeping the token hidden.
+
 - Settings stops showing a usage reset countdown when it reaches zero.
 
 - Vault now explains when an item changed while you were editing it and only says a save failed after you press Save.

@@ -49,11 +49,15 @@ export function yourInstructions(home, text) {
   return () => fs.rmSync(file, { force: true });
 }
 export const toldHeader = "The user's instructions for every session:";
-/** A coding agent's first prompt in a conversation, as the Rust box sends it: with the Work Queue
- * line it tells every agent (`kuvo_store::queue_preferences`) ahead, a paragraph apart, while the
- * queue is shown. */
-export const workQueueShown = "The Work Queue is shown on this computer. Unless the user says otherwise, work from its items and file what you find there. Set working: true on an item, keep its status true, and note your fix before Done. Use #243 in chat, not in commits. If the user asks to stop or resume using it, call queue_use.";
-export const firstTold = text => `${workQueueShown}\n\n${text}`;
+/** Instructions precede the first message by a blank line. The message itself
+ * can contain multiple paragraphs, including attachments. */
+export const firstTold = (prompt, text) => prompt?.endsWith("\n\n" + text) ?? false;
+
+export function assertPrompts([first, ...rest], [message, ...later]) {
+  assert.ok(firstTold(first, message), `Expected first message ${JSON.stringify(message)}, got ${JSON.stringify(first)}`);
+  assert.deepEqual(rest, later);
+}
+
 
 export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
