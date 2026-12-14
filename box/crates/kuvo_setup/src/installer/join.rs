@@ -911,7 +911,7 @@ async fn exchange(
                 }
                 if reply.ready && !given.confirmed {
                     if given.carrying && !reply.work_capable {
-                        return Err(refused("Your main computer needs a newer Kuvo Code to add a computer with its own Kuvo work. It updates by itself: try again once it has."));
+                        return Err(refused(&kuvo_peers::needs_newer_kuvo("Your main computer", "add a computer with its own Kuvo work")));
                     }
                     given.recovery_commitment = reserve(reply.recovery_capable)?;
                     given.confirmed = true;

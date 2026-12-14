@@ -33,6 +33,7 @@ pub mod setup_lists;
 pub mod stale;
 pub mod work_rows;
 
+pub use computer_words::needs_newer_kuvo;
 pub use parts::{PeerMailParts, peer_mails, usage_peer_mails, work_queue_mails};
 pub const WORK_QUEUE_SNAPSHOTS: &str = "work-queue.elsewhere";
 /// A computer that keeps the Work Queue on the main computer: as the main, it takes every write and

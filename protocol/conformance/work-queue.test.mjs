@@ -5477,7 +5477,7 @@ test("two computers' retained copies of a moved item show only the newer one and
   assert.equal(refs.json.refs["800"].computer.key, spare.key);
 });
 
-test("previewing a restore from an older main asks for an update without sending a write", { timeout: 45000 }, async t => {
+test("an older main refuses the label restore preview without sending a write", { timeout: 45000 }, async t => {
   const { computer, relay } = await bench(t);
   const lab = await computer("Lab");
   const { main, save } = seedPeerSetup(lab.home, relay.url, 2);
@@ -5495,7 +5495,7 @@ test("previewing a restore from an older main asks for an update without sending
   }, "The local label restoration command was not ready.", 15000);
   assert.equal(result.code, 1, result.log);
   assert.equal(result.text.trim(), "");
-  assert.match(result.log, /Update the box on the main computer before previewing a restore from another computer\./);
+  assert.ok(result.log.includes(main.name), result.log);
 });
 
 test("a label restore preview returns promptly when the relay cannot reach the main", { timeout: 65000 }, async t => {

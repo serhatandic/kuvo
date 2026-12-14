@@ -344,7 +344,7 @@ pub(super) fn rewrite(
     let root = home.join("attachments");
     visit(exports, queues, &mut |from, stayed| {
         let relative = targets.get(&portable_source(from)).filter(|_| !stayed).ok_or_else(|| io::Error::other(
-            "A promised attachment has no file in the move. Update both computers and review the source files."
+            "An attachment is missing from the move. Check the original file and try again."
         ))?;
         Ok(Some(checked_path(&root, relative)?))
     })
