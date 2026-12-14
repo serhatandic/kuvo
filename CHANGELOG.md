@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Antigravity keeps showing your plan while its usage reading is current, even after the agent stops.
 - Small browser downloads keep their file names and appear in Storage even when Chrome reserves a temporary name first.
 - Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
 - A bot can use the personal page you show beside its conversation. Other bots’ task tabs stay private.

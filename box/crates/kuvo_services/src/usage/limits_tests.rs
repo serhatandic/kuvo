@@ -1753,6 +1753,45 @@ mod notice_and_peer_tests {
         );
         reader.abort();
     }
+    #[tokio::test]
+    pub(super) async fn idle_checks_keep_only_a_current_plan() {
+        use crate::usage::plan_facts::{Facts, Problem, ProblemKind, ProblemReason};
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Fixture".into(),
+            "fixture-local".into(),
+        );
+        let mut said = account();
+        said.provider = "cursor".into();
+        said.service = Provider::Cursor;
+        let at = now();
+        let read = |time, plan: Option<&str>, problem: Option<Problem>| {
+            service.confirm_standalone_accounts(std::slice::from_ref(&said), &Default::default(), time);
+            let mut window = weekly(time, 0.3);
+            window.source = Source::Usage;
+            let windows = if problem.is_none() { vec![window] } else { vec![] };
+            let facts = Facts { checked: Some(time), plan: plan.map(str::to_owned), problem, ..Default::default() };
+            service.observe_confirmed_facts(said.clone(), windows, facts, time, time).unwrap();
+            service.answer(time)["data"]["rows"][0]["currentPlan"].clone()
+        };
+        let idle = || Some(Problem::failed(ProblemReason::NoSource, "idle"));
+        assert_eq!(read(at, Some("pro"), None), "pro");
+        assert_eq!(read(at + 6 * MIN, None, idle()), "pro");
+        assert_eq!(read(at + 30 * MIN, None, idle()), "pro");
+        assert!(service.answer(at + 30 * MIN + 1)["data"]["rows"][0]["currentPlan"].is_null());
+        assert_eq!(read(at + 31 * MIN, Some("pro"), None), "pro");
+        assert!(read(at + 32 * MIN, None, Some(Problem::new(ProblemKind::Expired, "expired"))).is_null());
+        assert!(read(at + 33 * MIN, None, idle()).is_null());
+    }
+
     /// #5781: who an account is, once its maker said it (Antigravity's agy while it runs), stays
     /// known for the same sign-in when a later read can't say it, so its row stays one with its
     /// other computers'; a new sign-in starts unknown. (Any agent: here Cursor's row, as

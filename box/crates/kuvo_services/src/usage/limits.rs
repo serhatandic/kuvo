@@ -266,7 +266,11 @@ impl Entry {
     fn current_plan(&self, now: u64) -> Option<&str> {
         let facts = &self.facts;
         let at = self.plan_at()?;
-        (now < self.plan_deadline()? && facts.problem.is_none() && facts.checked == Some(at))
+        let valid = match &facts.problem {
+            None => facts.checked == Some(at),
+            Some(problem) => problem.reason == Some(super::plan_facts::ProblemReason::NoSource),
+        };
+        (valid && now < self.plan_deadline()?)
             .then_some(facts.plan.as_deref()).flatten()
     }
 
