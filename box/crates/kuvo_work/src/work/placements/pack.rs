@@ -560,4 +560,66 @@ mod tests {
         assert!(went.is_some());
         assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the mac's edit\n");
     }
+
+    /// Every kind of `.env`-style file, ignored or not, at the top or in a folder, stays out of a
+    /// copy unless the project says.
+    #[tokio::test]
+    async fn no_env_style_file_goes_unless_the_project_says() {
+        let test = tempfile::tempdir().unwrap();
+        let (folder, home) = (test.path().join("app"), test.path().join("home"));
+        std::fs::create_dir_all(folder.join("web")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&folder).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(folder.join(".gitignore"), ".env.production\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        for path in [".env", ".env.local", ".env.production", "web/.env", "web/.env.development.local"] {
+            std::fs::write(folder.join(path), "TOKEN=secret\n").unwrap();
+        }
+        std::fs::write(folder.join("web/notes.txt"), "new\n").unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": folder.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let built = build(&home, folder.to_str().unwrap(), "mac", &Ask::default()).await.unwrap();
+        let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked")).unwrap();
+        assert!(manifest.files.contains_key("web/notes.txt"));
+        let env: Vec<&String> = manifest.files.keys().filter(|path| source::env_like(path)).collect();
+        assert!(env.is_empty(), "{env:?}");
+    }
+
+    /// A `.env` the project commits is one of its files like any other: an edit to it here is
+    /// this computer's own, and a refresh with a new commit from the Mac leaves it as it is.
+    #[tokio::test]
+    async fn an_edit_here_to_a_committed_env_file_is_kept_through_a_refresh() {
+        let test = tempfile::tempdir().unwrap();
+        let (mac, there, home) = (test.path().join("mac"), test.path().join("there"), test.path().join("home"));
+        std::fs::create_dir_all(&mac).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&mac).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(mac.join("README.md"), "app\n").unwrap();
+        std::fs::write(mac.join(".env"), "MODE=dev\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": mac.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let source = mac.to_str().unwrap();
+        let first = build(&home, source, "x", &Ask::default()).await.unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None).await.unwrap().unwrap();
+        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+
+        // A session here edits the committed .env; the Mac commits something else.
+        std::fs::write(there.join(".env"), "MODE=sandbox\n").unwrap();
+        assert!(own_changes(&there, &placed).await, "an edit to a committed file is this computer's own");
+        std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
+        git(&["commit", "-qam", "second"]);
+        let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let refresh = build(&home, source, "x", &ask).await.unwrap();
+        let _ = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None).await;
+        assert_eq!(std::fs::read_to_string(there.join(".env")).unwrap(), "MODE=sandbox\n");
+    }
 }
