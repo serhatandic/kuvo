@@ -38,8 +38,9 @@ impl<'de> Deserialize<'de> for Asks {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Ask {
     Permission(Permission),
-    #[serde(alias = "browser")]
     Question(Question),
+    /// Private sign-in fields share the question layout and never have saved drafts.
+    Browser(#[serde(deserialize_with = "browser_fields")] Question),
     Vault(Vault),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
     /// it was asked; `dismiss`: whether it can be put away unanswered from here; `of`: where it is
@@ -54,7 +55,7 @@ impl Ask {
     pub fn id(&self) -> &str {
         match self {
             Ask::Permission(permission) => &permission.id,
-            Ask::Question(question) => &question.id,
+            Ask::Question(question) | Ask::Browser(question) => &question.id,
             Ask::Vault(vault) => &vault.id,
             Ask::Other { id, .. } => id,
             Ask::Unknown => "",
@@ -66,7 +67,7 @@ impl Ask {
     pub fn of(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.of.as_deref(),
-            Ask::Question(question) => question.of.as_deref(),
+            Ask::Question(question) | Ask::Browser(question) => question.of.as_deref(),
             Ask::Vault(vault) => vault.of.as_deref(),
             Ask::Other { of, .. } => of.as_deref(),
             Ask::Unknown => None,
@@ -77,7 +78,7 @@ impl Ask {
     pub fn group(&self) -> Option<&str> {
         match self {
             Ask::Permission(permission) => permission.group.as_deref(),
-            Ask::Question(question) => question.group.as_deref(),
+            Ask::Question(question) | Ask::Browser(question) => question.group.as_deref(),
             Ask::Vault(vault) => vault.group.as_deref(),
             Ask::Other { group, .. } => group.as_deref(),
             Ask::Unknown => None,
@@ -215,7 +216,16 @@ pub struct AddApiKey {
     pub answer_failed: String,
 }
 
-/// The agent's questions.
+// A missing masking instruction must never turn a password into visible text.
+fn browser_fields<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Question, D::Error> {
+    let card = Question::deserialize(deserializer)?;
+    if card.questions.iter().any(|field| field.masked.is_none()) {
+        return Err(serde::de::Error::missing_field("masked"));
+    }
+    Ok(card)
+}
+
+/// The agent's questions or the browser's sign-in fields.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Question {
     pub id: String,
