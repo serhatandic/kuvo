@@ -99,14 +99,14 @@ pub struct Tree {
     /// Its size as last measured; none where it wasn't yet.
     pub bytes: Option<u64>,
     /// Safe to remove (`worktrees::safe`).
-    pub safe: bool,
+    pub safe: Option<bool>,
 }
 
 /// Sessions' own worktrees.
 #[derive(Clone, Debug, Default)]
 pub struct Trees {
     pub trees: Vec<Tree>,
-    /// Whether the coding agents' conversations were read, so none can be at work unseen.
+    /// Whether the sessions and Git status have been checked.
     pub ready: bool,
 }
 
@@ -196,11 +196,19 @@ fn worktrees_words(n: usize) -> String {
 
 /// Sessions' worktrees safe to remove, with Remove… for all of them; how many others stay.
 fn trees_row(read: &Trees, measuring: bool, where_: &str) -> Value {
-    let (safe, others): (Vec<&Tree>, Vec<&Tree>) = read.trees.iter().partition(|tree| tree.safe);
+    if !read.ready {
+        return json!({"id":"worktrees-safe","title":worktrees_words(read.trees.len()),"line":"Checking which worktrees are safe to remove…","kind":"status"});
+    }
+    let (safe, others): (Vec<&Tree>, Vec<&Tree>) = read.trees.iter().partition(|tree| tree.safe == Some(true));
     let them = worktrees_words(safe.len());
     let bytes = total(safe.iter().map(|tree| tree.bytes));
     let mut line = "No session at work in them, and git sees nothing in them that isn’t committed or merged.".to_owned();
-    if !others.is_empty() {
+    if others.iter().any(|tree| tree.safe.is_none()) {
+        line = "Git couldn’t check all the worktrees. Those it couldn’t check stay where they are.".into();
+        if safe.is_empty() {
+            return json!({"id":"worktrees-safe","title":worktrees_words(read.trees.len()),"line":line,"kind":"status","tone":"warning"});
+        }
+    } else if !others.is_empty() {
         let size = total(others.iter().map(|tree| tree.bytes)).map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
         let (are, have) = if others.len() == 1 { ("is", "has") } else { ("are", "have") };
         line = match safe.len() {
@@ -216,8 +224,6 @@ fn trees_row(read: &Trees, measuring: bool, where_: &str) -> Value {
     let freed = bytes.map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
     let can = if safe.is_empty() {
         json!({"why":"None now."})
-    } else if !read.ready {
-        json!({"why":"The coding agents aren't ready, so worktrees stay. Try again once they're ready."})
     } else {
         json!(true)
     };
@@ -404,7 +410,7 @@ mod tests {
     }
 
     fn read(measured: bool) -> Read {
-        let tree = |name: &str, bytes: Option<u64>, safe: bool| Tree { removal: json!({"path": format!("/trees/{name}"), "was": {"uncommitted": false, "ahead": 0}}), bytes, safe };
+        let tree = |name: &str, bytes: Option<u64>, safe: bool| Tree { removal: json!({"path": format!("/trees/{name}"), "was": {"uncommitted": false, "ahead": 0}}), bytes, safe: Some(safe) };
         Read {
             computer: "This Mac".into(),
             measured: measured.then(|| Measured { minutes_ago: Some(5), total: 9_000_000_000, parts: vec![Part { id: "made".into(), title: "What agents made".into(), bytes: 400_000_000, folders: Vec::new() }] }),

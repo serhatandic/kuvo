@@ -177,7 +177,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         .map(|n| storage::Tree {
             removal: json!({ "path": format!("{TREES}/kuvo/tree-{n}"), "was": { "uncommitted": false, "ahead": 0 } }),
             bytes: (!measuring).then_some(if n < 9 { 3_810_000_000 / 9 } else { 1_820_000_000 / 5 }),
-            safe: n < 9,
+            safe: Some(n < 9),
         })
         .collect();
     let archived_sessions = sessions("ses_archived", 23, true, "Their messages and undo snapshots go too. The changes kept to restore their worktrees go too. This can’t be undone.");
