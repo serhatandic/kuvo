@@ -55,6 +55,7 @@ pub struct Downloads {
     pub bytes: u64,
     pub count: usize,
     pub other: Option<u64>,
+    pub deleted: Option<(u64, String)>,
 }
 
 /// What Storage's page is made from.
@@ -377,8 +378,16 @@ pub fn page(read: &Read) -> Value {
                 "actions":[{"id":"delete","title":"Delete…","style":"destructive",
                     "can":if downloads.count == 0 {json!({"why":"No verified downloads to delete."})} else {json!(true)},
                     "confirm":{"title":format!("Delete completed downloads on {where_}?"),
-                        "body":format!("This permanently deletes verified downloads ({size}) from Kuvo’s browser. Files in use and unverified files stay."),
+                        "body":format!("You can undo this in Storage for 7 days. The files use {size} until then. Files in use and unverified files stay."),
                         "button":"Delete Downloads"}}]}));
+            if let Some((bytes, revision)) = &downloads.deleted {
+                clean.push(
+                    json!({"id":"deleted-downloads","title":"Deleted downloads","kind":"actions",
+                    "line":"Undo restores all downloads deleted in the last 7 days.",
+                    "aside":file_size(*bytes),"value":revision,
+                    "actions":[{"id":"undo","title":"Undo","can":true}]}),
+                );
+            }
         }
     }
     let logs = read.logs;

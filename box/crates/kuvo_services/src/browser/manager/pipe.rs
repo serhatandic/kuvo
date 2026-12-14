@@ -43,6 +43,7 @@ struct Call {
 enum Command {
     Call(Call),
     Forget(u64),
+    Frames(String, mpsc::Sender<Value>),
 }
 #[derive(Clone)]
 pub(super) struct Pipe {
@@ -65,6 +66,19 @@ impl Pipe {
     }
     pub fn events(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+    // Frames must never enter the 512-event control backlog. Chrome limits
+    // outstanding frames until the stream acknowledges each one.
+    pub fn frames(&self, session: &str) -> impl std::future::Future<Output = io::Result<mpsc::Receiver<Value>>> + Send {
+        let (send, receive) = mpsc::channel(4);
+        let command = Command::Frames(session.to_owned(), send);
+        async move {
+            self.send
+                .send(command)
+                .await
+                .map_err(|_| io::Error::other("The browser closed."))?;
+            Ok(receive)
+        }
     }
     pub fn running(&self) -> bool {
         !self.stop.is_cancelled() && !self.send.is_closed()
@@ -132,7 +146,7 @@ impl Pipe {
         };
         let result = tokio::time::timeout(timeout, answer)
             .await
-            .map_err(|_| io::Error::other(format!("{method} did not answer in time.")))?
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{method} did not answer in time.")))?
             .map_err(|_| gone())?;
         drop(guard);
         result
@@ -349,6 +363,7 @@ mod platform {
         finished: watch::Sender<bool>,
     ) {
         let mut reader = BufReader::new(output);
+        let mut streams = HashMap::<String, mpsc::Sender<Value>>::new();
         let mut pending = HashMap::<u64, oneshot::Sender<io::Result<Value>>>::new();
         let mut bytes = Vec::new();
         let exited = child.identity().watch_exit();
@@ -367,6 +382,10 @@ mod platform {
                         if sent.is_err(){break;}
                         pending.insert(id,reply);
                     },
+                    Some(Command::Frames(id, send))=>{
+                        streams.retain(|_,stream| !stream.is_closed());
+                        streams.insert(id,send);
+                    },
                     Some(Command::Forget(id))=>{pending.remove(&id);},
                     None=>break,
                 },
@@ -381,7 +400,15 @@ mod platform {
                                 let result=if let Some(error)=message.get("error"){Err(io::Error::other(error["message"].as_str().unwrap_or("The browser refused that call.")))}else{Ok(message.get("result").cloned().unwrap_or_else(||json!({})))};
                                 let _=reply.send(result);
                             }
-                        }else if let Ok(event)=serde_json::from_value(message){let _=events.send(event);}
+                        }else if let Ok(event)=serde_json::from_value::<Event>(message){
+                            if event.method=="Page.screencastFrame" {
+                                if let Some(id)=event.session_id && let Some(stream)=streams.get(&id)
+                                    && stream.try_send(event.params).is_err(){ streams.remove(&id); }
+                            }else{
+                                if event.method=="Target.detachedFromTarget" && let Some(id)=event.params["sessionId"].as_str(){ streams.remove(id); }
+                                let _=events.send(event);
+                            }
+                        }
                     }
                     bytes.clear();
                 }

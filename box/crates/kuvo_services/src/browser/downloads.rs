@@ -1,5 +1,6 @@
 //! Chrome writes under a GUID. Only its completion event followed by a successful
 //! rename earns a receipt. A receipt can verify a directory entry, never supply a path.
+pub(crate) mod recovery;
 use hmac::{Hmac, Mac};
 use kuvo_os::files::{FileStamp, open_payload_in, opened_file_stamp, remove_idle_file};
 use kuvo_protocol::settings_pages::storage::Downloads;
@@ -73,6 +74,8 @@ fn receipts(browser: &Path) -> io::Result<BTreeSet<String>> {
 }
 
 fn record(home: &Path, target: &Path, stamp: &FileStamp) -> io::Result<()> {
+    static RECORD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = RECORD.lock().unwrap_or_else(|e| e.into_inner());
     let folder = folder(home)?;
     let name = target
         .file_name()
@@ -100,12 +103,16 @@ fn record(home: &Path, target: &Path, stamp: &FileStamp) -> io::Result<()> {
 pub struct Inventory {
     verified: Vec<(String, FileStamp)>,
     other: Option<u64>,
+    deleted: Option<(u64, String)>,
 }
 
 impl Inventory {
     pub fn read(home: &Path) -> io::Result<Self> {
         let folder = folder(home)?;
-        let mut result = Self::default();
+        let mut result = Self {
+            deleted: recovery::summary(home, kuvo_store::now_ms())?,
+            ..Self::default()
+        };
         let entries = match fs::read_dir(&folder) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
             entries => entries?,
@@ -151,14 +158,12 @@ impl Inventory {
             count: self.verified.len(),
             bytes: self.verified.iter().map(|(_, s)| s.size).sum(),
             other: self.other,
+            deleted: self.deleted.clone(),
         }
     }
 
     pub fn delete(self, home: &Path) -> io::Result<()> {
-        for (name, stamp) in self.verified {
-            remove(home, &name, &stamp)?;
-        }
-        Ok(())
+        recovery::delete(home, self.verified)
     }
 }
 
