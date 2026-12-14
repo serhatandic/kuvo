@@ -62,6 +62,11 @@ impl AgentKind {
         self != Self::OpenCode
     }
 
+    /// Whether the agent supplies conversation titles of its own.
+    pub(crate) fn titles_itself(self) -> bool {
+        self == Self::OpenCode
+    }
+
     pub const fn provider(self) -> &'static str {
         match self {
             Self::Claude => "claude-code",

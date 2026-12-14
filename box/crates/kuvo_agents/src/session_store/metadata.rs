@@ -461,7 +461,7 @@ impl SessionStore {
                     metadata,
                 } = patch;
                 if let Some(title) = title {
-                    header.insert("title".into(), title.into());
+                    super::titles::set_title(header, title);
                 }
                 if let Some(permissions) = permissions {
                     header.insert("permissions".into(), permissions);

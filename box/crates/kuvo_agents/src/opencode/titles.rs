@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::server::{Event, Kind, Server};
-use crate::{feed::Feed, session_store::SessionStore};
+use crate::{feed::Feed, session_store::{SessionStore, titles::{accepts_agent_title, set_title}}};
 
 /// Where OpenCode's titles go: the conversations, and the agents' feed that says so.
 pub(super) struct Titles {
@@ -62,7 +62,7 @@ impl Titles {
     }
 
     /// The conversation OpenCode's session `native` is titled `given` (read from the session where
-    /// none is given), where it has no title yet.
+    /// none is given), unless it already has a title from the user or agent.
     async fn titled(&self, native: &str, given: Option<String>) -> io::Result<()> {
         let (session, header) = match self.store.read(native).await? {
             Some(header) => (native.to_owned(), header),
@@ -80,7 +80,7 @@ impl Titles {
             }
         };
         let directory = header.directory().map(str::to_owned);
-        if !untitled(&header.into_fields()) {
+        if !accepts_agent_title(&header.into_fields()) {
             return Ok(());
         }
         let given = match given {
@@ -98,8 +98,8 @@ impl Titles {
         let (send, took) = std::sync::mpsc::channel();
         self.store
             .change_header(&session, move |header| {
-                if untitled(header) {
-                    header.insert("title".into(), json!(named));
+                if accepts_agent_title(header) {
+                    set_title(header, named);
                     let _ = send.send(());
                 }
             })
@@ -125,13 +125,6 @@ impl Titles {
             .ok()?;
         Some(info["data"].clone())
     }
-}
-
-fn untitled(header: &serde_json::Map<String, Value>) -> bool {
-    header
-        .get("title")
-        .and_then(Value::as_str)
-        .is_none_or(|title| title.trim().is_empty())
 }
 
 /// A title OpenCode gave, not one of its placeholders ("New session - …").

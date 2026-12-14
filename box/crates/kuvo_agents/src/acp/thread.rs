@@ -2472,7 +2472,7 @@ impl Actor {
 
     /// The title its agent gave it, as a turn ends, for one that titles itself: taken once.
     async fn own_title(&mut self, process: &Process) -> Option<String> {
-        if self.titled || !self.shared.flavour.titles_itself() || process.closed() {
+        if self.titled || !self.shared.flavour.kind().titles_itself() || process.closed() {
             return None;
         }
         let native = self.native.clone()?;

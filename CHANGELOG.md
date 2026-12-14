@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
 - Kuvo uses less bandwidth while another computer is asleep or offline.
 - A Mac’s Overview now shows which permissions Kuvo Helper needs and opens the right pane in System Settings.
+- Sessions and side chats now take their title from the first words you send when the coding agent doesn’t provide one.
 
 - Claude errors now show when a token has expired while keeping the token hidden.
 

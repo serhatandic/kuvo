@@ -187,10 +187,6 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn initialize_meta(&self) -> Option<Value> {
         None
     }
-    /// Titles its own sessions, as `session/list` says.
-    fn titles_itself(&self) -> bool {
-        false
-    }
     /// The way it signs in when asked to (`authenticate`).
     fn auth_method(&self, capabilities: &Capabilities) -> Option<String>;
     /// Signs in before its first session, not only when it asks.

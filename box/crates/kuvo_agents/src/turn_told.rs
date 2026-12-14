@@ -46,6 +46,7 @@ pub enum Told {
     },
     /// What its agent says it ran on changed.
     Metadata,
+    Renamed(String),
     /// Its model failed and its agent tries again, with what it failed with.
     Retrying(Value),
 }
@@ -168,6 +169,7 @@ impl Told {
             Self::Compaction(Compaction::Ended) => ("session.compaction.ended", json!({})),
             Self::Compaction(Compaction::Failed) => ("session.compaction.failed", json!({})),
             Self::Usage { cost, tokens } => ("session.usage.updated", json!({"cost": cost, "tokens": tokens})),
+            Self::Renamed(title) => ("session.renamed", json!({"title": title})),
             Self::Metadata => ("session.metadata.updated", json!({})),
             Self::Retrying(error) => ("session.retry.scheduled", json!({"error": error})),
         };

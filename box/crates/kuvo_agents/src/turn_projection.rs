@@ -1220,12 +1220,9 @@ impl Projection {
                     header.remove("context");
                 }
                 TurnEvent::Titled(title) => {
-                    let untitled = header
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .is_none_or(str::is_empty);
-                    if untitled {
-                        header.insert("title".into(), json!(title));
+                    if !title.trim().is_empty() && crate::session_store::titles::accepts_agent_title(header) {
+                        crate::session_store::titles::set_title(header, title.clone());
+                        let _ = tell.send(Told::Renamed(title));
                     }
                 }
                 TurnEvent::RanOn(name) if !name.trim().is_empty() => {

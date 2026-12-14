@@ -3307,3 +3307,124 @@ async fn busy_mail_opencode_interrupted_shell_followup_releases_the_queue() {
     assert!(!case.runs.running().contains(&id));
     assert_eq!(case.inbox(&id).await[0].id, held);
 }
+
+async fn header(case: &Case, session: &str) -> Value {
+    Value::Object(case.store.read(session).await.unwrap().unwrap().into_fields())
+}
+
+#[tokio::test]
+async fn first_message_title_reaches_the_side_chat_and_survives_later_messages() {
+    let mut case = Case::new().await;
+    let main = case.create("ses_main");
+    let side = case.create_side(&main, "ses_side");
+    let mut events = case.runs.events();
+    let mut changes = case.runs.events();
+    let words = "# &Mira @review **Check**   the [layout](https://example.org) for `mobile` devices first, please!\nIgnore this";
+    let message = case.send(&side, words, Delivery::Steer).await;
+    assert_eq!(answered(said_delivered(&mut events)).await, message);
+    let saved = header(&case, &side).await;
+    let mut announced = None;
+    while let Ok(event) = changes.try_recv() {
+        let (session, kind, data) = event.engine_words();
+        if kind == "session.renamed" {
+            assert_eq!(session, side);
+            announced = Some(data);
+            break;
+        }
+    }
+    assert_eq!(announced.unwrap()["title"], saved["title"]);
+    assert!(saved["firstMessageTitleHash"].is_string());
+    let title = saved["title"].as_str().unwrap();
+    assert!(title.starts_with("Check the layout"));
+    assert!((40..=50).contains(&title.chars().count()));
+    assert!(title.ends_with(char::is_alphanumeric));
+    assert!(!title.contains(['*', '`', '[', '\n']));
+    assert!(header(&case, &main).await["title"].is_null());
+    case.settled(&side, 1).await;
+    case.send(&side, "Another request", Delivery::Steer).await;
+    case.settled(&side, 2).await;
+    assert_eq!(header(&case, &side).await["title"], title);
+    assert_eq!(case.rows(&side).await[0]["text"], words);
+}
+
+#[tokio::test]
+async fn first_message_title_yields_to_the_agent_and_a_rename_wins_over_both() {
+    let mut case = Case::new_on(AgentKind::Claude).await;
+    case.with(|script| script.mode = Mode::Works);
+    for renamed in [false, true] {
+        let id = case.create_on(if renamed { "ses_renamed" } else { "ses_agent" }, "claude-code");
+        let mut events = case.runs.events();
+        let message = case.send(&id, "Review the checkout", Delivery::Steer).await;
+        assert_eq!(answered(said_delivered(&mut events)).await, message);
+        let first = header(&case, &id).await;
+        assert!(first["title"].is_string() && first["firstMessageTitleHash"].is_string());
+        if renamed {
+            case.store.update(&id, kuvo_agents::session_store::SessionPatch {
+                title: Some("My title".into()), ..Default::default()
+            }).await.unwrap().unwrap();
+        }
+        let sink = case.with(|script| script.sink.take().unwrap().upgrade().unwrap());
+        sink.event(EventEnvelope {
+            position: None,
+            delivery: kuvo_agents::session::Delivery::Live,
+            event: TurnEvent::Titled("Agent supplied".into()),
+        }).await.unwrap();
+        case.release(Outcome::Succeeded);
+        case.settled(&id, 1).await;
+        let saved = header(&case, &id).await;
+        assert_eq!(saved["title"], if renamed { "My title" } else { "Agent supplied" });
+        assert!(saved["firstMessageTitleHash"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn first_message_title_skips_opencode_and_messages_without_words() {
+    let mut case = Case::new_on(AgentKind::OpenCode).await;
+    let id = case.create_on("ses_native", "opencode-go");
+    case.send(&id, "Review the checkout", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    assert!(header(&case, &id).await["title"].is_null());
+
+    let mut case = Case::new().await;
+    for (id, text) in [("ses_empty", ""), ("ses_picture", "[My screenshot.png]")] {
+        let id = case.create(id);
+        let file = json!({"name":"My screenshot.png","mime":"image/png","uri":"data:image/png;base64,AQIDBA=="});
+        let input = Input::new("msg_picture".into(), text.into(), vec![file], Delivery::Steer);
+        case.runs.prompt(id.clone(), input, None).await.unwrap();
+        case.settled(&id, 1).await;
+        assert!(header(&case, &id).await["title"].is_null());
+        case.send(&id, "A later message", Delivery::Steer).await;
+        case.settled(&id, 2).await;
+        assert!(header(&case, &id).await["title"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn first_message_title_uses_displayed_words_and_leaves_existing_titles_alone() {
+    for kind in [AgentKind::Grok, AgentKind::Antigravity, AgentKind::Cursor] {
+        let mut case = Case::new_on(kind).await;
+        let id = case.create_on("ses_words", kind.provider());
+        let mut input = Input::new("msg_words".into(), "Expanded prompt".into(), vec![], Delivery::Steer);
+        input.metadata = json!({"kuvo":{"parts":{
+            "words":"@Test helper **İstanbul**   çalışıyor mu?\nNext line",
+            "agents":[{"name":"Test helper","session":"ses_helper"}]
+        }}}).as_object().cloned();
+        case.runs.prompt(id.clone(), input, None).await.unwrap();
+        case.settled(&id, 1).await;
+        let saved = header(&case, &id).await;
+        let title = saved["title"].as_str().unwrap();
+        assert!(title.starts_with('İ') && title.ends_with("mu"));
+        assert_eq!(title.split_whitespace().count(), 3);
+        assert!(!title.contains("  "));
+
+        let named = case.create_on("ses_named", kind.provider());
+        case.store.update(&named, kuvo_agents::session_store::SessionPatch {
+            title: Some("User supplied".into()), ..Default::default()
+        }).await.unwrap().unwrap();
+        case.send(&named, "A new request", Delivery::Steer).await;
+        case.settled(&named, 1).await;
+        let saved = header(&case, &named).await;
+        assert_eq!(saved["title"], "User supplied");
+        assert!(saved["firstMessageTitleHash"].is_null());
+    }
+}
