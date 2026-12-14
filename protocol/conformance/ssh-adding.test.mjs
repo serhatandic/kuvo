@@ -1642,35 +1642,31 @@ test("SSH Add reports that it cannot prepare an invalid account lock", {
   assert.equal(fs.existsSync(path.join(remote, ".kuvo-code")), false);
 });
 
-test("SSH Add keeps older Mac data in place and asks that Mac to update", {
-  skip: process.platform === "win32", timeout: 35000,
+test("SSH Add keeps older Mac sessions in place and finishes enrollment", {
+  skip: process.platform === "win32" || looseOnLinux, timeout: 45000,
 }, async t => {
-  const { main, ask, remote, fake, headers, page } = await addBench(t);
-  const destinationOf = [
-    ["old07", ["opencode", "opencode.db"]],
-    ["oldkeeper", ["box", "run", "keeper.json"]],
-  ];
-  write(path.join(main.home, "ssh", "known_hosts"), destinationOf.map(([destination]) => `${destination} ssh-ed25519 ${key(8)}\n`).join(""));
-  for (const [destination, file] of destinationOf) {
-    const account = path.join(remote, destination);
-    write(path.join(fake, `home-${destination}`), account);
-    const oldFile = path.join(account, "Library", "Application Support", "run.kuvo.code", ...file);
-    write(oldFile, "kept exactly");
-    const before = fs.readdirSync(account, { recursive: true }).sort();
-    const started = await ask("POST", "kuvo/computers/add", { destination }, headers);
-    assert.equal(started.status, 202, started.text);
-    const refused = await until(async () => {
-      const attempt = (await page()).tries.find(attempt => attempt.id === started.json.try.id);
-      return attempt?.state === "failed" && attempt;
-    }, "Add did not stop before changing the older Mac's work.");
-    assert.equal(refused.failure.message, `${destination} still has Kuvo Code 0.7’s sessions. Update it to Kuvo first — its sessions move over then — and add it again.`);
-    assert.equal(refused.failure.again, false);
-    const lock = path.join(account, ".kuvo-code-adding.lock");
-    assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
-    assert.deepEqual(fs.readdirSync(account, { recursive: true }).sort(), [".kuvo-code-adding.lock", ...before]);
-    assert.equal(fs.readFileSync(oldFile, "utf8"), "kept exactly");
-    assert.equal(fs.existsSync(path.join(account, ".kuvo-code")), false);
-  }
+  const { main, ask, remote, headers, page } = await addBench(t);
+  const old = path.join(remote, "Library", "Application Support", "run.kuvo.code");
+  const database = path.join(old, "opencode", "opencode.db");
+  const keeper = path.join(old, "box", "run", "keeper.json");
+  write(database, "old sessions");
+  write(keeper, "{}");
+  const before = fs.readdirSync(old, { recursive: true }).sort();
+  write(path.join(main.home, "ssh", "known_hosts"), `lab ssh-ed25519 ${key(8)}\n`);
+  const started = await ask("POST", "kuvo/computers/add", { destination: "lab" }, headers);
+  assert.equal(started.status, 202, started.text);
+  const done = await until(async () => {
+    const attempt = (await page()).tries.find(attempt => attempt.id === started.json.try.id);
+    return ["done", "failed"].includes(attempt?.state) && attempt;
+  }, "SSH Add did not finish.", 35000);
+  assert.equal(done.state, "done");
+  const info = readJSON(path.join(remote, ".kuvo-code", "run", "serve.json"));
+  t.after(() => { try { process.kill(info.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; } });
+  assert.ok(done.computer.key);
+  assert.ok(done.steps.find(step => step.id === "files").detail);
+  assert.deepEqual(fs.readdirSync(old, { recursive: true }).sort(), before);
+  assert.equal(fs.readFileSync(database, "utf8"), "old sessions");
+  assert.equal(fs.readFileSync(keeper, "utf8"), "{}");
 });
 
 test("SSH Add preserves an independent installation that appeared after the probe", {

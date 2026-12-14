@@ -53,6 +53,7 @@ pub(super) struct AccountState {
     pub(super) existing: Option<Existing>,
     pub(super) fresh: Option<Fresh>,
     pub(super) pristine: bool,
+    pub(super) older_sessions: bool,
 }
 
 #[derive(Deserialize)]
@@ -274,6 +275,7 @@ fi
                 existing: self.existing.clone(),
                 fresh: None,
                 pristine: false,
+                older_sessions: false,
             });
         };
         let probe = format!(
@@ -323,12 +325,6 @@ fi
         let data = String::from_utf8_lossy(&ran.stdout);
         let lines: Vec<_> = data.lines().collect();
         let existing = Existing::read(&lines);
-        if existing.is_none() && lines.contains(&"older") {
-            return Err(AddError::permanent(format!(
-                "{} still has Kuvo Code 0.7’s sessions. Update it to Kuvo first — its sessions move over then — and add it again.",
-                self.name
-            )));
-        }
         let fresh = lines
             .iter()
             .find_map(|line| line.strip_prefix("fresh "))
@@ -344,6 +340,7 @@ fi
         Ok(AccountState {
             existing,
             pristine: lines.contains(&"pristine"),
+            older_sessions: lines.contains(&"older"),
             fresh,
         })
     }

@@ -546,7 +546,12 @@ impl Job {
             self.send(Progress::Name(name.to_owned())).await?;
         }
         self.admit().await?;
-        self.step("files", StepState::Now, "").await?;
+        let detail = if state.older_sessions {
+            "Older Kuvo Code sessions stay there and aren’t imported."
+        } else {
+            ""
+        };
+        self.step("files", StepState::Now, detail).await?;
         remote
             .install(self, account.as_deref_mut(), state.fresh.is_some())
             .await?;
