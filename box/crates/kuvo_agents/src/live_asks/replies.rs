@@ -108,7 +108,47 @@ pub(super) async fn read(
     Ok(reply)
 }
 
-pub(super) async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Result<()> {
+/// Validate while the owner's pending ask is still locked to this reply.
+/// Masked answers go directly to the waiting adapter. A restart can ask
+/// again, and there are no private replay bytes for backups to collect.
+pub(super) async fn prepare(
+    sessions: Option<&Path>,
+    key: &AskKey,
+    ask: &Ask,
+    reply: &mut Reply,
+) -> io::Result<bool> {
+    if let (Ask::Question(question), Reply::Question(crate::session::Answer::Submitted(values))) =
+        (ask, &mut *reply)
+    {
+        if question
+            .metadata
+            .get("kind")
+            .is_some_and(|kind| kind == "mcp-elicitation")
+        {
+            let request =
+                kuvo_protocol::elicitation::Elicitation::from_metadata(&question.metadata)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "This request can only be dismissed.",
+                        )
+                    })?;
+            request
+                .validate_native(values)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        }
+        if question.fields.iter().any(|field| {
+            matches!(&field.kind,
+            crate::session::FieldKind::String { format: Some(format), .. } if format == "password")
+        }) {
+            return Ok(false);
+        }
+    }
+    keep(sessions, key, reply).await?;
+    Ok(sessions.is_some())
+}
+
+async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Result<()> {
     let Some(sessions) = sessions else {
         return Ok(());
     };

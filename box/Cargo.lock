@@ -1535,6 +1535,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "kuvo_os",
+ "kuvo_protocol",
  "kuvo_store",
  "kuvo_telemetry",
  "percent-encoding",

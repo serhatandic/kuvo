@@ -91,7 +91,7 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
         let runs = ask_runs.clone();
         async move {
             let (key, _) = pending(&runs, call.param("id"), call.param("request"), true)?;
-            let fields = call.body["answer"].as_object().cloned().unwrap_or_default();
+            let fields = call.body["answer"].as_object().cloned().ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Send the answers by field name."))?;
             runs.reply_question(key, Answer::Submitted(fields))
                 .await
                 .map_err(refuse)?;
@@ -278,7 +278,7 @@ pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &
     let missing = || io::Error::from(io::ErrorKind::NotFound);
     let (key, _) = pending(runs, Some(session), Some(ask), questions).map_err(|_| missing())?;
     if questions {
-        let fields = body["answer"].as_object().cloned().unwrap_or_default();
+        let fields = body["answer"].as_object().cloned().ok_or(io::ErrorKind::InvalidInput)?;
         return runs.reply_question(key, Answer::Submitted(fields)).await;
     }
     let decision = match body["decision"].as_str() {

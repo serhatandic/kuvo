@@ -19,6 +19,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 jiff = "0.2"
 kuvo_os = { path = "../kuvo_os" }
+kuvo_protocol = { path = "../kuvo_protocol" }
 kuvo_store = { path = "../kuvo_store" }
 kuvo_telemetry = { path = "../kuvo_telemetry" }
 percent-encoding = "2"

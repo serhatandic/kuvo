@@ -346,7 +346,13 @@ pub(crate) async fn elicitation_form(
     params: &Value,
 ) -> std::io::Result<Value> {
     let title = format!("{named} asks");
-    let metadata = json!({ "kind": "mcp-elicitation", "server": named })
+    // Keep the original schema alongside the older agent form projection, which
+    // represents numbers as text and puts the prompt in the first description.
+    let metadata = json!({
+        "kind": "mcp-elicitation", "server": named, "message": params["message"],
+        "mode": params.get("mode").cloned().unwrap_or_else(|| json!("form")),
+        "requestedSchema": params["requestedSchema"], "url": params["url"],
+    })
         .as_object()
         .cloned()
         .unwrap_or_default();
@@ -373,9 +379,10 @@ pub(crate) async fn elicitation_form(
                 metadata,
             })
             .await?;
-        return Ok(
-            json!({ "action": if matches!(answer, Answer::Submitted(_)) { "accept" } else { "decline" } }),
-        );
+        return Ok(match answer {
+            Answer::Submitted(_) => json!({"action":"accept"}),
+            other => dismissed(other),
+        });
     }
     let schema = &params["requestedSchema"];
     let required: Vec<&str> = schema["required"]
@@ -408,7 +415,7 @@ pub(crate) async fn elicitation_form(
             kind: FieldKind::Boolean,
         });
     }
-    let Answer::Submitted(answer) = sink
+    let answer = sink
         .question(QuestionAsk {
             id,
             title,
@@ -416,19 +423,21 @@ pub(crate) async fn elicitation_form(
             tool_call_id: None,
             metadata,
         })
-        .await?
-    else {
-        return Ok(json!({ "action": "decline" }));
+        .await?;
+    let Answer::Submitted(answer) = answer else {
+        return Ok(dismissed(answer));
     };
     let mut content = Map::new();
     for (key, field) in &properties {
         let Some(value) = answer
             .get(key)
-            .filter(|value| !value.is_null() && **value != json!(""))
+            .filter(|value| !value.is_null())
         else {
             continue;
         };
         let value = match field["type"].as_str() {
+            // Session cards already send typed values. Keep integers exact.
+            Some("number" | "integer") if value.is_number() => value.clone(),
             Some("number" | "integer") => json!(text(value).parse::<f64>().ok()),
             Some("boolean") => json!(*value == json!(true) || *value == json!("true")),
             _ => value.clone(),
@@ -436,6 +445,14 @@ pub(crate) async fn elicitation_form(
         content.insert(key.clone(), value);
     }
     Ok(json!({ "action": "accept", "content": content }))
+}
+
+// Dismissal reasons travel with a native form even across a resident handover.
+fn dismissed(answer: Answer) -> Value {
+    match answer {
+        Answer::Dismissed { reason: Some(reason) } if reason == "cancel" => json!({"action":"cancel"}),
+        _ => json!({"action":"decline"}),
+    }
 }
 
 /// An MCP server's form field, as a card's.

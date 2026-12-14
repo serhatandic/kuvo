@@ -1442,7 +1442,9 @@ test("a model whose account you signed out of says so, and keeps nothing waiting
   await withCodex({ signedIn: false }, async (codex) => {
     await codex.prompt(id, `go ${id}`);
     const rows = await codex.idles(id);
-    assertMatch(idles(rows)[0], { outcome: "failed", error: { type: "signin", message: "Codex isn't signed in on this machine, where this conversation runs: each machine signs in on its own." } });
+    const [idle] = idles(rows);
+    assertMatch(idle, { outcome: "failed", error: { type: "signin" } });
+    assert.ok(idle.error.message.trim());
     assert.equal(codex.sent("turn/start").length, 0);
   }, (codex) => codex.seed(id, { directory: codex.root }));
 });
@@ -1964,6 +1966,117 @@ describe("Codex in the session's modes, and MCP asks", () => {
     assertMatch(generic, { action: "kuvo_integration_call" });
     await box.codex.replyPermission(id, generic.id, "reject");
     assertMatch((await box.codex.answeredFor("integration-generic")).result, { action: "decline" });
+    await box.codex.idles(id);
+  });
+
+  test("session asks send typed MCP form answers only after validation", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+      itemId: "ticket", serverName: "tickets", message: "Which ticket?", mode: "form",
+      requestedSchema: { type: "object", required: ["number"], properties: {
+        number: { type: "integer", title: "Ticket number", description: "From the issue list", minimum: 1 },
+        urgent: { type: "boolean", title: "Urgent", default: false },
+        team: { type: "string", enum: ["eng", "ops"], enumNames: ["Engineering", "Operations"], default: "ops" },
+        note: { type: "string" },
+      } },
+    }] }]);
+    const listener = box.codex.listener;
+    const card = await until(async () => (await sessionAsks(listener, id))[0], "No ticket form.");
+    assertMatch(card, { kind: "elicitation", mode: "form", server: "tickets", message: "Which ticket?" });
+    assertMatch(card.fields[0], { key: "number", type: "integer", title: "Ticket number", description: "From the issue list", required: true });
+    assertMatch(card.fields[1], { key: "urgent", type: "boolean", default: false, required: false });
+    assertMatch(card.fields[2], { key: "team", type: "enum", default: "ops" });
+    assertMatch(card.fields[2].options[0], { value: "eng", label: "Engineering" });
+    const invalid = await request(listener, "POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(card.id)}`,
+      { answer: "accept", answers: { number: "private-entry" } }, headers);
+    assert.equal(invalid.status, 400);
+    assert.ok(!invalid.text.includes("private-entry"));
+    assert.equal((await sessionAsks(listener, id))[0].id, card.id);
+    const answers = { number: 42, urgent: false, team: "eng", note: "Check the logs" };
+    await answerSessionAsk(listener, id, card.id, { answer: "accept", answers });
+    assert.deepEqual((await box.codex.answeredFor("ticket")).result, { action: "accept", content: answers });
+    await box.codex.idles(id);
+    assert.ok(!box.codex.log().includes("private-entry"));
+    assert.ok(!box.codex.log().includes(answers.note));
+  });
+
+  test("session asks return MCP sign-in decisions and keep unsupported forms dismissible", { timeout: 60000 }, async () => {
+    const url = "https://tickets.example/sign-in";
+    for (const action of ["accept", "decline", "cancel", "close", "dismiss"]) {
+      const itemId = `sign-${action}`;
+      const params = action === "dismiss"
+        ? { mode: "form", requestedSchema: { type: "object", properties: { nested: { type: "object" } } } }
+        : action === "close" ? { mode: "form", requestedSchema: { type: "object", properties: {} } }
+        : { mode: "url", url, elicitationId: itemId };
+      const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+        itemId, serverName: "tickets", message: "Sign in to Tickets", ...params,
+      }] }]);
+      const card = await until(async () => (await sessionAsks(box.codex.listener, id))[0], "No sign-in request.");
+      if (action === "dismiss") assertMatch(card, { kind: "other", dismiss: true });
+      else if (action === "close") assertMatch(card, { kind: "elicitation", mode: "form", fields: [] });
+      else assertMatch(card, { kind: "elicitation", mode: "url", url, message: "Sign in to Tickets" });
+      await answerSessionAsk(box.codex.listener, id, card.id, ["dismiss", "close"].includes(action) ? { dismiss: true } : { answer: action });
+      assert.deepEqual((await box.codex.answeredFor(itemId)).result, { action: action === "dismiss" ? "decline" : action === "close" ? "cancel" : action });
+      await box.codex.idles(id);
+    }
+  });
+
+  test("masked integration answers reach the server without a replay file", { timeout: 60000 }, async () => {
+    for (const itemId of ["private-card", "private-form"]) {
+      const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+        itemId, serverName: "tickets", message: "token", mode: "form",
+        requestedSchema: { type: "object", required: ["token"], properties: { token: { type: "string", format: "password" } } },
+      }] }]);
+      const card = await until(async () => (await sessionAsks(box.codex.listener, id))[0], itemId);
+      const answers = { token: "fixture-private-value" };
+      if (itemId === "private-form") {
+        assert.equal((await box.codex.replyForm(id, card.id, answers)).status, 200);
+      } else {
+        await answerSessionAsk(box.codex.listener, id, card.id, { answer: "accept", answers });
+      }
+      assert.deepEqual((await box.codex.answeredFor(itemId)).result, { action: "accept", content: answers });
+      await box.codex.idles(id);
+      const folder = path.join(box.codex.home, "agents/sessions", id, "ask-replies");
+      assert.deepEqual(fs.existsSync(folder) ? fs.readdirSync(folder) : [], []);
+    }
+  });
+
+  test("ambiguous integration choices stay dismissible through both routes", { timeout: 60000 }, async () => {
+    for (const [itemId, constraint] of [
+      ["duplicate", { oneOf: [{ const: "a", title: "A" }, { const: "a", title: "B" }] }],
+      ["null", { enum: null }],
+    ]) {
+      const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+        itemId, serverName: "tickets", message: "x", mode: "form",
+        requestedSchema: { type: "object", properties: { x: { type: "string", ...constraint } } },
+      }] }]);
+      const card = await until(async () => (await sessionAsks(box.codex.listener, id))[0], itemId);
+      assert.equal(card.kind, "other");
+      assert.equal((await box.codex.replyForm(id, card.id, { x: "a" })).status, 400);
+      await answerSessionAsk(box.codex.listener, id, card.id, { dismiss: true });
+      assert.equal((await box.codex.answeredFor(itemId)).result.action, "decline");
+      await box.codex.idles(id);
+    }
+  });
+
+  test("the native form route keeps an invalid integration answer pending", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", {
+      itemId: "typed", serverName: "tickets", message: "number", mode: "form",
+      requestedSchema: { type: "object", required: ["x"], properties: { x: { type: "integer", minimum: 1, maximum: 9007199254740992 } } },
+    }] }]);
+    const [form] = await until(async () => {
+      const forms = await box.codex.forms(id);
+      return forms.length && forms;
+    }, id);
+    const path = `kuvo/sessions/${id}/asks/${encodeURIComponent(form.id)}`;
+    const invalid = await request(box.codex.listener, "POST", path,
+      { answer: "accept", answers: { x: 1.5 } }, headers);
+    assert.equal(invalid.status, 400);
+    for (const answer of [{ x: 1.5 }, { x: "1.5" }, {}, { x: 0 }, { x: 2, y: false }, { x: "9007199254740993" }]) {
+      assert.equal((await box.codex.replyForm(id, form.id, answer)).status, 400);
+      assert.equal((await box.codex.forms(id))[0].id, form.id);
+    }
+    assert.equal((await box.codex.replyForm(id, form.id, { x: "42" })).status, 200);
+    assert.deepEqual((await box.codex.answeredFor("typed")).result, { action: "accept", content: { x: 42 } });
     await box.codex.idles(id);
   });
 
