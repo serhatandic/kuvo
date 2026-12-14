@@ -183,8 +183,10 @@ export function twoReleases(binary, home, env, relay) {
   const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
     ? boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) : binary;
   assert.equal(predecessor.typescript, false, "Holder continuity is Rust-to-Rust.");
+  // The keeper looks up this installed name even when the runner renamed its build.
+  const executable = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
   for (const [folder, version, program] of [[old, "0.8.0-beta.1", predecessor], [next, "0.8.0-beta.2", binary]]) {
-    const installed = path.join(home, folder, path.basename(binary.file));
+    const installed = path.join(home, folder, executable);
     write(path.join(home, folder, "..", "box.json"), JSON.stringify({ kuvo: "box/1", launch: "rust", version }));
     fs.mkdirSync(path.dirname(installed), { recursive: true });
     try { fs.linkSync(program.file, installed); }
