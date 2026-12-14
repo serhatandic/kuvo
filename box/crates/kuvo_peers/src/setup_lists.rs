@@ -1152,7 +1152,7 @@ impl Resident {
                     &mut self.list_parts,
                     &mut self.view.lists,
                 )?;
-                if received.is_some() && received != before
+                if received.is_some_and(|at| at > 0) && received != before
                     && let Err(error) = self.list_journals.clear(&self.run, key)
                 {
                     eprintln!("Removing covered list journal: {error}");
@@ -1388,7 +1388,7 @@ fn decode_told<T: DeserializeOwned>(
     }
 }
 
-fn take_copy<T: DeserializeOwned + Serialize>(
+fn take_copy<T: DeserializeOwned + Serialize + PartialEq>(
     run: &Path,
     key: ComputerKey,
     file: &str,
@@ -1401,6 +1401,12 @@ fn take_copy<T: DeserializeOwned + Serialize>(
         return Ok(None);
     };
     if let Some(before) = copies.get(&key).filter(|before| before.at >= told.at) {
+        // Wall-clock revisions can repeat after a sender restart. Never confirm
+        // a different baseline for future deltas. Keep the old journal until
+        // the sender supplies a complete copy at a fresh revision.
+        if before.at == told.at && before.value != told.value {
+            return Ok(Some(0));
+        }
         return Ok(Some(before.at));
     }
     let copy = Copy {

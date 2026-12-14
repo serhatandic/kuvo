@@ -7074,3 +7074,45 @@ test("an agent's added item and a restored item bind the unbound mentions of the
   assert.equal(bound.number, 4);
   assert.equal(bound.item, (await ask("GET", route + "%234")).json.item.id);
 });
+
+test("signed label IDs survive a member restore, concurrent edits and a change of main", {
+  timeout: 180000,
+}, async t => {
+  const { lab, main, member, labProcess, labKey, setup, relay } = await mainAndMember(t, { handover: true });
+  const labels = "kuvo/work-queue/labels";
+  const add = async (ask, name) => {
+    const reply = await ask("POST", labels, { add: name, color: "sky" }, { "x-kuvo-from": "app" });
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.json.status, "committed");
+  };
+  const check = async (ask, ids) => {
+    const actual = await until(async () => {
+      const rows = (await ask("GET", labels)).json?.labels;
+      return rows?.length === ids.length && rows.map(row => row.id).sort();
+    }, "Missing signed labels", 30000);
+    assert.deepEqual(actual, ids);
+  };
+  const link = path.join(lab.home, "run", "link.json");
+  await add(main, "Initial");
+  await check(member, ["lbl_initial"]);
+  const backup = readJSON(link);
+  await Promise.all([add(main, "Studio"), add(member, "Lab")]);
+  const expected = ["lbl_initial", "lbl_lab", "lbl_studio"];
+  for (const ask of [main, member]) await check(ask, expected);
+  await labProcess.stop();
+  write(link, JSON.stringify(backup));
+  const restored = await connectQueue(lab, await lab.start().ready());
+  await check(restored, expected);
+  const handover = await main("POST", "kuvo/setup/handover", { primary: labKey, epoch: setup.epoch },
+    { "x-kuvo-from": "mac" }, 30000);
+  assert.equal(handover.status, 202, handover.text);
+  for (const ask of [main, restored]) {
+    await until(async () => {
+      const state = (await ask("GET", "kuvo/setup")).json;
+      return state?.epoch === setup.epoch + 1 && state.primary?.key === labKey;
+    }, "Missing leadership change", 30000);
+  }
+  await add(restored, "After");
+  relay.drop();
+  for (const ask of [main, restored]) await check(ask, ["lbl_after", ...expected]);
+});

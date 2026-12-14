@@ -155,7 +155,7 @@ impl Delta {
 #[derive(Default)]
 pub(super) struct SendState {
     acknowledged: Option<(Millis, Arc<Lists>)>,
-    pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, send time, list
+    pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, first send time, list
     latest_revision: Millis,
     legacy: Option<([u8; 32], Millis)>,
 }
@@ -218,8 +218,14 @@ impl SendState {
         let expired = self
             .pending
             .as_ref()
-            .is_some_and(|(_, sent, _)| now.saturating_sub(*sent) >= 60_000);
-        if !forced && self.pending.is_some() && !expired {
+            .is_some_and(|(_, sent, _)| !(0..60_000).contains(&now.saturating_sub(*sent)));
+        if expired {
+            // A peer may be unable to read this particular delta. Do not let
+            // reconnect retries keep later, readable edits behind it forever.
+            self.pending = None;
+            self.acknowledged = None;
+        }
+        if !forced && self.pending.is_some() {
             return;
         }
         // Refresh even an unchanged copy so the receiver knows it is live. If the
@@ -227,12 +233,12 @@ impl SendState {
         // still has its base or it can acknowledge the duplicate. Newer edits
         // follow as soon as this revision is acknowledged.
         let retry = self.pending.as_ref().filter(|_| self.acknowledged.is_some());
-        let (at, current) = match retry {
-            Some((at, _, pending)) => (*at, pending.clone()),
-            None => (now.max(self.latest_revision.saturating_add(1)), current),
+        let (at, first_sent, current) = match retry {
+            Some((at, sent, pending)) => (*at, *sent, pending.clone()),
+            None => (now.max(self.latest_revision.saturating_add(1)), now, current),
         };
         let (field, content) = if let Some((base, old)) = self.acknowledged.as_ref() {
-            let fresh = !forced && !expired && now.saturating_sub(*base) < 60_000;
+            let fresh = !forced && now.saturating_sub(*base) < 60_000;
             if fresh && Arc::ptr_eq(old, &current) {
                 return;
             }
@@ -252,7 +258,7 @@ impl SendState {
         // Only retransmissions of identical content reuse a revision.
         self.latest_revision = at;
         if send_content(relay, host, field, &content, now).await {
-            self.pending = Some((at, now, current));
+            self.pending = Some((at, first_sent, current));
         } else {
             // Some parts might have landed; don't try another delta until a
             // fresh complete copy has established the baseline.

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Session lists catch up after a failed transfer or a restart that reuses an earlier timestamp.
+
 - Kuvo uses less bandwidth when computers reconnect or sit idle.
 
 - When a computer reconnects, its Work Queue checks for missed changes right away, including labels removed while it was offline.
