@@ -111,9 +111,9 @@ pub struct Cloud {
 
 fn size(plan: &str) -> (u32, u32, u32) {
     match plan {
-        "starter" => (2, 4, 40),
-        "pro" => (4, 8, 80),
-        _ => (8, 16, 160),
+        "starter" => (2, 4, 50),
+        "pro" => (4, 8, 50),
+        _ => (8, 16, 110),
     }
 }
 

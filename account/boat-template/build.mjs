@@ -24,13 +24,21 @@ import { readFileSync } from "node:fs";
 
 const FEED = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
 
-// ── Baseline packages: PROPOSED, the owner confirms this list. ───────────────────────────────
+// ── Baseline packages, as the owner decided them. ─────────────────────────────────────────────
 // `kuvo` has no sudo, so it can't apt install: whatever building needs must be in the template.
-// Rust (rustup) and Node install into kuvo's own home without root; these are what they and
-// ordinary builds need underneath. nftables isn't optional: the outbound rules need it.
+// Rust (rustup), Node and Bun install into kuvo's own home without root; these are what they and
+// ordinary builds need underneath. No coding agent is preinstalled. nftables isn't optional: the
+// outbound rules need it.
 const BASELINE_PACKAGES = [
   "ca-certificates", "curl", "git", "unzip", "xz-utils", // fetching, Git, Node's .tar.xz releases
   "build-essential", "pkg-config", "libssl-dev",          // compilers and linker for Rust and native modules
+  "python3", "python3-venv", "python3-pip",               // Python projects
+  "cmake", "clang", "lld",                                // native builds
+  "jq", "ripgrep", "zip", "sqlite3", "libsqlite3-dev",    // everyday tools agents reach for
+  "openssh-client", "tmux", "less", "file", "procps",
+  // What Kuvo's own Linux app needs to compile.
+  "libxkbcommon-dev", "libxkbcommon-x11-dev", "libwayland-dev", "libvulkan-dev", "libfontconfig-dev",
+  "libfreetype-dev", "libasound2-dev", "libx11-xcb-dev", "libxcb1-dev", "libzstd-dev",
 ];
 const REQUIRED_PACKAGES = ["nftables"];
 // ─────────────────────────────────────────────────────────────────────────────────────────
