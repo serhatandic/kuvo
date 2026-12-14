@@ -1818,17 +1818,15 @@ fn busy_computer(home: &Path, conversations: usize, items: usize) {
     write(home, "run/work-queue/model.json", json!({"model": 2, "at": 1_795_000_000_000u64}));
 }
 
-/// Until `pid` spends under a tenth of a second of processor time in a second (two minutes at
-/// most): what it was doing, done.
+/// Wait up to two minutes for consecutive seconds below a tenth of a CPU second each.
 #[cfg(unix)]
-async fn until_quiet(pid: u32) {
+async fn until_quiet(pid: u32, consecutive: usize) {
     let (mut last, mut quiet) = (cpu_seconds(pid), 0);
     for _ in 0..120 {
         time::sleep(Duration::from_secs(1)).await;
         let now = cpu_seconds(pid);
-        // (Three quiet seconds in a row: work done in steps can pause for one.)
         quiet = if now - last < 0.1 { quiet + 1 } else { 0 };
-        if quiet == 3 {
+        if quiet == consecutive {
             return;
         }
         last = now;
@@ -1839,11 +1837,11 @@ async fn until_quiet(pid: u32) {
 /// What a computer shaped like the Mini spent (`busy_computer_measured`).
 #[cfg(unix)]
 struct Spent {
-    /// Processor time (s) over 5 quiet seconds, over 10 seconds of mail, and for 20 header changes.
+    /// Processor time (s) over 5 quiet seconds, over 10 seconds of mail, and for the costliest batch of 20 header changes.
     quiet: f64,
     talking: f64,
     working: f64,
-    /// Processor time (s) of one header change, beyond what it spends quiet meanwhile.
+    /// Median batch cost per header change (s), beyond what it spends quiet meanwhile.
     per_change: f64,
     /// Memory (MB) at most.
     peak: u64,
@@ -1851,7 +1849,7 @@ struct Spent {
 
 /// A computer with `conversations` conversations and a thousand-item queue, the app following a
 /// conversation and the list, measured quiet, while its other computer talks, and while three of
-/// its conversations' headers are written again (four a second, twenty times).
+/// its conversations' headers are written again (four a second, three batches of twenty).
 #[cfg(unix)]
 async fn busy_computer_measured(conversations: usize) -> Spent {
     let home = tempfile::tempdir().unwrap();
@@ -1941,7 +1939,9 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     // (Settled: the first look at everything, the first copies told, and what a computer does as
     // it starts (its Work Queue's files kept anew, its usage read) done, however long that takes
     // on a busy computer: measured from then.)
-    until_quiet(pid).await;
+    // Startup can pause for three seconds between jobs. Let a whole extra five-second
+    // window pass before sampling idle CPU, which we also subtract from every change.
+    until_quiet(pid, 8).await;
     // (Second by second: what it spends quiet is the middle second's, so a moment's work of
     // its own doesn't count as quiet.)
     let mut seconds = Vec::new();
@@ -1987,20 +1987,29 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     // Three conversations at work, their headers written again as their agents go on (four a
     // second): each time the list changes, and all that follows it looks again.
     eprintln!("work on {pid} from now");
-    let began = std::time::Instant::now();
-    let working = cpu_seconds(pid);
-    for turn in 0..20 {
-        let n = 2 + turn % 3;
-        write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
-            "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
-            "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
-        }));
-        time::sleep(Duration::from_millis(250)).await;
+    // A single batch can coincide with periodic work. Compare the median at each size,
+    // but keep every batch subject to the absolute CPU budget.
+    let mut working = 0.0_f64;
+    let mut costs = [0.0; 3];
+    for (batch, cost) in costs.iter_mut().enumerate() {
+        let began = std::time::Instant::now();
+        let before = cpu_seconds(pid);
+        for turn in batch * 20..(batch + 1) * 20 {
+            let n = 2 + turn % 3;
+            write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
+                "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
+                "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
+            }));
+            time::sleep(Duration::from_millis(250)).await;
+        }
+        // Include deferred work, even if it pauses for a second.
+        until_quiet(pid, 3).await;
+        let spent = cpu_seconds(pid) - before;
+        working = working.max(spent);
+        *cost = (spent - quiet_second * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
     }
-    // (All the work the changes made, however long it takes: quiet again.)
-    until_quiet(pid).await;
-    let working = cpu_seconds(pid) - working;
-    let per_change = (working - quiet_second * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
+    costs.sort_by(f64::total_cmp);
+    let per_change = costs[1];
     watching.abort();
     acknowledging.abort();
     for reading in followed {
@@ -2008,8 +2017,8 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     }
     let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!(
-        "{conversations} conversations: processor time {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work ({:.1} ms a change); at most {peak} MB",
-        per_change * 1000.0,
+        "{conversations} conversations: processor time {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s at most for 20 changes ({:.1?} ms per change by batch); at most {peak} MB",
+        costs.map(|cost| cost * 1000.0),
     );
     drop(resident);
     Spent { quiet, talking, working, per_change, peak }
