@@ -1202,7 +1202,10 @@ impl Living {
                     if event.params["state"] == "inProgress" {
                         if tabs.downloads.contains_key(guid)
                             && let Some(partial) = downloads::Partial::observe(
-                                &self.home, guid, tabs.partials.get(guid),
+                                &self.home,
+                                guid,
+                                tabs.partials.get_mut(guid),
+                                event.params["receivedBytes"].as_f64(),
                             )
                         {
                             tabs.partials.insert(guid.into(), partial);

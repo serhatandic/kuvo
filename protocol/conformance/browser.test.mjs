@@ -2978,3 +2978,36 @@ test("two viewers send input only to their own page and stopping revokes input",
     assert.equal(await chrome.step("text",{id:b}),"b");
   } finally {await second.close();await first.close();}
 });
+
+for (const kind of ["existing-guid","empty-swap","symlink","swap-after-progress"]) test("reservation probe "+kind,tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const fs=await import("node:fs");
+  const tabs=await watchTabs(record);
+  const file=name=>path.join(box.home,"browser","downloads",name);
+  const tell=(method,params)=>chrome.step("tell",{method,params});
+  try {
+    const {targetId:id}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    const guid="12345678-1234-4123-8123-123456789006", name="probe.txt", partial=file(guid+".crdownload");
+    const progress=async(loading,receivedBytes)=>{
+      await tell("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes});
+      await chrome.step("tell",{id,method:loading?"Page.frameStartedLoading":"Page.frameStoppedLoading",params:{frameId:id}});
+      await tabs.told(f=>tabs.page(f,id)?.loading===loading);
+    };
+    const candidate=kind==="existing-guid"?file(guid):file("candidate");
+    fs.writeFileSync(candidate,kind==="empty-swap"?"":"mine");
+    await tell("Browser.downloadWillBegin",{guid,suggestedFilename:name});
+    fs.writeFileSync(partial,"");
+    await progress(true,0);
+    if(kind==="existing-guid") fs.unlinkSync(partial);
+    else if(kind==="symlink"){fs.unlinkSync(partial);fs.symlinkSync(candidate,partial);}
+    else fs.renameSync(candidate,partial);
+    await progress(false,kind==="empty-swap"?0:4);
+    if(kind==="empty-swap")fs.appendFileSync(partial,"mine");
+    if(kind==="swap-after-progress"){fs.writeFileSync(file("replacement"),"swap");fs.renameSync(file("replacement"),partial);await progress(true,4);}
+    if(kind!=="existing-guid")fs.renameSync(partial,file(guid));
+    await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
+    await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+    const ledger=path.join(box.home,"browser","completed-downloads-v1.json");
+    assert.deepEqual({guid:fs.existsSync(file(guid)),named:fs.existsSync(file(name)),receipts:fs.existsSync(ledger)?JSON.parse(fs.readFileSync(ledger)).length:0},{guid:true,named:false,receipts:0});
+  } finally {await tabs.close();}
+});

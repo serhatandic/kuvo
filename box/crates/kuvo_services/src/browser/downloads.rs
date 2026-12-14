@@ -216,32 +216,55 @@ impl Partial {
             && self.stamp.created_ns == stamp.created_ns
     }
 
-    pub fn observe(home: &Path, guid: &str, previous: Option<&Self>) -> Option<Self> {
-        if previous.is_some_and(|first| first.reservation.is_none()) || !valid_guid(guid) {
+    pub fn observe(
+        home: &Path,
+        guid: &str,
+        previous: Option<&mut Self>,
+        received: Option<f64>,
+    ) -> Option<Self> {
+        if previous.as_ref().is_some_and(|first| first.reservation.is_none()) || !valid_guid(guid) {
             return None;
         }
         let folder = folder(home).ok()?;
         let (file, temporary) = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (open_payload_in(&folder, guid).ok()?, false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                (open_payload_in(&folder, guid).ok()?, false)
+            }
             result => (result.ok()?, true),
         };
         let stamp = opened_file_stamp(&file).ok()?;
         if let Some(first) = previous {
-            // Chrome creates the payload *before* reserving its name. Only
-            // progress can establish that identity, never completion alone.
-            // Check the original handle in case it grew between events.
             if first.matches(&stamp) {
                 if stamp.size == 0 {
                     return None;
                 }
-            } else if stamp.device != first.stamp.device
-                || stamp.created_ns? >= first.stamp.created_ns?
-                || first.reservation.as_ref()?.metadata().ok()?.len() != 0
-            {
-                return None;
+            } else {
+                // Consume the one possible handoff even on rejection. An
+                // empty replacement cannot earn a receipt by growing later.
+                let empty = first.reservation.take()?;
+                let reserved = first.stamp.created_ns?;
+                // Chrome creates the payload before the reservation and
+                // renames it afterwards. Both Chrome and the file must
+                // already show data during progress, before completion.
+                if stamp.device != first.stamp.device
+                    || stamp.created_ns? >= reserved
+                    || stamp.changed_ns < reserved
+                    || stamp.size == 0
+                    || !received.is_some_and(|bytes| bytes > 0.)
+                    || empty.metadata().ok()?.len() != 0
+                {
+                    return None;
+                }
             }
+            return Some(Self { stamp, reservation: None });
         }
-        let reservation = (previous.is_none() && temporary && stamp.size == 0).then_some(file);
+        // If the final name already exists beside the empty partial, it
+        // cannot be the result of Chrome moving this download into place.
+        let reservation = (temporary
+            && stamp.size == 0
+            && fs::symlink_metadata(folder.join(guid))
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+        .then_some(file);
         Some(Self { stamp, reservation })
     }
 
