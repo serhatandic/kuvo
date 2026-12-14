@@ -206,6 +206,8 @@ pub struct SettingsView {
     pages: HashMap<String, Reading<Page>>,
     /// The tabs read whole from the computer shown, by id: each shown as it was read, never half.
     tabs_read: std::collections::HashSet<String>,
+    /// Only the current Overview read can put a permission warning above the cached page.
+    overview_confirmed: bool,
     /// The tab open that hasn't been read yet, and how its wait stands.
     tab_wait: Option<(String, Waiting)>,
     /// How many tabs asked for whole are on their way on threads of their own (for tests, which
@@ -418,6 +420,7 @@ enum Item {
     Row { row: Box<Row>, first: bool, last: bool },
     /// One of Keyboard's shortcuts, a row of its group's card.
     Keys { row: keyboard::KeyRow, first: bool, last: bool },
+    Permission { key: String, effect: &'static str, fix: String, button: rows::Push },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -495,6 +498,7 @@ impl SettingsView {
             reading_sections: false,
             pages: HashMap::new(),
             tabs_read: Default::default(),
+            overview_confirmed: false,
             tab_wait: None,
             tabs_asked: Default::default(),
             tab_follow: None,
@@ -1355,6 +1359,12 @@ impl SettingsView {
         if head != self.head {
             self.head = head;
         }
+        if !searching && self.side == Side::Computer && open == OVERVIEW && self.overview_confirmed
+            && self.standing == Standing::Reached && !self.held() && line.is_none()
+            && let Some(Reading::Ready(page)) = self.pages.get("computer")
+        {
+            items.extend(described::permission_notices(page, &self.drawing("computer")));
+        }
         if embed {
             items.push(Item::ComputerPage);
         }
@@ -1457,7 +1467,15 @@ impl SettingsView {
         if items != self.items {
             let start = self.items.iter().zip(&items).take_while(|(old, new)| old == new).count();
             let tail = self.items[start..].iter().rev().zip(items[start..].iter().rev()).take_while(|(old, new)| old == new).count();
+            // Inserting above the cached Overview would anchor the first row below the
+            // notices. Keep the top visible for someone who hasn't scrolled down.
+            let top = self.list.logical_scroll_top();
+            let show_first = start == 0 && matches!(items.first(), Some(Item::Permission { .. }))
+                && top.item_ix == 0 && top.offset_in_item == px(0.);
             self.list.splice(start..self.items.len() - tail, items.len() - tail - start);
+            if show_first {
+                self.list.scroll_to(top);
+            }
             self.items = items;
         }
         if !searching {
@@ -2047,6 +2065,7 @@ impl SettingsView {
 
     pub(crate) fn hidden(&mut self) {
         self.visible = false;
+        self.overview_confirmed = false;
         // (A tab is followed only while it's on screen.)
         self.tab_follow = None;
         self.tasks.remove("tab-follow");
@@ -2140,6 +2159,9 @@ impl SettingsView {
     /// A tab not read yet is asked for: "Reading…" (quiet its first moment), then past
     /// [`UNANSWERED`], Try Again.
     fn start_waiting(&mut self, tab: &str, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.overview_confirmed) {
+            self.rebuild(cx);
+        }
         if self.tabs_read.contains(tab) || self.tab_wait.as_ref().is_some_and(|(waiting, wait)| waiting == tab && *wait == Waiting::Reading) {
             return;
         }
@@ -2165,6 +2187,9 @@ impl SettingsView {
     /// What reading a tab whole came to: every section it has, drawn at once; or what's said in
     /// place of it.
     fn take_tab(&mut self, tab: &str, read: kuvo_box::Result<kuvo_box::settings_pages::Tab>, cx: &mut Context<Self>) {
+        self.overview_confirmed = tab == OVERVIEW && read.as_ref().is_ok_and(|answer| {
+            answer.id == OVERVIEW && answer.sections.iter().any(|page| page.id == "computer" && !page.timed_out)
+        });
         self.heard(&read, cx);
         // (Rows whose change waited for it are done with, however it came out.)
         for key in std::mem::take(&mut self.awaiting_tab) {
@@ -2211,6 +2236,7 @@ impl SettingsView {
 
     /// Stops reading the tab open (another computer, another tab, or off screen).
     fn stop_tab(&mut self) {
+        self.overview_confirmed = false;
         self.tab_follow = None;
         self.tab_wait = None;
         for name in ["tab-follow", "tab-read", "tab-again", "tab-unanswered"] {

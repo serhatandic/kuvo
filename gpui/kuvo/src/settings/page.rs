@@ -160,6 +160,14 @@ impl SettingsView {
                 if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
             }
             Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
+            Item::Permission { key, effect, fix, button } => {
+                let open = Button::new(SharedString::from(format!("{key}-action")), button.label).primary().size(ButtonSize::Small);
+                let open = match button.act {
+                    Some(act) => open.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
+                    None => open.disabled(true),
+                };
+                div().pt(space::S3).child(kuvo_ui::Notice::inline(key, kuvo_ui::Tone::Warning, effect).detail(fix).callout().trailing(open)).into_any_element()
+            }
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {

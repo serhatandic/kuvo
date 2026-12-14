@@ -983,7 +983,13 @@ impl BoxClient {
 
     /// Follows a computer's Settings tab: whole as it is now, then whole again as it changes.
     pub fn follow_settings_tab(&self, tab: &str) -> Follow<Followed<Tab>> {
-        follow_lines(self, format!("kuvo/settings/tabs/{}/events", segment(tab)))
+        let events = format!("kuvo/settings/tabs/{}/events", segment(tab));
+        // Overview needs to withdraw permission warnings while the computer is restarting.
+        if tab == "overview" {
+            crate::follow::follow_lines_saying_unready(self, events)
+        } else {
+            follow_lines(self, events)
+        }
     }
 
     /// Follows a section's page: as it is now, and again as it changes.
