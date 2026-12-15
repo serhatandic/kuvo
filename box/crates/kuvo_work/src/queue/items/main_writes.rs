@@ -92,27 +92,6 @@ impl RouteWrite {
     }
 }
 
-// Do not let a burst of simultaneous edits from this computer overtake a
-// slow first send. Once a call has staged its write, send_waiting already
-// drains the outbox in order. Other items needn't wait on this one's reply.
-type ItemLock = tokio::sync::Mutex<()>;
-
-#[derive(Clone, Default)]
-pub(super) struct RouteOrder(Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<ItemLock>>>>);
-
-impl RouteOrder {
-    fn item(&self, id: &str) -> Arc<ItemLock> {
-        let mut locks = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        locks.retain(|_, lock| lock.strong_count() != 0);
-        if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) {
-            return lock;
-        }
-        let lock = Arc::new(ItemLock::default());
-        locks.insert(id.to_owned(), Arc::downgrade(&lock));
-        lock
-    }
-}
-
 impl Writer {
     /// What a waiting write shows of the fields it sets, as the main would take them (a status,
     /// priority or label by its id, whatever word was given); one it can't tell is left out.
@@ -240,12 +219,7 @@ impl Writer {
             .collect();
         // (A paired device's change isn't kept to send later: its grant is checked here, now.)
         let shown = if paired || super::notes::changing(&body) { None } else { self.shown_for_app(request, &body, item).await? };
-        let target = self.item_id(item).await?;
-        let _order = match &target {
-            Some(id) => Some(self.route_order.item(id).lock_owned().await),
-            None => None,
-        };
-        let path = if let Some(id) = target {
+        let path = if let Some(id) = self.item_id(item).await? {
             let rest = request.path.strip_prefix("kuvo/work-queue/items/").unwrap_or_default();
             let suffix = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
             format!("kuvo/work-queue/items/{id}{suffix}")
@@ -285,7 +259,8 @@ impl Writer {
             http::Method::DELETE => Some(true),
             http::Method::POST if path.ends_with("/restore") => Some(false),
             http::Method::PATCH
-                if ["files", "itemRelation", "removeInlineImages"].iter().all(|name| body.get(*name).is_none()) => None,
+                if (body["files"].is_null() || body["files"].as_array().is_some_and(Vec::is_empty))
+                    && body.get("itemRelation").is_none() && body.get("removeInlineImages").is_none() => None,
             _ => return Ok(None),
         };
         Ok(Some(Shown { item: id, fields: self.shown_fields(body).await?, removed, by, ..Shown::default() }))
@@ -454,11 +429,17 @@ impl Writer {
         session: Option<String>,
         after_move: bool,
     ) -> Result<Value, Refusal> {
-        let now = kuvo_store::now_ms();
-        let id = waiting::new_id(now).map_err(internal)?;
+        // One admission order for app and tool calls. A later call can't see
+        // an empty outbox while its predecessor is deciding whether to stage.
+        let mut last = self.main_write_order.clone().lock_owned().await;
         let store = self.store.clone();
-        // (A change to an item of this computer's own waits for its move to the main, in order.)
-        let behind = blocking(move || Ok(!waiting::entries(&store)?.is_empty())).await? || after_move;
+        let tail = blocking(move || Ok(waiting::entries(&store)?.last().map(|entry| entry.at))).await?;
+        // The outbox and the main's receipt cutoff both order by this stamp.
+        // Keep it increasing even across equal clock ticks and queued restarts.
+        let now = kuvo_store::now_ms().max((*last).max(tail.unwrap_or_default()).saturating_add(1));
+        *last = now;
+        let id = waiting::new_id(now).map_err(internal)?;
+        let behind = tail.is_some() || after_move;
         let name = computer["name"].as_str().unwrap_or_default().to_owned();
         if after_move && shown.is_none() {
             // (The main doesn't have it yet, and this can't wait for it to.)
@@ -467,9 +448,16 @@ impl Writer {
                 json!({"message":format!("It's on its way to {name} with this computer's other items: try again in a moment, once it's there."),"computer":computer}),
             ));
         }
-        // (One made while others wait goes after them, in order; one that can't wait goes now.)
+        // Paired calls and changes that require a live reply cannot be
+        // staged. Return to the caller before sending anything out of order.
+        if behind && shown.is_none() {
+            return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({
+                "message":format!("Earlier Work Queue changes are waiting for {name}. Try again once they’re saved."),
+                "computer":computer,
+            })));
+        }
         let mut main_answered = false;
-        if !behind || shown.is_none() {
+        if !behind {
             match self.forward.main_call(main, computer.clone(), kind.item(), act.clone(), act_id(&id)).await {
                 Ok(reply) if reply.status == 503 => main_answered = true,
                 Ok(reply) => return answer(reply, &kind),
@@ -519,7 +507,11 @@ impl Writer {
             }
         };
         let (store, kept) = (self.store.clone(), entry.clone());
-        blocking(move || waiting::stage(&store, &kept)).await?;
+        blocking(move || {
+            // Cancellation must not release the next caller during the write.
+            let _order = last;
+            waiting::stage(&store, &kept)
+        }).await?;
         self.waiting_changed.notify_one();
         match kind {
             Kind::Tool => {
@@ -698,8 +690,9 @@ impl Writer {
                 Some((main, computer))
             }
         };
-        // (A change that names one of this computer's own items waits for them to reach the main;
-        // the others go.)
+        // Take a stable prefix. New arrivals can stage behind it while we
+        // wait for answers. Only one send_waiting task drains the outbox.
+        let order = self.main_write_order.lock().await;
         let (writer, sending) = (self.clone(), target.is_some());
         let (entries, own) = tokio::task::spawn_blocking(move || {
             let own = if sending {
@@ -720,7 +713,11 @@ impl Writer {
         })
         .await
         .map_err(io::Error::other)??;
-        for entry in entries.into_iter().filter(|entry| !own.named(&entry.shown.item, &entry.act)) {
+        drop(order);
+        for entry in entries {
+            if own.named(&entry.shown.item, &entry.act) {
+                break;
+            }
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
             let reply = match &target {
                 Some((main, computer)) => {
@@ -761,16 +758,20 @@ impl Writer {
                 400..=499 => Some(reply.value["message"].as_str().or(reply.value["text"].as_str()).unwrap_or_default().to_owned()),
                 _ => return Ok(()),
             };
-            let (store, id) = (self.store.clone(), entry.id.clone());
-            tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
             if let Some(message) = refusal {
-                self.tell_refused(&entry, &message).await;
+                // Keep both the original text and a notice before releasing
+                // the next write. On a storage failure the entry stays queued.
+                let (store, id) = (self.store.clone(), entry.id.clone());
+                tokio::task::spawn_blocking(move || waiting::keep_refused(&store, &id)).await.map_err(io::Error::other)??;
+                self.tell_refused(&entry, &message).await?;
             }
+            let (store, id) = (self.store.clone(), entry.id);
+            tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
         }
         Ok(())
     }
 
-    async fn tell_refused(&self, entry: &Waiting, message: &str) {
+    async fn tell_refused(&self, entry: &Waiting, message: &str) -> Result<(), Error> {
         let title = entry.shown.fields.get("title").and_then(Value::as_str);
         let what = match (entry.shown.create, title) {
             (true, Some(title)) => format!("\"{title}\", added while it was away"),
@@ -784,22 +785,24 @@ impl Writer {
         } else if !entry.shown.create && !entry.shown.item.is_empty() {
             data.insert("open".into(), format!("item:{}", entry.shown.item).into());
         }
-        crate::notices::Notices::new(home).tell(crate::notices::Notice {
+        if !crate::notices::Notices::new(home).tell(crate::notices::Notice {
             title: format!("{} didn't take a Work Queue change", entry.main),
             body: Some(line.clone()),
             category: "work-queue".into(),
             thread: entry.session.clone(),
             data,
             ..Default::default()
-        });
+        }) {
+            return Err(io::Error::other("Could not save the Work Queue refusal notice").into());
+        }
         let Some(session) = entry.session.as_deref() else {
-            return;
+            return Ok(());
         };
         let Some(engine) = self.engine.agents_wake_engine() else {
-            return;
+            return Ok(());
         };
         let Ok(id) = engine.message_id() else {
-            return;
+            return Ok(());
         };
         let note = json!({"kuvo":{"note":{"from":"Work Queue","line":line}}});
         let _ = engine
@@ -812,6 +815,7 @@ impl Writer {
                 steer: false,
             })
             .await;
+        Ok(())
     }
 }
 

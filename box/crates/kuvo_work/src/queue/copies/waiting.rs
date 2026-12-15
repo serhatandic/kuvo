@@ -142,6 +142,15 @@ pub fn entries(store: &Store) -> Result<Vec<Waiting>, Error> {
     Ok(all)
 }
 
+/// Keep the original record, including fields this version may not know.
+/// Refused changes are local recovery copies, never replayed or replicated.
+pub fn keep_refused(store: &Store, id: &str) -> Result<(), Error> {
+    let name = format!("{id}.json");
+    let bytes = std::fs::read(folder(store).join(&name))?;
+    kuvo_store::files::write_atomic_through(&store.root.join("refused").join(name), &bytes, &store.root)?;
+    Ok(())
+}
+
 pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
     if !valid(id) {
         return Ok(());

@@ -116,7 +116,8 @@ struct Writer {
     /// The Work Queue on the main (#5340): its copies, and the writes waiting for it.
     copies: Copies,
     waiting_changed: Arc<tokio::sync::Notify>,
-    route_order: main_writes::RouteOrder,
+    /// Last write timestamp, held through the first send or durable staging.
+    main_write_order: Arc<tokio::sync::Mutex<i64>>,
     /// Writes from other computers being made here now, by sender and act: a resend waits.
     main_acts: Arc<std::sync::Mutex<HashSet<String>>>,
     /// The computer each conversation that wrote from another computer is on.
@@ -147,7 +148,7 @@ pub(super) fn register(
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
-        route_order: Default::default(),
+        main_write_order: Default::default(),
         sending_waiting: Default::default(),
         moving: Default::default(),
         main_acts: Default::default(),
