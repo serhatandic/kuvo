@@ -46,15 +46,13 @@ impl Caps {
             && serde_json::to_string(self).is_ok_and(|wire| wire.encode_utf16().count() <= 60_000)
     }
 
-    /// Conversation overrides inherit the default per window; a plan-wide ceiling
-    /// and a same-plan lead's own cap are additional constraints, not bypasses.
+    /// Account limits apply to every conversation using that account.
     pub fn percent(&self, account: &str, conversations: &[String], minutes: u32) -> Option<u8> {
         self.cap(account, conversations, minutes).map(|(percent, _, _)| percent)
     }
 
     /// The cap in force, the setting it comes from, and the bot or session whose it is (for its
-    /// own, its bot's and a lead's). Where two are equal, the conversation's own is named before
-    /// the account's, and that before a lead's.
+    /// own, its bot's and a lead's). An account choice wins over legacy conversation choices.
     pub fn cap(&self, account: &str, conversations: &[String], minutes: u32) -> Option<(u8, Source, Option<String>)> {
         fn at(t: &Thresholds, minutes: u32) -> Option<u8> {
             match minutes {
@@ -62,6 +60,11 @@ impl Caps {
                 10080 => t.weekly,
                 _ => None,
             }
+        }
+        // An explicit account choice also overrides an inherited default. Zero is
+        // an explicit Off. Keep honoring older conversation settings elsewhere.
+        if let Some(percent) = self.accounts.get(account).and_then(|t| at(t, minutes)) {
+            return (percent > 0).then_some((percent, Source::Account, None));
         }
         let get = |id: &str| self.conversations.get(id).and_then(|t| at(t, minutes));
         let own = conversations
@@ -74,13 +77,11 @@ impl Caps {
                     .and_then(|id| get(id).map(|p| (p, Source::Bot, Some(id.clone()))))
             })
             .or_else(|| at(&self.default, minutes).map(|p| (p, Source::Default, None)));
-        let account = self.accounts.get(account).and_then(|t| at(t, minutes)).map(|p| (p, Source::Account, None));
         // (A session's own bot comes second in the list: its cap is the session's own, not a lead's.)
         let leads = conversations.iter().enumerate().skip(1).filter_map(|(i, id)| {
             get(id).map(|p| (p, if i == 1 && id.starts_with("bot_") { Source::Bot } else { Source::Lead }, Some(id.clone())))
         });
         own.into_iter()
-            .chain(account)
             .chain(leads)
             .filter(|(p, _, _)| *p > 0)
             .min_by_key(|(p, _, _)| *p)

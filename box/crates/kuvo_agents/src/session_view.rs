@@ -198,7 +198,16 @@ fn setting(
         "line": line, "source": if own.is_some() {"This conversation"} else {row},
         "can": true, "canFollow": own.is_some(), "followTitle": "Follow Settings",
         "effective": effective,
+        "maxTokens": window.map(|w| summary_ceiling(kind,w)),
     })
+}
+
+fn summary_ceiling(kind: AgentKind, window: u64) -> u64 {
+    match kind {
+        AgentKind::Claude => window.saturating_sub(33_000),
+        AgentKind::Codex => (window as u128 * 90 / 100) as u64,
+        _ => (window as u128 * 85 / 100) as u64,
+    }
 }
 
 /// Where a conversation on a model holding `window` tokens is summarized by
@@ -219,15 +228,12 @@ pub fn summarize_at(kind: AgentKind, window: Option<u64>, choice: Compaction) ->
     let Some(window) = window.filter(|w| *w > 0) else {
         return (kind == AgentKind::Antigravity).then_some(at);
     };
-    if kind == AgentKind::Grok {
-        return (at as u128 * 100 <= window as u128 * 85)
-            .then(|| ((grok_percent(at, window) as u128 * window as u128) / 100) as u64);
+    if at > summary_ceiling(kind, window) {
+        return None;
     }
-    if kind == AgentKind::Claude {
-        return (at.saturating_add(33_000) <= window).then_some(at);
-    }
-    let margin = if kind == AgentKind::Codex { 90 } else { 85 };
-    (at as u128 * 100 <= window as u128 * margin).then_some(at)
+    Some(if kind == AgentKind::Grok {
+        ((grok_percent(at, window) as u128 * window as u128) / 100) as u64
+    } else { at })
 }
 
 /// Grok's nearest whole percent, capped at its native margin.

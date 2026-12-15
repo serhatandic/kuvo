@@ -1645,6 +1645,11 @@ and the events stream sends the rows again with their hashes.
 Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from Usage's row IDs),
 and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
 Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
+The pinned usage card reads `data.accountCaps` (`default`, `accounts`, `based`) from GET
+`kuvo/agents/api/kuvo/usage/settings`. When present, PUT the same route with
+`{accountCap:{account,minutes,percent,based}}` for one row ID and 300 or 10080 minutes.
+Use 5 through 95 in steps of five, or zero for Off. An explicit account choice applies to
+all conversations on the account. A stale version returns 409.
 For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
 `data.conversationCaps` (its text rows, `can`, `based`, `own`, `follow`); for a bot add
 `&session=<id>`, the session whose plan is shown. Each row has `short` (its name beside a meter) and

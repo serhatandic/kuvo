@@ -5,7 +5,6 @@
 //!
 //! `bin/shots.rs` renders each to `shots/sidebar-<option>-<scene>-<light|dark>.png`.
 
-pub mod activity;
 mod data;
 mod lists;
 mod main_view;

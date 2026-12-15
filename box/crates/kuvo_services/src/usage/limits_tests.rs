@@ -2286,6 +2286,16 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
         service.observe(a.clone(), vec![weekly.clone()], at).unwrap();
     }
     assert!(service.plan_cap_at(&max.provider, "opus", &[], at).is_none());
+    let edit = |percent, based: Value| json!({"accountCap":{"account":max.row("fixture-local"),"minutes":10080,"percent":percent,"based":based}});
+    assert_eq!(put(edit(73, Value::Null)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(put(edit(75, Value::Null)).await, StatusCode::OK);
+    assert_eq!(service.plan_cap_at(&max.provider, "opus", &[], at).unwrap().percent, 75);
+    assert!(service.plan_cap_at(&pro.provider, "opus", &[], at).is_none());
+    assert_eq!(put(edit(0, Value::Null)).await, StatusCode::CONFLICT);
+    let read = prefs.route(None, false).await.unwrap();
+    assert_eq!(read["data"]["accountCaps"]["accounts"][max.row("fixture-local")]["weekly"], 75);
+    assert_eq!(put(edit(0, read["data"]["accountCaps"]["based"].clone())).await, StatusCode::OK);
+    assert!(service.plan_cap_at(&max.provider, "opus", &[], at).is_none());
     assert_eq!(put(json!({"pauseCaps":{"default":{"weekly":101}}})).await, StatusCode::BAD_REQUEST);
     assert_eq!(put(json!({"pauseCaps":{"default":{"weekly":90},
         "accounts":{(max.row("fixture-local")):{"weekly":80}},

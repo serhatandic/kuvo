@@ -1,20 +1,89 @@
-//! Draft controls for adjusting a limit independently of a reading.
+//! Controls for adjusting a limit independently of a reading.
 //! Both positions are on the same scale. The caller supplies the snapped position,
 //! drag state and words. No settings or account state live in these pieces.
 
 use crate::{
     ActiveTheme, Icon, IconName, IconSize, Meter, StyledType, TypeSize,
     icon::Mark,
-    theme::{radius, scaled, space},
+    theme::{radius, space},
 };
-use gpui::{
-    App, CursorStyle, Div, Hsla, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, relative,
-};
+use gpui::{AnyElement, App, CursorStyle, Div, Hsla, IntoElement, ParentElement, Styled, div, relative};
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Handle {
-    Tick,
-    Round,
+use gpui::{InteractiveElement, MouseButton, MouseMoveEvent, MouseUpEvent, Window, canvas};
+use std::{cell::Cell, rc::Rc};
+
+/// Preview only during the gesture. Release is the one write, even outside the strip.
+#[derive(Clone, Copy)]
+pub enum Change {
+    Preview(f32),
+    Commit(f32),
+    Cancel,
+}
+
+pub fn adjustable(
+    strip: Div,
+    id: String,
+    dragging: bool,
+    position: f32,
+    step: f32,
+    change: impl Fn(Change, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    let bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+    let down = bounds.clone();
+    let change = Rc::new(change);
+    let start = change.clone();
+    let key = change.clone();
+    let focus = change.clone();
+    let c = |x: gpui::Pixels, b: gpui::Bounds<gpui::Pixels>| ((x - b.left()) / b.size.width).clamp(0., 1.);
+    strip
+        .id(gpui::SharedString::from(id.clone()))
+        .debug_selector(move || id)
+        .cursor(CursorStyle::ResizeLeftRight)
+        .tab_index(0)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            if let Some(b) = down.get() {
+                start(Change::Preview(c(event.position.x, b)), window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .on_key_down(move |event, window, cx| {
+            let value = match event.keystroke.key.as_str() {
+                "left" => position - step,
+                "right" => position + step,
+                "escape" if dragging => {
+                    key(Change::Cancel, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => return,
+            };
+            key(Change::Commit(value.clamp(0., 1.)), window, cx);
+            cx.stop_propagation();
+        })
+        .child(
+            canvas(
+                move |b, _, _| bounds.set(Some(b)),
+                move |b, _, window, _| {
+                    if !dragging {
+                        return;
+                    }
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase.capture() && e.pressed_button == Some(MouseButton::Left) {
+                            change(Change::Preview(c(e.position.x, b)), window, cx);
+                        }
+                    });
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                        if phase.capture() && e.button == MouseButton::Left {
+                            focus(Change::Commit(c(e.position.x, b)), window, cx);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
 }
 
 /// A controlled slider face. Attach the gesture to the entire returned strip,
@@ -23,7 +92,6 @@ pub struct LimitSlider {
     pub reading: f32,
     pub fill: Hsla,
     pub position: f32,
-    pub handle: Handle,
     pub dragging: bool,
     pub ink: Hsla,
 }
@@ -31,10 +99,7 @@ pub struct LimitSlider {
 impl LimitSlider {
     pub fn strip(self, cx: &App) -> Div {
         let c = &cx.theme().colors;
-        let (width, height) = match self.handle {
-            Handle::Tick => (space::S1_5, space::S4),
-            Handle::Round => (space::S3, space::S3),
-        };
+        let (width, height) = (space::S1_5, space::S4);
         let hit = space::S6;
         let thumb = div()
             .absolute()
@@ -69,67 +134,22 @@ impl LimitSlider {
             .flex()
             .flex_col()
             .justify_center()
-            .cursor(CursorStyle::ResizeLeftRight)
             .child(Meter::new(self.reading).thin().color(self.fill))
             .child(thumb)
     }
 }
 
-/// Show a drag preview without adding a row or moving the track. With a
-/// floating preview, make room in the header as it approaches either label.
-pub fn limit_header(
-    name: impl Into<gpui::SharedString>,
-    reading: impl Into<gpui::SharedString>,
-    color: Hsla,
-    preview: impl Into<gpui::SharedString>,
-    slider: LimitSlider,
-    cx: &App,
-) -> Div {
-    let c = &cx.theme().colors;
-    let inline = slider.dragging && slider.handle == Handle::Tick;
-    let floating = slider.dragging && slider.handle == Handle::Round;
-    let at = slider.position;
-    let preview = preview.into();
-    let head = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .when(floating && at < 0.45, |d| d.invisible())
-                .child(name.into()),
-        )
-        .child(
-            div()
-                .text_ui(TypeSize::Caption)
-                .when(floating && at > 0.4, |d| d.invisible())
-                .text_color(if inline { c.accent_text } else { color })
-                .child(if inline { preview.clone() } else { reading.into() }),
-        );
-    div().flex().flex_col().child(head).child(slider.strip(cx).when(floating, |d| {
-        d.child(
-            div()
-                .absolute()
-                .bottom(space::S5)
-                .left(relative(at.clamp(0.12, 0.88)))
-                .ml(-scaled(space::S6) - space::S1)
-                .child(crate::menu::tooltip_frame(preview, None, cx)),
-        )
-    }))
-}
-
 /// Already selected marks in display order. Unknown providers keep their place.
-pub fn provider_stack(marks: impl IntoIterator<Item = Option<Mark>>, cx: &App) -> Div {
+pub fn provider_stack(marks: impl IntoIterator<Item = (String, Option<Mark>)>, cx: &App) -> Div {
     let c = &cx.theme().colors;
-    div().flex_none().flex().items_center().children(marks.into_iter().enumerate().map(|(i, mark)| {
+    div().flex_none().flex().items_center().children(marks.into_iter().enumerate().map(|(i, (id, mark))| {
         let face = match mark {
             Some(mark) => mark.size(space::S3).into_any_element(),
             None => Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon).into_any_element(),
         };
         div()
             .flex_none()
+            .debug_selector(move || id)
             .size(space::S5)
             .rounded(radius::PILL)
             .ml(if i == 0 { gpui::px(0.) } else { -space::S1 })
@@ -143,31 +163,6 @@ pub fn provider_stack(marks: impl IntoIterator<Item = Option<Mark>>, cx: &App) -
     }))
 }
 
-/// Sits below an unchanged usage row. Only the cap drives this track, since
-/// the meter above it measures remaining allowance in the opposite direction.
-pub fn pause_control(handle: Handle, cap: Option<f32>, words: impl Into<gpui::SharedString>, cx: &App) -> Div {
-    let c = &cx.theme().colors;
-    let slider = LimitSlider {
-        reading: cap.unwrap_or(0.),
-        fill: c.text_muted,
-        position: cap.unwrap_or(1.),
-        handle,
-        dragging: false,
-        ink: if cap.is_some() { c.text } else { c.text_muted },
-    }
-    .strip(cx);
-    let label = div().text_ui(TypeSize::Caption).text_color(c.text).text_right().child(words.into());
-    let row = div().flex().px(space::S3).pb(space::S1);
-    match handle {
-        Handle::Tick => row.flex_col().child(slider).child(label),
-        Handle::Round => row
-            .items_center()
-            .gap(space::S4)
-            .child(div().flex_1().child(slider))
-            .child(label.w(scaled(space::S10 * 3.))),
-    }
-}
-
 /// The meter always shows usage. Only a drag replaces its percentage with
 /// the snapped setting. The reset stays beside the readout at the right.
 pub struct UsageTrack {
@@ -179,7 +174,7 @@ pub struct UsageTrack {
 }
 
 impl UsageTrack {
-    pub fn row(self, cx: &App) -> Div {
+    pub fn row(self, cx: &App, control: impl FnOnce(Div) -> AnyElement) -> Div {
         let c = &cx.theme().colors;
         let dragging = self.slider.dragging;
         let head = div()
@@ -196,6 +191,12 @@ impl UsageTrack {
             } else {
                 self.usage
             }));
-        div().px(space::S3).pt(space::S3).flex().flex_col().child(head).child(self.slider.strip(cx).mt(-space::S1))
+        div()
+            .px(space::S3)
+            .pt(space::S3)
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(control(self.slider.strip(cx).mt(-space::S1)))
     }
 }

@@ -248,6 +248,9 @@ pub fn finished_sessions(
             {
                 row["provider"] = json!(provider);
             }
+            if state == "failed" && facts["unread"] == false {
+                row["acknowledged"] = json!(true);
+            }
             row["state"] = json!(state);
             Some(row)
         })

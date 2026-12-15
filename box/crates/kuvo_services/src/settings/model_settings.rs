@@ -226,7 +226,7 @@ pub async fn usage(ctx: &Context) -> Value {
                         if !row["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| matches!(w["minutes"].as_u64(), Some(300 | 10080)))) { continue; }
                         let empty = Thresholds::default();
                         let threshold = caps.accounts.get(id).unwrap_or(&empty);
-                        let mut settings = cap_rows(&format!("cap-account-{id}:"), threshold, None, &can, based);
+                        let mut settings = cap_rows(&format!("cap-account-{id}:"), threshold, Some(&caps.default), &can, based);
                         settings.retain(|setting| row["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| {
                             w["minutes"] == if setting["id"].as_str().is_some_and(|s| s.ends_with(":session")) { 300 } else { 10080 }
                         })));
@@ -275,7 +275,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
         // (Empty is off for a default and no extra cap for an account, as 0 is.)
         let percent = value.as_str().ok_or_else(|| bad(crate::usage::caps::REFUSED))
             .and_then(|text| crate::usage::caps::parse(text).map_err(bad))?
-            .filter(|p| *p > 0);
+            .filter(|p| *p > 0 || id.starts_with("cap-account-"));
         let (threshold, field) = if let Some(field) = id.strip_prefix("cap-default-") {
             (&mut caps.default, field)
         } else if let Some((account, field)) = id.strip_prefix("cap-account-").and_then(|id| id.rsplit_once(':')) {

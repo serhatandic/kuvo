@@ -255,6 +255,11 @@ fn meters(cx: &App) -> impl IntoElement {
             .child(meter("Full", Meter::new(1.)))
             .into_any_element(),
         line()
+            .child(label("Limits", cx))
+            .child(div().w(px(220.)).child(kuvo_ui::limits::LimitSlider { reading:0.42, position:0.8, fill:c.success, ink:c.text, dragging:false }.strip(cx)))
+            .child(kuvo_ui::limits::provider_stack(["claude","codex","grok"].map(|s| (s.into(), kuvo_ui::icon::Mark::of_service(s))),cx))
+            .into_any_element(),
+        line()
             .child(label("Chevrons", cx))
             .child(Disclosure::new(false))
             .child(Disclosure::new(true))

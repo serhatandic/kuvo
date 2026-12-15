@@ -462,7 +462,7 @@ impl Service {
 
     /// A member proposes the whole versioned unit, like a ring pin. Return the main
     /// computer's accepted version so the next field can be saved against it.
-    async fn save_conversation_caps(&self, caps: super::caps::Caps, based: &Value) -> Result<Value, Refusal> {
+    async fn save_caps(&self, caps: super::caps::Caps, based: &Value) -> Result<Value, Refusal> {
         let stale = || Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again.");
         let Some(shared) = self.shared().filter(|s| !s.primary) else {
             let answer = self.route(Some(json!({"pauseCaps":caps,"based":{"pauseCaps":based}})), false).await?;
@@ -615,7 +615,7 @@ impl Service {
             .map_err(internal)?;
         Ok(None)
     }
-    async fn route(&self, body: Option<Value>, import: bool) -> Result<Value, Refusal> {
+    pub(super) async fn route(&self, body: Option<Value>, import: bool) -> Result<Value, Refusal> {
         let _gate = self.gate.lock().await;
         let shared = self.shared();
         let mut settings = self.read(shared.as_ref())?;
@@ -750,6 +750,14 @@ impl Service {
                     .collect::<BTreeMap<_, _>>()
             ),
         );
+        // A card edits just one account and one window. Older computers omit this
+        // projection, so clients can still show usage without offering a write.
+        let caps = settings.units.get("pauseCaps")
+            .map(|unit| serde_json::from_value::<super::caps::Caps>(unit.value.clone()))
+            .transpose().map_err(internal)?.unwrap_or_default();
+        extra.insert("accountCaps".into(), json!({
+            "based":extra["versions"]["pauseCaps"], "default":caps.default, "accounts":caps.accounts
+        }));
         extra.insert("imported".into(), json!(settings.imported));
         extra.insert(
             "notificationAvailability".into(),
@@ -880,6 +888,25 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
             if call.body.get(kuvo_setup::ring_pins::UNIT).is_some() {
                 return Err(bad("Choose the account from the usage card."));
             }
+            if let Some(edit) = call.body.get("accountCap") {
+                let account = edit["account"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| bad("Choose an account."))?;
+                let percent = edit["percent"].as_u64().filter(|p| *p <= 95 && *p % 5 == 0)
+                    .ok_or_else(|| bad("Choose a multiple of 5% or turn the cap off."))?;
+                let based = edit.get("based").ok_or_else(|| bad("Send the cap’s version as read."))?;
+                let read = service.route(None, false).await?;
+                if *based != read["data"]["versions"]["pauseCaps"] {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."));
+                }
+                let mut caps = read["data"]["settings"].get("pauseCaps").cloned()
+                    .map(serde_json::from_value::<super::caps::Caps>).transpose().map_err(internal)?.unwrap_or_default();
+                let entry = caps.accounts.entry(account.to_owned()).or_default();
+                match edit["minutes"].as_u64() {
+                    Some(300) => entry.session = Some(percent as u8),
+                    Some(10080) => entry.weekly = Some(percent as u8),
+                    _ => return Err(bad("Choose the window to cap.")),
+                }
+                return service.save_caps(caps, based).await.map(RouteReply::json::<200>);
+            }
             if let Some((conversation, session)) = conversation_query(&call.request.path)? {
                 let read = service.route(None, false).await?;
                 let based = call.body.get("based").ok_or_else(|| bad("Send the cap’s version as read."))?;
@@ -906,7 +933,7 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
                     }
                 }
                 if t.session.is_none() && t.weekly.is_none() { caps.conversations.remove(&conversation); }
-                let mut answer = service.save_conversation_caps(caps, based).await?;
+                let mut answer = service.save_caps(caps, based).await?;
                 shown_conversation(facts.as_ref(), &mut answer, &conversation, session).await;
                 return Ok(RouteReply::json::<200>(answer));
             }

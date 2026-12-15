@@ -34,6 +34,7 @@ pub struct Summarize {
     pub can_follow: bool,
     pub follow_title: String,
     pub effective: Option<u64>,
+    pub max_tokens: Option<u64>,
 }
 
 /// What a conversation says of its context: how full (from 0 where its model's window is known
