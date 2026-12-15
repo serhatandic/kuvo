@@ -1294,7 +1294,7 @@ const SCREENS: &[Screen] = &[
     // The rings past the rail's room, open beside "+2", and one of their cards.
     Screen { slug: "rail-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(rings_more) },
     Screen { slug: "rail-more-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(rings_more_card) },
-    // The box's cards (#952): on pace to run out, used up, Codex's resets and its confirm, an
+    // The box's cards (#952): used up, Codex's resets and its confirm, an
     // agent's many accounts (20, and 4), one before its first reading, and one Google doesn't count.
     Screen { slug: "rail-card-claude-max", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },

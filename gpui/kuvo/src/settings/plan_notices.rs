@@ -9,10 +9,8 @@ use std::collections::HashMap;
 
 const EDITS: &str = "kuvo/data/edits";
 const KIND: &str = "setupUsageNotices";
-const KINDS: [(&str, &str, &str, &str); 3] = [
+const KINDS: [(&str, &str, &str, &str); 1] = [
     ("underTenPercent", "row-notify-plan-almost-out", "A plan is almost out", "Under 10% left."),
-    ("healthyToClose", "row-notify-plan-close", "A plan is cutting it close", "On pace to end with little left."),
-    ("closeToRunningOut", "row-notify-plan-runs-out", "A plan will run out before it resets", "At the pace you’re using it."),
 ];
 
 #[derive(Deserialize)]

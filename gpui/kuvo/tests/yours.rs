@@ -1883,18 +1883,19 @@ fn plan_notices_start_unset_and_only_the_choice_made_is_shared(cx: &mut TestAppC
     click(cx, "setting-notifications");
     let view = settings(&workspace, cx);
     let choice = |cx: &mut VisualTestContext, key| view.read_with(cx, |view, _| view.row_shown(key));
-    for key in ["row-notify-plan-almost-out", "row-notify-plan-close", "row-notify-plan-runs-out"] {
+    assert!(!shown(cx, "row-notify-plan-close") && !shown(cx, "row-notify-plan-runs-out"));
+    for key in ["row-notify-plan-almost-out"] {
         assert_eq!(choice(cx, key).as_deref(), Some("Each computer’s own"));
     }
-    click(cx, "row-notify-plan-close-menu");
+    click(cx, "row-notify-plan-almost-out-menu");
     for show in yours::Show::ALL {
         assert!(!shown(cx, &format!("menu-item-{}-check", show.title())));
     }
     click(cx, "menu-item-In Kuvo only");
     let sent = stand.seen_at("POST", "kuvo/data/edits").pop().unwrap().body.unwrap();
-    assert_eq!(sent["fields"], json!({"healthyToClose":"inKuvo"}));
+    assert_eq!(sent["fields"], json!({"underTenPercent":"inKuvo"}));
     assert_eq!(sent["baseRevision"], "first");
-    assert_eq!(choice(cx, "row-notify-plan-close").as_deref(), Some("In Kuvo only"));
+    assert_eq!(choice(cx, "row-notify-plan-almost-out").as_deref(), Some("In Kuvo only"));
 }
 
 #[gpui::test]
@@ -1902,27 +1903,27 @@ fn plan_notices_pending_keep_the_accepted_choice(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand = StandIn::at(Replies::Never, NOW);
     stand.plan_notices(
-        Ok(json!({"revision":"one","fields":{"closeToRunningOut":"background"},"choices":[],"deleted":false,"owner":"main","stale":true})),
+        Ok(json!({"revision":"one","fields":{"underTenPercent":"background"},"choices":[],"deleted":false,"owner":"main","stale":true})),
         true,
     );
     let (workspace, cx) = open_with(cx, &path, stand.clone());
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
     let view = settings(&workspace, cx);
-    click(cx, "row-notify-plan-runs-out-menu");
+    click(cx, "row-notify-plan-almost-out-menu");
     click(cx, "menu-item-Never");
-    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-runs-out")).as_deref(), Some("In Kuvo and as a notification"));
+    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-almost-out")).as_deref(), Some("In Kuvo and as a notification"));
     assert!(view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
     cx.executor().advance_clock(std::time::Duration::from_secs(6));
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
     stand.plan_notices(
-        Ok(json!({"revision":"two","fields":{"closeToRunningOut":"never"},"choices":[],"deleted":false,"owner":"main","stale":false})),
+        Ok(json!({"revision":"two","fields":{"underTenPercent":"never"},"choices":[],"deleted":false,"owner":"main","stale":false})),
         false,
     );
     cx.executor().advance_clock(std::time::Duration::from_secs(6));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-runs-out")).as_deref(), Some("Never"));
+    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-almost-out")).as_deref(), Some("Never"));
     assert!(!view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
 }
 
@@ -1950,13 +1951,13 @@ fn plan_notices_on_an_older_computer_are_read_only(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with(cx, &path, stand.clone());
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    assert!(shown(cx, "row-notify-plan-close") && !shown(cx, "row-notify-plan-close-menu"));
+    assert!(shown(cx, "row-notify-plan-almost-out") && !shown(cx, "row-notify-plan-almost-out-menu"));
     assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));
     // An older local computer can also refuse the kind itself.
     click(cx, "setting-general");
     stand.plan_notices(Err(400), false);
     click(cx, "setting-notifications");
-    assert!(shown(cx, "row-notify-plan-close") && !shown(cx, "row-notify-plan-close-menu"));
+    assert!(shown(cx, "row-notify-plan-almost-out") && !shown(cx, "row-notify-plan-almost-out-menu"));
     assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));
 }
 

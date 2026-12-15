@@ -1,5 +1,5 @@
 //! The rail's rings and their cards as the box words them (#952, PROTOCOL.md "Cards and the
-//! rail"): each card shows only its own account, a dot marks one on pace to run out or used up,
+//! rail"): each card shows only its own account, a dot marks one used up,
 //! "Use a reset" shows only where the box offers one and asks first in place, in the card's footer, and an agent's many accounts are one ring whose card has a strip of them. The box is the
 //! stand-in, answering as the box does; the pointer and clicks go through the window.
 
@@ -84,7 +84,7 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 #[gpui::test]
 fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    // Claude's two accounts (Max on pace to run out, $20 used up), Codex lasting, and
+    // Claude's two accounts (Max active, $20 used up), Codex lasting, and
     // Antigravity's many: their arcs say so, with no dot on any ring.
     assert!(shown(cx, "ring-0") && shown(cx, "ring-1") && shown(cx, "ring-2") && !shown(cx, "ring-3"));
     assert!(!shown(cx, "ring-0-dot") && !shown(cx, "ring-1-dot") && !shown(cx, "ring-2-dot"));
@@ -328,12 +328,10 @@ fn a_plan_that_needs_you_is_coloured_and_named_at_its_foot(cx: &mut TestAppConte
     rest_on(cx, "ring-0");
     assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
     assert!(!shown(cx, "ledger-claude-Max-percent-warning"));
-    let foot = bounds(cx, "ledger-foot-claude-Max-five_hour").expect("Max's foot");
-    assert!(foot.top() >= bounds(cx, "card-claude-Max-line-seven_day").unwrap().bottom(), "under its windows");
+    assert!(!shown(cx, "ledger-foot-claude-Max-five_hour"));
     assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"), "only the selected plan's");
-    assert!(shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
+    assert!(!shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
     assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, px(32.));
-    // (Estimates go on the foot only: the lines say what's left and when it resets.)
     click(cx, "ledger-claude-$20");
     assert!(shown(cx, "ledger-foot-claude-$20-five_hour") && !shown(cx, "ledger-foot-claude-Max-five_hour"));
 }

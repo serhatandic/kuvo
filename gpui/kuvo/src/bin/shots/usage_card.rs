@@ -96,7 +96,7 @@ fn serhat() -> Plan {
         who: "serhat-mbp",
         windows: vec![Window_ { name: "5-hour", left: 0.88, tone: Tone::Calm, when: "3h 36m" }, Window_ { name: "Weekly", left: 0.12, tone: Tone::Warning, when: "Fri 22:00" }],
         shows: 1,
-        foot: vec![("Weekly runs out ", None), ("~Thu 18:20", Some(Tone::Warning))],
+        foot: Vec::new(),
         note: None,
     }
 }
