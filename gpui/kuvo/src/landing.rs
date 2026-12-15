@@ -15,13 +15,11 @@ use crate::workspace::Workspace;
 
 pub fn render(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     let place = workspace.landing_place();
-    let label = match &place {
-        StartIn::Project(directory) => workspace.project_name(directory),
-        StartIn::Chat | StartIn::Side(_) => "No project".to_owned(),
-    };
-    // Every project the computer picked in Runs on has, newest first, then none (a chat).
+    let label = workspace.place_name(&place);
+    // Every project a new one can start in on the computer picked in Runs on, then none (a chat):
+    // one of another computer's says which, and one still being read says so.
     let on = workspace.landing().read(cx).runs_on().map(str::to_owned);
-    let projects = workspace.landing_projects(on.as_deref());
+    let (rows, reading) = workspace.landing_rows(on.as_deref());
     let this = cx.entity().downgrade();
     let picked = place.clone();
     let project_chip = PopoverMenu::new(
@@ -32,15 +30,21 @@ pub fn render(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Work
             .icon(if place == StartIn::Chat { IconName::Message } else { IconName::Folder })
             .icon_after(IconName::ChevronDown),
         move |_, cx| {
-            let (projects, this, picked) = (projects.clone(), this.clone(), picked.clone());
+            let (rows, this, picked) = (rows.clone(), this.clone(), picked.clone());
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(240.)).header("Start in");
-                for (directory, name) in projects {
-                    let checked = picked == StartIn::Project(directory.clone());
+                for row in rows {
                     let this = this.clone();
-                    menu = menu.entry(MenuEntry::new(name).icon(IconName::Folder).checked(checked).on_select(move |_, cx| {
-                        this.update(cx, |this, cx| this.pick_place(StartIn::Project(directory.clone()), cx)).ok();
+                    let mut entry = MenuEntry::new(row.name).icon(IconName::Folder).checked(picked == row.place);
+                    if let Some(from) = row.from {
+                        entry = entry.detail(format!("from {from}"));
+                    }
+                    menu = menu.entry(entry.on_select(move |_, cx| {
+                        this.update(cx, |this, cx| this.pick_place(row.place.clone(), cx)).ok();
                     }));
+                }
+                if reading {
+                    menu = menu.loading("Reading projects…");
                 }
                 let this = this.clone();
                 menu.separator().entry(MenuEntry::new("No project").detail("a chat").icon(IconName::Message).checked(picked == StartIn::Chat).on_select(move |_, cx| {

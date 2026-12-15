@@ -82,6 +82,7 @@ pub mod unsent;
 pub mod updates;
 pub mod usage_note;
 pub mod waking;
+pub mod project_place;
 pub mod work_bars;
 pub mod workspace;
 pub mod yours;

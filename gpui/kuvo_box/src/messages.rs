@@ -628,6 +628,9 @@ pub struct Page {
     /// The nearest box's wake attempt, independently of the cached transcript's reach.
     #[serde(default)]
     pub wake: Option<RentalWake>,
+    /// Its project being put on the computer it runs on, as its nearest box says it (`projects.place`).
+    #[serde(default)]
+    pub project: Option<crate::project_place::Project>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -784,6 +787,8 @@ pub struct Conversation {
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
     pub away: Option<Away>,
     pub wake: Option<RentalWake>,
+    /// Its project being put on the computer it runs on (none: it wasn't put there).
+    pub project: Option<crate::project_place::Project>,
     /// Whether an earlier page has been read (the way back is then its own, not the newest's).
     paged: bool,
     /// How many times the box's accounts, models, or settings (or this
@@ -870,6 +875,7 @@ impl Conversation {
             earlier: None,
             away: None,
             wake: None,
+            project: None,
             paged: false,
             models_changed: 0,
             revisions: HashMap::new(),
@@ -1062,7 +1068,9 @@ impl Conversation {
             | "session.instructions.updated"
             // (One of its rows marked by its box: a bot's answer posted to its group.)
             | "session.message.updated"
-            | "session.agent.selected" => Applied::ReadAgain,
+            | "session.agent.selected"
+            // (Its project on the computer it runs on changed: `project` on its page.)
+            | "project.updated" => Applied::ReadAgain,
             // Its model was changed (here or by another client): read it again, and its messages.
             "session.model.selected" => {
                 self.models_changed += 1;

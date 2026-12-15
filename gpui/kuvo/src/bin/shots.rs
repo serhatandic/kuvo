@@ -1091,6 +1091,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "r5065-files-waking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_files_waking) },
     Screen { slug: "r5065-terminal-wake-failed", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_terminal_wake_failed) },
     Screen { slug: "r5065-ended-conversation", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_ended_conversation) },
+    // A session's project put on another computer: getting it ready with the .env choice, a key missing, and
+    // its changes brought back, as its box says them (`project` on its page).
+    Screen { slug: "project-place-ready", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-place-key", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-place-brought", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "p1b-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1b-plans-picked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_picked) },
     // A narrow window: the preview under the words, the cards two to a row.
@@ -6025,6 +6030,30 @@ fn main() -> anyhow::Result<()> {
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
                 ]);
+            },
+            _ if screen.slug.starts_with("project-place-") => {
+                use serde_json::json;
+                let mut project = json!({ "placement": "plc_1", "computer": "key_studio", "from": "key_stand_in", "directory": "/home/kuvo/website", "state": "copying",
+                    "progress": { "doneBytes": 45, "totalBytes": 100 }, "waiting": null, "error": null, "env": { "found": [], "copied": false, "asked": false, "shown": null }, "changes": null, "bringBack": null,
+                    "shown": { "tone": "working", "words": "Getting website ready on Studio… 45%", "short": "Getting website ready on Studio… 45%", "card": false } });
+                match screen.slug {
+                    "project-place-ready" => {
+                        project["env"] = json!({ "found": [".env", ".env.local"], "asked": false, "copied": false, "shown": { "tone": "quiet", "words": "website has files Git doesn’t keep: .env and .env.local stay on MacBook Pro unless you copy them. Kuvo remembers this for website.", "short": "website has files Git doesn’t keep", "card": true, "action": { "id": "copy_env", "label": "Also copy .env files" } } });
+                    }
+                    "project-place-key" => {
+                        project["state"] = json!("waiting");
+                        project["shown"] = json!({ "tone": "working", "words": "Waiting for MacBook Pro to copy website: Studio can’t get it from GitHub without an SSH key bots may use. Add one to the Vault, or open Kuvo on MacBook Pro.", "short": "Waiting for MacBook Pro to copy website", "card": true, "action": { "id": "add_key", "label": "Add SSH Key…" } });
+                    }
+                    _ => {
+                        project["state"] = json!("ready");
+                        project["shown"] = serde_json::Value::Null;
+                        project["bringBack"] = json!({ "id": "bb_1", "state": "done", "branch": "kuvo/website-dec-14", "commits": 1, "files": 3, "error": null, "shown": { "tone": "done", "words": "Brought to MacBook Pro: on the new branch kuvo/website-dec-14", "short": "Brought to MacBook Pro", "card": false } });
+                    }
+                }
+                stand_in.set_project("ses_dark", Some(project));
+                if screen.slug != "project-place-brought" {
+                    stand_in.set_queue("ses_dark", vec![json!({ "id": "msg_p2s", "words": "Now do the same for the billing page", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false })]);
+                }
             },
             "not-sent-yet" => {
                 let line = "Not sent yet · waiting to reach mini-local";
