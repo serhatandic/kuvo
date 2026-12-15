@@ -816,11 +816,15 @@ fn cut(_: &str, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 thread_local! {
+    static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 fn cut(step: &str, path: &Path) -> io::Result<()> {
+    if step == "directory" {
+        DIRECTORY_SYNCS.set(DIRECTORY_SYNCS.get() + 1);
+    }
     CUT.with(|fault| {
         let mut fault = fault.borrow_mut();
         if fault
@@ -841,6 +845,62 @@ mod durability_scenarios {
 
     fn fail(step: &'static str, path: &Path) {
         CUT.with(|fault| *fault.borrow_mut() = Some((step, path.to_owned())));
+    }
+
+    #[test]
+    fn streaming_reopens_seal_the_session_once_and_keep_each_wal_commit() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap().join("agents/sessions/ses_stream");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("messages.sqlite");
+        let batch = crate::sqlite::WalBatch::default();
+        let open = || crate::sqlite::open_wal_in_batch(
+            &path, std::time::Duration::ZERO, "transcript",
+            &[|db| db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY)")],
+            Some(&batch),
+        );
+        let append = |id: i64| {
+            let db = open().unwrap();
+            db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
+            db.execute("INSERT INTO messages VALUES (?)", [id]).unwrap();
+        };
+        // The first commit creates the WAL. Reopen with that name in place.
+        append(0);
+        append(1);
+        DIRECTORY_SYNCS.set(0);
+        for id in 2..=21 {
+            append(id);
+        }
+        let syncs = DIRECTORY_SYNCS.get();
+        assert_eq!(syncs, 20, "one directory sync per progress commit");
+
+        // Restart without the shared memory index or a clean shutdown checkpoint.
+        drop(batch);
+        fs::remove_file(folder.join("messages.sqlite-shm")).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let kept: i64 = db.query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 22);
+    }
+
+    #[test]
+    fn a_replaced_session_or_failed_barrier_must_seal_its_ancestors_again() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let folder = root.join("sessions/ses_stream");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("messages.sqlite");
+        let batch = crate::sqlite::WalBatch::default();
+        let open = || crate::sqlite::open_wal_in_batch(
+            &path, std::time::Duration::ZERO, "transcript", &[], Some(&batch),
+        );
+        drop(open().unwrap());
+        fs::rename(&folder, root.join("moved")).unwrap();
+        fs::create_dir(&folder).unwrap();
+        for _ in 0..2 {
+            fail("directory", &root);
+            assert!(open().is_err());
+        }
+        drop(open().unwrap());
     }
 
     #[test]
