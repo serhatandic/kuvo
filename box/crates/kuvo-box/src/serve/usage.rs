@@ -151,8 +151,10 @@ pub async fn refresh(
             if !explicit && service.held_provider(&provider.to_string(), started) {
                 return false;
             }
-            // A passive check only uses an already-running native reader.
-            let read_now = explicit;
+            // Codex may have stopped its app-server since the last turn.
+            let read_now = explicit
+                || provider.kind == AgentKind::Codex
+                    && service.needs_native_refresh(&provider.to_string(), started);
             let mut failed = false;
             match entry.agent.read_plan_limits(read_now).await {
                 Ok(Some(reading)) => {

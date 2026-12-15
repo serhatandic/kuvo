@@ -132,30 +132,24 @@ pub(crate) fn read(home: &Path) -> Option<(Source, Raw)> {
     }
     let offered = modified(&agent_file(home));
     let newer = offered > 0 && kept.as_ref().is_none_or(|kept| offered > kept.agent);
-    // (OpenCode's own answers say more: they stand unless its agent offers a model they lack.)
-    let listed = |kept: &Kept, models: &[(String, String, String)]| {
-        kept.source == Source::Engine
-            && models.iter().all(|(provider, id, _)| {
-                kept.raw.models.iter().any(|model| model["providerID"] == **provider && model["id"] == **id)
-            })
-    };
     if newer
         && let Some(models) = agent_models(home)
-        && !kept.as_ref().is_some_and(|kept| listed(kept, &models))
+        && let Some(mut raw) = made(&database(home), Some(&models))
     {
-        let raw = made(&database(home), Some(&models)).map(|mut raw| {
-            // (OpenCode's own accounts, with their ways to sign in, stand where it gave them.)
-            if let Some(own) = kept.as_ref().filter(|kept| kept.source == Source::Engine) {
+        let mut source = Source::Agent;
+        if let Some(own) = kept.as_ref().filter(|kept| kept.source == Source::Engine) {
+            if let Some(updated) = refresh_matching(&own.raw, &raw.models) {
+                raw = updated;
+                source = Source::Engine;
+            } else {
+                // New ids require the agent's inventory. Keep the server's sign-in methods.
                 let given = |account: &Value| own.raw.accounts.iter().any(|one| one["id"] == account["id"]);
                 raw.accounts.retain(|account| !given(account));
                 raw.accounts.splice(0..0, own.raw.accounts.iter().cloned());
             }
-            raw
-        });
-        if let Some(raw) = raw {
-            write(home, &Kept { source: Source::Agent, agent: offered, native_credentials: native_credentials(home), raw: raw.clone() });
-            return Some((Source::Agent, raw));
         }
+        write(home, &Kept { source, agent: offered, native_credentials: native_credentials(home), raw: raw.clone() });
+        return Some((source, raw));
     }
     if let Some(kept) = kept {
         // A mutation followed by a failed read keeps an unknown marker, not an inventory.
@@ -167,13 +161,31 @@ pub(crate) fn read(home: &Path) -> Option<(Source, Raw)> {
     Some((Source::Disk, raw))
 }
 
+/// With the same ids, update names and catalog fields in place. Keep the server's
+/// ordering, default, and details the agent doesn't report, including enablement.
+fn refresh_matching(own: &Raw, models: &[Value]) -> Option<Raw> {
+    let mut updated = own.clone();
+    for model in models {
+        let old = updated.models.iter_mut().find(|old| {
+            old["providerID"] == model["providerID"] && old["id"] == model["id"]
+        })?;
+        let fields = old.as_object_mut()?;
+        for (key, value) in model.as_object()? {
+            if key != "enabled" {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Some(updated)
+}
+
 /// The agent's offered models: `provider/model` and the name it gave (`provider/Name`).
 fn agent_models(home: &Path) -> Option<Vec<(String, String, String)>> {
     let kept: Value = serde_json::from_slice(&std::fs::read(agent_file(home)).ok()?).ok()?;
     let models = kept["models"].as_array()?.iter().filter_map(|model| {
         let (provider, id) = model["id"].as_str()?.split_once('/')?;
         let name = model["name"].as_str().unwrap_or(id);
-        let name = name.split_once('/').map_or(name, |(_, name)| name);
+        let name = name.strip_prefix(provider).and_then(|rest| rest.strip_prefix('/')).unwrap_or(name);
         Some((provider.to_owned(), id.to_owned(), name.to_owned()))
     });
     Some(models.collect())
@@ -199,6 +211,12 @@ struct Listed {
 
 #[derive(Deserialize)]
 struct Known {
+    id: Option<String>,
+    enabled: Option<bool>,
+    #[serde(default)]
+    time: Value,
+    #[serde(default)]
+    variants: Value,
     #[serde(default)]
     name: Value,
     #[serde(default, rename = "type")]
@@ -219,17 +237,53 @@ struct Known {
     limit: Value,
 }
 
-/// The catalog OpenCode downloaded: each provider's name and models.
+/// The catalog OpenCode downloaded. Newer installs remove earlier keys, but during
+/// upgrades a readable older catalog can still be present.
 fn catalog(connection: &rusqlite::Connection) -> Option<BTreeMap<String, Listed>> {
+    let mut query = connection.prepare(
+        "SELECT value FROM kv WHERE key GLOB 'models-dev:v[2-7]:catalog' ORDER BY key DESC",
+    ).ok()?;
+    let rows = query.query_map([], |row| row.get::<_, String>(0)).ok()?;
+    rows.flatten().find_map(|value| decode_catalog(&value))
+}
+
+fn decode_catalog(value: &str) -> Option<BTreeMap<String, Listed>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+
     #[derive(Deserialize)]
     struct Stored {
-        body: String,
+        body: Option<String>,
+        base: Option<String>,
     }
-    let kept: String = connection
-        .query_row("SELECT value FROM kv WHERE key = 'models-dev:v2:catalog'", [], |row| row.get(0))
-        .ok()?;
-    let kept: Stored = serde_json::from_str(&kept).ok()?;
-    serde_json::from_str(&kept.body).ok()
+    #[derive(Deserialize)]
+    struct Provider {
+        info: Info,
+        models: Vec<Known>,
+    }
+    #[derive(Deserialize)]
+    struct Info {
+        id: String,
+        name: Value,
+    }
+
+    let stored: Stored = serde_json::from_str(value).ok()?;
+    let Some(base) = stored.base else {
+        // v2 stored providers and their models as maps in a JSON string.
+        return serde_json::from_str(&stored.body?).ok();
+    };
+    // v7 stores the normalized providers and models as two levels of arrays.
+    let compressed = STANDARD.decode(base).ok()?;
+    let mut bytes = Vec::new();
+    GzDecoder::new(&compressed[..]).take(64 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    let providers: Vec<Provider> = serde_json::from_slice(&bytes).ok()?;
+    Some(providers.into_iter().map(|provider| {
+        let models = provider.models.into_iter()
+            .filter_map(|mut model| Some((model.id.take()?, model)))
+            .collect();
+        (provider.info.id, Listed { name: provider.info.name, models })
+    }).collect())
 }
 
 /// The providers signed in to (an active sign-in), by OpenCode's name for them.
@@ -316,13 +370,19 @@ pub(super) fn has_provider_sign_in(home: &Path) -> bool {
 /// retired or early, and (for OpenCode's own provider, with no sign-in) free.
 fn offerable(provider: &str, model: &Known) -> bool {
     let chats = model.kind.as_str().is_none_or(|kind| kind == "chat");
-    let tools = model.capabilities["tools"]["supported"] != false && model.tool_call != false;
+    let tools = model.capabilities["tools"] != false
+        && model.capabilities["tools"]["supported"] != false && model.tool_call != false;
     let settled = !matches!(model.status.as_str(), Some("deprecated" | "alpha" | "beta"));
     let free = || {
+        if let Some(costs) = model.cost.as_array() {
+            return !costs.is_empty() && costs.iter().all(|cost| {
+                cost["input"].as_f64() == Some(0.0) && cost["output"].as_f64() == Some(0.0)
+            });
+        }
         let price = |side: &str| model.cost["text"][side]["price"].as_f64();
         price("input") == Some(0.0) && price("output") == Some(0.0)
     };
-    chats && tools && settled && (provider != "opencode" || free())
+    model.enabled != Some(false) && chats && tools && settled && (provider != "opencode" || free())
 }
 
 /// The picker's answers made from what's on disk: the models its agent offered (`offered`), or
@@ -344,8 +404,16 @@ fn made(database: &Path, offered: Option<&[(String, String, String)]>) -> Option
             let released = known.release_date.as_str().and_then(|day| {
                 format!("{day}T00:00:00Z").parse::<jiff::Timestamp>().ok()
             });
-            if let Some(released) = released {
+            if known.time["released"].is_i64() {
+                row["time"] = known.time.clone();
+            } else if let Some(released) = released {
                 row["time"] = json!({"released": released.as_millisecond()});
+            }
+            if known.variants.is_array() {
+                row["variants"] = known.variants.clone();
+            }
+            if known.cost.is_array() {
+                row["cost"] = known.cost.clone();
             }
             if !known.limit.is_null() {
                 row["limit"] = known.limit.clone();
@@ -439,6 +507,74 @@ mod tests {
 
     fn ids(raw: &Raw) -> Vec<String> {
         raw.models.iter().map(|model| format!("{}/{}", model["providerID"].as_str().unwrap(), model["id"].as_str().unwrap())).collect()
+    }
+
+    fn v7(home: &Path) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+
+        let body = json!([
+            {"info":{"id":"opencode-go","name":"Go"}, "models":[
+                {"id":"flash","name":"Flash 1214","type":"chat","family":"flash",
+                 "capabilities":{"tools":true},"time":{"released":1797206400000_i64},
+                 "limit":{"context":1000000},"variants":[{"id":"high"}]},
+                {"id":"other","capabilities":{"tools":false}}
+            ]},
+            {"info":{"id":"opencode","name":"Zen"}, "models":[
+                {"id":"free","cost":[{"input":0,"output":0}]},
+                {"id":"paid","cost":[{"input":0,"output":1}]}
+            ]}
+        ]);
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(body.to_string().as_bytes()).unwrap();
+        let value = json!({"base":STANDARD.encode(gzip.finish().unwrap())});
+        rusqlite::Connection::open(database(home)).unwrap()
+            .execute("INSERT INTO kv VALUES ('models-dev:v7:catalog', ?1, 2, 2)", [value.to_string()])
+            .unwrap();
+    }
+
+    #[test]
+    fn current_catalog_supplies_signed_in_and_free_models_before_older_catalogs() {
+        let home = tempfile::tempdir().unwrap();
+        opencode_database(home.path(), &["opencode-go"]);
+        v7(home.path());
+        let (_, raw) = read(home.path()).unwrap();
+        assert_eq!(ids(&raw), ["opencode/free", "opencode-go/flash"]);
+        assert_eq!(raw.accounts[1]["name"], "Go");
+        assert_eq!(raw.models[1]["name"], "Flash 1214");
+        assert_eq!(raw.models[1]["time"]["released"], 1797206400000_i64);
+        assert_eq!(raw.models[1]["variants"][0]["id"], "high");
+    }
+
+    #[test]
+    fn newer_agent_list_updates_matching_models_without_losing_live_fields() {
+        let home = tempfile::tempdir().unwrap();
+        opencode_database(home.path(), &["opencode-go"]);
+        v7(home.path());
+        let own = Raw {
+            models: vec![
+                json!({"providerID":"opencode-go","id":"flash","name":"Flash 1214","limit":{"context":1}}),
+                json!({"providerID":"custom","id":"a/b","name":"Old","aliases":["preferred"]}),
+            ],
+            fallback: Some(json!({"providerID":"custom","id":"a/b"})),
+            ..Raw::default()
+        };
+        keep(home.path(), &own);
+        let offered = agent_file(home.path());
+        std::fs::create_dir_all(offered.parent().unwrap()).unwrap();
+        std::fs::write(&offered, json!({"models":[
+            {"id":"opencode-go/flash","name":"Flash 1214"},
+            {"id":"custom/a/b","name":"custom/New"}
+        ]}).to_string()).unwrap();
+        let (_, raw) = read(home.path()).unwrap();
+        assert_eq!(ids(&raw), ids(&own));
+        assert_eq!(raw.models[1]["name"], "New");
+        assert_eq!(raw.models[1]["aliases"], own.models[1]["aliases"]);
+        assert_eq!(raw.models[0]["limit"]["context"], 1000000);
+        assert_eq!(raw.fallback, own.fallback);
+        std::fs::remove_file(offered).unwrap();
+        assert_eq!(read(home.path()).unwrap().1, raw);
     }
 
     #[test]

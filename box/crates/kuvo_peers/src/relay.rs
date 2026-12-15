@@ -313,6 +313,18 @@ impl Sender {
             .await
     }
 
+    /// Mail that can wait (a chunk of a big copy, say): it goes once little else is waiting to
+    /// go, so bulk never holds up the rest. It waits a few seconds at most, so it's never starved.
+    pub async fn bulk_mail(&self, to: Host, envelope: Envelope) -> Result<(), Error> {
+        const OTHERS_WAITING: usize = 4;
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+        let until = tokio::time::Instant::now() + PATIENCE;
+        while self.0.max_capacity() - self.0.capacity() > OTHERS_WAITING && tokio::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.mail(to, envelope).await
+    }
+
     pub(crate) async fn memory_mail(
         &self,
         to: Host,

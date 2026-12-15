@@ -22,6 +22,7 @@ pub mod outbox;
 pub mod owner_read;
 pub mod ownership;
 pub mod parts;
+pub mod project_link;
 pub mod reach;
 pub mod relay;
 mod relay_routes;

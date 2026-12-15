@@ -692,7 +692,10 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
-Only a Vault card with `addApiKey` offers inline entry. With `vault.request-key`, first post
+A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys
+or `addItem.form` for the kind in `addItem.kind`. For a sign-in, use the displayed site or ask
+for it when supplied a `siteLabel`. Never infer a choice from the name, site or row position.
+With `vault.request-key`, first post
 `{answer:"reserveKey", session, ticket}` to the owner's `kuvo/vault/asks/:id` with a fresh ticket.
 Only on success send the value to this computer's `POST kuvo/vault/items` with `inlineKey:true`,
 `who:[]` and the offered `onlyHere`. Never put the value in a draft or answer. Return only the

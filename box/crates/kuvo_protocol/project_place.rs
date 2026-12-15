@@ -80,6 +80,8 @@ fn bring_back() -> Value {
 fn session_project() -> Value {
     let mut fields = standing();
     fields.insert("computer".into(), json!("string"));
+    // The computer it came from (its key): where it's brought back to.
+    fields.insert("from".into(), json!("string"));
     fields.insert("directory".into(), maybe(json!("string")));
     fields.insert("placement".into(), json!("string"));
     fields.insert("bringBack".into(), maybe(bring_back()));

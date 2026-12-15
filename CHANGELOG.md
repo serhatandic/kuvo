@@ -8,6 +8,18 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
 - A session that runs on another of your computers shows its progress while its project is put there. It asks before copying .env files, offers a fix when something is in the way, and can bring that computer's changes back to the one you're on, on a new branch.
+- Codex plan limits stay current after Codex goes idle. Merged Cursor plans no longer show old limits for Cursor Models or Other Models.
+- The model picker keeps new and renamed OpenCode models up to date, even after OpenCode stops.
+
+- Vault hides suggested names and sites that contain a saved value the requesting agent can use in a command.
+
+- When saved items change on an open Vault request, number keys pause briefly so a key meant for one item can’t give another.
+
+- You can save a new API key, sign-in, SSH key, text file or note right on a Vault request, even when you already have one. You can also pick a saved item or decline.
+- Session lists catch up after a failed transfer or a restart that reuses an earlier timestamp.
+
+- Kuvo uses less bandwidth when computers reconnect or sit idle.
+
 - When a computer reconnects, its Work Queue checks for missed changes right away, including labels removed while it was offline.
 - Kuvo emails now use a card that adapts to dark mode, with larger sign-in codes that are easy to copy.
 - Kuvo uses less bandwidth while another computer is asleep or offline.
@@ -15,6 +27,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Sessions and side chats now take their title from the first words you send when the coding agent doesn’t provide one.
 - Add Integration can save an API key in the Vault or use one already saved for the same host. Bots can use the integration without seeing the key.
 
+- A session can start in a project on another of your computers: the project is copied or cloned there, the first message waits until it's ready, and what was done there can be brought back onto a new branch.
 - Claude errors now show when a token has expired while keeping the token hidden.
 
 - Settings stops showing a usage reset countdown when it reaches zero.

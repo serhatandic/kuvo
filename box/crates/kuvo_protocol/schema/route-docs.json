@@ -1964,11 +1964,15 @@
     },
     "POST kuvo/projects/bring-back": {
       "area": "projects",
-      "description": "Bring what was done to a project on another computer (from) back to this one, on a new branch; the working folder here is never changed."
+      "description": "Bring what was done to a project on another computer (from: that computer, directory: its folder there) back to the computer it came from, on a new branch; asked on any of your computers. The working folder there is never changed."
     },
     "GET kuvo/projects/bring-back/:id": {
       "area": "projects",
       "description": "Where a bring-back stands, and the branch it made."
+    },
+    "GET kuvo/projects/startable": {
+      "area": "projects",
+      "description": "The projects a session can be started in on the computer named (computer): its own, then this computer's it has none of yet, with what to start it with (start)."
     }
   }
 }

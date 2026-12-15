@@ -11,9 +11,14 @@ const AAD: &str = "kuvo-vault-copy-intent-v1";
 const CATALOGUES_SEEN: &str = "box/vault/catalogues-seen-v1.json";
 const GRANT_PENDING: &str = "box/vault/grant-intents-v1";
 
+struct Listed {
+    name: String,
+    allowed_revision: Option<String>,
+}
+
 pub(super) struct Fence {
     setup: String,
-    allowed: BTreeMap<String, String>,
+    listed: BTreeMap<String, Listed>,
     accepted: bool,
     grants: Vec<Grant>,
     here: String,
@@ -56,16 +61,11 @@ impl Vault {
             paused_bots: catalogue.paused_bots.clone(),
             paused_items: catalogue.paused_items.clone(),
             pause_versions: catalogue.pause_versions.clone(),
-            allowed: catalogue
-                .items
-                .iter()
-                .filter(|item| {
-                    item.only_on_computer
-                        .as_deref()
-                        .is_none_or(|owner| owner == here)
-                })
-                .filter_map(|item| Some((item.id.clone(), item.revision.clone()?)))
-                .collect(),
+            listed: catalogue.items.iter().map(|item| {
+                let here_allowed = item.only_on_computer.as_deref().is_none_or(|owner| owner == here);
+                let allowed_revision = item.revision.clone().filter(|_| here_allowed);
+                (item.id.clone(), Listed { name: item.name.clone(), allowed_revision })
+            }).collect(),
         });
         Ok(())
     }
@@ -126,7 +126,7 @@ impl Vault {
         if self.fence.as_ref().is_none_or(|fence| fence.setup != setup) {
             self.fence = Some(Fence {
                 setup: setup.into(),
-                allowed: BTreeMap::new(),
+                listed: BTreeMap::new(),
                 accepted: false,
                 grants: Vec::new(),
                 here: String::new(),
@@ -142,6 +142,12 @@ impl Vault {
         self.fence = None;
     }
 
+    // An item can be taken before its copy arrives, or kept only on a peer.
+    pub(in crate::vault) fn listed_items(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.fence.iter().flat_map(|fence| fence.listed.iter())
+            .map(|(id, item)| (id.as_str(), item.name.as_str()))
+    }
+
     pub(super) fn fleet_visible(&self, item: &Item) -> bool {
         if item.fleet_setup.is_none() {
             return true;
@@ -152,7 +158,7 @@ impl Vault {
             return item
                 .revision
                 .as_ref()
-                .is_some_and(|revision| fence.allowed.get(&item.id) == Some(revision));
+                .is_some_and(|revision| fence.listed.get(&item.id).and_then(|known| known.allowed_revision.as_ref()) == Some(revision));
         }
         // Without an accepted catalogue (including unlink or an unrelated
         // setup), never turn a former peer's copy into this computer's item.

@@ -413,6 +413,8 @@ mod tests {
     struct Reopening {
         port: u16,
         closed: Arc<Mutex<Vec<Instant>>>,
+        models: Arc<Mutex<Value>>,
+        events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(String, Value)>>>,
     }
 
     impl Reopening {
@@ -421,9 +423,12 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let closed = Arc::new(Mutex::new(Vec::new()));
             let closing = closed.clone();
+            let models = Arc::new(Mutex::new(json!([])));
+            let listed = models.clone();
             tokio::spawn(async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
                     let closing = closing.clone();
+                    let listed = listed.clone();
                     tokio::spawn(async move {
                         let mut asked = Vec::new();
                         let mut chunk = [0; 4096];
@@ -439,6 +444,13 @@ mod tests {
                             json!(true)
                         } else if line.starts_with("GET /api/debug/location ") {
                             json!([{ "directory": PROJECT }])
+                        } else if line.starts_with("GET /api/model ") {
+                            json!({"data": *listed.lock().unwrap()})
+                        } else if line.starts_with("GET /api/model/default ") {
+                            json!({"data": null})
+                        } else if matches!(line.split_whitespace().nth(1),
+                            Some("/api/plugin" | "/api/provider" | "/api/integration")) {
+                            json!({"data":[{"id":"opencode-go"}]})
                         } else {
                             json!({ "data": [] })
                         };
@@ -451,7 +463,7 @@ mod tests {
                     });
                 }
             });
-            Self { port, closed }
+            Self { port, closed, models, events: Mutex::default() }
         }
     }
 
@@ -477,8 +489,41 @@ mod tests {
             Box::pin(async { Ok(self.running().await.expect("running")) })
         }
         fn events(&self) -> tokio::sync::mpsc::UnboundedReceiver<(String, Value)> {
-            tokio::sync::mpsc::unbounded_channel().1
+            let (send, events) = tokio::sync::mpsc::unbounded_channel();
+            *self.events.lock().unwrap() = Some(send);
+            events
         }
+    }
+
+    #[tokio::test]
+    async fn models_dev_refresh_replaces_the_live_and_offline_picker_without_a_picker_open() {
+        let home = tempfile::tempdir().unwrap();
+        let server = Arc::new(Reopening::start().await);
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_opencode_server(server.clone());
+        let list = crate::LocalSessions::start(engine.clone());
+        let flash = |name: &str| json!({"providerID":"opencode-go","id":"flash","name":name});
+        *server.models.lock().unwrap() = json!([flash("1017")]);
+        let before = engine.offered_here(&list, None, false).await.unwrap();
+        assert_eq!(before["models"][0]["name"], "1017");
+
+        let next = json!([flash("1214"), {"providerID":"opencode-go","id":"new"}]);
+        *server.models.lock().unwrap() = next.clone();
+        server.events.lock().unwrap().as_ref().unwrap()
+            .send(("models-dev.refreshed".into(), json!({}))).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let raw = engine.catalogs.kept(&engine).await.unwrap();
+                if json!(raw.models) == next { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("updated inventory on disk");
+        let live = engine.offered_here(&list, None, false).await.unwrap();
+        assert_eq!(live["models"].as_array().unwrap().len(), 2);
+        let restarted = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let list = crate::LocalSessions::start(restarted.clone());
+        let offline = restarted.offered_here(&list, None, false).await.unwrap();
+        assert_eq!(offline["models"], live["models"]);
     }
 
     /// OpenCode says nothing as a project opens again, so the refresh looks again: soon at first

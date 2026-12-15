@@ -190,20 +190,31 @@ fn clone_ssh(home: &Path) -> String {
 /// ssh too, unless you set how git runs it, signing with the Vault's keys where this computer has
 /// no SSH agent of its own. Why not, if it failed.
 async fn clone_into(address: &str, folder: &Path, home: &Path) -> Option<String> {
+    let into = folder.to_string_lossy();
+    reach_remote(&["clone", "--quiet", "--", address, &into], None, folder, home).await
+}
+
+/// git reaching a project's remote as the person asked (a clone, or a fetch in `cwd`), the same
+/// way as [`clone_into`]: never asking anything, ssh signing with the Vault where there's no agent
+/// here. `near` is the folder it's about. Why not, if it failed.
+pub(crate) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path, home: &Path) -> Option<String> {
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     // (Read where a folder is already: one that git makes for a project in a new folder has
     // no parent yet, and git can't run there.)
-    let parent = folder.ancestors().skip(1).find(|place| place.is_dir()).unwrap_or(folder);
+    let parent = near.ancestors().skip(usize::from(cwd.is_none())).find(|place| place.is_dir()).unwrap_or(near);
     let config = git(parent, &["config", "--get", "core.sshCommand"], &[]).await;
     let own_ssh = set("GIT_SSH_COMMAND") || set("GIT_SSH") || config.is_some();
-    let into = folder.to_string_lossy();
-    let args = ["clone", "--quiet", "--", address, &into].map(str::to_owned);
-    let asked = spawn_blocking(move || safe::asked_args(&args, None)).await;
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let at = cwd.map(Path::to_owned);
+    let asked = spawn_blocking(move || safe::asked_args(&args, at.as_deref())).await;
     let Ok(Ok(args)) = asked else {
         return Some("Kuvo Code won’t run git there.".into());
     };
     let mut command = Command::new(kuvo_os::git::program());
     command.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     if !own_ssh {
         command.env("GIT_SSH_COMMAND", clone_ssh(home));
     }

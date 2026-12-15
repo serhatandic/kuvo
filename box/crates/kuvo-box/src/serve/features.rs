@@ -42,6 +42,9 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_engine::FEATURES);
     features.push(kuvo_peers::memory_read::FEATURE);
     features.push(kuvo_peers::owner_read::FEATURE);
+    features.push(kuvo_peers::project_link::FEATURE);
+    features.push(kuvo_work::work::placements::STARTABLE);
+    features.push(kuvo_work::work::placements::bring_back::FEATURE);
     features.extend_from_slice(&["browser.data", "browser.data.never"]);
     features.extend_from_slice(kuvo_services::files::FEATURES);
     features.extend_from_slice(kuvo_services::git::FEATURES);

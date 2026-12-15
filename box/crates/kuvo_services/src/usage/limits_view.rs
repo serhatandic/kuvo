@@ -1586,6 +1586,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         next,
         problem,
         consecutive_failures: None,
+        cursor_merged: None,
         partial: false,
         hold_until: None,
         pool_models: Default::default(),

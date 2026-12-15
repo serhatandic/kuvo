@@ -203,6 +203,17 @@ pub(super) fn put(
                 }
             }
         }
+        // Whether the `.env`-style files git ignores go with it to another computer: only when the
+        // person says yes (null: not asked yet).
+        match given.get("copyEnv") {
+            Some(Value::Bool(copy)) => {
+                project.insert("copyEnv".into(), Value::Bool(*copy));
+            }
+            Some(Value::Null) => {
+                project.remove("copyEnv");
+            }
+            _ => {}
+        }
         if let Some(value) = given.get("folders") {
             project.remove("addedByBox");
             let mut seen = std::collections::HashSet::new();
