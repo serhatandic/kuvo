@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
 - A session that runs on another of your computers shows its progress while its project is put there. It asks before copying .env files, offers a fix when something is in the way, and can bring that computer's changes back to the one you're on, on a new branch.
 - Dividers in popovers, cards and menus now line up with the text.
+- When the main computer catches up, Work Queue notes and items appear once, and a retried change leaves newer edits in place.
 
 - Codex plan limits stay current after Codex goes idle. Merged Cursor plans no longer show old limits for Cursor Models or Other Models.
 - The model picker keeps new and renamed OpenCode models up to date, even after OpenCode stops.

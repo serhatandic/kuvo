@@ -1938,7 +1938,161 @@ test("a member further on in the main's count than the main gets the whole queue
   assert.equal(queueRows(ownQueues(studio)).find(row => row.id === next.json.item.id)?.priority, "high");
 });
 
-test("a waiting Work Queue change the main refuses is dropped and told to the conversation that made it", {
+test("a main that isn't ready takes each deferred Work Queue write once even if its answer is lost", {
+  timeout: 150000,
+}, async t => {
+  const editor = { id: "ses_LabRetry", title: "Editor", time: { created: 1, updated: 2 } };
+  const { studio, lab, main, member, labKey } = await mainAndMember(t, { agents: true, sessions: [editor] });
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const label = (await main("POST", "kuvo/work-queue/labels", { add: "Design" }, app)).json.label.id;
+  const id = (await main("POST", items, { operation: "retry-original", title: "Original" }, app)).json.item.id;
+  const route = items + "/" + id;
+  const copied = () => queueRows(copyQueues(lab)).find(row => row.id === id);
+  await until(() => copied(), "Lab did not take the item.", 15000, 100);
+  await until(async () => (await main("GET", "kuvo/sessions/" + editor.id + "/location", undefined, app)).json?.on?.id === labKey,
+    "Studio didn't learn where the editor runs.", 45000, 100);
+
+  // Studio can still publish copies but cannot claim any incoming act. It answers 503.
+  const ledger = path.join(queueRoot(studio), "acted.json");
+  const unavailable = () => write(ledger, JSON.stringify({ formatVersion: 99 }));
+  unavailable();
+  const tool = async (name, args, operation) => {
+    await lab.agents.holdTurn(editor.id, { name, args });
+    const answer = await member("POST", "kuvo/work-queue/tools", { name, session: editor.id, arguments: args, operation });
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.isError, false, answer.text);
+    await lab.agents.finishTurn(editor.id);
+  };
+  await tool("queue_update", { item: id, note: "Checked" }, "retry-agent-note");
+  await tool("queue_add", { title: "New" }, "retry-agent-add");
+  const patch = await member("PATCH", route, { comment: { text: "Checked" }, labels: [label], status: "in-progress" }, app);
+  assert.equal(patch.status, 200, patch.text);
+  const pending = toMain(lab).map(name => path.join(queueRoot(lab), "to-main", name));
+  assert.equal(pending.length, 3);
+  const writes = pending.map(file => [file, readFileSync(file)]);
+  const drain = async () => {
+    rmSync(ledger);
+    await until(() => !toMain(lab).length, "Lab didn't finish replay.", 45000, 100);
+  };
+  await drain();
+  const saved = () => savedItem(ownQueues(studio), "usr_you", id);
+  const ids = () => queueRows(ownQueues(studio)).map(row => row.id).sort();
+  const accepted = ids();
+  assert.equal(accepted.length, 2);
+  const notes = saved().notes.map(note => note.id);
+  assert.equal(new Set(notes).size, 2);
+  assert.deepEqual([saved().labels, saved().status], [[label], "in-progress"]);
+
+  // A later edit must survive a late replay, including while the original writes
+  // still appear to be waiting on Lab and Studio's short-lived answers are gone.
+  assert.equal((await main("PATCH", route, { labels: [], status: "todo" }, app)).status, 200);
+  await until(() => copied()?.notes.length === 2 && copied().status === "todo" && queueRows(copyQueues(lab)).length === 2,
+    "Lab did not take both writes and the later change.", 15000, 100);
+  const events = saved().events.length;
+  unavailable();
+  for (const [file, bytes] of writes) write(file, bytes);
+  const during = (await member("GET", route)).json.item;
+  const listed = (await member("GET", "kuvo/work-queue?owner=all")).json.items;
+  await drain();
+  assert.deepEqual(ids(), accepted);
+  assert.deepEqual(saved().notes.map(note => note.id), notes);
+  assert.deepEqual([saved().labels, saved().status, saved().events.length], [[], "todo", events]);
+  assert.deepEqual(listed.map(row => row.id).sort(), accepted);
+  assert.deepEqual(during.notes.map(note => note.id), notes);
+  assert.deepEqual([during.labels, during.status, during.waitingFor], [[], "todo", undefined]);
+});
+
+test("a member keeps write receipts bounded while old and recent retries leave later changes intact", {
+  timeout: 180000,
+}, async t => {
+  const { studio, lab, main, member } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const id = (await main("POST", items, { operation: "bounded-retries", title: "Original" }, app)).json.item.id;
+  const route = items + "/" + id;
+  const copy = () => queueRows(copyQueues(lab)).find(row => row.id === id);
+  const saved = () => savedItem(ownQueues(studio), "usr_you", id);
+  await until(copy, "Lab did not get the original.", 15000, 100);
+  const ledger = path.join(queueRoot(studio), "acted.json");
+  const block = () => write(ledger, JSON.stringify({ formatVersion: 99 }));
+  const drain = async () => {
+    rmSync(ledger);
+    await until(() => !toMain(lab).length, "Lab did not finish replay.", 45000, 100);
+  };
+  const patch = async body => {
+    const answer = await member("PATCH", route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.item.id, id);
+  };
+  const comment = async () => {
+    block();
+    await patch({ comment: { text: "Same" }, status: "in-progress" });
+    assert.equal(toMain(lab).length, 1);
+    const file = path.join(queueRoot(lab), "to-main", toMain(lab)[0]);
+    const bytes = readFileSync(file);
+    await drain();
+    return () => write(file, bytes);
+  };
+  const first = await comment();
+  const size = () => Buffer.byteLength(JSON.stringify(copy()));
+  await until(() => copy()?.notes?.length === 1, "Lab did not receive the first note.", 15000, 100);
+  const initial = size();
+  for (let i = 0; i < 64; i++) await patch({ title: "Original" });
+  await until(() => copy()?.updated.at === saved().updated.at, "Lab didn't catch up.", 15000, 100);
+  assert.ok(size() <= initial + 400, "Copy grew by " + (size() - initial) + " bytes");
+  const recent = await comment();
+  await patch({ status: "todo" });
+  const before = saved();
+  assert.equal(new Set(before.notes.map(note => note.id)).size, 2);
+  block();
+  first();
+  recent();
+  await drain();
+  assert.deepEqual(saved().notes.map(note => note.id), before.notes.map(note => note.id));
+  assert.deepEqual([saved().status, saved().updated.at], ["todo", before.updated.at]);
+});
+
+test("edits with empty file lists cannot overtake a queued comment", { timeout: 130000 }, async t => {
+  const { main, member, lab, studio, labKey } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const id = (await main("POST", items, { operation: "ordered-comments", title: "Task" }, app)).json.item.id;
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === id), "Lab didn't get the item.", 15000, 100);
+  const route = items + "/" + id;
+  const notes = () => savedItem(ownQueues(studio), "usr_you", id).notes;
+  const comment = async (text, fields) => {
+    const result = await member("PATCH", route, { comment: { text }, ...fields }, app);
+    assert.equal(result.status, 200, result.text);
+    assert.equal(result.json.item.id, id);
+  };
+  const ledger = path.join(queueRoot(studio), "acted.json");
+  write(ledger, JSON.stringify({ formatVersion: 99 }));
+  await comment("First");
+  assert.equal(toMain(lab).length, 1);
+  const first = readJSON(path.join(queueRoot(lab), "to-main", toMain(lab)[0]));
+  // Only the first delivery is blocked. Nine later writes would push it past
+  // the receipt cutoff if they reached Studio ahead of it.
+  const act = first.id.replace(/^wqm_/, "wqa_");
+  write(ledger, JSON.stringify({ formatVersion: 1, [labKey + " " + act]: {
+    until: Date.now() + 600000, answer: { status: 500, value: {} },
+  } }));
+  const later = Array.from({ length: 9 }, (_, index) => String(index + 2));
+  for (const text of later) await comment(text, { files: [] });
+  assert.equal(toMain(lab).length, 10);
+  assert.equal(notes().length, 0);
+  // A change that cannot wait must fail at the caller, without bypassing the queue.
+  const edit = await member("PATCH", route, { removeInlineImages: [] }, app);
+  assert.equal(edit.status, 503);
+  assert.equal(toMain(lab).length, 10);
+  rmSync(ledger);
+  await until(() => !toMain(lab).length, "Lab didn't finish replay.", 60000, 100);
+  const landed = notes();
+  assert.deepEqual(landed.map(note => note.text), ["First", ...later]);
+  assert.equal(new Set(landed.map(note => note.id)).size, 10);
+});
+
+test("a waiting Work Queue change the main refuses is kept locally and reported to its conversation", {
   timeout: 180000,
 }, async t => {
   const editor = { id: "ses_LabQueueEditor", title: "Lab editor", time: { created: 1, updated: 2 } };
@@ -1960,6 +2114,8 @@ test("a waiting Work Queue change the main refuses is dropped and told to the co
     text: "Studio keeps the Work Queue and is away now, so this waits for it and is made once it's back." });
   await lab.agents.finishTurn(editor.id);
   assert.equal(toMain(lab).length, 1);
+  const file = toMain(lab)[0];
+  const original = readJSON(path.join(queueRoot(lab), "to-main", file));
   const waiting = await member("GET", items + "/" + id);
   assert.equal(waiting.status, 200, waiting.text);
   assert.deepEqual([waiting.json.item.waitingFor, waiting.json.item.notes.at(-1)?.text], ["Studio", "Checked on Lab."]);
@@ -1970,6 +2126,7 @@ test("a waiting Work Queue change the main refuses is dropped and told to the co
   assert.equal(queueRows(ownQueues(studio)).some(row => row.id === id), false);
   await connectQueue(studio, await studio.start().ready());
   await until(() => toMain(lab).length === 0, "Lab never sent Studio the change that waited for it.", 90000, 250);
+  assert.deepEqual(readJSON(path.join(queueRoot(lab), "refused", file)), original);
   const notice = await until(() => readIf(path.join(lab.home, "run", "notices", "told.json"))
     ?.find(entry => entry.notice?.category === "work-queue"), "Lab did not tell of the refused change.", 15000, 100);
   assert.equal(notice.notice.title, "Studio didn't take a Work Queue change");
