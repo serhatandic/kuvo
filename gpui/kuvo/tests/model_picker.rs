@@ -884,6 +884,24 @@ fn a_session_opened_while_its_computer_is_away_still_has_its_model_control(cx: &
     assert!(!shown(cx, "composer-status"), "no context reading has ever been received");
 }
 
+/// Keep the test scheduler alive until the Accounts worker has sent its answer
+/// and the window has handled it, including any follow-up read.
+fn accounts_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    let settings = workspace.read_with(cx, |workspace, cx| {
+        workspace.area_view(kuvo::area::Area::Settings)?.read(cx).settings().cloned()
+    })?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let waiting = settings.read_with(cx, |view, _| view.tabs_on_their_way());
+        cx.run_until_parked();
+        if !waiting && !settings.read_with(cx, |view, _| view.tabs_on_their_way()) {
+            return Some(settings.read_with(cx, |view, _| view.place()));
+        }
+        assert!(std::time::Instant::now() < deadline, "the Accounts tab never answered");
+        std::thread::yield_now();
+    }
+}
+
 /// A bot's model on a computer where its agent isn't signed in (#5533): the chip names it and says
 /// so where its effort was, never as if it runs; the picker says why over the models that do run,
 /// with Sign In, which opens that computer's accounts; and a message on it stays, saying why,
@@ -925,10 +943,7 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     cx.executor().allow_parking();
     click(cx, "model-signed-out-action");
     assert!(!shown(cx, "model-picker"), "Sign In closes it");
-    let place = workspace.read_with(cx, |workspace, cx| {
-        let area = kuvo::area::Area::Settings;
-        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
-    });
+    let place = accounts_place(&workspace, cx);
     assert!(place.as_deref().is_some_and(|place| place.starts_with("box/") && place.ends_with("/accounts")), "its computer's accounts: {place:?}");
     // Sent on it: kept, saying why; nothing sent, no other model put on it.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
@@ -974,10 +989,7 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
     // Opening Accounts reads its tab on a worker thread.
     cx.executor().allow_parking();
     click(cx, "model-unavailable-action");
-    let place = workspace.read_with(cx, |workspace, cx| {
-        let area = kuvo::area::Area::Settings;
-        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
-    });
+    let place = accounts_place(&workspace, cx);
     assert!(place.as_deref().is_some_and(|place| place.ends_with("/accounts")), "its computer's accounts: {place:?}");
     // A message on it is kept, saying why: nothing sent.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
@@ -1020,12 +1032,10 @@ fn sign_in_for_a_bot_on_another_computer_opens_that_computers_accounts(cx: &mut 
     let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
     assert_eq!(words.unavailable.map(|(said, _)| said).as_deref(), Some("not signed in on devbox"), "names its computer");
     // Sign In, as the picker's offers it (the stand-in draws no chips in another computer's chat).
+    cx.executor().allow_parking();
     composer.update(cx, |composer, cx| composer.take_model_action(cx));
     cx.run_until_parked();
-    let place = workspace.read_with(cx, |workspace, cx| {
-        let area = kuvo::area::Area::Settings;
-        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
-    });
+    let place = accounts_place(&workspace, cx);
     assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
 }
 
