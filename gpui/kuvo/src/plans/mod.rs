@@ -148,10 +148,10 @@ impl Account {
         }
     }
 
-    /// A plan's price as the box says it: "$49 a month".
+    /// A plan's price as the box says it: "$49/mo".
     pub fn plan_price(&self, plan: &str, billing: Billing) -> Option<String> {
         let Reading::Ready(availability) = &self.availability else { return None };
-        availability.plan(plan)?.shown.as_ref()?.billed(billing).total(1).map(str::to_owned)
+        availability.plan(plan)?.shown.as_ref()?.billed(billing).short_total(1).map(str::to_owned)
     }
 
     /// The licence's price on its own as the box says it: "$12 a month".
@@ -160,12 +160,11 @@ impl Account {
         availability.licence_shown.as_ref().map(|shown| shown.price(billing).to_owned())
     }
 
-    pub fn plan_name(&self, plan: &str) -> String {
+    pub fn plan_name(&self, plan: &str) -> Option<String> {
         match &self.availability {
             Reading::Ready(availability) => availability.plan(plan).map(|offer| offer.price.name.clone()),
             _ => None,
         }
-        .unwrap_or_else(|| capitalised(plan))
     }
 
     pub fn includes_licence(&self, plan: &str) -> bool {
@@ -200,11 +199,6 @@ pub fn long_day(iso: &str) -> Option<String> {
     let days = crate::time::parse_day(iso.get(..10)?)?;
     let (year, month, day) = crate::time::civil(days);
     Some(format!("{day} {} {year}", MONTHS[(month as usize).clamp(1, 12) - 1]))
-}
-
-fn capitalised(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

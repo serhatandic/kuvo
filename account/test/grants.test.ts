@@ -174,7 +174,7 @@ it("a grant is the grantee's only, counts against capacity and keeps the account
   // The other buyer's open hold holds two units, the grant's sandbox two: nothing left.
   assert.equal((await hold(token, "pro")).json.error, "sold_out");
   assert.equal((await overview()).usedUnits, 4);
-  // A grant's licence comes with Pro, as with a paid one.
+  // A grant's licence comes with Medium, as with a paid one.
   assert.equal((await call("GET", "/v1/licence", { token })).json.via, "plan");
 });
 

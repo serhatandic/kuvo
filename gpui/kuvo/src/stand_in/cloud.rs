@@ -122,9 +122,9 @@ fn size(plan: &str) -> (u32, u32, u32) {
 /// Each plan's words, as the account service says them (`account/src/plans.ts`).
 fn pitch(plan: &str) -> &'static str {
     match plan {
-        "starter" => "A sandbox of your own for overnight jobs and builds.",
-        "pro" => "A faster sandbox for running several agents at once.",
-        _ => "A heavy sandbox for big repos, long builds and full bot teams.",
+        "starter" => "For overnight jobs and builds.",
+        "pro" => "For running several agents at once.",
+        _ => "For big repos, long builds and full bot teams.",
     }
 }
 
@@ -137,18 +137,17 @@ fn say_plans(availability: &mut Value, rented: u64) {
         if cents % 100 == 0 { format!("${whole}") } else { format!("${whole}.{:02}", cents % 100) }
     };
     for plan in availability["plans"].as_array_mut().into_iter().flatten() {
-        let name = plan["name"].as_str().unwrap_or_default().to_owned();
         let billed = |cents: u64, per: &str, short: &str, word: &str, under: String| json!({
             "price": money(cents), "per": per, "under": under,
-            "buy": (1..=10u64).map(|n| if n == 1 { format!("Get {name}") } else { format!("Get {n} {name} · {}{short}", money(cents * n)) }).collect::<Vec<_>>(),
+            "buy": (1..=10u64).map(|n| if n == 1 { "Add".to_owned() } else { format!("Add {n} · {}{short}", money(cents * n)) }).collect::<Vec<_>>(),
             "shortTotals": (1..=10u64).map(|n| format!("{}{short}", money(cents * n))).collect::<Vec<_>>(),
             "totals": (1..=10u64).map(|n| format!("{} {word}", money(cents * n))).collect::<Vec<_>>(),
         });
         let (monthly, yearly) = (plan["monthlyCents"].as_u64().unwrap_or_default(), plan["yearlyCents"].as_u64().unwrap_or_default());
         let (cpus, memory, disk) = (plan["cpus"].as_u64().unwrap_or_default(), plan["memoryGb"].as_u64().unwrap_or_default(), plan["diskGb"].as_u64().unwrap_or_default());
         plan["shown"] = json!({
-            "monthly": billed(monthly, "/ month", "/mo", "a month", "Billed monthly, cancel anytime".into()),
-            "yearly": billed(yearly, "/ year", "/yr", "a year", format!("{} a month, billed yearly", money(yearly / 12))),
+            "monthly": billed(monthly, "/ month per sandbox", "/mo", "a month", "Billed monthly, cancel anytime".into()),
+            "yearly": billed(yearly, "/ year per sandbox", "/yr", "a year", format!("{} a month per sandbox, billed yearly", money(yearly / 12))),
             "specs": [{ "label": "CPUs", "value": cpus.to_string() }, { "label": "Memory", "value": format!("{memory} GB") }, { "label": "Disk", "value": format!("{disk} GB") }],
             "size": format!("{cpus} CPUs · {memory} GB memory · {disk} GB disk"),
         });
@@ -186,7 +185,7 @@ impl Cloud {
             licence["available"] = json!(!self.paused);
         }
         let mut availability = json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
-            "plans": [plan("starter", "Starter", 1900, true), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
+            "plans": [plan("starter", "Small", 1900, true), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
             "licence": licence });
         if !self.no_words {
             let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&format!("sub_{}", sandbox.name))).count() as u64 } else { 0 };
@@ -244,8 +243,9 @@ impl Cloud {
         let offer = |plan: &str| availability["plans"].as_array().and_then(|plans| plans.iter().find(|offer| offer["id"] == plan)).cloned().unwrap_or_default();
         let name = |plan: &str| offer(plan)["name"].as_str().map(str::to_owned).unwrap_or_else(|| plan.to_owned());
         let plan = offer(sandbox.plan);
-        let price = plan["shown"][sandbox.billing]["totals"][0].as_str().map(str::to_owned);
-        let title = price.map_or_else(|| name(sandbox.plan), |price| format!("{} · {price}", name(sandbox.plan)));
+        let price = plan["shown"][sandbox.billing]["shortTotals"][0].as_str().map(str::to_owned);
+        let title = format!("{} sandbox", name(sandbox.plan));
+        let title = price.map_or(title.clone(), |price| format!("{title} · {price}"));
         let mut words = Vec::new();
         if sandbox.pending.0.is_some() || sandbox.pending.1.is_some() {
             let to = name(sandbox.pending.0.unwrap_or(sandbox.plan));

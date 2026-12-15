@@ -200,7 +200,7 @@ describe("the lifecycle of a sandbox's plan", () => {
     // Creem's retries end: the plan ends and the sandbox stops (its data kept for the window).
     await deliver(creem().setStatus(subscriptionId, "unpaid"));
     matches((await subscriptions(token))[0], { status: "unpaid", sandbox: { state: "ended" } });
-    assert.equal(mail.to("eve@example.com").filter((m) => m.subject.startsWith("Your Kuvo Starter sandbox has ended")).length, 1);
+    assert.equal(mail.to("eve@example.com").filter((m) => m.subject.startsWith("Your Kuvo Small sandbox has ended")).length, 1);
     matches(await overview(), { liveUnits: 0 });
     // Paying within the window brings it back, outside the capacity check.
     await setCapacity(0);
@@ -295,7 +295,7 @@ describe("the lifecycle of a sandbox's plan", () => {
     assert.deepEqual(creem().upgrades(), [{ subscriptionId, productId: PRODUCT_IDS.pro_monthly, behavior: "proration-charge-immediately" }]);
     matches(await overview(), { liveUnits: 2 });
 
-    // Down: Creem bills the smaller plan from the next renewal (no refund); the sandbox keeps Pro until then.
+    // Down: Creem bills the smaller plan from the next renewal (no refund); the sandbox keeps Medium until then.
     const down = await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "monthly" } });
     matches(down.json, { sandbox: { plan: "pro", pendingPlan: "starter", pendingBilling: "monthly" } });
     assert.equal(creem().upgrades()[1]!.behavior, "proration-none");
@@ -424,7 +424,7 @@ describe("the work licence", () => {
     });
   }
 
-  it("ending monthly Starter before the annual licence renews keeps the licence renewing", async () => {
+  it("ending monthly Small before the annual licence renews keeps the licence renewing", async () => {
     const { token, licence, sandbox } = await existingOverlap();
     assert.ok(creem().sub(sandbox).periodEnd < creem().sub(licence).periodEnd);
     const stopped = await call("POST", `/v1/subscriptions/${sandbox}/cancel`, { token });
@@ -437,7 +437,7 @@ describe("the work licence", () => {
     assert.equal(creem().sub(licence).status, "active");
   });
 
-  it("a final paid year of Starter still covers the monthly licence renewal", async () => {
+  it("a final paid year of Small still covers the monthly licence renewal", async () => {
     const { token, licence, sandbox } = await existingOverlap("monthly", "yearly");
     assert.ok(creem().sub(sandbox).periodEnd > creem().sub(licence).periodEnd);
     await deliver(creem().setStatus(sandbox, "scheduled_cancel"));

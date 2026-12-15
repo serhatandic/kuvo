@@ -35,18 +35,18 @@ export interface Plan {
 
 export const PLANS: Record<PlanId, Plan> = {
   starter: {
-    id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 50 }, includesLicence: true, launchPrice: true,
-    pitch: "A sandbox of your own for overnight jobs and builds.",
+    id: "starter", name: "Small", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 50 }, includesLicence: true, launchPrice: true,
+    pitch: "For overnight jobs and builds.",
     recommended: false,
   },
   pro: {
-    id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, spec: { vcpu: 4, memoryGb: 8, diskGb: 50 }, includesLicence: true, launchPrice: true,
-    pitch: "A faster sandbox for running several agents at once.",
+    id: "pro", name: "Medium", units: 2, cents: { monthly: 4900, yearly: 49000 }, spec: { vcpu: 4, memoryGb: 8, diskGb: 50 }, includesLicence: true, launchPrice: true,
+    pitch: "For running several agents at once.",
     recommended: true,
   },
   max: {
-    id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, spec: { vcpu: 8, memoryGb: 16, diskGb: 110 }, includesLicence: true, launchPrice: true,
-    pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
+    id: "max", name: "Large", units: 4, cents: { monthly: 9900, yearly: 99000 }, spec: { vcpu: 8, memoryGb: 16, diskGb: 110 }, includesLicence: true, launchPrice: true,
+    pitch: "For big repos, long builds and full bot teams.",
     recommended: false,
   },
 };

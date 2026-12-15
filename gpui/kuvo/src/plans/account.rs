@@ -161,13 +161,13 @@ impl AccountView {
             .into_iter()
             .map(|(subscription, sandbox)| {
                 let name = sandbox.name.clone().unwrap_or_else(|| "Sandbox".into());
-                let mut parts = vec![account.plan_name(&sandbox.plan)];
                 // (A granted plan has no price or renewal: its box's grant line says so.)
                 if let Some(grant) = &sandbox.grant {
                     let line = grant.title.clone();
                     let key = sandbox.computer_key.clone().unwrap_or_else(|| format!("sandbox:{}", sandbox.id));
                     return (sandbox.id.clone(), name, line, Some(key));
                 }
+                let mut parts = vec![account.plan_name(&sandbox.plan).map_or_else(|| "Sandbox".into(), |size| format!("{size} sandbox"))];
                 parts.extend(account.plan_price(&sandbox.plan, sandbox.billing));
                 parts.push(match sandbox.state.as_str() {
                     "starting" => "getting ready".into(),
@@ -204,7 +204,7 @@ impl AccountView {
         // The work licence: included with a plan, bought on its own, or not yet.
         let licence = match account.licence_now() {
             Held::Included(id) => {
-                let named = account.subscription(&id).and_then(|subscription| subscription.sandbox.as_ref()).map(|sandbox| (sandbox.name.clone().unwrap_or_else(|| "a sandbox".into()), account.plan_name(&sandbox.plan)));
+                let named = account.subscription(&id).and_then(|subscription| subscription.sandbox.as_ref()).and_then(|sandbox| Some((sandbox.name.clone()?, account.plan_name(&sandbox.plan)?)));
                 let line = match named {
                     Some((name, plan)) => format!("Included with {name}’s {plan} plan. It covers you on all your computers."),
                     None => "Included with your plan. It covers you on all your computers.".into(),

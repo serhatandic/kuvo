@@ -5,7 +5,7 @@
 use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, div};
 use kuvo_ui::{ActiveTheme as _, ListRow, StyledType as _, TypeSize, theme::space};
 
-/// What's being bought: "Pro × 2", its price ("$98 a month") and what comes with it.
+/// What's being bought: "Medium × 2", its price ("$98 a month") and what comes with it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Order {
     pub what: SharedString,

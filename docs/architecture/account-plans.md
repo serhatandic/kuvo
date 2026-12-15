@@ -70,8 +70,9 @@ still a 503.
 | POST waitlist | plan; when signed out, email and turnstileToken from the browser human check | 202: joined |
 | DELETE waitlist | — | 204 |
 
-Plan IDs: `starter`, `pro`, `max`. Billing: `monthly`, `yearly`. Prices are USD cents before
-tax; use availability, not hard-coded size or price values. Dates from the service are ISO strings.
+Small, Medium and Large keep the IDs `starter`, `pro` and `max` respectively. Read the display
+name, size and price from availability. Billing is `monthly` or `yearly`. Prices are USD cents before
+tax. Dates from the service are ISO strings.
 Open checkout and portal URLs in the browser; do not send payment details to Kuvo. Poll checkout
 status by id after opening, including when the browser returns. Polling does not itself make a
 purchase. Cancellation of a checkout is not cancellation of a subscription.
@@ -112,7 +113,7 @@ sandbox ends first, the separate licence still covers the rest of its paid perio
 | computers[].systemType | mac / linux / windows / unknown; no inference from the historical Mac/Machine kind in a client |
 | computers[].system | optional detailed OS name/version for Details |
 | computers[].reach, lastSeen | connected / connecting / away; optional lastSeen in Unix milliseconds for away |
-| computers[].sandbox | absent on ordinary computers; subscription sandbox fields above, plus subscriptionId, renews (ISO date or null), status (billing status). The plan tag comes from plan. |
+| computers[].sandbox | absent on ordinary computers; subscription sandbox fields above, plus subscriptionId, renews (ISO date or null), status (billing status). The plan tag uses the title from `grant` or `planLine`. |
 | computers[].sandbox (said by the box) | optional `exportUntil` and `granted` from the service; `standby {words}` while stopped idle; `line {words, short?, tone}` (ended, or its export under way); `banner {title, deletesAt, fileName, exportLabel?, exportNote?, resubscribeLabel?, heading?}` while an ended plan's data can be exported; `export {state, words, short, doneBytes, totalBytes?, path?, cancelLabel?, retryLabel?, revealLabel?}`; `grant {title, words}` for a granted plan (no Change or Cancel). Clients draw these words as they are (PROTOCOL.md, "Rented computers"). A new rental is named "Sandbox", then "Sandbox 2"…, by the main before it joins. |
 | computers[].working, atWork | count of active work and openable rows (id = session id, title, project, bot display name if applicable, optional botId for the bot's own conversation, agent display name, since in ms when first observed at work, waiting=true if its computer is away). The last known work may be shown as Waiting when away even when its active count is zero. |
 | computers[].actions | existing computer actions; for a rental, cancellation goes to the subscription route instead of the generic Remove. |

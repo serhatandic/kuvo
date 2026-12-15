@@ -124,7 +124,7 @@ impl PlanShown {
 pub struct Billed {
     /// "$49".
     pub price: String,
-    /// "/ month".
+    /// "/ month per sandbox".
     pub per: String,
     /// The line under it ("Billed monthly, cancel anytime").
     pub under: String,
@@ -140,9 +140,16 @@ pub struct Billed {
 }
 
 impl Billed {
-    /// The first label names the plan without repeating the quantity or price.
-    pub fn buy_label(&self) -> Option<&str> {
-        self.buy.first().map(String::as_str)
+    /// Use the box's label for the selected quantity.
+    pub fn buy_label(&self, count: u32) -> String {
+        if let Some(label) = count.checked_sub(1).and_then(|i| self.buy.get(i as usize)).filter(|s| !s.starts_with("Get ")) {
+            return label.clone();
+        }
+        // COMPAT(2027-03-11): earlier boxes name the plan on the button or omit labels.
+        match self.short_total(count) {
+            Some(total) if count > 1 => format!("Add {count} · {total}"),
+            _ => "Add".into(),
+        }
     }
 
     pub fn short_total(&self, count: u32) -> Option<&str> {
@@ -716,9 +723,15 @@ mod tests {
         let mut price: Billed = serde_json::from_value(serde_json::json!({
             "price": "", "per": "", "under": "", "buy": ["p1", "p2"], "totals": ["t1", "t2"]
         })).unwrap();
-        assert_eq!(price.buy_label(), price.buy.first().map(String::as_str));
+        assert_eq!(price.buy_label(1), "p1");
+        assert_eq!(price.buy_label(2), "p2");
+        price.buy = vec!["Get Medium".into(), "Get 2 Medium · $98/mo".into()];
+        assert_eq!(price.buy_label(1), "Add");
+        assert_eq!(price.buy_label(2), "Add 2 · t2");
+        price.buy.clear();
         assert_eq!(price.short_total(2), price.total(2));
         price.short_totals = vec!["s1".into(), "s2".into()];
+        assert_eq!(price.buy_label(2), "Add 2 · s2");
         assert_eq!(price.short_total(1), Some("s1"));
         assert_eq!(price.short_total(2), Some("s2"));
         assert!(price.short_total(0).is_none() && price.short_total(3).is_none());
@@ -726,13 +739,13 @@ mod tests {
 
     #[test]
     fn availability_reads_the_box_s_prices_and_sizes() {
-        let said: Availability = serde_json::from_str(r#"{"sales":"open","sandboxLimit":3,"plans":[{"id":"pro","name":"Pro","units":2,"currency":"USD","monthlyCents":4900,"yearlyCents":49000,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8,"diskGb":80}],"licence":{"name":"Work Licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000}}"#).unwrap();
+        let said: Availability = serde_json::from_str(r#"{"sales":"open","sandboxLimit":3,"plans":[{"id":"pro","name":"Medium","units":2,"currency":"USD","monthlyCents":4900,"yearlyCents":49000,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8,"diskGb":80}],"licence":{"name":"Work Licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000}}"#).unwrap();
         let pro = said.plan("pro").unwrap();
-        assert_eq!((pro.price.name.as_str(), pro.price.cents(Billing::Yearly), pro.includes_licence, pro.cpus), ("Pro", 49000, true, Some(4)));
+        assert_eq!((pro.price.name.as_str(), pro.price.cents(Billing::Yearly), pro.includes_licence, pro.cpus), ("Medium", 49000, true, Some(4)));
         assert_eq!(said.licence.cents(Billing::Monthly), 1200);
         assert!(said.open());
         assert!(!pro.price.launch_price && !said.licence.launch_price, "no launch price unless the box says so");
-        let launch: Availability = serde_json::from_str(r#"{"sales":"paused","plans":[{"id":"starter","name":"Starter","monthlyCents":1900,"yearlyCents":19000,"available":false,"includesLicence":false,"launchPrice":true}],"licence":{"name":"Work licence","monthlyCents":1200,"yearlyCents":12000,"launchPrice":true}}"#).unwrap();
+        let launch: Availability = serde_json::from_str(r#"{"sales":"paused","plans":[{"id":"starter","name":"Small","monthlyCents":1900,"yearlyCents":19000,"available":false,"includesLicence":false,"launchPrice":true}],"licence":{"name":"Work licence","monthlyCents":1200,"yearlyCents":12000,"launchPrice":true}}"#).unwrap();
         assert!(!launch.open() && launch.plan("starter").unwrap().price.launch_price && launch.licence.launch_price);
     }
 

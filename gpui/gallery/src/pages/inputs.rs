@@ -249,9 +249,9 @@ fn raised(cx: &App) -> impl IntoElement {
             div()
                 .flex()
                 .gap(space::S5)
-                .child(card("in-raised-1", "Starter", "$19", 1, false, None))
-                .child(card("in-raised-2", "Pro", "$49", 2, true, Some(kuvo_ui::Chip::new("in-raised-rec", "Recommended").small().pill().strong().tone(kuvo_ui::ChipTone::Accent).solid())))
-                .child(card("in-raised-3", "Max", "$99", 4, false, Some(kuvo_ui::Chip::new("in-raised-sold", "Sold out").small().pill().strong().quiet()))),
+                .child(card("in-raised-1", "Small", "$19", 1, false, None))
+                .child(card("in-raised-2", "Medium", "$49", 2, true, Some(kuvo_ui::Chip::new("in-raised-rec", "Recommended").small().pill().strong().tone(kuvo_ui::ChipTone::Accent).solid())))
+                .child(card("in-raised-3", "Large", "$99", 4, false, Some(kuvo_ui::Chip::new("in-raised-sold", "Sold out").small().pill().strong().quiet()))),
         )
 }
 

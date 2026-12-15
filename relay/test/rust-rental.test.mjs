@@ -221,7 +221,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     const key=(await request(guestRecord,'GET','kuvo/setup',undefined,{'x-kuvo-from':'app'})).json.you.key;
     await until(async()=>{const shown=await row();return shown?.key===key&&shown.name==='Sandbox'&&shown.sandbox.state==='ready';},'joined as Sandbox',30000,100);
     const joined=await row();
-    assert.deepEqual(joined.sandbox.grant,{title:'Starter · Complimentary grant',words:'Managed outside billing, no renewal or charge.'});
+    assert.deepEqual(joined.sandbox.grant,{title:'Small sandbox · Complimentary grant',words:'Managed outside billing, no renewal or charge.'});
     await until(async()=> (await ask('GET',`kuvo/sessions/${session}/submissions?scope=1`)).json?.currentOwner===key,'main learned guest session',30000,100);
     // A second rental takes the next name.
     const second=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});assert.equal(second.status,201,second.text);

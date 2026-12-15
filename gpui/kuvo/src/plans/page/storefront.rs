@@ -331,7 +331,7 @@ impl PlansView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.waitlist(plan.clone(), cx)))
                     .into_any_element()
             }
-            Buy::Full => Button::new(SharedString::from(format!("plans-buy-{id}")), format!("Get {}", plan.price.name))
+            Buy::Full => Button::new(SharedString::from(format!("plans-buy-{id}")), "Add")
                 .style(style)
                 .size(ButtonSize::Large)
                 .full_width()
@@ -339,7 +339,7 @@ impl PlansView {
                 .tooltip("You have the most sandboxes an account can rent")
                 .into_any_element(),
             Buy::Pay => {
-                let label = billed.and_then(|price| price.buy_label()).map_or_else(|| format!("Get {}", plan.price.name), str::to_owned);
+                let label = billed.map_or_else(|| "Add".to_owned(), |price| price.buy_label(count));
                 let plan = id.clone();
                 Button::new(SharedString::from(format!("plans-buy-{id}")), label)
                     .style(style)
@@ -387,9 +387,9 @@ impl PlansView {
         let c = cx.theme().colors.clone();
         let can = availability.licence_available();
         let price = availability.licence_shown.as_ref().map(|shown| shown.short(self.billing).to_owned());
-        // Older account services may still exclude Starter.
+        // Older account services may still exclude the smallest size.
         let description = if !availability.plans.is_empty() && availability.plans.iter().all(|p| p.includes_licence) {
-            "Use Kuvo for work on computers you already have. Every sandbox plan includes it."
+            "Use Kuvo for work on computers you already have. Every sandbox includes it."
         } else {
             "Use Kuvo for work on computers you already have."
         };

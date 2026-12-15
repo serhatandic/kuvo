@@ -1395,9 +1395,7 @@ impl Account {
         let availability = self.availability_for(&rows);
         let on_sale = |plan: &str| availability.as_ref().is_some_and(|available| available["sales"] == "open"
             && available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["available"] == true)));
-        let plan_name = |plan: &str| availability.as_ref().and_then(|available| available["plans"].as_array()?.iter()
-            .find(|p| p["id"] == plan)?["name"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
+        let plan_name = |plan: &str| super::rental_shown::plan_name(availability.as_ref(), plan);
         let listed = |key: &str| kuvo_wire::keys::decode_exact::<32>(key).and_then(|key| view.roster.member(&key)).map(|member| member.name.clone());
         let said = super::rental_shown::Said {
             // Rental presentation takes a full timestamp for calendar and deadline calculations.
@@ -1461,11 +1459,10 @@ impl Account {
         let mut say = |subscription: &mut Value| {
             if subscription["granted"] != true || !subscription["sandbox"].is_object() { return; }
             let plan = subscription["sandbox"]["plan"].as_str().unwrap_or_default().to_owned();
-            let name = availability.as_ref().and_then(|available| available["plans"].as_array()?.iter().find(|p| p["id"] == plan.as_str())?["name"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
-            subscription["sandbox"]["grant"] = json!(super::rental_shown::grant(&name));
+            let name = super::rental_shown::plan_name(availability.as_ref(), &plan);
+            subscription["sandbox"]["grant"] = json!(super::rental_shown::grant(name.as_deref()));
             for sandbox in subscription["sandboxes"].as_array_mut().into_iter().flatten() {
-                sandbox["grant"] = json!(super::rental_shown::grant(&name));
+                sandbox["grant"] = json!(super::rental_shown::grant(name.as_deref()));
             }
         };
         match value["subscriptions"].as_array_mut() {
@@ -1875,13 +1872,13 @@ mod tests {
         let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false});
         let offer = |plans: Vec<serde_json::Value>| json!({"sales":"paused","plans":plans,"licence":licence});
         let mut pro = plan("pro");
-        pro["pitch"] = json!("A faster sandbox for running several agents at once.");
-        pro["points"] = json!(["Everything in Starter", "Work licence included"]);
+        pro["pitch"] = json!("For running several agents at once.");
+        pro["points"] = json!(["Everything in Small", "Work licence included"]);
         pro["note"] = json!("An optional note");
         pro["recommended"] = json!(true);
         let said = conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), pro.clone()])).expect("shown");
         assert_eq!(said, offer(vec![plan("starter"), pro.clone()]));
-        for (field, wrong) in [("pitch", json!(1)), ("points", json!("Everything in Starter")), ("note", json!(["Personal"])), ("recommended", json!("yes"))] {
+        for (field, wrong) in [("pitch", json!(1)), ("points", json!("Everything in Small")), ("note", json!(["Personal"])), ("recommended", json!("yes"))] {
             let mut broken = pro.clone();
             broken[field] = wrong;
             assert_eq!(conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), broken])), None, "{field}");

@@ -32,6 +32,8 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
     return res.json;
   };
   const prices = await call(other, "GET", "availability");
+  const medium = prices.plans.find(plan => plan.id === "pro");
+  assert.deepEqual(medium.shown.monthly.buy.slice(0, 2), ["Add", "Add 2 · $98/mo"]);
   assert.equal(prices.plans[0].monthlyCents, 1900);
   assert.equal(prices.plans[0].cpus, 2);
   assert.equal(prices.sales, "open");
