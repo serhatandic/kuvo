@@ -100,6 +100,7 @@ struct Question {
 
 enum Answer {
     Permission,
+    WebSearchConsent,
     Questions(Vec<Field>, Vec<Question>),
     Elicitation(Elicitation),
     Dismiss,
@@ -161,8 +162,33 @@ impl Target<'_> {
 }
 
 impl Form {
+    // OpenCode asks for provider consent separately from the tool permission.
+    // It saves the selected provider. Cancellation declines just this search.
+    fn web_search_field(&self, key: &str) -> Option<&Field> {
+        let [field] = self.fields.as_slice() else { return None };
+        (self.metadata["kind"] == "websearch.provider"
+            && field.key.as_deref() == Some(key)
+            && field.kind == "string"
+            && !field.hidden && field.when.is_empty() && !field.custom
+            && field.format.is_none() && !field.options.is_empty()).then_some(field)
+    }
+
+    fn web_search_consent(&self, title: &str) -> Option<Value> {
+        let field = self.web_search_field("choice")?;
+        let label = |value: &str| field.options.iter()
+            .find(|option| option.value.as_deref() == Some(value))?.label.as_deref();
+        let choices = [
+            choice("once", label("choose")?, None, None, None, None),
+            choice("always", label("allow")?, None, None, None, None),
+            choice("reject", "Don’t Allow", None, None, None, None),
+        ];
+        Some(json!({"kind":"permission","title":field.description.as_deref().unwrap_or(title),
+            "message":"OpenCode remembers your choice of search provider.",
+            "command":null,"files":[],"resources":[],"choices":choices}))
+    }
+
     fn questions(&self) -> Option<Vec<Question>> {
-        if self.metadata["kind"] != "question"
+        if (self.metadata["kind"] != "question" && self.web_search_field("provider").is_none())
             || self.fields.iter().any(|field| {
                 field.kind != "multiselect"
                     && (field.kind != "string" || field.format.as_deref() == Some("password"))
@@ -246,7 +272,9 @@ impl Form {
             .as_deref()
             .filter(|title| !title.is_empty())
             .unwrap_or("Question");
-        let (card, answer) = if let Some(questions) = self.questions() {
+        let (card, answer) = if let Some(card) = self.web_search_consent(title) {
+            (card, Answer::WebSearchConsent)
+        } else if let Some(questions) = self.questions() {
             (
                 json!({"kind":"question","title":title,"questions":questions}),
                 Answer::Questions(self.fields, questions),
@@ -314,6 +342,14 @@ impl Ask {
                 _ => return Err(invalid("Accept, decline or cancel this request.")),
             },
             _ if given["dismiss"] == true => return Ok((Method::DELETE, form, None)),
+            // There is no one-off provider grant. The non-persistent choice
+            // opens the provider picker. Never map a rejection to global disable.
+            Answer::WebSearchConsent => match given["answer"].as_str() {
+                Some("once") => Map::from_iter([("choice".into(), json!("choose"))]),
+                Some("always") => Map::from_iter([("choice".into(), json!("allow"))]),
+                Some("reject") => return Ok((Method::DELETE, form, None)),
+                _ => return Err(invalid("Pick a web search option.")),
+            },
             Answer::Questions(fields, questions) => {
                 question_answer(fields, questions, &given["answers"])?
             }
@@ -1119,7 +1155,8 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let answered = match (&found.answer, given["answer"].as_str()) {
                 (Answer::Questions(..), _) | (Answer::Elicitation(_), Some("accept")) => crate::group_turn::Answered::Answered,
                 (Answer::Permission, Some("once")) => crate::group_turn::Answered::Allowed { always: false },
-                (Answer::Permission, Some("always")) => crate::group_turn::Answered::Allowed { always: true },
+                (Answer::WebSearchConsent, Some("once")) => crate::group_turn::Answered::Answered,
+                (Answer::Permission | Answer::WebSearchConsent, Some("always")) => crate::group_turn::Answered::Allowed { always: true },
                 (Answer::Permission, Some("instead")) => crate::group_turn::Answered::Instead,
                 _ => crate::group_turn::Answered::Refused,
             };
@@ -1355,6 +1392,39 @@ mod tests {
         change(Lookup::Gone);
         assert_eq!(next(&mut stream).await, json!({"asks":[]}));
         assert_eq!(reply().await.status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn web_search_consent_and_provider_selection_answer_their_native_forms() {
+        use http::Method;
+        let form = |id: &str, key: &str, values: &[&str]| {
+            serde_json::from_value::<super::Form>(json!({
+                "id":id,"title":"Web Search","metadata":{"kind":"websearch.provider"},
+                "fields":[{"key":key,"type":"string","required":true,"custom":false,
+                    "options":values.iter().map(|value| json!({"value":value,"label":value})).collect::<Vec<_>>()}]
+            })).unwrap().card("ses_web")
+        };
+        let consent = form("frm_search", "choice", &["allow", "choose", "disable"]);
+        assert_eq!(consent.card["kind"], "permission");
+        assert_eq!(consent.card["id"], "frm_search");
+        let mut cards = [consent.card.clone()];
+        super::marked(&mut cards);
+        let _: super::read::Status200 = serde_json::from_value(json!({"asks":cards})).unwrap();
+        assert_eq!(cards[0]["keys"]["escape"], "reject");
+        for (decision, value) in [("always", "allow"), ("once", "choose")] {
+            assert!(cards[0]["choices"].as_array().unwrap().iter().any(|c| c["answer"] == decision));
+            assert_eq!(consent.response(&json!({"answer":decision})).ok(),
+                Some((Method::POST, "api/session/ses_web/form/frm_search/reply".into(),
+                    Some(json!({"answer":{"choice":value}})))));
+        }
+        assert_eq!(consent.response(&json!({"answer":"reject"})).ok(),
+            Some((Method::DELETE, "api/session/ses_web/form/frm_search".into(), None)));
+        let provider = form("frm_provider", "provider", &["exa", "parallel"]);
+        assert_eq!(provider.card["kind"], "question");
+        assert!(provider.response(&json!({"answers":{"provider":"unknown"}})).is_err());
+        assert_eq!(provider.response(&json!({"answers":{"provider":"exa"}})).ok(),
+            Some((Method::POST, "api/session/ses_web/form/frm_provider/reply".into(),
+                Some(json!({"answer":{"provider":"exa"}})))));
     }
 
     fn integration(schema: Value) -> super::Ask {

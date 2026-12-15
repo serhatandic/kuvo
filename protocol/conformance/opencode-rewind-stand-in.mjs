@@ -162,14 +162,29 @@ const server = http.createServer(async (req, res) => {
     publish("session.step.started", data);
     // (Told again, it has nothing new to say.)
     if (again >= 0) publish("session.execution.succeeded", {sessionID: id});
-    else if (body.ask) {
+    else if (body.form) {
+      const form = {...body.form, sessionID: id};
+      asking.set(form.id, {id, data, words: body.words});
+      publish("form.created", {sessionID: id, form});
+    } else if (body.ask) {
       asking.set(body.ask, {id, data, words: body.words});
-      publish("session.tool.called", {...data, id: "call_own", name: "shell", input: {command: "touch built.txt"}});
-      publish("permission.asked", {id: body.ask, sessionID: id, action: "shell", resources: ["touch built.txt"], source: {type: "tool", id: "call_own"}});
+      const permission = body.permission ?? {action: "shell", resources: ["touch built.txt"]};
+      publish("session.tool.called", {...data, id: "call_own", name: permission.action, input: permission.metadata ?? {command: "touch built.txt"}});
+      publish("permission.asked", {id: body.ask, sessionID: id, ...permission, source: {type: "tool", id: "call_own"}});
     } else if (!body.hold) finish(id, data, body.words);
     return reply(200, {});
   }
   if (op === "permission" || op === "form") return reply(200, {data: []});
+  if (/^form\/[^/]+(\/reply)?$/.test(op)) {
+    const ask = decodeURIComponent(op.split("/")[1]), run = asking.get(ask);
+    if (run?.id !== id) return reply(404, {});
+    heard({kind: "form", method: req.method, op, body});
+    asking.delete(ask);
+    reply(204);
+    publish(req.method === "DELETE" ? "form.cancelled" : "form.replied", {sessionID: id, requestID: ask});
+    finish(id, run.data, run.words);
+    return;
+  }
   if (/^permission\/[^/]+\/reply$/.test(op)) {
     const ask = decodeURIComponent(op.split("/")[1]), run = asking.get(ask);
     heard({kind: "permission", id: ask, decision: body.decision});
