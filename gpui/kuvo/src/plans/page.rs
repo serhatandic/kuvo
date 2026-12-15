@@ -1,7 +1,7 @@
 //! Plans: for a new purchase the sizes, each with its own count and buy button, and the licence on
 //! its own (`storefront`); signing in only then, with a code sent by email; and the wait while
 //! checkout is open in the browser. Opened for one sandbox, it changes that sandbox's plan instead
-//! (`spotlight`). Plans, prices, sizes, their words, how many more can be rented, the licence and
+//! (`storefront`). Plans, prices, sizes, their words, how many more can be rented, the licence and
 //! every refusal are the box's.
 
 use gpui::{
@@ -11,7 +11,7 @@ use gpui::{
 use kuvo_box::accounts::said;
 use kuvo_box::plans::{Billing, Checkout, CheckoutState};
 use kuvo_ui::{
-    ActiveTheme, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, IconSize, StyledType, TypeSize,
     button::Button,
     small::spinner,
     theme::space,
@@ -21,8 +21,6 @@ use super::{Account, sign_in::{Outcome, Sheet}};
 use crate::areas::Reading;
 
 mod storefront;
-#[cfg(feature = "stand-in")]
-pub use storefront::Direction;
 
 
 /// What's picked: a sandbox's plan (by id), or only the licence.
@@ -59,8 +57,6 @@ pub enum PlansEvent {
 
 pub struct PlansView {
     account: Entity<Account>,
-    #[cfg(feature = "stand-in")]
-    pub direction: Option<Direction>,
     billing: Billing,
     choice: Option<Choice>,
     /// A sandbox's subscription whose plan this changes (none: a new purchase).
@@ -81,11 +77,6 @@ pub struct PlansView {
     resubscribing: Option<String>,
     /// The store's width as last drawn: narrower than three sizes across, they stack.
     width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
-    /// This computer, as the preview shows it asleep beside a sandbox: its name and icon, and
-    /// whether it's a Mac.
-    here: String,
-    here_icon: IconName,
-    here_mac: bool,
     /// The address checkout last opened (tests read it; the app opens it in the browser).
     pub opened: Option<String>,
     work: Option<Task<()>>,
@@ -102,12 +93,6 @@ impl PlansView {
         let observed = cx.observe(&account, |_, _, cx| cx.notify());
         PlansView {
             account,
-            #[cfg(feature = "stand-in")]
-            direction: match std::env::var("KUVO_PLANS_DRAFT").as_deref() {
-                Ok("d") => Some(Direction::Columns),
-                Ok("e") => Some(Direction::Cards),
-                _ => None,
-            },
             billing: Billing::Monthly,
             choice: None,
             changing: None,
@@ -120,9 +105,6 @@ impl PlansView {
             count: 1,
             resubscribing: None,
             width: Default::default(),
-            here: "This computer".into(),
-            here_icon: IconName::Computer,
-            here_mac: cfg!(target_os = "macos"),
             opened: None,
             work: None,
             release: None,
@@ -142,16 +124,6 @@ impl PlansView {
         }
         self.changing = changing;
         self.account.update(cx, |account, cx| account.refresh(cx));
-        cx.notify();
-    }
-
-    /// This computer as the preview shows it: its name, its icon, and whether it's a Mac.
-    pub fn set_here(&mut self, name: String, icon: IconName, mac: bool, cx: &mut Context<Self>) {
-        if !name.is_empty() {
-            self.here = name;
-        }
-        self.here_icon = icon;
-        self.here_mac = mac;
         cx.notify();
     }
 

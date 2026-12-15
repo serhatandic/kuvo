@@ -1134,18 +1134,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
     Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
-    studio_screen("c4-studio-d-default", 1280., studio::<0, false>),
-    studio_screen("c4-studio-d-yearly", 1280., studio::<0, true>),
-    studio_screen("c4-studio-d-paused", 1280., studio::<0, false>),
-    studio_screen("c4-studio-d-narrow-default", 1000., studio::<0, false>),
-    studio_screen("c4-studio-d-narrow-yearly", 1000., studio::<0, true>),
-    studio_screen("c4-studio-d-narrow-paused", 1000., studio::<0, false>),
-    studio_screen("c4-studio-e-default", 1280., studio::<1, false>),
-    studio_screen("c4-studio-e-yearly", 1280., studio::<1, true>),
-    studio_screen("c4-studio-e-paused", 1280., studio::<1, false>),
-    studio_screen("c4-studio-e-narrow-default", 1000., studio::<1, false>),
-    studio_screen("c4-studio-e-narrow-yearly", 1000., studio::<1, true>),
-    studio_screen("c4-studio-e-narrow-paused", 1000., studio::<1, false>),
+    buy_screen("c4-buy-paused", false, p1b_plans),
+    buy_screen("c4-buy-narrow-paused", true, p1b_plans),
     buy_screen("c4-buy-monthly-1", false, buy_plans::<false, 1>),
     buy_screen("c4-buy-yearly-1", false, buy_plans::<true, 1>),
     buy_screen("c4-buy-yearly-3", false, buy_plans::<true, 3>),
@@ -2707,26 +2697,9 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     workspace.show_area(Area::Bots, window, cx);
 }
 
-const fn studio_screen(slug: &'static str, width: f32, panel: Panel) -> Screen {
-    Screen { slug, width, height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel) }
-}
-
-fn studio<const DESIGN: usize, const YEARLY: bool>(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    use kuvo::plans::page::Direction;
-    p1b_plans(workspace, window, cx);
-    plans_view(workspace, cx).expect("Plans").update(cx, |plans, cx| {
-        plans.direction = Some([Direction::Columns, Direction::Cards][DESIGN]);
-        if YEARLY {
-            plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
-            plans.set_count("max", 3, cx);
-        }
-        cx.notify();
-    });
-}
-
-/// Same window as the Plans shots, with extra height for three stacked purchase rows.
+/// Plans at a standard desktop height.
 const fn buy_screen(slug: &'static str, narrow: bool, panel: Panel) -> Screen {
-    let (width, height) = if narrow { (1000., 2580.) } else { (1280., 1500.) };
+    let (width, height) = (if narrow { 1000. } else { 1280. }, 900.);
     Screen { slug, width, height, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel) }
 }
 
@@ -5591,7 +5564,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 938);
+    assert_eq!(screens(&[]).count(), 928);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6335,7 +6308,7 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    slug if slug.starts_with("c4-buy-") || slug.starts_with("c4-studio-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
+                    slug if slug.starts_with("c4-buy-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
@@ -6351,7 +6324,7 @@ fn main() -> anyhow::Result<()> {
                     "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
                     _ => None,
                 };
-                cloud.paused = screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-studio-") && screen.slug.ends_with("-paused"));
+                cloud.paused = screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);

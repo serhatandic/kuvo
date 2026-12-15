@@ -793,13 +793,7 @@ impl ComputersView {
             }
             if let (Shown::Plans(changing), Some(plans)) = (&shown, &self.plans) {
                 let changing = changing.clone();
-                // (Its preview shows this computer asleep beside a sandbox.)
-                let this = self.this();
-                let (name, icon, mac) = (this.name.to_string(), system_icon(&this), system(&this) == "mac");
-                plans.update(cx, |plans, cx| {
-                    plans.set_here(name, icon, mac, cx);
-                    plans.open_for(changing, cx);
-                });
+                plans.update(cx, |plans, cx| plans.open_for(changing, cx));
             }
             self.shown = shown;
             self.details = false;

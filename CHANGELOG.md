@@ -8,7 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Starter now includes the work licence, just like Pro and Max.
 
-- Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.
+- Plans puts sandbox sizes side by side so you can compare prices and hardware. Each size shows the monthly or yearly total beside the quantity, above its buy button.
 
 - The rail puts your most-used agents first, based on the last 14 days across your computers. The usage circles stay in place while you point at the rail.
 - Kuvo uses less CPU and forces fewer writes to disk while coding agents stream replies.
