@@ -1,23 +1,23 @@
-# Activity and account limits
+# Pinned usage card
 
-**I recommend A.** The tick still looks like a boundary when usage almost touches it. The number stays in one place as you drag. The pinned card takes 32 more points than B, but each slider gets nearly twice the travel.
+[Compare in light](pinned-light.png) · [Compare in dark](pinned-dark.png)
 
-- [A in light](a-light.png) shows the vertical tick, a fixed “Limit 450k” readout and full-width pause sliders.
-- [A in dark](a-dark.png) shows the same tick against the amber fill, during the drag and after release.
-- [B in light](b-light.png) puts the value over a round handle and fits each usage window into two lines.
-- [B in dark](b-dark.png) shows the compact layout with the weekly handle at the far right for Off.
+**I recommend A1.** Usage is what you check most often. A1 keeps that number visible at rest and shows the exact pause setting when you move the tick, just like the approved Context bar.
 
-## How to read the shots
+- **A1 · Show usage.** The current percentage gives way to “Pause at 65% used” during the drag. The reset time stays beside the window name.
+- **A2 · Show the pause setting.** Shared column headings line up reset times and exact caps. The green fill alone shows current usage.
+
+Each window has one full-width bar. The green fill stays put as the tick moves. Read across from the five-hour cap set at 80%, through a drag snapped to 65%, to Off at the right edge. The weekly cap stays Off. Both versions use the agreed **5% steps** and keep the account header and Insights link.
+
+**Units for Serhat to confirm.** Both new samples use a single scale increasing from left to right. The green fill shows 42% used, equivalent to 58% left. Should the hover preview also show **used**? I recommend the same scale on hover and click so the bar stays still when pinned. Only the pinned card is redrawn here.
+
+## Approved Activity design
+
+[A in light](a-light.png) · [A in dark](a-dark.png)
+
+The three Activity cards on the left are approved and unchanged. The pinned card on the right is superseded by the comparisons above.
 
 Read the three Activity cards from left to right. Context stays at 246k while the summary limit moves from 250k to 450k. The middle card is 224 points wide, the smallest Activity column after padding. Opening the failed session once changes “60 finished” and the red “1 failed” to “61 finished”. The subagent marks follow the working group until everyone finishes, then show the finished group. Each provider appears once, up to four, as in the current card.
-
-The two views on the right show the same account. Hover previews the remaining allowance. Clicking the circle pins that same card. The green bars, figures and reset times stay the same. Each row gains a pause slider underneath it, and Insights appears at the foot. The five-hour cap is 80% used. The weekly cap is Off at the far right.
-
-## Question for Serhat
-
-Should both views keep **58% left** alongside **Pause at 80% used**, as shown, or should both views switch to **42% used**?
-
-I recommend **used in both views**. You can compare 42% directly with 80% and see how much room remains before the pause. With “left”, the green bar shrinks as you approach the cap, and you have to convert 80% used to 20% left.
 
 ## References
 
@@ -29,6 +29,6 @@ I recommend **used in both views**. You can compare 42% directly with 80% and se
 
 ## Rendering
 
-From `gpui/`, run `../scripts/cargo-locked.sh run --locked --offline -p kuvo_gallery --features shots --bin shots -- activity`.
+From `gpui/`, run `../scripts/cargo-locked.sh run --locked --offline -p kuvo_gallery --features shots --bin shots -- pinned`.
 
-These are GPUI gallery scenes with sample data. The reusable slider strip, drag readout, provider stack and pause controls live in `kuvo_ui/src/limits.rs`. The strip reserves 24 points for a 3-point track. The gallery supplies the drag and open states. Live gestures, snapping, saving, session reads and accessibility bindings belong to the implementation after selection.
+These are GPUI gallery scenes with sample data. The reusable slider strip, drag readout, provider stack and pause controls live in `kuvo_ui/src/limits.rs`. The strip reserves 24 points for a 3-point track. The gallery supplies the drag and open states. The samples show snapped positions. Live gestures, saving, session reads and accessibility bindings belong to the implementation after selection.

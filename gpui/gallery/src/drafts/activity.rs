@@ -7,7 +7,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, Meter, OpensMark, Raised, StyledType, TypeSize,
     column_row,
     icon::Mark,
-    limits::{Handle, LimitSlider, limit_header, pause_control, provider_stack},
+    limits::{Handle, LimitSlider, PauseReadout, UsageTrack, limit_header, pause_control, provider_stack},
     theme::{UI_FONT, space},
 };
 
@@ -150,13 +150,7 @@ fn usage(handle: Handle, pinned: bool, cx: &App) -> Div {
         .justify_center()
         .child(kuvo_ui::small::ring(space::S8, space::S0_5, 0.58, c.success, c.border_strong))
         .child(mark());
-    let mut card = frame(px(340.), cx).child(
-        column_row()
-            .child(mark())
-            .child(div().flex_1().medium().child("Claude · Work"))
-            .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Updated 3m ago"))
-            .child(Icon::new(IconName::Refresh).size(IconSize::XSmall).color(c.text_muted)),
-    );
+    let mut card = account_head(cx);
     for (name, remaining, left, when, cap, pause) in [
         ("5 hours", 0.58, "58% left", "2h 10m", Some(0.8), "Pause at 80% used"),
         ("Week", 0.73, "73% left", "Fri 09:00", None, "Off"),
@@ -173,12 +167,7 @@ fn usage(handle: Handle, pinned: bool, cx: &App) -> Div {
         }
     }
     if pinned {
-        card = card.child(Divider::horizontal().strong().my(space::S1)).child(
-            div()
-                .flex()
-                .justify_end()
-                .child(Button::new("insights", "Insights").ghost().quiet().size(ButtonSize::Small).opens()),
-        );
+        card = with_insights(card);
     }
     div().flex().items_center().gap(space::S3).child(ring).child(card)
 }
@@ -222,5 +211,116 @@ impl Render for Activity {
                             .child(usage(self.0, true, cx)),
                     ),
             )
+    }
+}
+
+fn account_head(cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    let mark = || Mark::of_service("claude").unwrap().size(px(14.));
+    frame(px(340.), cx).child(
+        column_row()
+            .child(mark())
+            .child(div().flex_1().medium().child("Claude · Work"))
+            .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Updated 3m ago"))
+            .child(Icon::new(IconName::Refresh).size(IconSize::XSmall).color(c.text_muted)),
+    )
+}
+
+fn with_insights(card: Div) -> Div {
+    card.child(Divider::horizontal().strong().my(space::S1)).child(
+        div()
+            .flex()
+            .justify_end()
+            .child(Button::new("insights", "Insights").ghost().quiet().size(ButtonSize::Small).opens()),
+    )
+}
+
+/// Pinned-only follow-up. Keep the earlier Activity comparisons reproducible.
+pub struct Pinned;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Adjustment {
+    Rest,
+    Lower,
+    Off,
+}
+
+fn pinned(placement: PauseReadout, state: Adjustment, cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    let (cap, pause) = match state {
+        Adjustment::Rest => (Some(0.8), "80% used"),
+        Adjustment::Lower => (Some(0.65), "65% used"),
+        Adjustment::Off => (None, "Off"),
+    };
+    let mut card = account_head(cx);
+    if let PauseReadout::Columns = placement {
+        card = card.child(UsageTrack::headings(cx));
+    }
+    for (name, reset, long_reset, reading, current, position, setting, dragging) in [
+        ("5 hours", "2h 10m", "Resets in 2h 10m", 0.42, "42% used", cap, pause, state != Adjustment::Rest),
+        ("Week", "Fri 09:00", "Resets Fri 09:00", 0.27, "27% used", None, "Off", false),
+    ] {
+        let (when, readout) = match placement {
+            PauseReadout::Header => {
+                let words = match (dragging, position) {
+                    (true, Some(_)) => format!("Pause at {setting}"),
+                    (true, None) => setting.to_owned(),
+                    (false, None) => format!("{current}  ·  Off"),
+                    (false, Some(_)) => current.to_owned(),
+                };
+                let when = if TypeSize::Caption.size() > px(13.) { reset } else { long_reset };
+                (when, words)
+            }
+            PauseReadout::Columns => (reset, setting.to_owned()),
+        };
+        let slider = LimitSlider {
+            reading,
+            fill: c.success,
+            position: position.unwrap_or(1.),
+            handle: Handle::Tick,
+            dragging,
+            ink: if dragging {
+                c.accent
+            } else if position.is_some() {
+                c.text
+            } else {
+                c.text_muted
+            },
+        };
+        card = card.child(
+            UsageTrack { name: name.into(), reset: when.into(), readout: readout.into(), placement, slider }.row(cx),
+        );
+    }
+    with_insights(card)
+}
+
+impl Render for Pinned {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let line = |title, placement| {
+            div().flex().flex_col().gap(space::S3).child(div().text_ui(TypeSize::Body).medium().child(title)).child(
+                div().flex().items_start().gap(space::S6).children(
+                    [Adjustment::Rest, Adjustment::Lower, Adjustment::Off].map(|state| pinned(placement, state, cx)),
+                ),
+            )
+        };
+        div()
+            .size_full()
+            .bg(c.background)
+            .font_family(UI_FONT)
+            .text_color(c.text)
+            .text_ui(TypeSize::Small)
+            .flex()
+            .flex_col()
+            .p(space::S8)
+            .gap(space::S6)
+            .child(
+                div().flex().gap(space::S6).children(
+                    ["At rest", "Dragging in 5% steps", "Dragging to Off"]
+                        .map(|state| div().w(px(340.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(state)),
+                ),
+            )
+            .child(line("A1   Show usage", PauseReadout::Header))
+            .child(line("A2   Show the pause setting", PauseReadout::Columns))
     }
 }

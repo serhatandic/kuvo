@@ -30,6 +30,22 @@ fn main() -> anyhow::Result<()> {
         bind_keys(cx);
     });
 
+    if only.iter().any(|s| s == "pinned") {
+        use kuvo_gallery::drafts::activity::Pinned;
+        let drafts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../drafts");
+        std::fs::create_dir_all(&drafts)?;
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| Theme::set_appearance(appearance, cx));
+            let window = cx.open_window(size(px(1132.), px(574.)), |_, cx| cx.new(|_| Pinned))?;
+            let any = window.into();
+            cx.run_until_parked();
+            cx.update_window(any, |_, window, _| window.refresh())?;
+            cx.run_until_parked();
+            cx.capture_screenshot(any)?.save(drafts.join(format!("pinned-{}.png", appearance.slug())))?;
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
     if only.iter().any(|s| s == "activity") {
         use kuvo_gallery::drafts::activity::Activity;
         use kuvo_ui::limits::Handle;

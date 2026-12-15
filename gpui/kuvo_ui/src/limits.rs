@@ -167,3 +167,53 @@ pub fn pause_control(handle: Handle, cap: Option<f32>, words: impl Into<gpui::Sh
             .child(label.w(scaled(space::S10 * 3.))),
     }
 }
+
+/// One scale for the live meter and pause position. The caller supplies one
+/// readout per window, either current usage or the pause setting.
+#[derive(Clone, Copy)]
+pub enum PauseReadout {
+    Header,
+    Columns,
+}
+
+pub struct UsageTrack {
+    pub name: gpui::SharedString,
+    pub reset: gpui::SharedString,
+    pub readout: gpui::SharedString,
+    pub placement: PauseReadout,
+    pub slider: LimitSlider,
+}
+
+impl UsageTrack {
+    fn columns(first: Div, reset: Div, pause: Div) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .child(first.flex_1())
+            .child(reset.w(scaled(space::S10 * 2.)).text_right())
+            .child(pause.w(scaled(space::S10 * 2.)).text_right())
+    }
+
+    pub fn headings(cx: &App) -> Div {
+        let label = |s| div().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_muted).child(s);
+        Self::columns(label("Window"), label("Resets"), label("Pause at")).px(space::S3).pt(space::S1_5)
+    }
+
+    pub fn row(self, cx: &App) -> Div {
+        let c = &cx.theme().colors;
+        let value = div()
+            .text_ui(TypeSize::Caption)
+            .text_color(if self.slider.dragging { c.accent_text } else { c.text })
+            .child(self.readout);
+        let name = div().text_ui(TypeSize::Small).medium().text_color(c.text).child(self.name);
+        let reset = div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(self.reset);
+        let head = match self.placement {
+            PauseReadout::Header => {
+                div().flex().gap(space::S2).items_center().child(name).child(reset.flex_1()).child(value)
+            }
+            PauseReadout::Columns => Self::columns(name, reset, value),
+        };
+        div().px(space::S3).pt(space::S1_5).flex().flex_col().child(head).child(self.slider.strip(cx))
+    }
+}
