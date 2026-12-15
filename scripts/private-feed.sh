@@ -37,7 +37,7 @@
 #   PORT            the local server's port (default 8790; the dry run's 8791); the tailnet's is 8443
 #   BUILD_HOME      absolute path to developer files (default ~/.kuvo-code-build, as in rust-release.sh)
 #   RUST_PROGRAMS, TYPESCRIPT_BRIDGE   for `build`: the Rust release carried in the app, as
-#                   scripts/build-desktop-app.sh takes them; every pack it carries goes in the feed.
+#                   scripts/build-desktop-app.sh takes them; every pack it signs goes in the feed.
 #                   Unset, they're the folders built for the version, where both are there:
 #                   ~/.kuvo-code-build/rust-release/<VERSION>/programs (rust-program-<target>/…, as
 #                   scripts/rust-release.sh stages them) and …/bridge (the TypeScript bridge's signed
@@ -356,24 +356,23 @@ process.stdout.write(version);
     [ "$(sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$work/appcast.xml" | head -n 1)" = "$VERSION" ] ||
         die "the feed written doesn't offer $VERSION."
 
-    # Publish the files before the two feed manifests that name them.
+    # Check the Mac update budget and sign the manifest before publishing any files.
     release="$APP/Contents/Resources/box-release"
-    cp "$work/$DMG" "$FEED_DIR/$DMG.partial" && mv "$FEED_DIR/$DMG.partial" "$FEED_DIR/$DMG"
-    # (Every pack the release carries: a Rust release's targets' and its TypeScript bridge's too,
-    # at the addresses its boxes.json names, beside it.)
-    for pack in "$release"/box-*.tar.gz; do
-        name=$(basename "$pack")
-        cp "$pack" "$FEED_DIR/$name.partial" && mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
-    done
-    # (The app as each Mac's own Kuvo updates it: the bundle, signed, as ditto packs it, named in boxes.json.)
     mac_pack="app-$VERSION-aarch64-apple-darwin.zip"
     ditto -c -k --keepParent "$APP" "$work/$mac_pack"
     printf '%s\n' "$app_commit" >"$work/$mac_pack.built-from"
-    cp "$work/$mac_pack" "$FEED_DIR/$mac_pack.partial" && mv "$FEED_DIR/$mac_pack.partial" "$FEED_DIR/$mac_pack"
     BOX_KEY="$(box_key)" || die "the box release signing key couldn't be read."
     KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --schedule "$release/boxes.json" >"$work/boxes.scheduled.json"
-    KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --apps "$work/boxes.scheduled.json" "$base" "$work/$mac_pack" --some >"$FEED_DIR/boxes.json.new"
+    KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --apps "$work/boxes.scheduled.json" "$base" "$work/$mac_pack" --some >"$work/boxes.json"
     BOX_KEY=""
+
+    # Publish every target, the primary pack and the bridge before the manifests that name them.
+    for pack in "$work/$DMG" "$work/build/feed-packs"/box-*.tar.gz "$work/$mac_pack"; do
+        name=$(basename "$pack")
+        cp "$pack" "$FEED_DIR/$name.partial"
+        mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
+    done
+    cp "$work/boxes.json" "$FEED_DIR/boxes.json.new"
     mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
     # (Its manifest, kept beside the feed while the build is in it: every pack it names stays.)
     mkdir -p "$ROOT/builds"

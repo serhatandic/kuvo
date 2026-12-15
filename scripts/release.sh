@@ -487,11 +487,11 @@ sign_apps() {
     mkdir -p "$work" "$R/signed/mac"
     app="$work/Kuvo.app"
     ditto "$R/mac/build/Kuvo.app" "$app"
-    # The release it carries: the signed one, with every pack it names, and the Mac's installer.
+    # As in build-desktop-app.sh, only the local target and the bridge travel in the app.
     local release="$app/Contents/Resources/box-release" bridge_name
     rm -rf "$release"
     mkdir "$release"
-    cp -p "$R/signed/carried/"* "$release/"
+    cp -p "$R/signed/carried/boxes.json" "$R/signed/carried/box-$VERSION-aarch64-apple-darwin.tar.gz" "$release/"
     bridge_name=$(bridge_pack_name)
     cp -p "$R/signed/bridge-pack.tar.gz" "$release/$bridge_name"
     cp -p "$R/packs/aarch64-apple-darwin/kuvo-install" "$R/packs/aarch64-apple-darwin/kuvo-install-bin" "$release/"
