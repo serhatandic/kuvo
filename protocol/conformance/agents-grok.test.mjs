@@ -98,7 +98,8 @@ describe("Grok", () => {
     // Conversations on Grok: Approve All (plain), or asking first.
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
       for (let index = 1; index <= 12; index++) {
-        const id = `ses_grok_${kind}_${index}`;
+        // ACP picks the first script whose key occurs in the prompt. Keep 1 distinct from 10.
+        const id = `ses_grok_${kind}_${String(index).padStart(2, "0")}`;
         const directory = path.join(acp.home, "projects", id);
         write(path.join(directory, ".keep"), "");
         acp.seed(id, provider, { directory, permissions });
@@ -298,10 +299,13 @@ describe("Grok", () => {
     await acp.idles(first);
     await acp.idles(second);
     const rows = async (session) => (await request(acp.listener, "GET", `kuvo/work/background/${session}`, undefined, headers)).json.commands;
-    const listed = (session, commands) => until(async () => {
-      const now = await rows(session);
-      return JSON.stringify(now.map((row) => row.command).sort()) === JSON.stringify(commands) && now;
-    }, async () => `${session} never listed ${commands}: ${JSON.stringify(await rows(session))}`);
+    const listed = (session, commands) => {
+      let now;
+      return until(async () => {
+        now = await rows(session);
+        return JSON.stringify(now.map((row) => row.command).sort()) === JSON.stringify(commands) && now;
+      }, () => `${session} never listed ${commands}: ${JSON.stringify(now)}`);
+    };
     const ours = await listed(first, ["npm run dev", "npm test"]);
     const [other] = await listed(second, ["cargo watch"]);
     assert.equal(new Set([...ours, other].map((row) => row.id)).size, 3, "Two tasks share an id.");
