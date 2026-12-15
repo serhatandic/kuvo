@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Mac updates are smaller and need less disk space.
+
 - You can allow or decline OpenCode’s web search request and choose a search provider in the conversation.
 
 - The green check in the title bar disappears ten minutes after your computers finish updating.

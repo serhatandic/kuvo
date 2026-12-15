@@ -6,7 +6,7 @@
 #   Contents/MacOS/kuvo-keys               the one-time hand-over of Kuvo Code 0.7's Keychain items,
 #                                          which only the box's move runs (scripts/build-helper.sh)
 #   Contents/Resources/box-release/        the box's release (scripts/box-release.sh): boxes.json,
-#                                          box-<version>.tar.gz with Kuvo Helper in it
+#                                          box-<version>-aarch64-apple-darwin.tar.gz with Kuvo Helper in it
 #                                          (bin/Kuvo Helper.app), and kuvo-install beside them
 #   Contents/Frameworks/Sparkle.framework  the app's updater, as 0.7 had it (scripts/sparkle.sh's
 #                                          pinned release, trimmed as 0.7's was), with its feed and
@@ -32,14 +32,9 @@
 #   BOX_URL     where the pack is published (default: this version's GitHub release)
 #   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as scripts/rust-release.sh
 #               stages them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
-#               kuvo-starter.exe and libunwind.dll), for all six targets: the release built here is
-#               then the Rust one, as scripts/rust-release.sh prepares it, carried whole in the app
-#               (a box given the app's folder takes the pack for its target from beside boxes.json):
-#               the primary native pack, each target's pack (scripts/box-release.sh
-#               --rust-pack) and boxes.json naming them all (scripts/sign-box.mjs), at BOX_URL's
-#               folder; and beside kuvo-install the Mac's program it hands making and moving to
-#               (kuvo-install-bin, the Apple silicon kuvo-box), which stages the Mac's pack as an
-#               update does.
+#               kuvo-starter.exe and libunwind.dll), for all six targets. The signed boxes.json
+#               names every pack at BOX_URL's folder. The app carries the Apple silicon pack
+#               and its installer. A private build also leaves all packs in OUT/feed-packs.
 #   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
 #               (its boxes.json and its pack), named in boxes.json and carried beside it, which a
 #               TypeScript beta takes first.
@@ -260,18 +255,9 @@ ditto "$SPARKLE/Sparkle.framework" "$NEW/Contents/Frameworks/Sparkle.framework"
 
 # The box's release, from this checkout's own sources, with the helper in its pack. Signed with
 # the box releases' key where it's given; else with one made here and gone with this build.
-# (The packs a release's boxes.json names, by the names their addresses end in: a Rust release's
-# targets' and its TypeScript bridge's, beside the compatibility pack.)
-named_packs() {
-    "$NODE" -e '
-const fs = require("node:fs");
-const name = url => new URL(url).pathname.split("/").pop();
-const manifest = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).manifest, "base64"));
-const names = Object.values(manifest.packs ?? {}).map(pack => name(pack.url));
-if (manifest.bridge) names.push(name(JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack.url));
-process.stdout.write([...new Set(names)].join("\n"));
-' "$1"
-}
+PACKS="$work/packs"
+if [ "${PRIVATE_FEED:-}" = 1 ]; then PACKS="$OUT/feed-packs"; fi
+mkdir "$PACKS"
 RELEASE_DIR="$NEW/Contents/Resources/box-release"
 if [ -z "$BOX_SIGNING_KEY" ]; then
     BOX_SIGNING_KEY=$("$NODE" -e 'process.stdout.write(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))')
@@ -286,26 +272,28 @@ for target in $RUST_TARGETS; do
     case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
     NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
         "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
-    cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
+    cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$PACKS/"
     if [ "$target" = aarch64-apple-darwin ]; then
         cp "$work/rust-$target/kuvo-install-bin" "$work/rust-$target/kuvo-install" "$RELEASE_DIR/"
-        cp "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/box-$VERSION.tar.gz"
+        cp "$PACKS/box-$VERSION-$target.tar.gz" "$PACKS/box-$VERSION.tar.gz"
     fi
 done
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     # COMPAT(2027-03-11): Sign the bridge alongside native packs until all supported updates use native packs.
     set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
 fi
-KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
+KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$PACKS/box-$VERSION.tar.gz" "$BOX_URL" \
     --rust-packs "$@" >"$work/boxes.json"
 mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-    for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
-        # COMPAT(2027-03-11): Carry the bridge pack until no supported returning release takes it.
-        [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
-            { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
-    done
+    # COMPAT(2027-03-11): Carry the bridge pack until no supported returning release takes it.
+    bridge=$("$NODE" -e 'const signed = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+        process.stdout.write(new URL(JSON.parse(Buffer.from(signed.manifest, "base64")).pack.url).pathname.split("/").pop())' "$TYPESCRIPT_BRIDGE/boxes.json")
+    cp -p "$TYPESCRIPT_BRIDGE/$bridge" "$PACKS/"
+    cp -p "$PACKS/$bridge" "$RELEASE_DIR/"
 fi
+# Local setup reads the target filename. SSH installs fetch other targets from the signed feed.
+cp "$PACKS/box-$VERSION-aarch64-apple-darwin.tar.gz" "$RELEASE_DIR/"
 
 # Signed inside out: Sparkle's programs and the framework, kuvo-keys (as Kuvo Code itself to the
 # Keychain), and the app over all of it.

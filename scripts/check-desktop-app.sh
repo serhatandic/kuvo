@@ -8,7 +8,7 @@
 #       as the app; the box's release is whole: boxes.json's signature is its key's, its version
 #       the app's, its pack the one it names (SHA-256), every file in the pack what the pack's
 #       box.json says (as `kuvo-install` and the box check it), and Kuvo Helper in it still signed,
-#       as <ID>.box. A Rust release carries every target pack boxes.json names, and the TypeScript
+#       as <ID>.box. A Rust release carries the Apple silicon pack boxes.json names, and the TypeScript
 #       bridge's pack where it names one, beside it. Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
 #       and where Info.plist names a feed, its key too (Kuvo Code's own for run.kuvo.code, never for
 #       a copy).
@@ -100,7 +100,7 @@ SPARKLE_VERSION=$(plutil -extract CFBundleShortVersionString raw -o - "$SPARKLE/
 
 # The box's release, where the app looks for it.
 RELEASE="$APP/Contents/Resources/box-release"
-for name in boxes.json kuvo-install "box-$VERSION.tar.gz"; do
+for name in boxes.json kuvo-install "box-$VERSION-aarch64-apple-darwin.tar.gz"; do
     test -f "$RELEASE/$name" || fail "its release has no $name (Contents/Resources/box-release)."
 done
 sh -n "$RELEASE/kuvo-install" || fail "its kuvo-install isn't a shell script that reads."
@@ -108,7 +108,7 @@ temporary=${TMPDIR:-/tmp}
 work=$(mktemp -d "${temporary%/}/kuvo-check-app.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/pack"
-tar -xzf "$RELEASE/box-$VERSION.tar.gz" -C "$work/pack" || fail "its release's pack doesn't unpack."
+tar -xzf "$RELEASE/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$work/pack" || fail "its release's pack doesn't unpack."
 cat >"$work/release.mjs" <<'EOF'
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -124,8 +124,6 @@ const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buff
 const key = crypto.createPublicKey({ key: spki, format: "der", type: "spki" });
 if (!crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifestBytes]), key, Buffer.from(boxes.signature, "base64"))) fail("its release's boxes.json isn't signed by the key it names.");
 if (manifest.version !== version) fail(`its release is ${manifest.version}'s, and the app is ${version}.`);
-const packed = path.join(release, `box-${version}.tar.gz`);
-if (manifest.pack.sha256 !== sha256(packed) || manifest.pack.size !== fs.statSync(packed).size) fail("its release's pack isn't the one boxes.json names.");
 // The pack's own record, as `kuvo-link.js install` checks it before anything is made.
 const box = JSON.parse(fs.readFileSync(path.join(pack, "box.json"), "utf8"));
 if (box.version !== version || box.engine !== manifest.engine) fail("its release's box.json and boxes.json name different versions.");
@@ -139,8 +137,7 @@ for (const [bundle, files] of Object.entries(box.bundles ?? {})) {
 }
 for (const name of ["bin/kuvo-box", "bin/kuvo-start", "bin/box-version"]) if (!Object.hasOwn(box.files, name)) fail(`its release's box.json names no ${name}.`);
 if (!box.bundles?.["bin/Kuvo Helper.app"]) fail("its release's box.json names no Kuvo Helper.");
-// A Rust release: every target's pack beside boxes.json, by the name its address ends in, as a box
-// given the app's folder looks for it (and the TypeScript bridge's pack, which betas take first).
+// All targets must be named, but only the local pack and bridge must be in the app.
 const beside = (what, packRef) => {
   const name = path.posix.basename(new URL(packRef.url).pathname);
   const file = path.join(release, name);
@@ -151,7 +148,9 @@ const required = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknow
 for (const target of required) if (!manifest.packs?.[target]) fail(`its release has no ${target} pack.`);
 if (manifest.pack.sha256 !== manifest.packs["aarch64-apple-darwin"].sha256) fail("its primary pack isn't the Apple silicon target pack.");
 if (manifest.spreads && !manifest.bridge) fail("a shareable release has no signed bridge.");
-for (const [target, packRef] of Object.entries(manifest.packs ?? {})) beside(`the ${target} pack`, packRef);
+const local = manifest.packs["aarch64-apple-darwin"];
+if (path.posix.basename(new URL(local.url).pathname) !== `box-${version}-aarch64-apple-darwin.tar.gz`) fail("unexpected Apple silicon pack name.");
+beside("the Apple silicon pack", local);
 // COMPAT(2027-03-11): Validate the signed transition pack until no supported update needs it.
 if (manifest.bridge) beside("the TypeScript bridge's pack", JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack);
 // And the program kuvo-install hands a Mac's making and moving to (it stages the Mac's pack as an

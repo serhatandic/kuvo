@@ -83,9 +83,9 @@ pub struct AppPack {
 }
 
 impl AppPack {
-    /// The largest one taken. (The app is about 30 MB packed.)
-    pub const LARGEST: u64 = 300_000_000;
-    const LARGEST_UNPACKED: u64 = 1_000_000_000;
+    /// App archive limits in bytes. Keep scripts/sign-box.mjs in sync.
+    pub const LARGEST: u64 = 1_000_000_000;
+    const LARGEST_UNPACKED: u64 = 3_000_000_000;
 
     fn valid(&self) -> bool {
         is_sha256(&self.sha256)

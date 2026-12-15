@@ -1123,6 +1123,10 @@ mod tests {
             app[field] = value;
             json!({here: app})
         };
+        for (field, limit) in [("size", 1_000_000_000_u64), ("unpacked", 3_000_000_000)] {
+            assert!(release(Some(with(field, json!(limit)))).app().is_some());
+            assert_eq!(release(Some(with(field, json!(limit + 1)))).app(), None);
+        }
         for wrong in [
             json!("apps"),
             json!({here: "app"}),
