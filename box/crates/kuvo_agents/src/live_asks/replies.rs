@@ -57,6 +57,7 @@ pub(super) async fn read(
     sessions: Option<&Path>,
     key: &AskKey,
     ask: &Ask,
+    posted: bool,
 ) -> io::Result<Option<Reply>> {
     let Some(sessions) = sessions else {
         return Ok(None);
@@ -79,8 +80,9 @@ pub(super) async fn read(
     .await??;
     if reply.is_none()
         && question
-        && let Some(message) = key.answer_message()
+        && (posted || key.answer_message().is_some())
     {
+        let message = key.posted_message();
         // The message line is committed first, in the old-readable agent
         // record. A crash between that commit and the reply marker must not
         // publish an unanswered card again.

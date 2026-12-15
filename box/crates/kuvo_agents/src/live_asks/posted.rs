@@ -16,7 +16,7 @@ fn path(root: &Path, key: &AskKey) -> io::Result<PathBuf> {
     if !crate::session_store::valid_id(&key.session) {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let message = key.answer_message().ok_or(ErrorKind::InvalidInput)?;
+    let message = key.posted_message();
     Ok(root
         .join(&key.session)
         .join(FOLDER)
@@ -33,7 +33,7 @@ pub(super) async fn post(
         return Ok(());
     }
     let ask = Ask::Question(question.clone());
-    if replies::read(sessions, &key, &ask).await?.is_some() {
+    if replies::read(sessions, &key, &ask, true).await?.is_some() {
         return Ok(());
     }
     let at = ask_time(sessions, &key, true).await;
@@ -113,7 +113,7 @@ pub(super) async fn restore(root: &Path, pending: &mut BTreeMap<AskKey, Pending>
                 continue;
             }
             let ask = Ask::Question(card.question);
-            match replies::read(Some(root), &key, &ask).await {
+            match replies::read(Some(root), &key, &ask, true).await {
                 Ok(None) => {
                     pending.insert(
                         key,

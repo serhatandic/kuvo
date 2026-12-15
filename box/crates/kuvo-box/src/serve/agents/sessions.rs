@@ -985,6 +985,7 @@ impl AgentSessionSource for Inventory {
     fn asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
         Box::pin(async move {
             let runs = self.runs()?;
+            runs.asks().restored().await?;
             let mut permissions = super::asks::cards(runs, id, false);
             super::asks::with_sources(&self.store, id, &mut permissions).await;
             Ok((permissions, super::asks::cards(runs, id, true)))

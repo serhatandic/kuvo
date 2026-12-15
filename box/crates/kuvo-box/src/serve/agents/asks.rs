@@ -60,6 +60,7 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
         let store = ask_store.clone();
         async move {
             let id = read_session(&store, call.param("id")).await?;
+            runs.asks().restored().await.map_err(refuse)?;
             let cards = cards(&runs, &id, true);
             Ok(RouteReply::json::<200>(forms::Status200 { data: cards }))
         }
@@ -90,6 +91,7 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
     routes.register::<answer_form::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let runs = ask_runs.clone();
         async move {
+            runs.asks().restored().await.map_err(refuse)?;
             let (key, _) = pending(&runs, call.param("id"), call.param("request"), true)?;
             let fields = call.body["answer"].as_object().cloned().ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Send the answers by field name."))?;
             runs.reply_question(key, Answer::Submitted(fields))
@@ -101,6 +103,7 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
     routes.register::<dismiss::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let runs = runs.clone();
         async move {
+            runs.asks().restored().await.map_err(refuse)?;
             let (key, _) = pending(&runs, call.param("id"), call.param("request"), true)?;
             // Turned down by its box with words: those are what the agent hears.
             let reason = call.request.path.split_once('?').and_then(|(_, query)| {
@@ -274,6 +277,7 @@ pub(crate) fn follow(runs: SessionRuns, store: SessionStore, feed: Feed) {
 /// One of a conversation's asks answered, as a lead's `answer_ask` gives it: a question's
 /// `answer`, else a permission's `decision`.
 pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &Value) -> io::Result<()> {
+    runs.asks().restored().await?;
     let questions = body.get("answer").is_some();
     let missing = || io::Error::from(io::ErrorKind::NotFound);
     let (key, _) = pending(runs, Some(session), Some(ask), questions).map_err(|_| missing())?;

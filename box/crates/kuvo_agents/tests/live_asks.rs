@@ -437,11 +437,11 @@ async fn posted_questions_survive_turn_end_and_restart_until_answered() {
     turn.end().await.unwrap();
     let key = first.pending().borrow().keys().next().unwrap().clone();
     let next = start();
-    let replay = next.for_turn(session.into(), "turn_one".into());
-    replay.end().await.unwrap();
+    assert_eq!(key.id, "call_one");
+    next.restored().await.unwrap();
     assert!(next.pending().borrow().contains_key(&key));
     next.reply(key.clone(), Reply::Question(Answer::Queued {
-        message: key.answer_message().unwrap(),
+        message: key.posted_message(),
         dismissed: false,
     })).await.unwrap();
     let last = start();

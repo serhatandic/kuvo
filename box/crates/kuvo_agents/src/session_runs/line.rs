@@ -463,6 +463,7 @@ impl Service {
     pub(super) async fn stop_line(&self, state: &mut State, session: &str) -> io::Result<()> {
         state.conversation(session).routine_stopped = true;
         let handing: BTreeSet<_> = state.conversation(session).handing.keys().cloned().collect();
+        let stopping = state.conversation(session).doing.turn().map(str::to_owned);
         let stopped = self.store.edit_line(session, move |line| {
             let mut changed = false;
             let mut removed = Vec::new();
@@ -470,8 +471,13 @@ impl Service {
             for input in &mut line.inputs {
                 changed |= input.send_now;
                 input.send_now = false;
-                // A card's answer is scoped to the turn that asked it. Stop
-                // cancels its retry, not the user's ordinary waiting messages.
+                // A delayed answer can be steering into unrelated work. Hold it
+                // like any other message when that work is stopped.
+                if let Some(turn) = input.other.get("questionTurn").and_then(Value::as_str)
+                    && Some(turn) != stopping.as_deref()
+                {
+                    continue;
+                }
                 if input.card_answer.is_some() && input.start_state.is_none() {
                     changed = true;
                     if input.steer_receipt.is_none() && !handing.contains(&input.id) {

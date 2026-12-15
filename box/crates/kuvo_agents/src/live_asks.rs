@@ -32,14 +32,16 @@ impl AskKey {
             hex::encode(&self.id)
         )
     }
-    /// Reuse one message ID for a posted question, including on rollback.
+    /// Legacy Codex cards were already answered through the message line.
     pub fn answer_message(&self) -> Option<String> {
+        self.id.starts_with("codex-question-").then(|| self.posted_message())
+    }
+
+    /// Reuse one message ID for a posted question, including on rollback.
+    pub fn posted_message(&self) -> String {
         use sha2::{Digest, Sha256};
-        (self.id.starts_with("codex-question-") || self.id.starts_with("posted-")).then(|| {
-            let bytes =
-                serde_json::to_vec(&(&self.session, &self.turn, &self.id)).expect("string tuple");
-            format!("msg_ask_{}", hex::encode(Sha256::digest(bytes)))
-        })
+        let bytes = serde_json::to_vec(&(&self.session, &self.turn, &self.id)).expect("string tuple");
+        format!("msg_ask_{}", hex::encode(Sha256::digest(bytes)))
     }
 }
 
@@ -67,6 +69,7 @@ pub enum Reply {
 type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
+    Restored(ResultSender<()>),
     Post(AskKey, QuestionAsk, ResultSender<()>),
     Ask(
         AskKey,
@@ -177,6 +180,12 @@ impl LiveAsks {
         let mut changes = self.pending.clone();
         changes.mark_unchanged();
         changes
+    }
+
+    /// Runs after the initial scan has published all open questions, even
+    /// for idle sessions without a holder to reattach.
+    pub async fn restored(&self) -> io::Result<()> {
+        self.call(Command::Restored).await
     }
 
     pub fn for_turn(&self, session: String, turn: String) -> TurnAsks {
@@ -328,7 +337,7 @@ impl TurnAsks {
         }
     }
 
-    pub async fn post_question(&self, mut ask: QuestionAsk) -> io::Result<Answer> {
+    pub async fn post_question(&self, ask: QuestionAsk) -> io::Result<Answer> {
         if ask.fields.iter().any(|field| {
             matches!(&field.kind,
             crate::session::FieldKind::String { format: Some(format), .. } if format == "password")
@@ -341,11 +350,9 @@ impl TurnAsks {
             .saved_reply(self.key(&ask.id), Ask::Question(ask.clone()))
             .await?
         {
-            return Ok(answer);
-        }
-        // Codex already has stable card IDs understood by earlier residents.
-        if !ask.id.starts_with("codex-question-") {
-            ask.id = format!("posted-{}", ask.id);
+            if !matches!(answer, Answer::Queued { .. }) {
+                return Ok(answer);
+            }
         }
         let key = self.key(&ask.id);
         self.book
@@ -417,6 +424,10 @@ async fn run(
     let mut kept = false;
     while let Some(command) = commands.recv().await {
         let command = match command {
+            Command::Restored(result) => {
+                let _ = result.send(Ok(()));
+                continue;
+            }
             Command::Keep(result) => {
                 kept = true;
                 let _ = result.send(Ok(()));
@@ -447,7 +458,7 @@ async fn run(
                 let replay = if kept {
                     Err(stopped())
                 } else {
-                    replies::read(sessions.as_deref(), &key, &ask).await
+                    replies::read(sessions.as_deref(), &key, &ask, true).await
                 };
                 if let Ok(Some(reply)) = &replay {
                     let _ = ended.send(Ended {
@@ -492,7 +503,7 @@ async fn run(
                     continue;
                 }
                 if !kept {
-                    match replies::read(sessions.as_deref(), &key, &ask).await {
+                    match replies::read(sessions.as_deref(), &key, &ask, false).await {
                         Ok(Some(reply)) => {
                             let _ = answer.send(Ok(reply.clone()));
                             let _ = ended.send(Ended {
@@ -565,12 +576,13 @@ async fn run(
                 Some((result, outcome))
             }
             Command::Cancel(key, result) => {
-                if let Some(ask) = pending.remove(&key) {
+                if pending.get(&key).is_some_and(|entry| entry.answer.is_some())
+                    && let Some(ask) = pending.remove(&key) {
                     ask.cancel();
                 }
                 Some((result, Ok(())))
             }
-            Command::Keep(_) => unreachable!("handled above"),
+            Command::Restored(_) | Command::Keep(_) => unreachable!("handled above"),
             Command::End(session, turn, result) => {
                 pending = pending
                     .into_iter()

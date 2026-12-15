@@ -793,7 +793,8 @@ impl SessionRuns {
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };
-        let words = key.answer_message().and_then(|message| {
+        let message = if posted { Some(key.posted_message()) } else { key.answer_message() };
+        let words = message.and_then(|message| {
             let text = question_answer_text(&ask, &answer, posted)?;
             Some((message, text))
         });
@@ -819,6 +820,9 @@ impl SessionRuns {
             Answer::Queued { .. } => return Err(ErrorKind::InvalidInput.into()),
         };
         input.card_answer = Some(kind);
+        if posted {
+            input.other.insert("questionTurn".into(), key.turn.clone().into());
+        }
         input.metadata = Some(
             serde_json::json!({"kuvo":{"note":"askAnswer"}})
                 .as_object()
