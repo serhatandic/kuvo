@@ -28,6 +28,7 @@ type Kind = Product["kind"];
 type Effect =
   | { kind: "payment_failed"; accountId: string; plan: PlanId | null }
   | { kind: "plan_ended"; accountId: string; plan: PlanId | null }
+  | { kind: "stop_licence_renewal"; subscriptionId: string }
   | { kind: "room_freed" }
   | { kind: "dispute"; subscriptionId: string };
 
@@ -306,8 +307,24 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       // Said once for the subscription, however many sandboxes it bills.
       if (freed) effects.push({ kind: "room_freed" });
       if (ended) effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan });
-    } else if (wasRunning && !isRunning) {
+    } else if (wasRunning && !isRunning && !licencePlan(deps, checkout.account_id)) {
       effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan: null });
+    }
+
+    if (product.kind === "licence" && (!isRunning || sub.status === "scheduled_cancel")) {
+      deps.db.run("DELETE FROM pending_licence_cancellations WHERE subscription_id = ?", sub.id);
+    } else if ((product.kind === "sandbox" || known) && licencePlan(deps, checkout.account_id, true)) {
+      // Commit the request with the payment. A repeated webhook won't run the effects again.
+      const licences = deps.db.all<{ id: string }>(
+        `SELECT id FROM subscriptions WHERE account_id = ? AND kind = 'licence' AND grant_id IS NULL
+         AND status IN ('active', 'trialing', 'past_due')`,
+        checkout.account_id,
+      );
+      for (const { id } of licences) {
+        if (deps.db.run("INSERT OR IGNORE INTO pending_licence_cancellations (subscription_id) VALUES (?)", id)) {
+          effects.push({ kind: "stop_licence_renewal", subscriptionId: id });
+        }
+      }
     }
 
     if (sub.status === "past_due" && known?.status !== "past_due") {
@@ -355,6 +372,9 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
   for (const effect of effects) {
     try {
       switch (effect.kind) {
+        case "stop_licence_renewal":
+          await stopLicenceRenewal(deps, effect.subscriptionId);
+          break;
         case "room_freed":
           await notifyWaitlist(deps);
           break;
@@ -702,6 +722,43 @@ export interface LicenceStatus {
   subscriptionId: string | null;
 }
 
+const licensedPlans = Object.values(PLANS).filter(p => p.includesLicence).map(p => `'${p.id}'`).join(", ");
+
+// A grant can provide a licence, but only a paid sandbox should change someone's billing.
+function licencePlan(deps: Deps, accountId: string, paidOnly = false) {
+  return deps.db.get<{ subscription_id: string | null }>(
+    `SELECT s.subscription_id FROM sandboxes s
+     LEFT JOIN subscriptions b ON b.id = s.subscription_id AND b.account_id = s.account_id
+     WHERE s.account_id = ?1 AND s.state = 'live' AND s.plan IN (${licensedPlans})
+       AND (?2 = 0 OR (b.kind = 'sandbox' AND b.grant_id IS NULL
+         AND (b.status = 'active' OR (b.status = 'scheduled_cancel' AND b.period_end > ?3))))
+     LIMIT 1`,
+    accountId, paidOnly ? 1 : 0, deps.clock.now(),
+  );
+}
+
+async function stopLicenceRenewal(deps: Deps, id: string): Promise<void> {
+  const effects = await oneAtATime(deps, id, async () => {
+    // Another event may have ended the sandbox or cancelled the licence while we waited.
+    const pending = deps.db.get<{ account_id: string }>(
+      `SELECT b.account_id FROM pending_licence_cancellations p JOIN subscriptions b ON b.id = p.subscription_id
+       JOIN accounts a ON a.id = b.account_id WHERE p.subscription_id = ? AND a.blocked_at IS NULL`, id,
+    );
+    if (!pending || !licencePlan(deps, pending.account_id, true)) {
+      deps.db.run("DELETE FROM pending_licence_cancellations WHERE subscription_id = ?", id);
+      return [];
+    }
+    // A previous request might have succeeded even if its response never reached us.
+    const current = await deps.creem.subscription(id);
+    if (current.id !== id) throw new Error("Unexpected licence subscription");
+    const result = runs(current, deps.clock.now()) && current.status !== "scheduled_cancel"
+      ? await deps.creem.cancel(id, "scheduled") : current;
+    if (result.id !== id) throw new Error("Unexpected licence cancellation");
+    return applySubscription(deps, result, null);
+  });
+  await runEffects(deps, effects);
+}
+
 export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
   const now = deps.clock.now();
   if (deps.db.get("SELECT 1 FROM accounts WHERE id = ?1 AND blocked_at IS NOT NULL", accountId)) {
@@ -713,17 +770,11 @@ export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
       accountId,
     )
     .find((s) => runs({ status: s.status, periodEnd: s.period_end }, now));
+  const withPlan = licencePlan(deps, accountId);
+  if (withPlan && (!bought || bought.status === "scheduled_cancel")) {
+    return { active: true, via: "plan", subscriptionId: withPlan.subscription_id };
+  }
   if (bought) return { active: true, via: "subscription", subscriptionId: bought.id };
-  const withPlan = deps.db.get<{ subscription_id: string | null }>(
-    "SELECT subscription_id FROM sandboxes WHERE account_id = ?1 AND state = 'live' AND plan IN (" +
-      Object.values(PLANS)
-        .filter((p) => p.includesLicence)
-        .map((p) => `'${p.id}'`)
-        .join(", ") +
-      ") LIMIT 1",
-    accountId,
-  );
-  if (withPlan) return { active: true, via: "plan", subscriptionId: withPlan.subscription_id };
   return { active: false, via: null, subscriptionId: null };
 }
 
@@ -733,6 +784,10 @@ export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
 /** Subscriptions whose period ended over an hour ago without word from Creem are read back (a few a minute). */
 export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<void> {
   const now = deps.clock.now();
+  const pending = deps.db.all<{ subscription_id: string }>(
+    "SELECT subscription_id FROM pending_licence_cancellations ORDER BY rowid LIMIT ?", limit,
+  );
+  await runEffects(deps, pending.map(row => ({ kind: "stop_licence_renewal", subscriptionId: row.subscription_id })));
   const due = deps.db.all<{ id: string }>(
     `SELECT id FROM subscriptions WHERE status <> 'canceled' AND period_end < ?1 AND checked_at < ?1 AND grant_id IS NULL
      ORDER BY checked_at LIMIT ?2`,

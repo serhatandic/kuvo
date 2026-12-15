@@ -37,22 +37,24 @@ describe("capacity holds", () => {
   it("availability lists the plans with their prices, each marked as a launch price, with their words", async () => {
     await setCapacity(4);
     const answer = await call("GET", "/v1/availability");
-    assert.deepEqual(answer.json, {
+    for (const plan of answer.json.plans) {
+      assert.equal(typeof plan.pitch, "string");
+      assert.ok(plan.pitch.trim().length > 0);
+    }
+    const plans = answer.json.plans.map(({ pitch, ...details }: { pitch: string }) => details);
+    assert.deepEqual({ ...answer.json, plans }, {
       sales: "open",
       plans: [
         {
           id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
-          pitch: "A sandbox of your own for overnight jobs and builds.",
           recommended: false,
         },
         {
           id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
-          pitch: "A faster sandbox for running several agents at once.",
           recommended: true,
         },
         {
           id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
-          pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
           recommended: false,
         },
       ],

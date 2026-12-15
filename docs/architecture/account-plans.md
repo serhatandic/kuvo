@@ -93,9 +93,11 @@ Computers rental from the accepted change immediately, including if the next lis
 other computers get the scheduled fields on their next successful subscription refresh.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
-name in the subscription list. All three live sandbox plans include the work licence. When a separate
-licence is also active, the account service reports that subscription first. The client never
-cancels the existing licence itself.
+name in the subscription list. All three live sandbox plans include the work licence. Once Creem confirms
+a sandbox payment, the account service schedules any separate licence to end at its paid-through
+date. The minute job retries pending requests after checking the sandbox still qualifies. Once
+Creem confirms cancellation, the account reports the sandbox as the licence source. If the
+sandbox ends first, the separate licence still covers the rest of its paid period.
 
 ## Computers
 
