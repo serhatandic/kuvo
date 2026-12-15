@@ -918,3 +918,70 @@ fn native_opencode_usage_does_not_publish_terminal_conversation_history() {
     assert!(!events[0].contains("ses_terminal"));
     assert!(!events[0].contains("Unrelated terminal conversation"));
 }
+
+#[tokio::test]
+async fn rail_orders_account_ids_by_recent_turns_across_computers() {
+    use crate::usage::{insight_mail::Scope, limits, readings::{Source, Window}, settings};
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let settings = settings::Service::new(home.path().into(), setup.handle());
+    let limits = limits::Service::new(home.path().into(), settings.clone(), Default::default(),
+        "Studio".into(), "studio".into()).with_antigravity_limits();
+    let insights = Service::new(home.path().into(), "Studio".into(), "studio".into(), "fixture")
+        .with_history(settings, limits.clone());
+    insights.peer_roster(Scope {
+        setup: Some("setup".into()), own: Some("studio".into()),
+        peers: BTreeMap::from([("mini".into(), "Mini".into())]),
+        ..Default::default()
+    }).unwrap();
+    let now = 1_800_000_000_000_i64;
+    for provider in ["claude-code", "codex-cli", "cursor", "grok-cli", "opencode-go", "antigravity"] {
+        let service = kuvo_agents::accounts::Provider::model_kind(provider).unwrap();
+        let account = limits::Account {
+            provider: provider.into(), service: serde_json::from_value(json!(service)).unwrap(),
+            account: (provider != "opencode-go").then(|| "default".into()),
+            identity: Some("abcdefabcdefabcd".into()), sign_in: provider.into(),
+            label: None, login: None, notice_card: None,
+        };
+        limits.observe(account, vec![Window {
+            id: "weekly".into(), used: 0.2, minutes: Some(10080),
+            resets_at: Some((now + 7 * DAY) as u64), read: now as u64, source: Source::Usage,
+            model: None, name: None, amount: None,
+        }], now as u64).unwrap();
+    }
+    let mut peer = limits.peer_snapshot(None, now as u64);
+    let other = peer.accounts.iter_mut().find(|a| a.provider == "antigravity").unwrap();
+    other.provider = "antigravity@work".into();
+    other.account = Some("work".into());
+    limits.peer_roster(&BTreeMap::from([("mini".into(), "Mini".into())]), None, now as u64);
+    limits.take_peer("mini", "Mini", peer, now as u64);
+    let db = insights.open().unwrap();
+    let mut seq = 0;
+    let mut add = |computer: &str, provider: &str, ago: i64, human: bool| {
+        let key = format!("event-{seq}");
+        save_event(&db, &mut seq, now, json!({
+            "key":key,"session":"ses_fixture","computer":computer,"provider":provider,
+            "account":format!("{computer}/{provider}"),"at":now-ago,"human":human
+        }), None, None, None, None, None, None, None).unwrap();
+    };
+    add("studio", "claude-code", 10, true);
+    add("studio", "codex-cli", 20, true);
+    add("studio", "opencode-go", 30, true);
+    add("mini", "opencode-go", 40, true);
+    add("mini", "antigravity@work", 5, true);
+    add("studio", "grok-cli", 15 * DAY, true);
+    add("studio", "cursor", 1, false);
+    add("studio", "cursor@removed", 1, true);
+    add("unrelated", "cursor", 2, true);
+    assert_eq!(insights.refresh_rail(now).unwrap(), Some(now + 14 * DAY - 40));
+    let order = || limits.answer(now as u64)["data"]["rail"].as_array().unwrap().iter()
+        .map(|item| item["ring"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(order(), ["opencode#abcdefabcdefabcd", "antigravity#abcdefabcdefabcd",
+        "claude#abcdefabcdefabcd", "codex#abcdefabcdefabcd", "grok#abcdefabcdefabcd", "cursor#abcdefabcdefabcd"]);
+    insights.refresh_rail(now + 14 * DAY - 40).unwrap();
+    assert_eq!(order()[0], "antigravity#abcdefabcdefabcd");
+    add("mini", "codex-cli", 1, true);
+    insights.refresh_rail(now).unwrap();
+    assert_eq!(order()[0], "codex#abcdefabcdefabcd");
+}

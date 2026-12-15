@@ -1068,3 +1068,23 @@ fn a_plan_before_its_first_reading_has_no_update_time(cx: &mut TestAppContext) {
     assert!(shown(cx, "card-claude-devbox-note"));
     assert!(!shown(cx, "ring-card-updated"));
 }
+
+#[gpui::test]
+fn rail_keeps_the_pointed_ring_until_the_pointer_leaves(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-0");
+    stand_in.set_first_ring("codex");
+    read_limits(&workspace, cx);
+    assert!(shown(cx, "ledger-claude-Max-selected"));
+    let claude_above_codex = |cx: &mut VisualTestContext| {
+        bounds(cx, "ring-claude-Max-arc-0").unwrap().top() < bounds(cx, "ring-codex-arc-0").unwrap().top()
+    };
+    assert!(claude_above_codex(cx));
+    let at = bounds(cx, "rail-sessions").unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    settle(cx);
+    assert!(claude_above_codex(cx));
+    cx.simulate_mouse_move(gpui::point(px(600.), px(400.)), None, Modifiers::default());
+    settle(cx);
+    assert!(!claude_above_codex(cx));
+}

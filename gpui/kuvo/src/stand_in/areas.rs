@@ -23,6 +23,7 @@ pub struct Areas {
     /// The setup's one update, as the box says it with your computers (`setupUpdate`).
     pub setup_update: Option<Value>,
     pub usage: UsageSample,
+    pub first_ring: Option<String>,
     /// What Insights answers, where a test or shot chose.
     pub insights: Option<super::insights::Sample>,
     pub usage_refresh_failed: bool,
@@ -374,6 +375,9 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
                 "rows": rows, "usageUpdatedAt": updated, "refreshPending": areas.usage_refresh_pending,
                 "refreshCompletedAt": areas.usage_refresh_completed.then_some(now) });
             data["rail"] = rail;
+            if let Some(first) = &areas.first_ring {
+                data["rail"].as_array_mut().unwrap().sort_by_key(|item| item["key"] != *first);
+            }
             data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
             if let Some((time, changes_at)) = &areas.usage_words {
                 say_moments(&mut data, time, *changes_at);

@@ -613,7 +613,27 @@ impl Service {
         for row in &mut rows {
             row["card"]["ringPin"] = view::pin_control(row, pins);
         }
-        let rail = view::rail(&rows, pins.unwrap_or(&empty_pins));
+        let mut rail = view::rail(&rows, pins.unwrap_or(&empty_pins));
+        // One circle per agent. Combine its accounts without changing pins or plan selection.
+        let usage = self.rail_use.lock().expect("rail usage");
+        let mut totals = BTreeMap::<&str, TurnUse>::new();
+        for row in &rows {
+            // Insights records either a known sign-in or the slot on its originating computer.
+            // A row without an identity is itself a slot, so count it just once.
+            let mut ids = BTreeSet::from([row["id"].as_str().unwrap_or_default().to_owned()]);
+            for slot in row["boxes"].as_array().into_iter().flatten() {
+                if let (Some(key), Some(provider)) = (slot["key"].as_str(), slot["provider"].as_str()) {
+                    ids.insert(format!("{key}/{provider}"));
+                }
+            }
+            let total = totals.entry(view::rail_key(row)).or_default();
+            for account in ids.iter().filter_map(|id| usage.get(id)) {
+                total.turns += account.turns;
+                total.last = total.last.max(account.last);
+            }
+        }
+        drop(usage);
+        rail.sort_by_key(|item| std::cmp::Reverse(totals.get(item["key"].as_str().unwrap_or_default()).copied()));
         self.menu.publish(&rows, now);
         let mut data = json!({"accounts":accounts,"rows":rows,"rail":rail,"services":services,"pendingComputers":pending,"refreshPending":self.refreshing.try_lock().is_err(),"refreshFailed":self.cache_error.is_some()||self.refresh_failed.load(std::sync::atomic::Ordering::Relaxed),"notificationAvailability":settings::notification_availability(),"notices":notices,"ownNotices":own_notices});
         let completed = self
