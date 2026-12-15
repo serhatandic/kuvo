@@ -42,9 +42,12 @@ pub struct Shown {
     pub owner: Option<String>,
     #[serde(default)]
     pub fields: Fields,
-    /// The operation to look for in a copy that arrives before the answer.
+    /// A tool operation to look for in a copy that arrives before the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+    /// The sending computer for an app edit. Its act ID comes from the waiting ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
     /// A note it adds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -54,6 +57,40 @@ pub struct Shown {
     /// Who made it, as the item's history names them.
     #[serde(default)]
     pub by: Value,
+}
+
+pub fn act_id(waiting: &str) -> String {
+    format!("wqa_{}", waiting.trim_start_matches("wqm_"))
+}
+
+/// A waiting write has no time limit. Every resend carries a fresh mail
+/// timestamp, but keeps its original, time-ordered act ID. Keep the greatest
+/// eight IDs per sender and item, plus the greatest ID retired. This last
+/// one fences every discarded ID even after a restart or change of main.
+pub(in crate::queue) const RECENT: usize = 8;
+
+#[derive(Clone)]
+pub(in crate::queue) struct RouteWrite {
+    pub(in crate::queue) sender: String,
+    pub(in crate::queue) id: String,
+}
+
+impl RouteWrite {
+    pub fn new(sender: &str, id: &str) -> Self {
+        Self { sender: sender.to_owned(), id: id.to_owned() }
+    }
+
+    fn receipts<'a>(&self, item: &'a Item) -> &'a [Value] {
+        store::array(item.saved.get("routeWrites").and_then(|writes| writes.get(&self.sender)))
+    }
+
+    pub fn accepted(&self, item: &Item) -> bool {
+        self.receipts(item).iter().any(|id| id.as_str() == Some(self.id.as_str()))
+    }
+
+    pub fn too_old(&self, item: &Item) -> bool {
+        self.receipts(item).get(RECENT).and_then(Value::as_str).is_some_and(|floor| self.id.as_str() < floor)
+    }
 }
 
 fn folder(store: &Store) -> PathBuf {
@@ -139,7 +176,10 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
         } else if let Some(index) = index {
             let saved = &items[index].saved;
             if shown.create && saved.contains_key("creationReceipt")
-                || shown.operation.as_ref().is_some_and(|op| saved.get("routeWrites").is_some_and(|writes| writes[op] == true))
+                || shown.sender.as_ref().is_some_and(|sender| {
+                    let write = RouteWrite::new(sender, &act_id(&entry.id));
+                    write.accepted(&items[index]) || write.too_old(&items[index])
+                })
             {
                 continue;
             }

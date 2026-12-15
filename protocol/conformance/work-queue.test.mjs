@@ -2003,6 +2003,56 @@ test("a main that isn't ready takes each deferred Work Queue write once even if 
   assert.deepEqual([during.labels, during.status, during.waitingFor], [[], "todo", undefined]);
 });
 
+test("a member keeps write receipts bounded while old and recent retries leave later changes intact", {
+  timeout: 180000,
+}, async t => {
+  const { studio, lab, main, member } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const id = (await main("POST", items, { operation: "bounded-retries", title: "Original" }, app)).json.item.id;
+  const route = items + "/" + id;
+  const copy = () => queueRows(copyQueues(lab)).find(row => row.id === id);
+  const saved = () => savedItem(ownQueues(studio), "usr_you", id);
+  await until(copy, "Lab did not get the original.", 15000, 100);
+  const ledger = path.join(queueRoot(studio), "acted.json");
+  const block = () => write(ledger, JSON.stringify({ formatVersion: 99 }));
+  const drain = async () => {
+    rmSync(ledger);
+    await until(() => !toMain(lab).length, "Lab did not finish replay.", 45000, 100);
+  };
+  const patch = async body => {
+    const answer = await member("PATCH", route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.item.id, id);
+  };
+  const comment = async () => {
+    block();
+    await patch({ comment: { text: "Same" }, status: "in-progress" });
+    assert.equal(toMain(lab).length, 1);
+    const file = path.join(queueRoot(lab), "to-main", toMain(lab)[0]);
+    const bytes = readFileSync(file);
+    await drain();
+    return () => write(file, bytes);
+  };
+  const first = await comment();
+  const size = () => Buffer.byteLength(JSON.stringify(copy()));
+  await until(() => copy()?.notes?.length === 1, "Lab did not receive the first note.", 15000, 100);
+  const initial = size();
+  for (let i = 0; i < 64; i++) await patch({ title: "Original" });
+  await until(() => copy()?.updated.at === saved().updated.at, "Lab didn't catch up.", 15000, 100);
+  assert.ok(size() <= initial + 400, "Copy grew by " + (size() - initial) + " bytes");
+  const recent = await comment();
+  await patch({ status: "todo" });
+  const before = saved();
+  assert.equal(new Set(before.notes.map(note => note.id)).size, 2);
+  block();
+  first();
+  recent();
+  await drain();
+  assert.deepEqual(saved().notes.map(note => note.id), before.notes.map(note => note.id));
+  assert.deepEqual([saved().status, saved().updated.at], ["todo", before.updated.at]);
+});
+
 test("a waiting Work Queue change the main refuses is dropped and told to the conversation that made it", {
   timeout: 180000,
 }, async t => {

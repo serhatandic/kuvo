@@ -5,7 +5,6 @@ mod edit;
 mod fences;
 mod importing;
 mod main_writes;
-use main_writes::RouteWrite;
 pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
@@ -20,7 +19,7 @@ mod tools;
 
 use kuvo_os::timer_fires::{self, Timer};
 use super::{
-    copies::{Copies, Role},
+    copies::{Copies, Role, waiting::RouteWrite},
     assignees::Assignees,
     attachments::staging::{ClientFiles, Staged},
     acts::{Acts, records::Act},
@@ -117,6 +116,7 @@ struct Writer {
     /// The Work Queue on the main (#5340): its copies, and the writes waiting for it.
     copies: Copies,
     waiting_changed: Arc<tokio::sync::Notify>,
+    route_order: main_writes::RouteOrder,
     /// Writes from other computers being made here now, by sender and act: a resend waits.
     main_acts: Arc<std::sync::Mutex<HashSet<String>>>,
     /// The computer each conversation that wrote from another computer is on.
@@ -147,6 +147,7 @@ pub(super) fn register(
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
+        route_order: Default::default(),
         sending_waiting: Default::default(),
         moving: Default::default(),
         main_acts: Default::default(),

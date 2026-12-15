@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::queue::{
-    copies::{self, Role, waiting::{self, Shown, Waiting}},
+    copies::{self, Role, waiting::{self, Shown, Waiting, act_id}},
     acts::records::{Act, Reply},
 };
 use kuvo_engine::ActiveTool;
@@ -58,24 +58,17 @@ fn carried(files: &Value) -> bool {
         })
 }
 
-fn act_id(waiting: &str) -> String {
-    format!("wqa_{}", waiting.trim_start_matches("wqm_"))
-}
-
-/// Only internal dispatch can supply this identity. Keep it with the changed
-/// item, since the transport receipt may expire or be lost after the save.
-#[derive(Clone)]
-pub(super) struct RouteWrite(String);
-
 impl RouteWrite {
-    fn new(sender: &str, id: &str) -> Self {
-        Self(key(json!(["forwarded-route", sender, id])))
-    }
-
+    /// A mail that predates the retained IDs might also be a first delivery
+    /// from an older, out-of-order writer. Never guess it succeeded or apply
+    /// it again. A refusal goes back to the writer and its waiting notice.
     pub(super) fn replay(write: Option<&Self>, store: &Store, item: &Item) -> Result<bool, Refusal> {
-        if let Some(write) = write
-            && item.saved.get("routeWrites").is_some_and(|writes| writes[&write.0] == true)
-        {
+        let Some(write) = write else { return Ok(false) };
+        if write.too_old(item) {
+            return Err(Refusal::new(StatusCode::CONFLICT,
+                "This change is too old to tell whether it was saved. Check the item before trying again."));
+        }
+        if write.accepted(item) {
             storage::seal_item(&store.root.join("queues"), &item.owner, &item.id).map_err(storage_refusal)?;
             return Ok(true);
         }
@@ -83,11 +76,40 @@ impl RouteWrite {
     }
 
     pub(super) fn record(&self, row: &mut Value) -> Result<(), Refusal> {
+        let invalid = || internal("Invalid Work Queue write receipts");
         if !row["routeWrites"].is_null() && !row["routeWrites"].is_object() {
-            return Err(internal("Invalid Work Queue write receipts"));
+            return Err(invalid());
         }
-        row["routeWrites"][&self.0] = true.into();
+        let kept = &mut row["routeWrites"][&self.sender];
+        if kept.is_null() {
+            *kept = json!([]);
+        }
+        let ids = kept.as_array_mut().ok_or_else(invalid)?;
+        let index = ids.partition_point(|id| id.as_str().is_some_and(|id| id > self.id.as_str()));
+        ids.insert(index, self.id.clone().into());
+        ids.truncate(waiting::RECENT + 1);
         Ok(())
+    }
+}
+
+// Do not let a burst of simultaneous edits from this computer overtake a
+// slow first send. Once a call has staged its write, send_waiting already
+// drains the outbox in order. Other items needn't wait on this one's reply.
+type ItemLock = tokio::sync::Mutex<()>;
+
+#[derive(Clone, Default)]
+pub(super) struct RouteOrder(Arc<std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<ItemLock>>>>);
+
+impl RouteOrder {
+    fn item(&self, id: &str) -> Arc<ItemLock> {
+        let mut locks = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(ItemLock::default());
+        locks.insert(id.to_owned(), Arc::downgrade(&lock));
+        lock
     }
 }
 
@@ -218,7 +240,12 @@ impl Writer {
             .collect();
         // (A paired device's change isn't kept to send later: its grant is checked here, now.)
         let shown = if paired || super::notes::changing(&body) { None } else { self.shown_for_app(request, &body, item).await? };
-        let path = if let Some(id) = self.item_id(item).await? {
+        let target = self.item_id(item).await?;
+        let _order = match &target {
+            Some(id) => Some(self.route_order.item(id).lock_owned().await),
+            None => None,
+        };
+        let path = if let Some(id) = target {
             let rest = request.path.strip_prefix("kuvo/work-queue/items/").unwrap_or_default();
             let suffix = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
             format!("kuvo/work-queue/items/{id}{suffix}")
@@ -466,11 +493,13 @@ impl Writer {
         // App creates use their deterministic item ID and creation receipt.
         if let Some(here) = self.peers.view().roster.here {
             let sender = kuvo_wire::keys::encode(&here);
-            shown.operation = match kind {
-                Kind::Tool if !act["operation"].is_string() => Some(key(json!(["forwarded-tool", sender, act_id(&id)]))),
-                Kind::Route if !shown.create => Some(RouteWrite::new(&sender, &act_id(&id)).0),
-                _ => None,
-            };
+            match kind {
+                Kind::Tool if !act["operation"].is_string() => {
+                    shown.operation = Some(key(json!(["forwarded-tool", sender, act_id(&id)])));
+                }
+                Kind::Route if !shown.create => shown.sender = Some(sender),
+                _ => {}
+            }
         }
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
         let waits = if after_move {
@@ -711,8 +740,7 @@ impl Writer {
                 None => match kind {
                     Kind::Route => {
                         let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
-                        let write = entry.shown.operation.clone().map(RouteWrite)
-                            .unwrap_or_else(|| RouteWrite::new(&here, &act_id(&entry.id)));
+                        let write = RouteWrite::new(entry.shown.sender.as_deref().unwrap_or(&here), &act_id(&entry.id));
                         self.member_route(entry.act.clone(), write).await
                     }
                     Kind::Tool => {
