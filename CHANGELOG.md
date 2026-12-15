@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can allow or decline OpenCode’s web search request and choose a search provider in the conversation.
+
 - The green check in the title bar disappears ten minutes after your computers finish updating.
 
 - Starter now includes the work licence, just like Pro and Max. When a sandbox covers your next work licence renewal, the separate licence stops renewing and stays valid through the period you paid for. You can turn renewal back on in the billing portal.

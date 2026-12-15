@@ -61,7 +61,7 @@ async function scripted(check, extra = {}) {
       return done.json();
     };
     const own = () => heard("created").find(row => row.session === session)?.session ?? heard("created")[0].session;
-    await check({call, route, log, heard, rows, working, waits, send, ended, asks, native,
+    await check({call, route, home, session, log, heard, rows, working, waits, send, ended, asks, native,
       shell: (what, body, id = own()) => native(`/${id}/fixture-shell-${what}`, body)});
   } finally {
     let pid;
@@ -77,6 +77,50 @@ async function scripted(check, extra = {}) {
 const byItself = rows => rows.filter(row => row.metadata?.source === "agent");
 const outcomes = rows => rows.filter(row => row.type === "idle").map(row => row.outcome);
 const prompts = (heard, id) => heard("prompt").filter(row => row.id === id).length;
+
+test("OpenCode receives tool decisions and web search consent on their original requests", {skip, timeout: 90000}, async () => {
+  await scripted(async ({call, route, home, session, heard, waits, send, ended, asks, shell}) => {
+    const header = path.join(home, "agents/sessions", session, "session.json");
+    const saved = JSON.parse(fs.readFileSync(header, "utf8"));
+    const actions = ["websearch", "new_tool"];
+    saved.permissions = [...saved.permissions ?? [], ...actions.map(action => ({action, resource: "*", effect: "ask"}))];
+    write(header, JSON.stringify(saved));
+    await send("msg_first");
+    let turns = 1;
+    await ended(turns);
+    const answer = async (kind, body) => {
+      const ask = await waits(async () => (await asks())[0], "No ask.");
+      assert.equal(ask.kind, kind);
+      assert.equal(ask.session, session);
+      if (kind === "permission") {
+        const choices = ask.choices.map(choice => choice.answer);
+        for (const key of ["once", "always", "reject"]) assert.ok(choices.includes(key), key);
+      }
+      const result = await call("POST", `${route}/asks/${encodeURIComponent(ask.id)}`, body);
+      assert.equal(result.status, 200, result.text);
+      assert.equal(outcomes(await ended(++turns)).at(-1), "succeeded");
+      assert.deepEqual(await asks(), []);
+    };
+    for (const action of actions) {
+      const id = "per_" + action, decision = action === "websearch" ? "once" : "reject";
+      await shell("ended", {report: "msg_" + action, ask: id, words: "Done.",
+        permission: {action, resources: ["query"], save: ["*"], metadata: {query: "query"}}});
+      await answer("permission", {answer: decision});
+      assert.deepEqual(heard("permission").at(-1), {kind: "permission", id, decision});
+    }
+    const form = {id: "frm_search", title: "Web Search", metadata: {kind: "websearch.provider"},
+      fields: [{key: "choice", type: "string", required: true, custom: false,
+        options: ["allow", "choose", "disable"].map(value => ({value, label: value}))}]};
+    await shell("ended", {report: "msg_consent", form, words: "Done."});
+    await answer("permission", {answer: "always"});
+    await shell("ended", {report: "msg_unknown", words: "Done.", form: {id: "frm_other", fields: []}});
+    await answer("other", {dismiss: true});
+    assert.deepEqual(heard("form"), [
+      {kind: "form", method: "POST", op: "form/frm_search/reply", body: {answer: {choice: "allow"}}},
+      {kind: "form", method: "DELETE", op: "form/frm_other", body: {}},
+    ]);
+  });
+});
 
 test("an ended command's turn shows with its ask and its tool, and the wake after it goes once", {skip, timeout: 90000}, async () => {
   await scripted(async ({call, route, heard, rows, working, waits, send, ended, asks, native, shell}) => {
