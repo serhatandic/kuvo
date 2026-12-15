@@ -58,7 +58,7 @@ pub(super) fn add(
 }
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
-const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
 
 /// A list that isn't a project's, cut as a project's is: its first sessions in the order they show,
 /// how many it has, when its newest changed, and what "Show more" adds.

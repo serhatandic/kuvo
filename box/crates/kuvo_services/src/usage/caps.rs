@@ -54,7 +54,7 @@ pub fn rows(
             let mut row = json!({"id":format!("{prefix}{field}"),"title":title,"kind":"text","unit":unit(),
                 "value":value,"placeholder":placeholder,"can":can,"based":based});
             // Only conversation meters take these fields. Settings rows use the title and id.
-            if follows.is_some() {
+            if follows.is_some() && !account {
                 row["window"] = json!(field);
                 row["short"] = json!(short);
             }

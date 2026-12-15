@@ -651,14 +651,7 @@ pub fn notices(service: &Service, notices: Notices) {
             Milestone::UnderTenPercent => {
                 ("Almost Out", "Under 10% usage remaining for this window.")
             }
-            Milestone::HealthyToClose => (
-                "Cutting It Close",
-                "Projected to finish close to your limit.",
-            ),
-            Milestone::CloseToRunningOut => (
-                "Will Run Out",
-                "Projected to finish before the limit resets.",
-            ),
+            Milestone::HealthyToClose | Milestone::CloseToRunningOut => return true,
         };
         let mut data = json!({"notice":fact.id,"row":fact.row,"open":fact.open,"at":fact.at.to_string()});
         if delivery == kuvo_setup::usage_notices::Delivery::InKuvo {
@@ -730,7 +723,7 @@ async fn usage_notices_open_the_account_that_crossed_each_limit() {
 
     let kept = history.read();
     assert_eq!(kept.iter().map(|entry| entry.notice.title.as_str()).collect::<Vec<_>>(),
-        ["Almost Out", "Cutting It Close", "Will Run Out"]);
+        ["Almost Out"]);
     for entry in kept {
         assert_eq!(entry.notice.data["open"], "usage:claude#abcdefabcdefabcd|office|account-agents-claude-code@work");
     }

@@ -240,8 +240,7 @@ pub enum UsageSample {
     Landing,
     /// The same, Max's 5-hour used up until it resets at 15:11.
     LandingOut,
-    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max on pace to run
-    /// out, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
+    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
     /// The same with four Antigravity accounts, Claude before its first reading, and Codex with no reset.
     CardsFew,
@@ -259,7 +258,7 @@ pub enum UsageSample {
     /// its week, the foot names only $20's 5-hour, and $20's sign-in has expired (Sign In).
     CardsSaid,
     /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
-    /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
+    /// on serhat-mbp with weekly usage, and Max 20x on devbox not read yet.
     CardsPlans,
     CardsUnread,
     /// The Cards sample where one of Antigravity's plans, Research, has far more to show than the
@@ -1248,20 +1247,14 @@ fn ringed(rows: &mut [Value], rail: &mut Value, areas: &Areas) {
 
 fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value) {
     let sep = json!({ "text": " · ", "tone": "faint" });
-    let five = |at: f64| (at / (5.0 * MINUTE)).round() * 5.0 * MINUTE;
-    // A window, and its line as the box words it: `runs` (when it runs out), else used up at 100%, else lasting.
-    let window = |id: &str, title: &str, used: f64, resets: f64, minutes: u32, runs: Option<f64>, known: bool| {
+    let window = |id: &str, title: &str, used: f64, resets: f64, minutes: u32| {
         let left = 1.0 - used;
         let resets_at = now + resets;
         let pct = format!("{:.0}% left", left * 100.0);
         let (tone, words) = if used >= 1.0 {
             ("danger", json!([{ "text": "Back at ", "at": resets_at, "as": "time", "tone": "danger", "strong": true }]))
-        } else if let Some(runs) = runs {
-            ("warning", json!([{ "text": pct }, sep, { "text": "runs out ~", "at": five(now + runs), "as": "time", "tone": "warning", "strong": true }, { "text": ", resets ", "at": resets_at, "as": "time", "tone": "muted" }]))
-        } else if known {
-            ("calm", json!([{ "text": pct, "tone": "muted" }, sep, { "text": "lasts until reset", "tone": "muted" }]))
         } else {
-            ("calm", json!([{ "text": pct, "tone": "muted" }, sep, { "text": "resets ", "at": resets_at, "as": "time", "tone": "muted" }]))
+            (if used >= 0.9 { "warning" } else { "calm" }, json!([{ "text": pct, "tone": "muted" }, sep, { "text": "resets ", "at": resets_at, "as": "time", "tone": "muted" }]))
         };
         let short = minutes < 1440;
         let card_title = if minutes == 300 { "5-hour" } else { "Weekly" };
@@ -1274,15 +1267,13 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             json!({ "window": id, "title": card_title, "left": left, "tone": tone, "words": words, "resets": { "text": "", "at": resets_at, "as": written, "tone": "muted" } }),
         )
     };
-    // What needs you of an account, as the box says it at its card's foot: each window used up,
-    // then each that runs out, the soonest first; at most two.
+    // What needs you of an account, as the box says it at its card's foot: each window used up.
     let insights_of = |card: &Value| -> Vec<Value> {
         let mut said: Vec<(bool, f64, Value)> = card["lines"].as_array().into_iter().flatten().filter(|line| line["stale"] != true).filter_map(|line| {
             let title = line["title"].as_str().unwrap_or_default();
             let at = |tone: &str| line["words"].as_array().into_iter().flatten().find(|word| word["tone"] == tone).and_then(|word| word["at"].as_f64());
             match line["tone"].as_str() {
                 Some("danger") => at("danger").map(|at| (true, at, json!({ "window": line["window"], "words": [{ "text": format!("{title} used up · "), "tone": "muted" }, { "text": "back at ", "at": at, "as": "time", "tone": "danger" }] }))),
-                Some("warning") => at("warning").map(|at| (false, at, json!({ "window": line["window"], "words": [{ "text": format!("{title} runs out "), "tone": "muted" }, { "text": "~", "at": at, "as": "time", "tone": "warning" }] }))),
                 _ => None,
             }
         }).collect();
@@ -1330,12 +1321,12 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
     let single = |row: &Value| json!({ "key": row["service"], "rows": [row["id"]], "ring": row["id"], "selected": row["id"], "title": row["card"]["title"], "dot": row["card"]["dot"] });
     // (Claude's two accounts, named as the box names them: its plan as read now, and whose.)
     let claude_max = || row("claude#max", "claude", "Claude Code · Ultra · sam@example.com", "Max", "Ultra", vec![
-        window("five_hour", "Session", 0.62, 2.5 * HOUR, 300, Some(1.6 * HOUR), true),
-        window("seven_day", "Weekly", 0.44, 4.0 * DAY, 10080, None, true),
+        window("five_hour", "Session", 0.62, 2.5 * HOUR, 300),
+        window("seven_day", "Weekly", 0.44, 4.0 * DAY, 10080),
     ], json!({ "title": "Claude Code · Ultra · sam@example.com", "name": "Ultra · sam@example.com" }));
     let claude_twenty = || row("claude#twenty", "claude", "Claude Code · Max · sam@studio.example", "$20", "Max", vec![
-        window("five_hour", "Session", 1.0, 3.9 * HOUR, 300, None, true),
-        window("seven_day", "Weekly", 0.74, 1.5 * DAY, 10080, None, true),
+        window("five_hour", "Session", 1.0, 3.9 * HOUR, 300),
+        window("seven_day", "Weekly", 0.74, 1.5 * DAY, 10080),
     ], json!({ "title": "Claude Code · Max · sam@studio.example", "name": "Max · sam@studio.example" }));
     let codex = |resets: bool| {
         let mut card = json!({ "title": "Codex", "name": "Pro" });
@@ -1350,14 +1341,14 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             });
         }
         row("codex#pro", "codex", "Codex", "", "Pro", vec![
-            window("primary", "Session", 0.22, 3.2 * HOUR, 300, None, true),
-            window("secondary", "Weekly", 0.69, 1.7 * DAY, 10080, None, true),
+            window("primary", "Session", 0.22, 3.2 * HOUR, 300),
+            window("secondary", "Weekly", 0.69, 1.7 * DAY, 10080),
         ], card)
     };
-    // An agent's many: each account (its name, the 5-hour and week used, running out, in use, or unknown).
-    let lab = |name: &str, five_used: f64, week_used: f64, runs: Option<f64>, in_use: bool, unknown: bool| {
+    // An agent's many: each account (its name, the 5-hour and week used, in use, or unknown).
+    let lab = |name: &str, five_used: f64, week_used: f64, in_use: bool, unknown: bool| {
         let id = format!("antigravity#{}", name.to_lowercase().replace(' ', "-"));
-        let windows = if unknown { Vec::new() } else { vec![window("gemini-5h", "Gemini · 5-hour", five_used, 3.0 * HOUR, 300, runs, true), window("gemini-weekly", "Gemini · Weekly", week_used, 5.0 * DAY, 10080, None, true)] };
+        let windows = if unknown { Vec::new() } else { vec![window("gemini-5h", "Gemini · 5-hour", five_used, 3.0 * HOUR, 300), window("gemini-weekly", "Gemini · Weekly", week_used, 5.0 * DAY, 10080)] };
         let mut card = json!({ "title": format!("Antigravity · {name}"), "name": name, "inUse": in_use });
         if unknown {
             card["note"] = json!("Google isn\u{2019}t counting this account\u{2019}s use yet, so what\u{2019}s left is unknown.");
@@ -1415,10 +1406,10 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let mut claude = row("claude#own", "claude", "Claude", "", "Max 20x", Vec::new(), json!({ "title": "Claude", "name": "Max 20x", "note": "Fills in once a session runs on this account" }));
             claude.as_object_mut().unwrap().remove("checked");
             let mut labs = vec![
-                lab("Lab 07", 1.0, 0.8, None, false, false),
-                lab("Lab 12", 0.82, 0.46, Some(1.0 * HOUR), true, false),
-                lab("Personal", 0.34, 0.2, None, false, false),
-                lab("Studio", 0.12, 0.3, None, false, false),
+                lab("Lab 07", 1.0, 0.8, false, false),
+                lab("Lab 12", 0.82, 0.46, true, false),
+                lab("Personal", 0.34, 0.2, false, false),
+                lab("Studio", 0.12, 0.3, false, false),
             ];
             // Studio, last read three hours ago: all its readings old, as the box says.
             let studio = labs.last_mut().unwrap();
@@ -1447,12 +1438,12 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 row
             };
             let local = on(row("claude#mini-local", "claude", "Claude · Max", "mini-local", "Max 20x", vec![
-                window("five_hour", "5-hour", 0.36, 2.2 * HOUR, 300, None, true),
-                window("seven_day", "Weekly", 1.0, 1.4 * DAY, 10080, None, true),
+                window("five_hour", "5-hour", 0.36, 2.2 * HOUR, 300),
+                window("seven_day", "Weekly", 1.0, 1.4 * DAY, 10080),
             ], json!({ "title": "Claude · Max", "name": "Max" })), "mini-local");
             let serhat = on(row("claude#serhat-mbp", "claude", "Claude · Max", "serhat-mbp", "Max 20x", vec![
-                window("five_hour", "5-hour", 0.12, 3.6 * HOUR, 300, None, true),
-                window("seven_day", "Weekly", 0.88, 2.4 * DAY, 10080, Some(1.6 * DAY), true),
+                window("five_hour", "5-hour", 0.12, 3.6 * HOUR, 300),
+                window("seven_day", "Weekly", 0.88, 2.4 * DAY, 10080),
             ], json!({ "title": "Claude · Max", "name": "Max" })), "serhat-mbp");
             let mut devbox = on(row("claude#devbox", "claude", "Claude · Max 20x", "devbox", "Max 20x", Vec::new(), json!({ "title": "Claude · Max 20x", "name": "Max 20x", "note": "Fills in once a session runs on this account" })), "devbox");
             devbox.as_object_mut().unwrap().remove("checked");
@@ -1466,8 +1457,8 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         UsageSample::CardsAsOf => {
             let read = now - 3.0 * HOUR;
             let mut only = row("antigravity#own", "antigravity", "Antigravity", "", "Pro", vec![
-                window("gemini-5h", "Gemini · 5-hour", 0.35, 1.5 * HOUR, 300, None, false),
-                window("gemini-weekly", "Gemini · Weekly", 0.52, 4.0 * DAY, 10080, None, false),
+                window("gemini-5h", "Gemini · 5-hour", 0.35, 1.5 * HOUR, 300),
+                window("gemini-weekly", "Gemini · Weekly", 0.52, 4.0 * DAY, 10080),
             ], json!({ "title": "Antigravity", "name": "Pro" }));
             for window in only["windows"].as_array_mut().unwrap() {
                 window["read"] = json!(read);
@@ -1495,10 +1486,10 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         }
         UsageSample::CardsRead | UsageSample::CardsMixed => {
             let mut lines = vec![
-                window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300, None, false),
-                window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080, None, false),
-                window("gemini-5h", "Gemini · 5-hour", 0.03, 3.9 * HOUR, 300, None, false),
-                window("gemini-weekly", "Gemini · Weekly", 0.90, 3.2 * DAY, 10080, None, false),
+                window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300),
+                window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080),
+                window("gemini-5h", "Gemini · 5-hour", 0.03, 3.9 * HOUR, 300),
+                window("gemini-weekly", "Gemini · Weekly", 0.90, 3.2 * DAY, 10080),
             ];
             for (window, line) in &mut lines {
                 line["title"] = window["title"].clone();
@@ -1540,25 +1531,25 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         UsageSample::Landing | UsageSample::LandingOut => {
             // Claude's two plans (Max, and Pro for the evenings), Codex, Antigravity and Grok.
             let five = if sample == UsageSample::LandingOut {
-                window("five_hour", "Session", 1.0, 2.3 * HOUR, 300, None, true)
+                window("five_hour", "Session", 1.0, 2.3 * HOUR, 300)
             } else {
-                window("five_hour", "Session", 0.93, 2.3 * HOUR, 300, Some(0.45 * HOUR), true)
+                window("five_hour", "Session", 0.93, 2.3 * HOUR, 300)
             };
             let max = row("claude#max", "claude", "Claude · Max", "Max", "Max 20x", vec![
                 five,
-                window("seven_day", "Weekly", 0.64, 4.0 * DAY, 10080, None, true),
+                window("seven_day", "Weekly", 0.64, 4.0 * DAY, 10080),
             ], json!({ "title": "Claude · Max", "name": "Max" }));
             let pro = row("claude#pro", "claude", "Claude · Pro", "Pro", "Pro", vec![
-                window("five_hour", "Session", 0.12, 3.9 * HOUR, 300, None, true),
-                window("seven_day", "Weekly", 0.2, 5.0 * DAY, 10080, None, true),
+                window("five_hour", "Session", 0.12, 3.9 * HOUR, 300),
+                window("seven_day", "Weekly", 0.2, 5.0 * DAY, 10080),
             ], json!({ "title": "Claude · Pro", "name": "Pro" }));
             let codex = codex(false);
             let gemini = row("antigravity#pro", "antigravity", "Antigravity", "", "Pro", vec![
-                window("gemini-5h", "Gemini · 5-hour", 0.12, 4.2 * HOUR, 300, None, true),
-                window("gemini-weekly", "Gemini · Weekly", 0.35, 3.0 * DAY, 10080, None, true),
+                window("gemini-5h", "Gemini · 5-hour", 0.12, 4.2 * HOUR, 300),
+                window("gemini-weekly", "Gemini · Weekly", 0.35, 3.0 * DAY, 10080),
             ], json!({ "title": "Antigravity", "name": "Pro" }));
             let grok = row("grok#super", "grok", "Grok", "", "SuperGrok", vec![
-                window("week", "Weekly", 0.09, 6.0 * DAY, 10080, None, true),
+                window("week", "Weekly", 0.09, 6.0 * DAY, 10080),
             ], json!({ "title": "Grok", "name": "SuperGrok" }));
             let rail = json!([group(vec![max.clone(), pro.clone()]), single(&codex), single(&gemini), single(&grok)]);
             (vec![max, pro, codex, gemini, grok], rail)
@@ -1566,23 +1557,23 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         _ => {
             let (max, twenty, codex) = (claude_max(), claude_twenty(), codex(true));
             let mut labs = vec![
-                lab("Lab 07", 1.0, 0.8, None, false, false),
-                lab("Lab 12", 0.82, 0.46, Some(1.0 * HOUR), true, false),
-                lab("Research", 0.69, 0.5, Some(1.8 * HOUR), false, false),
+                lab("Lab 07", 1.0, 0.8, false, false),
+                lab("Lab 12", 0.82, 0.46, true, false),
+                lab("Research", 0.69, 0.5, false, false),
             ];
             let lefts = [0.36, 0.42, 0.47, 0.53, 0.58, 0.61, 0.66, 0.7, 0.74, 0.79, 0.83, 0.88, 0.92, 1.0];
             for (ix, left) in lefts.iter().enumerate() {
-                labs.push(lab(&format!("Lab {:02}", ix + 20), 1.0 - left, 0.3, None, false, false));
+                labs.push(lab(&format!("Lab {:02}", ix + 20), 1.0 - left, 0.3, false, false));
             }
             for name in ["Lab 08", "Lab 13", "Lab 17"] {
-                labs.push(lab(name, 0.0, 0.0, None, false, true));
+                labs.push(lab(name, 0.0, 0.0, false, true));
             }
             if matches!(sample, UsageSample::CardsTall | UsageSample::CardsRingLow) {
                 labs[2] = row("antigravity#research", "antigravity", "Antigravity · Research", "Research", "Pro", vec![
-                    window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300, None, true),
-                    window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080, None, true),
-                    window("gemini-5h", "Gemini · 5-hour", 0.69, 3.0 * HOUR, 300, None, true),
-                    window("gemini-weekly", "Gemini · Weekly", 0.5, 5.0 * DAY, 10080, None, true),
+                    window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300),
+                    window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080),
+                    window("gemini-5h", "Gemini · 5-hour", 0.69, 3.0 * HOUR, 300),
+                    window("gemini-weekly", "Gemini · Weekly", 0.5, 5.0 * DAY, 10080),
                 ], json!({ "title": "Antigravity · Research", "name": "Research", "inUse": false, "resets": codex["card"]["resets"] }));
             }
             let (mut max, mut twenty) = (max, twenty);

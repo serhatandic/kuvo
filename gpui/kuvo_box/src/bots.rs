@@ -436,6 +436,8 @@ pub enum WorkState {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct WorkSession {
     #[serde(default)]
+    pub acknowledged: bool,
+    #[serde(default)]
     pub provider: Option<String>,
     pub session: String,
     #[serde(default)]

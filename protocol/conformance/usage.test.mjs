@@ -2531,7 +2531,7 @@ test('Insights groups bot chats, overseen starts and nested subagents without ex
   const bySession=await read('&session=ses_task');assert.equal(bySession.totals.tokens,3*652);assert.deepEqual(bySession.lists.find(l=>l.key==='sessions').rows.map(r=>r.id).sort(),['ses_task','ses_task_sub','ses_task_sub_sub']);
 });
 
-test('accepted pace and available accounts determine cards and rail, even after restart',async t=>{
+test('cards and rail ignore legacy pace data, even after restart',async t=>{
   const crypto=await import('node:crypto');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const latest=Math.floor(Date.now()/300000)*300000,start=latest-30*60000,reset=start+3*3600000;
@@ -2553,11 +2553,14 @@ test('accepted pace and available accounts determine cards and rail, even after 
     const response=await request(listener,'GET','kuvo/agents/api/kuvo/limits');assert.equal(response.status,200,response.text);
     const data=response.json.data;const [fast,slow,empty]=['codex-cli','codex-cli@a1','codex-cli@a2'].map(id=>data.rows.find(r=>r.provider===id));
     assert.ok(fast&&slow&&empty);
-    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.name,fast.plan);
-    assert.deepEqual(unsaid(fast.card.lines[0].words),[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
-    assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
+    for (const row of [fast,slow]) {
+      assert.equal(row.card.dot,undefined);
+      assert.equal(row.card.tone,'calm');
+      assert.equal(row.card.lines[0].words.at(-1).at,reset);
+      assert.equal(row.card.insights?.length??0,0);
+    }
     assert.equal(empty.card.dot,'danger');assert.deepEqual(unsaid(empty.card.lines[0].words),[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
-    const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,fast.id);assert.deepEqual(rail.meter,{window:"primary",left:0.4,tone:"warning",freshUntil:latest+30*60000});assert.equal(rail.selected,empty.id);assert.equal(rail.summary,'1 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
+    const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,fast.id);assert.deepEqual(rail.meter,{window:"primary",left:0.4,tone:"calm",freshUntil:latest+30*60000});assert.equal(rail.selected,empty.id);assert.equal(rail.summary,'2 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
     const meter=fast.usage.meters[0];assert.equal(meter.title,'5-hour');assert.equal(meter.readAt,latest);assert.equal(meter.share,0.6);assert.equal(meter.value,'60%');assert.equal(meter.resetsAt,reset);assert.ok(meter.freshForMs>0);
     return unsaid({cards:[fast.card,slow.card,empty.card],rail});
   };
@@ -4368,8 +4371,8 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
   for(const view of await Promise.all(calls.map(read)))for(const secret of ['fixture-studio','fixture-lab','fixture-third','fixture-common-account','fixture-other-account'])assert.ok(!JSON.stringify(view).includes(secret));
 });
 
-test('accepted session pace warnings publish their exact named account and milestone once',t=>paceWarnings(t,false));
-test('shared usage notices deliver each pace warning in its chosen mode',t=>paceWarnings(t,true));
+test('old pace settings do not produce notices',t=>paceWarnings(t,false));
+test('old shared pace settings do not produce notices',t=>paceWarnings(t,true));
 
 async function paceWarnings(t,shared) {
   const crypto=await import('node:crypto');const codex=await scriptedCodex();t.after(()=>codex.close());
@@ -4392,20 +4395,7 @@ async function paceWarnings(t,shared) {
   const base='kuvo/agents/api/kuvo/limits';const answer=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
   let count=0;const sample=async used=>{const label='pace '+ ++count;codex.script(label,[['account/rateLimits/updated',{rateLimits:{primary:{usedPercent:used,windowDurationMins:300,resetsAt:Math.floor(reset/1000)}}}]]);await codex.prompt(id,label);await codex.idles(id,count);return until(async()=>{const d=await answer();return d.rows.find(r=>r.provider==='codex-cli')?.rings?.short?.used===used/100&&d;},'The pace turn was not accepted');};
   assert.deepEqual((await answer()).notices,[]);
-  const close=await sample(28.5);assert.deepEqual(close.notices.map(n=>n.milestone),['healthyToClose']);
-  const row=close.rows.find(r=>r.provider==='codex-cli'),fact=close.notices[0];assert.equal(fact.accountName,row.title);assert.equal(fact.windowName,row.windows[0].title);
-  const red=await sample(32);assert.deepEqual(red.notices.map(n=>n.milestone).sort(),['closeToRunningOut','healthyToClose']);
-  assert.equal(red.notices.find(n=>n.milestone==='healthyToClose').id,fact.id);
-  const repeated=await sample(33);assert.deepEqual(repeated.notices.map(n=>n.id),red.notices.map(n=>n.id));
-  if (shared) {
-    const warnings = await until(async()=>{
-      const {notices} = (await request(listener,'GET','kuvo/notices')).json;
-      const entries = notices.filter(n=>red.notices.some(f=>f.id===n.notice.data?.notice));
-      return entries.length===2 && entries;
-    },'Both pace warnings should reach the bell');
-    assert.equal(warnings.find(n=>n.notice.title==='Cutting It Close').notice.data.system,'0');
-    assert.notEqual(warnings.find(n=>n.notice.title==='Will Run Out').notice.data.system,'0');
-  }
+  for (const used of [28.5,33,80]) assert.deepEqual((await sample(used)).notices,[]);
 }
 
 test('a setup change invalidates kept warning decisions without removing its account readings',async t=>{

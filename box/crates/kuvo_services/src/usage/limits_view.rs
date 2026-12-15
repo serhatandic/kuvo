@@ -32,7 +32,6 @@ enum Tone {
 #[serde(rename_all = "lowercase")]
 enum WordTone {
     Danger,
-    Warning,
     Muted,
     Faint,
 }
@@ -146,7 +145,7 @@ fn name_parts(lines: &mut Vec<Line>) {
         start = end;
     }
 }
-/// A window that needs you, said at a card's foot: used up, or on pace to run out before it resets.
+/// A window that needs you, said at a card's foot: used up.
 #[derive(Serialize)]
 struct Insight {
     window: String,
@@ -156,11 +155,10 @@ struct Insight {
     urgency: Urgency,
 }
 /// A used-up window keeps an account blocked until it resets. Of those windows the last
-/// reset (or an unknown reset) sets the account's return. Forecasts still sort soonest first.
+/// reset (or an unknown reset) sets the account's return.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Urgency {
     UsedUp(Reverse<u64>),
-    RunsOut(u64),
 }
 /// What a card offers to do about an account: Sign In where its sign-in has expired (a client opens
 /// its Accounts).
@@ -246,8 +244,7 @@ struct Card {
     in_use: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     resets: Option<Resets>,
-    /// Where a current reading shows trouble: the blocking limit first, then the soonest
-    /// forecast. At most two windows.
+    /// Up to two used-up windows, ordered by reset time.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     insights: Vec<Insight>,
     /// The window a closed row of this account shows: the one blocking it, else the tightest.
@@ -769,7 +766,7 @@ fn resets(row: &Value) -> Option<Resets> {
     })
 }
 pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize) -> Value {
-    use crate::usage::readings::CardPrediction;
+
     let mut trails = ordered_trails(entry);
     let total = trails.len();
     trails.retain(|t| !t.current.aged_out(now));
@@ -793,7 +790,6 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     });
     let mut lines = vec![];
     let mut insights = vec![];
-    let mut warning = false;
     let mut danger = false;
     if row["ended"] != true {
         for trail in trails {
@@ -830,10 +826,9 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             }
             let left = (1. - w.used).clamp(0., 1.);
             let percent = format!("{}% left", (left * 100.).round());
-            let prediction = (!stale).then(|| trail.card_prediction(now)).flatten();
-            // (What needs you, for the foot: from a current reading only.)
-            match prediction.as_ref().filter(|_| !stale) {
-                Some(CardPrediction::UsedUp) => insights.push(Insight {
+            let used_up = !stale && w.fresh(now) && w.used >= 0.995;
+            if used_up {
+                insights.push(Insight {
                     window: w.id.clone(),
                     urgency: Urgency::UsedUp(Reverse(w.resets_at.unwrap_or(u64::MAX))),
                     words: match w.resets_at {
@@ -846,77 +841,43 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                             Word::text("used up", Some(WordTone::Danger)),
                         ],
                     },
-                }),
-                Some(CardPrediction::RunsOut { at, .. }) => insights.push(Insight {
-                    window: w.id.clone(),
-                    urgency: Urgency::RunsOut(*at),
-                    words: vec![
-                        Word::text(format!("{title} runs out "), Some(WordTone::Muted)),
-                        Word::time("~", *at, "time", Some(WordTone::Warning), false),
-                    ],
-                }),
-                _ => {}
+                });
             }
-            let (left, tone, mut words) = match prediction {
-                Some(CardPrediction::UsedUp) => {
-                    danger = true;
-                    (
-                        0.,
-                        Tone::Danger,
-                        vec![w.resets_at.map_or_else(
-                            || {
-                                let mut word = Word::text("Used up", Some(WordTone::Danger));
-                                word.strong = true;
-                                word
-                            },
-                            |at| Word::time("Back at ", at, "time", Some(WordTone::Danger), true),
-                        )],
-                    )
-                }
-                Some(CardPrediction::RunsOut { at, reset }) => {
-                    warning = true;
-                    (
-                        left,
-                        Tone::Warning,
-                        vec![
-                            Word::text(percent, None),
-                            Word::sep(),
-                            Word::time("runs out ~", at, "time", Some(WordTone::Warning), true),
-                            Word::time(", resets ", reset, "time", Some(WordTone::Muted), false),
-                        ],
-                    )
-                }
-                Some(CardPrediction::Lasts) => (
-                    left,
-                    Tone::Calm,
-                    vec![
-                        Word::text(percent, Some(WordTone::Muted)),
-                        Word::sep(),
-                        Word::text("lasts until reset", Some(WordTone::Muted)),
-                    ],
-                ),
-                None => {
-                    let mut words = vec![Word::text(percent, Some(WordTone::Muted))];
-                    if let Some(at) = w.resets_at {
-                        words.push(Word::sep());
-                        words.push(Word::time(
-                            "resets ",
-                            at,
-                            "time",
-                            Some(WordTone::Muted),
-                            false,
-                        ));
-                    }
-                    (
-                        left,
-                        if w.used >= 0.9 {
-                            Tone::Warning
-                        } else {
-                            Tone::Calm
+            let (left, tone, mut words) = if used_up {
+                danger = true;
+                (
+                    0.,
+                    Tone::Danger,
+                    vec![w.resets_at.map_or_else(
+                        || {
+                            let mut word = Word::text("Used up", Some(WordTone::Danger));
+                            word.strong = true;
+                            word
                         },
-                        words,
-                    )
+                        |at| Word::time("Back at ", at, "time", Some(WordTone::Danger), true),
+                    )],
+                )
+        } else {
+                let mut words = vec![Word::text(percent, Some(WordTone::Muted))];
+                if let Some(at) = w.resets_at {
+                    words.push(Word::sep());
+                    words.push(Word::time(
+                        "resets ",
+                        at,
+                        "time",
+                        Some(WordTone::Muted),
+                        false,
+                    ));
                 }
+                (
+                    left,
+                    if w.used >= 0.9 {
+                        Tone::Warning
+                    } else {
+                        Tone::Calm
+                    },
+                    words,
+                )
             };
             if newest != w.read && stale {
                 words.push(Word::sep());
@@ -947,11 +908,8 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     }
     name_parts(&mut lines);
     insights.sort_by_key(|insight| insight.urgency);
-    // Name the reset the account actually waits for. Its other used-up windows still have rows.
-    if danger {
-        insights.drain(1..insights.partition_point(|i| matches!(i.urgency, Urgency::UsedUp(_))));
-    }
-    insights.truncate(INSIGHTS_MOST);
+    // The latest reset is the one the account waits for.
+    insights.truncate(1);
     let all_current = !lines.is_empty() && lines.len() == total && lines.iter().all(|line| !line.stale);
     let all_stale = !lines.is_empty() && lines.iter().all(|line| line.stale);
     let closest = |include_expired: bool| {
@@ -1044,8 +1002,6 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         name,
         dot: if danger {
             Some(Tone::Danger)
-        } else if warning {
-            Some(Tone::Warning)
         } else {
             None
         },
@@ -1212,7 +1168,7 @@ fn tone(row: &Value) -> Tone {
     serde_json::from_value(row["card"]["tone"].clone()).unwrap_or(Tone::Unknown)
 }
 /// Keep the existing preference among accounts with room: the tightest of the old ring
-/// windows, then a prediction warning, then the original account order.
+/// windows, then the original account order.
 fn ring_left(row: &Value) -> f64 {
     ["short", "long"]
         .into_iter()
@@ -1228,9 +1184,7 @@ fn rail_ring<'a>(members: &[&'a Value], fallback: &'a Value) -> &'a Value {
         .copied()
         .filter(|row| matches!(tone(row), Tone::Calm | Tone::Warning))
         .min_by(|a, b| {
-            ring_left(a).total_cmp(&ring_left(b)).then_with(|| {
-                (b["card"]["dot"] == "warning").cmp(&(a["card"]["dot"] == "warning"))
-            })
+            ring_left(a).total_cmp(&ring_left(b))
         })
         .or_else(|| {
             members
@@ -1420,8 +1374,6 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
         }
         if members.iter().any(|m| m["card"]["dot"] == "danger") {
             item["dot"] = json!("danger");
-        } else if members.iter().any(|m| m["card"]["dot"] == "warning") {
-            item["dot"] = json!("warning");
         }
         items.push(item);
     }

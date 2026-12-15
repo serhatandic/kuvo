@@ -46,10 +46,6 @@ pub struct BrowserSettings {
 pub struct UsageNotices {
     #[serde(default, rename = "underTenPercent")]
     pub under_ten_percent: bool,
-    #[serde(default, rename = "healthyToClose")]
-    pub healthy_to_close: bool,
-    #[serde(default, rename = "closeToRunningOut")]
-    pub close_to_running_out: bool,
 }
 
 /// A provider whose usage notices can't be sent, in the box's words.
@@ -194,7 +190,7 @@ mod tests {
     #[test]
     fn usage_settings_read_the_notices_part_and_its_version() {
         let read = usage_settings(&json!({ "data": { "settings": { "notifications": { "underTenPercent": true } }, "versions": { "notifications": "3/mac" }, "notificationAvailability": [{ "provider": "devin", "available": false, "message": "Devin doesn’t say its limits." }] } }));
-        assert!(read.notices.under_ten_percent && !read.notices.close_to_running_out);
+        assert!(read.notices.under_ten_percent);
         assert_eq!(read.version.as_deref(), Some("3/mac"));
         assert_eq!(read.unavailable.len(), 1);
         let never_set = usage_settings(&json!({ "data": { "settings": {}, "versions": {} } }));

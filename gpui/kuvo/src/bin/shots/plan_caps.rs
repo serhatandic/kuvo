@@ -1,12 +1,11 @@
 //! The caps Kuvo holds turns at (#5768), as the app draws them from what a box says: Settings ›
-//! Usage's typed rows (`caps-settings`), a bot's own on its Activity card (`caps-card-*`), and its
+//! Usage's typed rows (`caps-settings`), Activity (`caps-card`), and its
 //! conversation waiting at one over what waits, with Send Now on each message and Send All Now
 //! (`caps-waiting-*`); and the waiting line in each of its states on one sheet
 //! (`screens-caps-waiting-states-<appearance>.png`). Every word is the box's.
 
 use gpui::{AppContext as _, Context, IntoElement, ParentElement, Pixels, Render, Styled, Window, div, px};
 use kuvo::stand_in::StandIn;
-use kuvo::stand_in::settings::Caps;
 use kuvo::{Workspace, area::Area};
 use kuvo_box::queue::{Action, LimitSaid};
 use kuvo_ui::{ActiveTheme as _, Raised as _, StyledType as _, TypeSize, theme::space};
@@ -67,25 +66,37 @@ fn send_all() -> Action {
 
 // MARK: Whole windows
 
-/// The stand-in as the scene needs it: the Usage page's caps; Settings' 80% of the week with Mira's
-/// own 65% (`-card`) or 80% (`-waiting`), or following Settings (`-follows`), or the account's
-/// stricter 70% over Mira's 90% with no reading of the 5 hours (`-stricter`), or read off the main
-/// computer (`-elsewhere`); and Mira held at its cap with three messages waiting (`-waiting*`).
 pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
     stand_in.set_usage_groups(usage_groups());
-    let mut caps = Caps::new((None, Some(80)));
-    if !slug.ends_with("-follows") {
-        caps.conversations.insert("bot_mira".into(), (None, Some(if slug.starts_with("caps-waiting") { 80 } else { 65 })));
+    if slug == "caps-card" {
+        stand_in.set_context("ses_mira", json!({"used":246000,"window":1000000,"summarizeAt":250000}));
+        stand_in.set_summarize("ses_mira", json!({
+            "kind":"text","value":"250","label":"Summarize at","suffix":"k","placeholder":"400k",
+            "line":"Summarizes at 250k","can":true,"canFollow":true,"followTitle":"Follow Settings","effective":250000,"maxTokens":967000
+        }));
+        let session = |id: &str, title: &str, state: &str, provider: &str| json!({
+            "session":id, "folder":"/work","title":title,"startedBy":"bot_mira","depth":1,
+            "started":now-120000., "state":state,"provider":provider,"tokens":9000
+        });
+        stand_in.set_bot_work("bot_mira", vec![
+            session("ses_signup", "Sandbox views", "working","claude"),
+            session("ses_cms", "Join a computer", "working","codex"),
+            session("ses_dark", "Dark mode", "failed","codex"),
+            session("ses_limit", "Check limits", "finished","claude"),
+            session("ses_menu", "Menu spacing", "finished","codex"),
+        ]);
+        stand_in.set_background("ses_mira", json!({
+            "commands":[{"id":"sh_check","command":"cargo check","started":now-30000.}],
+            "subagents":[
+                {"session":"ses_forms","title":"Check forms","since":now-60000.,"provider":"claude"},
+                {"session":"ses_tests","title":"Check tests","since":now-30000.,"provider":"codex"},
+                {"session":"ses_logs","title":"Read logs","since":now-20000.,"provider":"grok"}
+            ]
+        }), &[]);
+        stand_in.set_subagents_done("ses_mira", (0..4).map(|ix| json!({
+            "session": format!("ses_done{ix}"), "title":"Review", "started":now-120000., "ended":now-90000., "state":"finished","provider":"claude"
+        })).collect());
     }
-    if slug.ends_with("-stricter") {
-        caps.conversations.insert("bot_mira".into(), (None, Some(90)));
-        caps.account = Some(70);
-        caps.used.0 = None;
-    }
-    if slug.ends_with("-elsewhere") {
-        caps.why_not = Some("Change caps on studio-mini, your main computer.".into());
-    }
-    stand_in.set_caps(Some(caps));
     if let Some(state) = slug.strip_prefix("caps-waiting") {
         let (_, said) = if state == "-unknown" { waits().swap_remove(5) } else { waits().swap_remove(0) };
         let resets = (state != "-unknown").then_some(now + 3. * 86_400_000.);
@@ -126,7 +137,7 @@ pub fn settings(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.show_setting("usage", window, cx);
 }
 
-/// Mira's conversation with its Activity card open: Pause At under Context.
+/// Mira's conversation with its Activity card open.
 pub fn card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);

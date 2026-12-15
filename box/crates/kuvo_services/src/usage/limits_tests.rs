@@ -3,7 +3,7 @@ use super::*;
 #[cfg(test)]
 mod notice_and_peer_tests {
     use super::*;
-    use crate::usage::readings::{CardPrediction, Source};
+    use crate::usage::readings::Source;
     const MIN: u64 = 60_000;
     const START: u64 = 1_800_000_000_000;
     const WEEK: u64 = 7 * 24 * 60 * MIN;
@@ -319,7 +319,7 @@ mod notice_and_peer_tests {
         assert_eq!(kept.trails["seven_day"].current, window);
     }
     #[test]
-    pub(super) fn weekly_forecasts_combine_both_holders_and_survive_older_fallback_and_restart() {
+    pub(super) fn weekly_readings_combine_both_holders_and_survive_older_fallback_and_restart() {
         let key = weekly(START, 0.42).limit_key();
         let mut agreed = BTreeMap::new();
         let mut candidates = vec![];
@@ -336,10 +336,7 @@ mod notice_and_peer_tests {
             );
         }
         let now = START + 6 * 60 * MIN;
-        assert_eq!(
-            agreed[&key].card_prediction(now),
-            Some(CardPrediction::Lasts)
-        );
+        assert_eq!(agreed[&key].current.used, 0.42);
         reconcile_account_trails(
             &Provider::Codex,
             &mut agreed,
@@ -350,10 +347,7 @@ mod notice_and_peer_tests {
             now,
         );
         assert_eq!(agreed[&key].current.read, now);
-        assert_eq!(
-            agreed[&key].card_prediction(now),
-            Some(CardPrediction::Lasts)
-        );
+        assert_eq!(agreed[&key].current.used, 0.42);
         let scratch = tempfile::tempdir().unwrap();
         let file = scratch.path().join("peers.json");
         let mut book = Book {
@@ -363,10 +357,7 @@ mod notice_and_peer_tests {
         book.groups.insert("account".into(), agreed);
         book.store(&file).unwrap();
         let kept = Book::read(&file).unwrap();
-        assert_eq!(
-            kept.groups["account"][&key].card_prediction(now),
-            Some(CardPrediction::Lasts)
-        );
+        assert_eq!(kept.groups["account"][&key].current.used, 0.42);
     }
     async fn codex_fixture() -> (tempfile::TempDir, Service, Account) {
         let home = tempfile::tempdir().unwrap();
@@ -2294,6 +2285,16 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     for a in [&max, &pro] {
         service.observe(a.clone(), vec![weekly.clone()], at).unwrap();
     }
+    assert!(service.plan_cap_at(&max.provider, "opus", &[], at).is_none());
+    let edit = |percent, based: Value| json!({"accountCap":{"account":max.row("fixture-local"),"minutes":10080,"percent":percent,"based":based}});
+    assert_eq!(put(edit(73, Value::Null)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(put(edit(75, Value::Null)).await, StatusCode::OK);
+    assert_eq!(service.plan_cap_at(&max.provider, "opus", &[], at).unwrap().percent, 75);
+    assert!(service.plan_cap_at(&pro.provider, "opus", &[], at).is_none());
+    assert_eq!(put(edit(0, Value::Null)).await, StatusCode::CONFLICT);
+    let read = prefs.route(None, false).await.ok().unwrap();
+    assert_eq!(read["data"]["accountCaps"]["accounts"][max.row("fixture-local")]["weekly"], 75);
+    assert_eq!(put(edit(0, read["data"]["accountCaps"]["based"].clone())).await, StatusCode::OK);
     assert!(service.plan_cap_at(&max.provider, "opus", &[], at).is_none());
     assert_eq!(put(json!({"pauseCaps":{"default":{"weekly":101}}})).await, StatusCode::BAD_REQUEST);
     assert_eq!(put(json!({"pauseCaps":{"default":{"weekly":90},

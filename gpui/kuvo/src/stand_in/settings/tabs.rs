@@ -293,8 +293,6 @@ impl StandIn {
         let data = &usage["data"];
         let notices = [
             ("underTenPercent", "Almost Out", "When a limit drops below 10% left."),
-            ("healthyToClose", "Cutting It Close", "When a limit is on pace to end with little left."),
-            ("closeToRunningOut", "Will Run Out", "When a limit is on pace to run out before it starts over."),
         ];
         let rows: Vec<Value> = notices.iter().map(|(id, title, line)| match data["settings"]["notifications"][*id].as_bool() {
             Some(on) => json!({ "id": id, "title": title, "line": line, "kind": "switch", "value": on, "can": true, "revision": format!("{id}-{on}") }),

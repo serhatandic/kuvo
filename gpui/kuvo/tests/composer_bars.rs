@@ -337,14 +337,15 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     }), &[]);
     stand_in.set_subagents_done("ses_signup", (0..6).map(|ix| json!({
         "session": format!("ses_done{ix}"), "title": format!("Done {ix}"), "started": NOW - 9_000., "ended": NOW - 1_000.,
-        "state": "finished", "provider": if ix % 2 == 0 { "claude" } else { "codex" }, "model": if ix % 2 == 0 { "Claude Sonnet 4.6" } else { "GPT-5.4" },
+        "state": "finished", "provider": if ix % 2 == 0 { "claude" } else { "grok" }, "model": if ix % 2 == 0 { "Claude Sonnet 4.6" } else { "GPT-5.4" },
     })).collect());
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-subagents-row"));
     assert!(shown(cx, "activity-subagents-mark-codex") && shown(cx, "activity-subagents-mark-claude"));
     assert!(!shown(cx, "activity-session-ses_sub") && !shown(cx, "activity-session-ses_done0"));
-    assert!(shown(cx, "activity-subagents-label-6 done") && shown(cx, "activity-subagents-words-2 working"), "how many work in its heading, how many are done on its row");
+    assert!(!shown(cx, "activity-subagents-mark-grok"));
+    assert!(shown(cx, "activity-subagents-working") && shown(cx, "activity-subagents-done"));
 }
 
 /// The card's Subagents row counts what the side panel's Subagents tab lists, from the one list its
@@ -365,8 +366,8 @@ fn the_cards_subagents_are_the_side_panels_and_no_others(cx: &mut TestAppContext
     })]);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-subagents-label-1 done"), "the one done, as the tab lists it");
-    assert!(!shown(cx, "activity-subagents-words-3 working") && !shown(cx, "activity-subagents-label-3 working"), "none at work");
+    assert!(shown(cx, "activity-subagents-done"), "the one done, as the tab lists it");
+    assert!(!shown(cx, "activity-subagents-working"), "none at work");
     click(cx, "activity-subagents-row");
     assert!(shown(cx, "subagent-ses_done") && !shown(cx, "subagent-ses_w1sub"), "the tab lists the same");
 }
@@ -1067,6 +1068,10 @@ fn activity_summarize_changes_just_this_conversation(cx: &mut TestAppContext) {
     mini.set_context(session, context.clone());
     mini.summary_reply(session, "", json!({"id":session, "summarize":inherited, "context":context}));
     mini.summary_reply(session, "20", json!({"message":"Enter 50k or more."}));
+    mini.summary_reply(session, "150", json!({"id":session, "context":{"used":196000,"window":258400,"summarizeAt":150000},
+        "summarize":{"kind":"text","label":"Summarize at","suffix":"k","value":"150","placeholder":"400k",
+        "line":"Summarizes at 150k","can":true,"canFollow":true,"followTitle":"Follow Settings","effective":150000}
+    }));
     mini.summary_reply(session, "200", json!({"id":session, "context":{"used":196000,"window":258400,"summarizeAt":200000},
         "summarize":{"kind":"text","label":"Summarize at","suffix":"k","value":"200","placeholder":"400k",
         "line":"Summarizes at 200k","source":"This conversation","can":true,"canFollow":true,"followTitle":"Follow Settings","effective":200000}
@@ -1085,13 +1090,23 @@ fn activity_summarize_changes_just_this_conversation(cx: &mut TestAppContext) {
     cx.simulate_input("0");
     click(cx, "summary-save");
     assert!(!shown(cx, "activity-summarize-failure"));
-    assert!(shown(cx, "summary-Summarizes at 200k"));
-    assert!(shown(cx, "activity-context-bar-tick"));
+    assert!(!shown(cx, "summary-change"));
     reopen_activity(cx);
-    assert!(shown(cx, "summary-Summarizes at 200k"));
-    click(cx, "summary-reset");
+    let bar = bounds(cx, "activity-summary-slider").unwrap();
+    let target = gpui::point(bar.left() + bar.size.width * 0.58, bar.center().y);
+    cx.simulate_mouse_down(bar.center(), gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(target, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(mini.seen_at("PATCH", route).len(), 2);
+    cx.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(mini.seen_at("PATCH", route)[2].body.as_ref().unwrap()["value"], "150");
+    cx.simulate_mouse_down(bar.center(), gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(bar.center(), gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
     assert!(stand_in.seen_at("PATCH", route).is_empty());
-    assert_eq!(mini.seen_at("PATCH", route).len(), 3);
+    assert_eq!(mini.seen_at("PATCH", route).len(), 4);
     for computer in [&stand_in, &mini] {
         assert!(computer.seen_at("PATCH", "kuvo/settings/conversations").is_empty());
     }
@@ -1538,7 +1553,7 @@ fn activity_caps_every_section_and_lists_all_of_one_apart(cx: &mut TestAppContex
         assert!(shown(cx, all), "{all}");
     }
     assert!(shown(cx, "activity-processes-count-216"), "how many run, in its heading");
-    assert!(shown(cx, "activity-subagents-label-216 done"), "finished subagents counted");
+    assert!(shown(cx, "activity-subagents-done"), "finished subagents counted");
     let customize = bounds(cx, "activity-customize").expect("Customize");
     assert!(customize.origin.y < px(1200.), "Customize within the window, not after hundreds of rows: {customize:?}");
 
@@ -1637,5 +1652,22 @@ fn a_narrow_activity_card_keeps_the_waiting_count_and_the_chat_readable(cx: &mut
     assert!(!tiles.is_empty());
     for tile in tiles.iter().chain((0..216).find_map(|n| bounds(cx, &format!("activity-pictures-more-{n}"))).iter()) {
         assert!(tile.right() <= strip.right() + px(0.5), "each tile and +N within its row: {tile:?} {strip:?}");
+    }
+}
+
+#[gpui::test]
+fn activity_acknowledged_failures_stay_in_history_without_a_red_count(cx: &mut TestAppContext) {
+    for acknowledged in [false, true] {
+        let stand = StandIn::at(Replies::Never, NOW);
+        stand.set_background("ses_mira", json!({"commands":[],"subagents":[], "finished":[
+            {"session":"ses_dark", "title":"Dark mode", "state":"failed", "folder":WEBSITE, "depth":1, "startedBy":"bot_mira", "tokens":12, "started":NOW - 1000., "acknowledged":acknowledged}
+        ]}), &[]);
+        let (_, cx) = open(cx, stand);
+        click(cx, "rail-bots");
+        click(cx, "bot-bot_mira");
+        click(cx, "conversation-activity-button");
+        assert_eq!(shown(cx, "activity-unread-failures"), !acknowledged);
+        click(cx, "activity-finished-sessions");
+        assert!(shown(cx, "activity-session-ses_dark"));
     }
 }

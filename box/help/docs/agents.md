@@ -31,12 +31,10 @@ Every session picks its agent and model in the message field's model menu (⇧�
 
 At the foot of the rail, each account you're signed in to has a circle that fills as you use your plan's limits. An agent signed in with two accounts shows one circle, for the account closest to its limit.
 
-Rest the pointer on a circle to see its card:
+Rest the pointer on a circle to see how much of each limit is left and when it resets. If your plan has a reset to spend, choose **Use a reset**.
 
-- how much of each limit is used, and when it resets;
-- **runs out ~** a time, when you're on pace to run out before it resets;
-- **Use a reset**, where your plan has one to spend.
+Click a circle to keep the card open. Pick an account, then drag the mark on its five-hour or weekly bar to set how much you can use before Kuvo pauses new turns. Each step is 5%. Drag all the way right to turn pausing off. Click outside to close the card.
 
-Kuvo sends notices when a limit is **Almost Out**, when you're **Cutting It Close**, or when it **Will Run Out**. Choose which notices you get in **Settings › Notifications**.
+Choose whether to get an **Almost Out** notice under **Settings › Notifications**. It tells you when you have less than 10% left.
 
 **Insights** (⌃6) looks back at where your usage went, by bot, provider, model and computer.

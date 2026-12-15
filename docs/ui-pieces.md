@@ -56,7 +56,9 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `check_mark`: a checklist item, to do or done.
 - `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
 - `spinner`, `turning`: work under way.
-- `Meter`: how full something is, as a bar (or steps).
+- `Meter` shows how full something is, as a bar or in steps.
+- Use `limits::LimitSlider` with `adjustable` for a draggable limit over a measured value. `UsageTrack` keeps a reset time and reading above the strip and shows the proposed limit during a drag.
+- Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `Disclosure`: the chevron of something that folds.
 - `OpensMark`: › after a row, link or crumb that opens a page.

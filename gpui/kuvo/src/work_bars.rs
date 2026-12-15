@@ -91,6 +91,7 @@ pub struct WorkBars {
     summarize: Option<(BoxClient, Summarize)>,
     summary_edit: Option<(Entity<TextField>, Subscription)>,
     saving_summary: bool,
+    drag_summary: Option<u64>,
     summarize_failure: Option<String>,
     /// Its context was read (or couldn't be): the popover draws once it has.
     context_heard: bool,
@@ -98,8 +99,6 @@ pub struct WorkBars {
     /// The conversation as last told (running, how many messages): its context is read again as
     /// a step or a turn ends.
     told: Option<(bool, usize)>,
-    /// Its own caps ("Pause At"), as its box says them, and their fields.
-    pub(crate) caps: crate::plan_caps::CapsState,
     tasks: Vec<Task<()>>,
 }
 
@@ -162,11 +161,11 @@ impl WorkBars {
             summarize: None,
             summary_edit: None,
             saving_summary: false,
+            drag_summary: None,
             summarize_failure: None,
             context_heard: false,
             context_reads: 0,
             told: None,
-            caps: Default::default(),
             tasks: Vec::new(),
         };
         if live {
@@ -194,38 +193,6 @@ impl WorkBars {
         }));
     }
 
-    /// Runs `work` off the main thread where it follows its box (at once in tests and shots), then
-    /// `then` with what it gave.
-    pub(crate) fn run<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut WorkBars, T, &mut Context<Self>) + 'static) {
-        if self.live {
-            self.spawn(cx, work, then);
-        } else {
-            let result = work();
-            then(self, result, cx);
-        }
-    }
-
-    /// Whether it follows its box (the app), or shows what it's read once (tests and shots).
-    pub(crate) fn is_live(&self) -> bool {
-        self.live
-    }
-
-    /// Its conversation's box.
-    pub(crate) fn client(&self) -> &BoxClient {
-        &self.client
-    }
-
-    /// Whose caps the card shows: a bot's, by its bot id (they outlast its sessions), else the
-    /// session's.
-    pub(crate) fn cap_owner(&self) -> String {
-        self.bot.clone().unwrap_or_else(|| self.session.clone())
-    }
-
-    /// Its own caps, as the card last read them.
-    pub fn caps(&self) -> &crate::plan_caps::CapsState {
-        &self.caps
-    }
-
     /// How a row opens its conversation.
     pub fn set_panel_opener(&mut self, opener: PanelOpener) {
         self.panel = Some(opener);
@@ -245,12 +212,11 @@ impl WorkBars {
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
+            self.drag_summary = None;
             let context = shown && crate::activity_sections::shown(Section::Context, cx);
             if context {
                 self.read_context(cx);
             }
-            let caps = shown && crate::activity_sections::shown(Section::PauseAt, cx);
-            crate::plan_caps::show(self, caps, cx);
             cx.notify();
         }
     }
@@ -309,11 +275,6 @@ impl WorkBars {
         }
         self.bot = bot;
         self.rebuild_sessions();
-        // (Its caps are the bot's now, not the session's.)
-        crate::plan_caps::forget(self);
-        if self.shown && crate::activity_sections::shown(Section::PauseAt, cx) {
-            crate::plan_caps::show(self, true, cx);
-        }
         cx.notify();
     }
 
@@ -639,6 +600,7 @@ pub(crate) struct Shown {
 }
 
 struct SessionRow {
+    acknowledged: bool,
     id: String,
     title: String,
     state: WorkState,
@@ -648,7 +610,7 @@ struct SessionRow {
 
 impl SessionRow {
     fn from_activity(row: &ActivitySession) -> Self {
-        Self { id: row.session.clone(), title: row.title.clone(), state: row.state, provider: row.provider.clone(), computer: row.computer.clone() }
+        Self { acknowledged: false, id: row.session.clone(), title: row.title.clone(), state: row.state, provider: row.provider.clone(), computer: row.computer.clone() }
     }
 
     fn from_work(session: &WorkSession) -> Self {
@@ -656,6 +618,7 @@ impl SessionRow {
             id: session.session.clone(),
             title: session.title.clone().unwrap_or_else(|| "Session".into()),
             state: session.state,
+            acknowledged: session.acknowledged,
             provider: session.provider.clone(),
             computer: None,
         }
@@ -961,8 +924,6 @@ pub struct ActivityCard {
     picture_pages: usize,
     picture_more: Option<Task<()>>,
     wake_schedule: Option<Entity<WakeSchedule>>,
-    /// Each cap field's leaving heard, by the field: what was typed is saved then.
-    cap_blurs: HashMap<gpui::EntityId, Subscription>,
     /// Draws again as its schedule is read (it waits for it before drawing).
     _wake_read: Option<Subscription>,
     /// Where its wake-ups and watches are read: the conversation's.
@@ -1177,16 +1138,12 @@ impl ActivityCard {
             _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
                 this.follow_shown(cx);
                 let context = this.shows(Section::Context, cx);
-                let caps = this.shows(Section::PauseAt, cx);
                 this.activity.update(cx, |bars, cx| {
                     if context && !bars.context_heard { bars.read_context(cx) }
-                    let shown = bars.shown && caps;
-                    if bars.caps.shows() != shown { crate::plan_caps::show(bars, shown, cx) }
                 }).ok();
                 cx.notify();
             }),
             sections,
-            cap_blurs: HashMap::new(),
             customizing: false,
             paused: false,
             _conversation: None,
@@ -1314,23 +1271,21 @@ impl ActivityCard {
     fn subagents(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
         let list = self.subagents.as_ref()?;
-        let marks: Vec<Option<String>> = list.active.iter().map(|row| row.provider.clone()).chain(list.done.iter().map(|row| row.provider.clone())).collect();
-        if list.active.is_empty() && list.done.is_empty() {
-            return None;
-        }
-        // Each mark once, in the order they're listed (the newest at work first).
+        let working = !list.active.is_empty();
+        if !working && list.done.is_empty() { return None; }
+        let providers: Vec<_> = if working {
+            list.active.iter().map(|row| row.provider.as_deref()).collect()
+        } else {
+            list.done.iter().map(|row| row.provider.as_deref()).collect()
+        };
         let mut seen = HashSet::new();
-        let marks: Vec<Option<String>> = marks.into_iter().filter(|mark| seen.insert(mark.clone())).take(SUBAGENT_MARKS).collect();
-        // (What works and waits is said in its heading; its row says how many are done, or, with
-        // none done yet, the same words: both as its box words them.)
-        let (heading, (label, attention)) = (list.heading(), counts_line(&list.row(), self.roomy()));
-        let icons = div().flex().flex_none().items_center().gap(px(2.)).children(marks.into_iter().map(|mark| {
-            let (selector, face) = match mark.as_deref().and_then(session_mark) {
-                Some((service, path, color)) => (format!("activity-subagents-mark-{service}"), Mark::new(path).size(px(14.)).color(color.unwrap_or(c.text)).into_any_element()),
-                None => ("activity-subagents-mark-unknown".to_owned(), Icon::new(IconName::Bot).size(IconSize::Nav).color(c.icon).into_any_element()),
-            };
-            div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(px(20.)).child(face)
-        }));
+        let marks = providers.into_iter().map(|p| p.and_then(session_mark))
+            .filter(|mark| seen.insert(mark.map(|m| m.0))).take(SUBAGENT_MARKS).map(|mark| match mark {
+                Some((service, path, color)) => (format!("activity-subagents-mark-{service}"), Some(Mark::new(path).color(color.unwrap_or(c.text)))),
+                None => ("activity-subagents-mark-unknown".to_owned(), None),
+            });
+        let icons = kuvo_ui::limits::provider_stack(marks, cx);
+        let (label, attention) = counts_line(&if working { list.heading() } else { list.row() }, self.roomy());
         let hover = c.hover;
         let row = div()
             .id("activity-subagents-row")
@@ -1350,17 +1305,20 @@ impl ActivityCard {
             .tooltip(|_, cx| Tooltip::new("Open Subagents in the side panel").build(cx))
             .child(icons)
             .child({
-                let selector = format!("activity-subagents-label-{label}");
+                let selector = if working { "activity-subagents-working" } else { "activity-subagents-done" }.to_owned();
                 div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text)
                     .child(kuvo_ui::small::status_words(label, attention, cx))
+            })
+            .when(working && !list.done.is_empty(), |row| {
+                row.child(div().debug_selector(|| "activity-subagents-done".into()).flex_none()
+                    .text_ui(TypeSize::Small).text_color(c.text_muted).child(counts_line(&list.row(), self.roomy()).0))
             })
             .child(kuvo_ui::OpensMark::new().small())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
-        let meta = (!heading.is_empty()).then(|| self.counts_meta("activity-subagents-words", &heading, cx));
-        Some(self.section(bars, Section::Subagents, meta, None, vec![row], cx))
+        Some(self.section(bars, Section::Subagents, None, None, vec![row], cx))
     }
 
     fn show_outputs_kind(&mut self, kind: OutputKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1701,14 +1659,52 @@ impl ActivityCard {
             return None;
         }
         let c = cx.theme().colors.clone();
-        let near = context.as_ref().is_some_and(context_near);
+        let near = bars.drag_summary.is_none() && context.as_ref().is_some_and(context_near);
+        let slider = context.and_then(|size| {
+            use kuvo_ui::limits::{Change, LimitSlider, adjustable};
+            let control = summarize.filter(|control| control.can)?;
+            let limit = control.effective?;
+            let window = size.window.filter(|w| *w >= 50_000)?;
+            let max = control.max_tokens.unwrap_or(window).min(window) / 1000;
+            if max < 50 { return None; }
+            let position = bars.drag_summary.unwrap_or(limit) as f32 / window as f32;
+            let dragging = bars.drag_summary.is_some();
+            let strip = LimitSlider {
+                reading: size.used as f32 / window as f32, position, dragging,
+                fill: if near { c.warning } else { c.text_muted },
+                ink: if dragging { c.accent } else if near { c.warning } else { c.text },
+            }.strip(cx);
+            if bars.saving_summary { return Some(strip.into_any_element()); }
+            let activity = self.activity.clone();
+            let reset = activity.clone();
+            let strip = strip.when(control.can_follow, |d| d.on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
+                reset.update(cx, |bars, cx| bars.save_summary(String::new(), cx)).ok();
+                cx.stop_propagation();
+            }));
+            let snap = move |x: f32| (((x * window as f32 / 5000.).round() as u64) * 5).clamp(50, max);
+            let hint = if control.can_follow { "Drag to adjust. Right-click to follow Settings." } else { "Drag to adjust the summary limit." };
+            Some(adjustable(strip, "activity-summary-slider".into(), dragging, position, 5000. / window as f32,
+                move |event, _, cx| {
+                    activity.update(cx, |bars, cx| {
+                        bars.drag_summary = match event {
+                            Change::Preview(x) => Some(snap(x) * 1000),
+                            Change::Commit(x) => {
+                                if snap(x) * 1000 != limit { bars.save_summary(snap(x).to_string(), cx); }
+                                None
+                            }
+                            Change::Cancel => None,
+                        };
+                        cx.notify();
+                    }).ok();
+                }).tooltip(move |_, cx| Tooltip::new(hint).build(cx)).into_any_element())
+        });
         let figures = context.as_ref().map(|context| {
-            let words = context_words(context);
+            let words = bars.drag_summary.map_or_else(|| context_words(context), |at| format!("Limit {}", short_tokens(at)));
             let selector = format!("activity-context-words-{words}");
             div()
                 .debug_selector(move || selector)
                 .text_ui(TypeSize::Caption)
-                .text_color(if near { c.warning_text } else { c.text_faint })
+                .text_color(if bars.drag_summary.is_some() { c.accent_text } else if near { c.warning_text } else { c.text_faint })
                 .child(words)
         });
         // (A quiet title, as every section's, and how full it is at the right.)
@@ -1720,7 +1716,7 @@ impl ActivityCard {
             div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning_text)
                 .child(format!("Summarizes at {}", short_tokens(at)))
         });
-        let row = summarize.map(|control| div().pt(space::S0_5).child(self.summarize_row(bars, control, near, cx)));
+        let row = summarize.filter(|_| slider.is_none()).map(|control| div().pt(space::S0_5).child(self.summarize_row(bars, control, near, cx)));
         Some(div()
             .debug_selector(|| "activity-context".into())
             .px(ROW_SIDE)
@@ -1729,7 +1725,7 @@ impl ActivityCard {
             .flex_col()
             .gap(space::S1)
             .child(top)
-            .children(context.as_ref().and_then(|context| context_bar(context, cx)))
+            .children(slider.or_else(|| context.as_ref().and_then(|context| context_bar(context, cx))))
             .children(note)
             .children(row)
             .children(bars.summarize_failure.clone().map(|why| kuvo_ui::Notice::said("activity-summarize-failure", kuvo_ui::Tone::Error, why)))
@@ -2448,8 +2444,8 @@ impl ActivityCard {
         });
 
         let finished_disclosure = (!recent.is_empty()).then(|| {
-            let count = recent.len();
-            let failed = recent.iter().filter(|s| s.state == WorkState::Failed).count();
+            let failed = recent.iter().filter(|s| s.state == WorkState::Failed && !s.acknowledged).count();
+            let count = recent.len() - failed;
             let label = format!("{count} finished");
             let hover = c.hover;
             div()
@@ -2491,7 +2487,7 @@ impl ActivityCard {
                         .items_center()
                         .gap(px(4.))
                         .when(failed > 0, |d| {
-                            d.child(div().text_ui(TypeSize::Caption).text_color(c.danger).child(format!("{failed} failed")))
+                            d.child(div().debug_selector(|| "activity-unread-failures".into()).text_ui(TypeSize::Caption).text_color(c.danger).child(format!("{failed} failed")))
                         })
                         .child(kuvo_ui::OpensMark::new().small()),
                 )
@@ -2702,10 +2698,6 @@ impl ActivityCard {
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
-                shows(Section::PauseAt).then(|| {
-                    let activity = self.activity.clone();
-                    crate::plan_caps::section(bars, move |cx| { activity.update(cx, |bars, cx| crate::plan_caps::follow(bars, cx)).ok(); }, cx)
-                }).flatten(),
                 wake,
                 self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),
                 self.pictures(bars, cx).filter(|_| shows(Section::Pictures)),
@@ -2860,9 +2852,8 @@ impl ActivityCard {
 }
 
 impl Render for ActivityCard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(activity) = self.activity.upgrade() else { return div().into_any_element() };
-        crate::plan_caps::hear_blurs(&activity, &mut self.cap_blurs, window, cx);
         let bars = activity.read(cx);
         let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);

@@ -9,6 +9,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Starter now includes the work licence, just like Pro and Max. When a sandbox covers your next work licence renewal, the separate licence stops renewing and stays valid through the period you paid for. You can turn renewal back on in the billing portal.
 
 - Plans puts sandbox sizes side by side so you can compare prices and hardware. Each size shows the monthly or yearly total beside the quantity, above its buy button.
+- Click a usage circle to keep its card open. Drag the mark on either bar to pause that account at a usage limit, or drag to the end to turn pausing off.
+- Drag the mark on the Activity context bar to choose when a conversation is summarized. Activity groups subagents in one row and clears the red failure count when you open the session.
+
+- Plan limits show actual usage and reset times. Kuvo no longer predicts when a plan will run out or sends notices based on those predictions.
+
+- Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.
 
 - The rail puts your most-used agents first, based on the last 14 days across your computers. The usage circles stay in place while you point at the rail.
 - Kuvo uses less CPU and forces fewer writes to disk while coding agents stream replies.

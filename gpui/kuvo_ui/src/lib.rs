@@ -19,6 +19,7 @@ pub mod icon;
 pub mod input;
 pub mod keys;
 pub mod links;
+pub mod limits;
 pub mod marks;
 pub mod markdown;
 pub mod menu;

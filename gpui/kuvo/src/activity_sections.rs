@@ -17,7 +17,6 @@ const PAGE: &str = "activity";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     Context,
-    PauseAt,
     WakeUps,
     Outputs,
     Pictures,
@@ -28,13 +27,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [Self::Context, Self::PauseAt, Self::WakeUps, Self::Outputs, Self::Pictures, Self::Sessions, Self::Subagents, Self::SideChats, Self::Processes];
+    pub const ALL: [Section; 8] = [Self::Context, Self::WakeUps, Self::Outputs, Self::Pictures, Self::Sessions, Self::Subagents, Self::SideChats, Self::Processes];
 
     /// Its id, as the box names it (and the card's selectors).
     pub fn id(self) -> &'static str {
         match self {
             Self::Context => "context",
-            Self::PauseAt => "pause-at",
             Self::WakeUps => "wake-ups",
             Self::Outputs => "outputs",
             Self::Pictures => "pictures",
@@ -48,7 +46,6 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Self::Context => "Context",
-            Self::PauseAt => "Pause At",
             Self::WakeUps => "Wake-ups & Watches",
             Self::Outputs => "Outputs",
             Self::Pictures => "Pictures",
