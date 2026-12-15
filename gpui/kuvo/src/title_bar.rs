@@ -25,7 +25,7 @@ pub const HEIGHT: f32 = 44.;
 /// app menu's button, `crate::chrome`).
 pub const LIGHTS: f32 = 76.;
 
-pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewport: gpui::Size<Pixels>, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, viewport: gpui::Size<Pixels>, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let (title, beside) = workspace.title(cx);
     let in_sessions = workspace.area() == Area::Sessions && !workspace.client().gate().is_held();
@@ -145,11 +145,8 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, viewpo
                 .children(beside.map(|beside| div().min_w_0().truncate().text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside)))
                 .when(archived, |d| d.child(div().flex_none().child(Chip::new("is-archived", "Archived"))))
                 .child(div().flex_1())
-                // The setup's update where the box says one (it takes the old chip's place), else
-                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                // the old chip for a box from before it.
                 .children(crate::restart::button(cx).map(buttons))
-                .children(fleet_chip(workspace, viewport, cx).or_else(|| workspace.fleet().is_none().then(|| update_chip(workspace, cx)).flatten()))
+                .children(fleet_chip(workspace, viewport, cx))
                 .children(more_menu)
                 .children(bot_settings.map(buttons))
                 .child(notifications_bell(workspace, cx))
@@ -462,11 +459,20 @@ fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, trigg
 }
 
 /// Completion follows this conversation. Other computers keep their own marks.
-fn fleet_chip(workspace: &Workspace, viewport: gpui::Size<Pixels>, cx: &Context<Workspace>) -> Option<AnyElement> {
+fn fleet_chip(workspace: &mut Workspace, viewport: gpui::Size<Pixels>, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     use kuvo_box::update_menu::Mark;
-    let menu = workspace.updates_menu(cx)?;
-    let c = cx.theme().colors.clone();
+    let Some(menu) = workspace.updates_menu(cx) else {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+        return workspace.fleet().is_none().then(|| update_chip(workspace, cx)).flatten();
+    };
     let open = workspace.fleet_card_open();
+    if menu.heading.mark == Mark::Current && !workspace.fleet().is_some_and(|summary| summary.shown == Some(true) || summary.warning == Some(true)) {
+        if open {
+            workspace.close_fleet_card(cx);
+        }
+        return None;
+    }
+    let c = cx.theme().colors.clone();
     let phase = workspace.fleet_header().and_then(crate::fleet::setup_phase).unwrap_or(crate::fleet::SetupPhase::GettingReady);
     let (mark, how) = match menu.heading.mark {
         Mark::Failed => (Icon::new(IconName::Warning).size(IconSize::Large).color(c.warning).into_any_element(), "warning"),
