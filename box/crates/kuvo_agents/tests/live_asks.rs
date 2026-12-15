@@ -448,3 +448,34 @@ async fn posted_questions_survive_turn_end_and_restart_until_answered() {
     last.for_turn(session.into(), "turn_one".into()).post_question(question).await.unwrap();
     assert!(last.pending().borrow().is_empty());
 }
+
+#[tokio::test]
+async fn explicit_withdraw_after_post() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_one");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    let start = || LiveAsks::start_with(Some(temp.path().into()));
+    let first = start();
+    let turn = first.for_turn("ses_one".into(), "turn_a".into());
+    turn.post_question(QuestionAsk {
+        id: "q".into(),
+        title: "Where?".into(),
+        fields: vec![],
+        tool_call_id: None,
+        metadata: Default::default(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(first.pending().borrow().len(), 1);
+    turn.cancel("q").await.unwrap();
+    let next = start();
+    next.restored().await.unwrap();
+    assert_eq!(
+        (
+            first.pending().borrow().len(),
+            next.pending().borrow().len()
+        ),
+        (0, 0)
+    );
+}

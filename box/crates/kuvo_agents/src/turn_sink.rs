@@ -359,6 +359,9 @@ impl AskSink for AskPort {
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         Box::pin(self.asks.cancel(id))
     }
+    fn native_closed<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        Box::pin(self.asks.native_closed(id))
+    }
 
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {
         Box::pin(self.asks.cancel_all())
@@ -428,6 +431,9 @@ impl AskSink for ResidentSink {
     }
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         self.port.cancel_ask(id)
+    }
+    fn native_closed<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        self.port.native_closed(id)
     }
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {
         self.port.cancel_asks()

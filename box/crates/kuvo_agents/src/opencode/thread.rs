@@ -1304,7 +1304,9 @@ impl Listener {
                     .as_str()
                     .or_else(|| data["id"].as_str())
                     .unwrap_or("");
-                self.ask_port(session).cancel_ask(id).await?;
+                // Deleting the native form releases the question tool. Its echo
+                // closes a waiting form but leaves the posted card with the user.
+                self.ask_port(session).native_closed(id).await?;
                 return Ok(None);
             }
             _ => {}

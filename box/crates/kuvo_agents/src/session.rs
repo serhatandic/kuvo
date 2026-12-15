@@ -906,6 +906,11 @@ pub trait AskSink: Send + Sync {
     /// a rejection or dismissal. Calling again after resolution is harmless.
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()>;
 
+    /// A native form closed, possibly because we released it after posting its card.
+    fn native_closed<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        self.cancel_ask(id)
+    }
+
     /// Withdraw every ask still waiting as the turn stops: each resolves as a rejection or
     /// dismissal, as `cancel_ask`'s.
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {

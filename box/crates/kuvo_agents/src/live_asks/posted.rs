@@ -64,11 +64,15 @@ pub(super) async fn post(
     Ok(())
 }
 
+pub(super) async fn remove(root: &Path, key: &AskKey) -> io::Result<()> {
+    match tokio::fs::remove_file(path(root, key)?).await {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub(super) async fn forget(root: &Path, key: &AskKey) {
-    if let Ok(file) = path(root, key)
-        && let Err(error) = tokio::fs::remove_file(file).await
-        && error.kind() != ErrorKind::NotFound
-    {
+    if let Err(error) = remove(root, key).await {
         eprintln!("Kuvo could not remove an answered question: {error}");
     }
 }

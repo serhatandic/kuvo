@@ -83,9 +83,14 @@ enum Command {
     Policy(AskKey, ResultSender<Arc<dyn crate::turn_sink::TurnPolicy>>),
     Replay(AskKey, Ask, ResultSender<Option<Reply>>),
     Answer(AskKey, Reply, ResultSender<()>),
-    Cancel(AskKey, ResultSender<()>),
+    Cancel(AskKey, Withdrawal, ResultSender<()>),
     End(String, String, ResultSender<()>),
     Keep(ResultSender<()>),
+}
+
+enum Withdrawal {
+    Explicit,
+    NativeClosed,
 }
 
 struct Pending {
@@ -382,9 +387,15 @@ impl TurnAsks {
         }
     }
 
+    pub(crate) async fn native_closed(&self, id: &str) -> io::Result<()> {
+        self.book
+            .call(|answer| Command::Cancel(self.key(id), Withdrawal::NativeClosed, answer))
+            .await
+    }
+
     pub async fn cancel(&self, id: &str) -> io::Result<()> {
         self.book
-            .call(|answer| Command::Cancel(self.key(id), answer))
+            .call(|answer| Command::Cancel(self.key(id), Withdrawal::Explicit, answer))
             .await
     }
 
@@ -433,7 +444,7 @@ async fn run(
                 let _ = result.send(Err(stopped()));
                 continue;
             }
-            Command::Cancel(_, result) | Command::End(_, _, result) if kept => {
+            Command::Cancel(_, _, result) | Command::End(_, _, result) if kept => {
                 let _ = result.send(Ok(()));
                 continue;
             }
@@ -585,9 +596,20 @@ async fn run(
                 };
                 Some((result, outcome))
             }
-            Command::Cancel(key, result) => {
-                if pending.get(&key).is_some_and(|entry| entry.answer.is_some())
-                    && let Some(ask) = pending.remove(&key) {
+            Command::Cancel(key, withdrawal, result) => {
+                if pending.get(&key).is_some_and(|entry| entry.answer.is_none()) {
+                    if matches!(withdrawal, Withdrawal::NativeClosed) {
+                        let _ = result.send(Ok(()));
+                        continue;
+                    }
+                    if let Some(root) = &sessions
+                        && let Err(error) = posted::remove(root, &key).await
+                    {
+                        let _ = result.send(Err(error));
+                        continue;
+                    }
+                }
+                if let Some(ask) = pending.remove(&key) {
                     ask.cancel();
                 }
                 Some((result, Ok(())))
