@@ -196,7 +196,7 @@ impl Readers {
         // A paid-to-paid plan change may leave usage and the credential unchanged.
         // Read the name with the meter, honoring the reader's ordinary rate-limit hold.
         let info = self.cursor_optional(&mut state, "GetPlanInfo", &access, at).await;
-        let info_unread = info.is_none();
+        let info_unread = info.as_ref().is_none_or(|value| !value.is_object());
         let info = info.unwrap_or_default();
         let name = str_at(&info["planInfo"]["planName"]);
         // The dashboard can omit GetPlanInfo while still reporting percentage placeholders.
@@ -214,6 +214,7 @@ impl Readers {
         let membership = summary.as_ref().and_then(|s| str_at(&s["membershipType"]));
         let mut facts = Facts {
             plan: cursor_plan_label(name, membership),
+            cursor_merged: (!info_unread).then_some(info["isMerged"] == true),
             ..Default::default()
         };
         if free_plan(facts.plan.as_deref()) {
@@ -289,7 +290,7 @@ impl Readers {
                 let requests = self
                     .cursor_website(&mut state, "/api/usage", user, &access, at, true)
                     .await;
-                unread = summary.is_none();
+                unread = summary.is_none() || info_unread;
                 let requests_unread = requests.is_none();
                 let (summary, requests) =
                     (summary.unwrap_or_default(), requests.unwrap_or_default());
@@ -328,7 +329,7 @@ impl Readers {
                 // (Only what Cursor said: with no total and no allowance, none is made up.)
                 windows.push(percent("total", "Total usage", used, minutes, reset, at));
             }
-            if info["isMerged"] == true {
+            if facts.cursor_merged == Some(true) {
                 // Unified Cursor/X/Grok billing has one included allowance and
                 // separate prepaid credits. Do not display its legacy model pools.
                 if !explicit {
@@ -406,13 +407,8 @@ impl Readers {
                 }
                 return Ok((windows, facts, who));
             }
-            for (id, label, value) in [
-                ("auto", "Cursor Models", auto),
-                ("api", "Other Models", api),
-            ] {
-                if let Some(value) = value {
-                    windows.push(percent(id, label, value, minutes, reset, at));
-                }
+            if facts.cursor_merged == Some(false) {
+                cursor_model_pools(p, &mut windows, minutes, reset, at);
             }
             let (cap, fields, remaining): (f64, &[&str], Option<f64>) =
                 if let Some(cap) = number(&extra["individualLimit"]) {
@@ -569,7 +565,7 @@ impl Readers {
             }
             return Err(Problem::changed("Cursor's usage reader"));
         }
-        facts.partial = unread;
+        facts.partial = unread || info_unread && (auto.is_some() || api.is_some());
         if state.held > at {
             facts.hold_until = Some(state.held);
             facts.partial = true;
@@ -663,13 +659,8 @@ pub(super) fn cursor_summary(
             ));
         }
     }
-    for (key, id, name) in [
-        ("autoPercentUsed", "auto", "Cursor Models"),
-        ("apiPercentUsed", "api", "Other Models"),
-    ] {
-        if let Some(n) = number(&p[key]) {
-            windows.push(percent(id, name, n, minutes, reset, at));
-        }
+    if facts.cursor_merged == Some(false) {
+        cursor_model_pools(p, &mut windows, minutes, reset, at);
     }
     summary_on_demand(summary, &mut windows, facts, minutes, reset, at);
     facts.plan = cursor_plan_label(facts.plan.as_deref(), str_at(&summary["membershipType"]));
@@ -680,4 +671,21 @@ pub(super) fn cursor_summary(
         return Err(Problem::failed(ProblemReason::InvalidResponse, unavailable));
     }
     Ok(windows)
+}
+
+fn cursor_model_pools(
+    p: &Value,
+    windows: &mut Vec<Window>,
+    minutes: Option<u32>,
+    reset: Option<u64>,
+    at: u64,
+) {
+    for (key, id, name) in [
+        ("autoPercentUsed", "auto", "Cursor Models"),
+        ("apiPercentUsed", "api", "Other Models"),
+    ] {
+        if let Some(n) = number(&p[key]) {
+            windows.push(percent(id, name, n, minutes, reset, at));
+        }
+    }
 }

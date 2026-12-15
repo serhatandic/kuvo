@@ -2740,7 +2740,7 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
     cx.run_until_parked();
     click(cx, "ask-key-save");
     assert_eq!(add().len(), 2);
-    assert_eq!(add()[1].body, Some(json!({"kind":"key","name":"Staging API","values":{"value":"synthetic-secret"},"onlyHere":false,"who":[],"inlineKey":true})));
+    assert!(add()[1].body == Some(json!({"kind":"key","name":"Staging API","values":{"value":"synthetic-secret"},"onlyHere":false,"who":[],"inlineKey":true})));
     assert!(replies().is_empty());
     let receipts = owner();
     assert_eq!(receipts.len(), 4);
@@ -2751,6 +2751,101 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
     assert_eq!(stand_in.messages_of("ses_limits"), history);
     assert!(typed(&composer, cx).0.is_empty());
     assert!(bounds(cx, "ask-card").is_none());
+}
+
+#[gpui::test]
+fn vault_entry_saves_each_kind_and_sends_only_the_new_receipt(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut asks = Vec::new();
+    let cases = [
+        ("sign-in", "login", "password"),
+        ("ssh-key", "key", "private_key"),
+        ("file", "file", "file"),
+        ("note", "note", "text"),
+        ("api-key", "key", "value"),
+    ];
+    for (kind, _, _) in cases {
+        let mut ask = kuvo::stand_in::vault_ask_for_key(true);
+        ask["id"] = json!(format!("q_{kind}"));
+        let mut form = ask.as_object_mut().unwrap().remove("addApiKey").unwrap();
+        form["name"] = json!("New");
+        if kind == "api-key" {
+            ask["addApiKey"] = form;
+        } else {
+            ask["addItem"] = json!({"kind":kind,"form":form});
+            if kind == "sign-in" {
+                ask["addItem"]["siteLabel"] = json!("Website");
+                ask["addItem"]["usernameLabel"] = json!("Username");
+            }
+        }
+        asks.push(ask);
+    }
+    stand_in.set_asks("ses_limits", asks);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    for (at, (kind, stored, field)) in cases.into_iter().enumerate() {
+        quiet(cx);
+        if kind == "sign-in" {
+            click(cx, "ask-item-site");
+            cx.simulate_input("example.test");
+        }
+        click(cx, "ask-key-value");
+        let multiline = matches!(kind, "ssh-key" | "file" | "note");
+        let input = if multiline { "first\nsecond" } else { "fixture" };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(input.into()));
+        cx.simulate_keystrokes("cmd-v");
+        cx.run_until_parked();
+        click(cx, "ask-key-save");
+        let adds = stand_in.seen_at("POST", "kuvo/vault/items");
+        assert_eq!(adds.len(), at + 1);
+        let body = adds[at].body.as_ref().unwrap();
+        assert_eq!(body["kind"], stored);
+        assert_eq!(body["who"], json!([]));
+        assert!(body["values"][field].is_string());
+        if kind == "sign-in" { assert_eq!(body["sites"], json!(["example.test"])); }
+        if kind == "ssh-key" { assert!(body["values"][field] == input); }
+        let replies = stand_in.seen_at("POST", &format!("kuvo/vault/asks/q_{kind}"));
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[1].body.as_ref().unwrap()["item"], "v_new");
+        assert!(replies.iter().all(|reply| !reply.body.as_ref().unwrap().to_string().contains(input)));
+    }
+}
+
+#[gpui::test]
+fn vault_entry_can_be_left_unused_to_pick_an_existing_id(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(true)]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    quiet(cx);
+    let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai");
+    cx.simulate_keystrokes("enter");
+    assert!(replies().is_empty());
+    assert!(bounds(cx, "ask-key-value").is_some());
+    click(cx, "ask-choice-once-itm_openai");
+    assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"itm_openai"})));
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
+}
+
+#[gpui::test]
+fn vault_entry_beside_existing_choices_never_gives_the_first_item_on_decline(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut ask = kuvo::stand_in::vault_ask_for_key(true);
+    ask["addApiKey"]["name"] = json!("SERVICE_KEY");
+    stand_in.set_asks("ses_limits", vec![ask]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    quiet(cx);
+    assert!(bounds(cx, "ask-choice-once-itm_openai").is_some());
+    assert!(bounds(cx, "ask-key-value").is_some());
+    click(cx, "ask-key-value");
+    cx.simulate_input("1");
+    cx.simulate_keystrokes("enter");
+    let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai");
+    assert!(replies().is_empty());
+    click(cx, "ask-choice-reject");
+    assert_eq!(replies()[0].body, Some(json!({"answer":"reject"})));
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
 }
 
 #[gpui::test]
@@ -2793,7 +2888,9 @@ fn missing_api_key_needs_a_current_offer_and_the_local_vault(cx: &mut TestAppCon
     refresh(cx);
     click(cx, "ask-key-value");
     cx.simulate_input("old-value");
-    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(true)]);
+    let mut withdrawn = kuvo::stand_in::vault_ask_for_key(true);
+    withdrawn.as_object_mut().unwrap().remove("addApiKey");
+    stand_in.set_asks("ses_limits", vec![withdrawn]);
     click(cx, "ask-key-save");
     assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
     refresh(cx);
@@ -2869,4 +2966,26 @@ fn integration_form_buttons_never_answer_a_replacement_card(cx: &mut TestAppCont
         let id = forms[0]["id"].as_str().unwrap();
         assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}")).is_empty());
     }
+}
+
+#[gpui::test]
+fn a_number_for_a_vault_item_cannot_give_a_replacement_at_the_same_position(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut ask = kuvo::stand_in::vault_ask();
+    stand_in.set_asks("ses_limits", vec![ask.clone()]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    quiet(cx);
+    ask["choices"].as_array_mut().unwrap().drain(..2);
+    stand_in.set_asks("ses_limits", vec![ask]);
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
+    view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
+    assert!(replies().is_empty(), "a key meant for the previous item gave another one");
+    quiet(cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"itm_cloud"})));
 }

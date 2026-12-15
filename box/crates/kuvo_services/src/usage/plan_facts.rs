@@ -178,6 +178,9 @@ pub struct Facts {
     /// A completed maker read that could not contain every pool.
     #[serde(default, skip_serializing_if = "false_value")]
     pub partial: bool,
+    /// Even a partial merged Cursor reading rules out the legacy model pools.
+    #[serde(skip)]
+    pub cursor_merged: Option<bool>,
     #[serde(
         default,
         rename = "goEntitlement",

@@ -1,4 +1,6 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
+
+use sha2::{Digest, Sha256};
 
 use kuvo_peers::relay;
 use kuvo_wire::{
@@ -19,6 +21,27 @@ use crate::{
     },
     object,
 };
+
+// A report only suppresses an identical publication to its sender. It never
+// authorizes a document or advances the setup. Expire reports if a member
+// stops sending digests, e.g. after rolling back to an older release.
+pub(super) struct HeldDocuments {
+    received: Instant,
+    hashes: HashMap<Kind, [u8; 8]>,
+}
+
+impl HeldDocuments {
+    fn recent(&self) -> bool {
+        self.received.elapsed() < Duration::from_secs(120)
+    }
+
+    fn contains(&self, kind: Kind, envelope: &documents::Envelope) -> bool {
+        let Some(hash) = self.hashes.get(&kind) else { return false };
+        // The digest in docs.have covers the original signed bytes (Document::digest).
+        kuvo_wire::keys::decode(&envelope.d)
+            .is_some_and(|bytes| Sha256::digest(bytes)[..8] == hash[..])
+    }
+}
 
 pub(super) enum AuthoritySendError {
     UnknownPeer,
@@ -602,6 +625,12 @@ impl Owner {
                 self.send_doc(&peer, doc).await;
             }
         } else if setup.role == Role::Primary {
+            self.member_documents.retain(|_, held| held.recent());
+            let hashes = given.iter()
+                .filter(|entry| entry.0 == setup.sign)
+                .filter_map(|entry| Some((entry.1, decode_exact(&entry.3)?)))
+                .collect();
+            self.member_documents.insert(peer.key, HeldDocuments { received: Instant::now(), hashes });
             self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
@@ -816,7 +845,11 @@ impl Owner {
                     .await;
             }
             if setup.role == Role::Primary {
-                self.publish_to(peer, tip, None).await?;
+                let known_tip = self.member_documents.get(&peer.key).is_some_and(|held| {
+                    held.recent() && self.link.leadership.get(&setup.position.epoch)
+                        .is_some_and(|doc| held.contains(Kind::Leadership, doc))
+                });
+                self.publish_to(peer, tip && !known_tip, None).await?;
             }
         }
         Ok(())
@@ -835,15 +868,25 @@ impl Owner {
             }
         }
         if self.can_write().is_ok() {
-            for (_, export) in &self.exports {
-                self.send_doc(&peer, export.clone()).await;
+            let held = self.member_documents.get(&peer.key).filter(|held| !tip && held.recent());
+            let missing = |kind, doc: &documents::Envelope| {
+                !held.is_some_and(|held| held.contains(kind, doc))
+            };
+            for (kind, export) in &self.exports {
+                if missing(*kind, export) {
+                    self.send_doc(&peer, export.clone()).await;
+                }
             }
             let doc = self.signed_replica(&peer, marketplace_sequence)?;
-            self.send_doc(&peer, doc).await;
+            if missing(Kind::SetupShared, &doc) {
+                self.send_doc(&peer, doc).await;
+            }
             if self.link.marketplace_copy_is_large(marketplace_sequence) {
                 // This one it can pass on to any computer while the main is away.
                 let ordinary = self.signed_replica(&peer, None)?;
-                self.send_doc(&peer, ordinary).await;
+                if missing(Kind::SetupShared, &ordinary) {
+                    self.send_doc(&peer, ordinary).await;
+                }
             }
         }
         Ok(())

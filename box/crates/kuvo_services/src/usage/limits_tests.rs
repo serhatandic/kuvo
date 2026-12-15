@@ -405,6 +405,25 @@ mod notice_and_peer_tests {
     }
 
     #[tokio::test]
+    async fn usage_refreshes_idle_codex_plan_even_with_a_recent_turn() {
+        use crate::usage::{plan_facts::Facts, readings::IDLE_READ_MS};
+        let (_home, service, codex) = codex_fixture().await;
+        service.confirm_accounts(std::slice::from_ref(&codex), START);
+        service.observe_facts(
+            codex.clone(), vec![Window { source: Source::Usage, ..weekly(START, 0.2) }],
+            Some(Facts { plan: Some("pro".into()), checked: Some(START), ..Default::default() }),
+            START,
+        ).unwrap();
+        assert!(!service.needs_native_refresh(&codex.provider, START + MIN));
+        let at = START + IDLE_READ_MS;
+        service.observe(codex.clone(), vec![weekly(at, 0.3)], at).unwrap();
+        let row = &service.answer(at)["data"]["rows"][0];
+        assert_eq!(row["rings"]["long"]["state"], "fresh");
+        assert_eq!(row["currentPlan"], "pro");
+        assert!(service.needs_native_refresh(&codex.provider, at));
+    }
+
+    #[tokio::test]
     async fn codex_prolite_turn_starts_the_week_after_an_idle_read() {
         let (_home, service, codex) = codex_fixture().await;
         let idle = Window { id: "secondary".into(), source: Source::Usage, ..weekly(START, 0.) };

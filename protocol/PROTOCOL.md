@@ -471,6 +471,15 @@ is sent; the app writes it to the file its user picked, syncs it, then says
 `DELETE kuvo/account/rentals/:id/export` cancels it. Progress is the row's `sandbox.export`, whatever
 page is open. A file that isn't saved whole is removed by the app: the stream can't resume.
 
+A project put on another computer (`projects.place`) is kept there as a placement. A conversation
+in it carries `project` on its page (`GET kuvo/sessions/:session/open` and its later pages): the
+placement's standing there and the last bring-back of it here, filled in by the box the client is
+connected to. Whenever it changes, the conversation's event stream says
+`{type: "project.updated", data: {sessionID}}` (progress at most twice a second), and the client
+reads the page again. Every action goes to the box the client is connected to, naming the computer:
+`POST kuvo/projects/placements/:id/action`. Its first message waits for the project as for a wake,
+delivered once.
+
 ## Peers
 
 - **Lists.** Each box mails `setupLists` with its own rows only. A receiver takes only a complete,
@@ -683,7 +692,10 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
-Only a Vault card with `addApiKey` offers inline entry. With `vault.request-key`, first post
+A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys
+or `addItem.form` for the kind in `addItem.kind`. For a sign-in, use the displayed site or ask
+for it when supplied a `siteLabel`. Never infer a choice from the name, site or row position.
+With `vault.request-key`, first post
 `{answer:"reserveKey", session, ticket}` to the owner's `kuvo/vault/asks/:id` with a fresh ticket.
 Only on success send the value to this computer's `POST kuvo/vault/items` with `inlineKey:true`,
 `who:[]` and the offered `onlyHere`. Never put the value in a draft or answer. Return only the

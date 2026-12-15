@@ -990,6 +990,20 @@ fn a_section_folds_from_its_heading_and_stays_folded(cx: &mut TestAppContext) {
     assert!(shown(cx, "activity-process-sh_dev"));
 }
 
+#[gpui::test]
+fn activity_dividers_follow_both_edges_of_the_context_bar(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    running(&stand_in);
+    stand_in.set_context("ses_signup", json!({ "used": 382_000, "window": 1_000_000 }));
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    let bar = bounds(cx, "activity-context-bar").unwrap();
+    for selector in ["activity-divider-1", "activity-customize-divider"] {
+        let line = bounds(cx, selector).unwrap();
+        assert_eq!((line.left(), line.size.width), (bar.left(), bar.size.width), "{selector}");
+    }
+}
+
 /// Activity says how full the conversation's context is, in its box's numbers: used of the model's
 /// window, a mark where the box's "Summarize long conversations at" setting summarizes it, and,
 /// near there, that it will.

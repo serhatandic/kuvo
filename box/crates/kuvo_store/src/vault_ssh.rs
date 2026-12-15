@@ -27,6 +27,13 @@ pub enum Registration {
         id: String,
         process: Option<ProcessIdentity>,
     },
+    /// The box's own git, cloning a project the person asked for onto this computer. No
+    /// conversation is behind it, so it signs only where a grant needs none (a key every bot may
+    /// use as its own), while `process` (the box) runs and until the clone ends.
+    Clone {
+        id: String,
+        process: ProcessIdentity,
+    },
 }
 
 pub fn digest(bytes: &[u8]) -> String {
@@ -62,6 +69,7 @@ impl Registration {
                 &digest(session.as_bytes())[..24]
             )),
             Self::OpenCode { id, .. } if holder_id(id) => Ok(format!("opencode-{id}")),
+            Self::Clone { id, .. } if holder_id(id) => Ok(format!("clone-{id}")),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Invalid SSH agent registration",
@@ -71,7 +79,7 @@ impl Registration {
 
     pub fn process(&self) -> Option<&ProcessIdentity> {
         match self {
-            Self::Holder { process, .. } | Self::Thread { process, .. } => Some(process),
+            Self::Holder { process, .. } | Self::Thread { process, .. } | Self::Clone { process, .. } => Some(process),
             Self::OpenCode { process, .. } => process.as_ref(),
         }
     }

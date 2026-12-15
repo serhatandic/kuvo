@@ -19,7 +19,7 @@ mod tools;
 
 use kuvo_os::timer_fires::{self, Timer};
 use super::{
-    copies::{Copies, Role},
+    copies::{Copies, Role, waiting::RouteWrite},
     assignees::Assignees,
     attachments::staging::{ClientFiles, Staged},
     acts::{Acts, records::Act},
@@ -116,6 +116,8 @@ struct Writer {
     /// The Work Queue on the main (#5340): its copies, and the writes waiting for it.
     copies: Copies,
     waiting_changed: Arc<tokio::sync::Notify>,
+    /// Last write timestamp, held through the first send or durable staging.
+    main_write_order: Arc<tokio::sync::Mutex<i64>>,
     /// Writes from other computers being made here now, by sender and act: a resend waits.
     main_acts: Arc<std::sync::Mutex<HashSet<String>>>,
     /// The computer each conversation that wrote from another computer is on.
@@ -146,6 +148,7 @@ pub(super) fn register(
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
+        main_write_order: Default::default(),
         sending_waiting: Default::default(),
         moving: Default::default(),
         main_acts: Default::default(),
@@ -228,7 +231,7 @@ pub(super) fn register(
                 return typed(answer);
             }
             here.summary_refusal(&name).await?;
-            let answer = here.change(name, Removal::Delete).await?;
+            let answer = here.change(name, Removal::Delete, call.extension::<RouteWrite>().cloned()).await?;
             here.copies.confirm().await;
             typed(answer)
         }
@@ -245,7 +248,7 @@ pub(super) fn register(
                 return typed(answer);
             }
             here.summary_refusal(&name).await?;
-            let answer = here.change(name, Removal::Restore).await?;
+            let answer = here.change(name, Removal::Restore, call.extension::<RouteWrite>().cloned()).await?;
             here.copies.confirm().await;
             typed(answer)
         }
@@ -1076,8 +1079,8 @@ impl Writer {
         Ok(item)
     }
 
-    async fn change(&self, name: String, removal: Removal) -> Result<Value, Refusal> {
-        self.change_as(name, removal, json!({"user":true}), None)
+    async fn change(&self, name: String, removal: Removal, write: Option<RouteWrite>) -> Result<Value, Refusal> {
+        self.change_as(name, removal, json!({"user":true}), None, write)
             .await
     }
 
@@ -1087,6 +1090,7 @@ impl Writer {
         removal: Removal,
         who: Value,
         operation: Option<String>,
+        write: Option<RouteWrite>,
     ) -> Result<Value, Refusal> {
         let guard = self.lock().await?;
         let writer = self.clone();
@@ -1108,6 +1112,10 @@ impl Writer {
                 ));
             };
             writer.admit(&item.owner)?;
+            if RouteWrite::replay(write.as_ref(), &writer.store, item)? {
+                compaction.finish(&writer, now)?;
+                return Ok(view::mutation(item, &Assignees::read(&writer.store)));
+            }
             let mut file = writer.read_owner(&item.owner, now)?;
             let saved = file
                 .items
@@ -1166,6 +1174,9 @@ impl Writer {
                 }
             }
             saved["updated"] = stamp;
+            if let Some(write) = write {
+                write.record(saved)?;
+            }
             writer.observe_known(saved, &item.id);
             let response = Item::read(&item.owner, saved).expect("saved queue item");
             let answer = if agent {

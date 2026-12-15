@@ -25,7 +25,7 @@ impl Writer {
             return Err(not_yet_on_main(target));
         }
         let id = target["id"].as_str().expect("queue item id").to_owned();
-        self.change_as(id, removal, actor(&caller), operation).await
+        self.change_as(id, removal, actor(&caller), operation, None).await
     }
     pub(super) async fn update_words(
         &self,

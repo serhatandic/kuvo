@@ -203,6 +203,17 @@ pub(super) fn put(
                 }
             }
         }
+        // Whether the `.env`-style files git ignores go with it to another computer: only when the
+        // person says yes (null: not asked yet).
+        match given.get("copyEnv") {
+            Some(Value::Bool(copy)) => {
+                project.insert("copyEnv".into(), Value::Bool(*copy));
+            }
+            Some(Value::Null) => {
+                project.remove("copyEnv");
+            }
+            _ => {}
+        }
         if let Some(value) = given.get("folders") {
             project.remove("addedByBox");
             let mut seen = std::collections::HashSet::new();
@@ -451,6 +462,10 @@ pub(crate) fn listed(box_home: &Path, linked: &LinkedTrees) -> Result<Value, Uns
         let name = project.get("name").and_then(Value::as_str);
         let shown = kuvo_store::projects::project_name(name, &folder).unwrap_or(&folder).to_owned();
         project.insert("displayName".into(), Value::String(shown));
+        // (Where another computer clones it from.)
+        if let Some(remote) = super::remote::of(Path::new(&folder)) {
+            project.insert("remote".into(), Value::String(remote));
+        }
     }
     Ok(serde_json::json!({ "projects": projects, "worktrees": worktrees }))
 }

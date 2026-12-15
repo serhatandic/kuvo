@@ -333,7 +333,7 @@ impl RenderOnce for Modal {
                         .children(self.children),
                 )
                 .when(has_footer, |d| {
-                    d.child(
+                    d.child(crate::Divider::horizontal().mx(space::S6)).child(
                         div()
                             .flex()
                             .flex_none()
@@ -342,8 +342,6 @@ impl RenderOnce for Modal {
                             .px(space::S6)
                             .pt(space::S3)
                             .pb(space::S6)
-                            .border_t_1()
-                            .border_color(c.border)
                             .children(self.footer_top)
                             // (Its start takes the room its buttons leave; they keep theirs.)
                             .child(div().flex().items_center().gap(space::S2).child(div().flex().flex_1().min_w_0().items_center().children(self.footer_start)).child(div().flex().flex_none().items_center().gap(space::S2).children(self.footer))),
@@ -607,8 +605,8 @@ impl RenderOnce for InlineConfirm {
             .flex_none()
             .gap(space::S2)
             .p(space::S4)
-            .border_t_1()
-            .border_color(c.border)
+            .relative()
+            .child(crate::Divider::row_edge(space::S4).top_0())
             .bg(c.elevated)
             .text_color(c.text)
             .child(

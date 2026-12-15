@@ -705,6 +705,11 @@ impl QueueStore {
 }
 
 impl Queue {
+    /// Whether anything waits in it.
+    pub(crate) fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     /// Held at a limit, or after one for the person: nothing that waits goes by itself.
     pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() || self.waits_for_you.is_some() }
 
@@ -1530,6 +1535,10 @@ async fn advance_batch(
     if matches!(how, Advance::AfterTurn | Advance::Steer)
         && limit::hold_at_cap(engine, target, session).await.map_err(save_failed)?
     {
+        return Ok(true);
+    }
+    // (Waiting for its project to be here: nothing goes, sent now or not.)
+    if engine.project_holds(session) {
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
@@ -3296,7 +3305,7 @@ pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io:
 
 /// Returns whether there is no remaining retry for the head of this queue.
 /// The caller owns the session turn while reading and advancing it.
-async fn drain(
+pub(crate) async fn drain(
     engine: &Engine,
     target: Target<'_>,
     session: &str,

@@ -277,12 +277,21 @@ impl Resident {
             return Ok(Answer::failure("Say what you need and why."));
         }
         // (Hidden first, then trimmed and cut to length: a value cut short would no longer be found.)
-        let heard = self.hear(caller, [need.to_owned(), why.to_owned()]).await?;
-        let (need, why) = match heard.shown {
-            Some([need, why]) => (Some(one_line(&need, 200).trim().to_owned()), one_line(&why, 300).trim().to_owned()),
-            None => (None, UNCHECKED.to_owned()),
+        let name = text(args, "name").unwrap_or_default();
+        let site = text(args, "site").unwrap_or_default();
+        let host = super::site_of(site).filter(|host| host.len() <= 253).unwrap_or_default();
+        // The suggestion and site are kept in the same journal as the reason.
+        // Check the original site too, before URL parsing can change a value.
+        let heard = self.hear(caller, [need.to_owned(), why.to_owned(), name.to_owned(), site.to_owned(), host.clone()]).await?;
+        let (need, why, want_name, site) = match heard.shown {
+            Some([need, why, shown_name, shown_site, shown_host]) => (
+                Some(one_line(&need, 200).trim().to_owned()),
+                one_line(&why, 300).trim().to_owned(),
+                (shown_name == name).then(|| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty()),
+                (shown_site == site && shown_host == host && !host.is_empty()).then_some(host),
+            ),
+            None => (None, UNCHECKED.to_owned(), None, None),
         };
-        let site = text(args, "site").and_then(super::site_of);
         let place = Where {
             site: site.clone(),
             program: None,
@@ -294,7 +303,7 @@ impl Resident {
         let mut question = self.broker.question(AskKind::Item, caller).await;
         question.need = need;
         question.want_kind = text(args, "kind").filter(|kind| ASKED_KINDS.contains(kind)).map(str::to_owned);
-        question.want_name = text(args, "name").map(|name| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty());
+        question.want_name = want_name;
         question.why = Some(why);
         question.words = Some(heard.mark);
         question.site = site;
@@ -312,7 +321,7 @@ impl Resident {
         if let Some(version) = &given.saved
             && item.as_ref().is_none_or(|item| &item.version() != version)
         {
-            return Err(Error::refused(409, "The saved key changed. Ask again."));
+            return Err(Error::refused(409, "The saved item changed. Ask again."));
         }
         let Some(item) = item.filter(|item| given.decision != Decision::No && item.for_agents()) else {
             given.acknowledge()?;
@@ -417,7 +426,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. They pick one or say no; you get its name. If the turn stops waiting, the request stays open and you get the answer in a later turn. Withdraw it with vault_withdraw if you no longer need it.",
+            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. Give the kind and suggested name so they can save a new item, pick one or say no; you get its name. If the turn stops waiting, the request stays open and you get the answer in a later turn. Withdraw it with vault_withdraw if you no longer need it.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -522,7 +531,7 @@ mod tests {
         });
         tokio::select! {
             changed = waiting.changed() => changed.unwrap(),
-            ended = &mut asking => panic!("{tool} ended without asking: {}", ended.unwrap().unwrap().text),
+            _ = &mut asking => panic!("{tool} ended without asking"),
         }
         let notice = waiting.borrow_and_update()[0].clone();
         let question = resident.broker.asks.list().remove(0);
@@ -844,6 +853,75 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn inline_save_gives_only_the_new_id_even_when_the_requested_name_exists() {
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        use super::super::pool_load_tests::post;
+
+        for (kind, mut body) in [
+            ("api-key", json!({"kind":"key","values":{"value":TOKEN}})),
+            ("sign-in", json!({"kind":"login","sites":["example.test"],"values":{"password":PASSWORD}})),
+            ("ssh-key", json!({"kind":"key","generate":"ed25519"})),
+            ("file", json!({"kind":"file","fileName":"fixture","values":{"file":"YWJj"}})),
+            ("note", json!({"kind":"note","values":{"text":OTHER}})),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let resident = resident(root.path());
+            resident.with(|local| local.vault.make().map(drop)).unwrap();
+            body["name"] = json!("Existing");
+            let old = add(&resident, body.clone(), Some(&[]));
+            let mut registry = Registry::new();
+            resident.register(&mut registry);
+            let routes = registry.build(Default::default());
+            let request = DispatchRequest {
+                method: http::Method::GET,
+                path: format!("kuvo/sessions/{SESSION}/asks"),
+                headers: Default::default(),
+                body: Default::default(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            };
+            for name in ["Missing", "Existing", old.id.as_str()] {
+                let args = json!({"kind":kind,"name":name,"need":"a new item","why":"Test"});
+                let (id, _) = leave(&resident, "vault_ask", args).await;
+                let path = format!("kuvo/vault/asks/{id}");
+                let cards = resident.session_asks(&[SESSION.to_owned()], &request).await.ok().unwrap();
+                let card = &cards[0].card;
+                assert_eq!(card.id, id);
+                assert!(card.choices.iter().any(|choice| choice.item.as_ref() == Some(&old.id)));
+                let offered = serde_json::to_value(card).unwrap();
+                let form = if kind == "api-key" { &offered["addApiKey"] } else {
+                    assert!(offered["addApiKey"].is_null());
+                    assert_eq!(offered["addItem"]["kind"], kind);
+                    &offered["addItem"]["form"]
+                };
+                let suggested = form["name"].as_str().expect("inline entry");
+                assert_ne!(suggested, old.name);
+                assert_ne!(suggested, old.id, "the old ID takes precedence in lookup by name");
+                if name == "Missing" { assert_eq!(suggested, name); }
+                assert_eq!(post(&routes, &path, json!({"answer":"once"})).await.0, 400);
+                assert_eq!(post(&routes, &path, json!({"answer":"reserveKey","session":SESSION,"ticket":"test"})).await.0, 200);
+                assert!(!resident.broker.has_once(&scout(), &old, false));
+                let stale = json!({"answer":"allowKey","ticket":"test","item":old.id,"changed":old.changed});
+                assert_eq!(post(&routes, &path, stale).await.0, 409);
+                assert_eq!(resident.broker.asks.list()[0].id, id);
+                body["name"] = json!(suggested);
+                body["who"] = json!([]);
+                body["inlineKey"] = json!(true);
+                let (status, saved) = post(&routes, "kuvo/vault/items", body.clone()).await;
+                assert_eq!(status, 200);
+                let item = &saved["item"];
+                let saved = resident.with(|local| local.vault.item(item["id"].as_str().unwrap())).unwrap().unwrap();
+                assert_ne!(saved.id, old.id);
+                assert!(!resident.broker.has_once(&scout(), &saved, false));
+                let finish = json!({"answer":"allowKey","ticket":"test","item":saved.id,"changed":saved.changed});
+                assert_eq!(post(&routes, &path, finish).await.0, 200);
+                assert!(resident.broker.has_once(&scout(), &saved, true));
+                assert!(!resident.broker.has_once(&scout(), &old, false));
+                assert!(resident.broker.asks.list().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn inline_key_reservation_excludes_withdrawal_and_decline() {
         use super::super::pool_load_tests::post;
         let root = tempfile::tempdir().unwrap();
@@ -908,4 +986,72 @@ mod tests {
         assert!(resident.authorize(&replacement, &scout(), &Where::default(), false, &CancellationToken::new()).await.unwrap().is_err());
     }
 
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_standing_grant_never_answers_another_item_request() {
+        let root = tempfile::tempdir().unwrap();
+        let here = resident(root.path());
+        here.with(|local| local.vault.make().map(drop)).unwrap();
+        let old = add(&here, json!({"kind":"key","name":"BOAT_API_KEY","sites":["boat.test"],"values":{"value":TOKEN}}), Some(&[]));
+        let mut args = json!({"kind":"api-key","name":"BOAT_API_KEY","need":"a key","why":"Check limits."});
+        let give = asks::Answer { decision: Decision::Always, item: Some(old.id.clone()), ..Default::default() };
+        ask(root.path(), &here, "vault_ask", args.clone(), give).await;
+        let grants = here.with(|local| local.vault.grants()).unwrap();
+        assert!(scout().grant(&old, &grants, false) == Some(How::Own));
+        args["name"] = json!("BOAT_SERVICE_KEY");
+        for site in [json!("boat.test"), Value::Null, json!("api.boat.test")] {
+            args["site"] = site;
+            let (_, answer) = ask(root.path(), &here, "vault_ask", args.clone(), asks::Answer::default()).await;
+            assert!(!answer.text.contains(&old.name));
+            assert!(!here.broker.has_once(&scout(), &old, false));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn request_metadata_keeps_values_out_of_activity_and_pending_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let here = resident(root.path());
+        here.with(|local| local.vault.make().map(drop)).unwrap();
+        let value = "fixturehidden123";
+        add(&here, json!({"kind":"key","name":"Old","values":{"value":value}}), None);
+        for (field, input) in [("name", format!("../{value}")), ("site", format!("{value}.example.test"))] {
+            let mut args = json!({"need":"a key","why":"Check limits.","kind":"api-key"});
+            args[field] = json!(input);
+            let (asked, _) = ask(root.path(), &here, "vault_ask", args, asks::Answer::default()).await;
+            assert!(!asked.everywhere.contains(value), "value escaped through {field}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_catalogued_key_still_arriving_is_already_taken() {
+        use super::super::{copies::{Catalogue, Edit}, pool_load_tests::post};
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        let root = tempfile::tempdir().unwrap();
+        let (resident, routes, id) = inline_request(root.path()).await;
+        let given = json!({"kind":"key","name":"Staging","values":{"value":TOKEN}});
+        let proposal = resident.with(|local| local.vault.prepare_fleet_edit(
+            "setup", "main", &Catalogue::default(), "mac".into(), Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))
+        )).unwrap();
+        let old = proposal.item.unwrap();
+        let catalogue = Catalogue { items: vec![old.clone()], ..Default::default() };
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        let request = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/sessions/{SESSION}/asks"),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let cards = resident.session_asks(&[SESSION.to_owned()], &request).await.ok().unwrap();
+        let path = format!("kuvo/vault/asks/{id}");
+        assert_eq!(post(&routes, &path, json!({"answer":"reserveKey","session":SESSION,"ticket":"test"})).await.0, 200);
+        resident.with(|local| local.vault.install_fleet_copy(
+            old.clone(), proposal.values.unwrap(), Some(vec![]), None, false, "peer"
+        )).unwrap();
+        let finish = json!({"answer":"allowKey","ticket":"test","item":old.id,"changed":old.changed,"revision":old.revision});
+        let status = post(&routes, &path, finish).await.0;
+        assert!(!resident.broker.has_once(&scout(), &old, false), "existing copy accepted as new");
+        assert_eq!(status, 409);
+        assert_eq!(serde_json::to_value(&cards[0].card).unwrap()["addApiKey"]["name"], "Staging (2)");
+    }
 }

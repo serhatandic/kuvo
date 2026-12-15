@@ -246,8 +246,8 @@ impl PlansView {
                 .flex_1()
                 .min_w_0()
                 .pt(space::S3)
-                .border_t_1()
-                .border_color(c.border_strong)
+                .relative()
+                .child(kuvo_ui::Divider::row_edge(px(0.)).strong().top_0())
                 .flex()
                 .flex_col()
                 .gap(space::S1)
@@ -314,7 +314,7 @@ impl PlansView {
             .child(line(IconName::Bot, "Inbox Helper drafted 4 replies", "06:40"))
             .child(line(IconName::Bot, "Release Captain shipped a release", "07:02"))
             .child(line(IconName::Terminal, "Building a big repo with 8 agents", "3 min"));
-        Card::new().flush().fills().selector("plans-scene").child(asleep).child(working).into_any_element()
+        Card::new().flush_with_inset(space::S4).fills().selector("plans-scene").child(asleep).child(working).into_any_element()
     }
 
     /// What a size's button does now.
@@ -364,7 +364,7 @@ impl PlansView {
                     .items_center()
                     .justify_between()
                     .gap(space::S3)
-                    .when(ix > 0, |d| d.pt(space::S2).border_t_1().border_color(c.border))
+                    .when(ix > 0, |d| d.pt(space::S2).relative().child(kuvo_ui::Divider::row_edge(px(0.)).top_0()))
                     .when(ix < last, |d| d.pb(space::S2))
                     .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(label))
                     .child(div().whitespace_nowrap().text_ui(TypeSize::Small).semibold().tabular().text_color(c.text).child(value))

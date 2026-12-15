@@ -86,7 +86,7 @@ impl Engine {
         self.opencode_server = Some(server);
         // (What it says of its sign-ins and models, its lists read again for; and its work ending,
         // which a Refresh Models waits for.)
-        let catalogs = self.catalogs.clone();
+        let engine = self.clone();
         let sign_ins = crate::ended_sign_ins::watch(self.clone());
         let (refresh, _refreshing) = crate::model_refresh::watch(self.clone());
         let state = self.state.clone();
@@ -110,7 +110,7 @@ impl Engine {
                     }
                     (false, _) => false,
                 });
-                catalogs.event(&kind, &data);
+                engine.catalogs.event(&engine, &kind, &data);
                 sign_ins.hear(&kind, &data);
                 // A replacement server can leave a deferred refresh from the
                 // previous one. Check its identity as soon as this server is

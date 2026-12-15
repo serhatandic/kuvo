@@ -875,21 +875,26 @@ impl SessionStore {
 
     /// Intermediate rows have the same FULL-synchronous commit, but the next
     /// write can share their WAL checkpoint rather than rewriting the main file.
-    pub(crate) async fn write_turn_progress(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
+    pub(crate) async fn write_turn_progress(
+        &self,
+        id: &str,
+        rows: Vec<Value>,
+        batch: &sqlite::WalBatch,
+    ) -> io::Result<bool> {
         self.prepare(id).await;
-        self.write_rows_with_checkpoint(id, rows, true).await
+        self.write_rows_with_checkpoint(id, rows, Some(batch.clone())).await
     }
 
     /// `write_messages`, as a repair writes them: without repairing first.
     pub(crate) async fn write_rows(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
-        self.write_rows_with_checkpoint(id, rows, false).await
+        self.write_rows_with_checkpoint(id, rows, None).await
     }
 
     async fn write_rows_with_checkpoint(
         &self,
         id: &str,
         mut rows: Vec<Value>,
-        defer_checkpoint: bool,
+        progress: Option<sqlite::WalBatch>,
     ) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
@@ -916,7 +921,7 @@ impl SessionStore {
                 folder,
                 rows,
                 attachments.as_deref().map(|path| (path, session.as_str())),
-                defer_checkpoint,
+                progress.as_ref(),
             )
         })
         .await?;
@@ -1746,7 +1751,14 @@ pub(crate) fn database_held(error: &io::Error) -> bool {
 
 /// The transcript database, for writing.
 fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
-    let mut db = sqlite::open_wal(
+    open_transcript_for_write(file, None)
+}
+
+fn open_transcript_for_write(
+    file: &Path,
+    progress: Option<&sqlite::WalBatch>,
+) -> io::Result<rusqlite::Connection> {
+    let mut db = sqlite::open_wal_in_batch(
         file,
         Duration::from_secs(1),
         "Coding-agent transcript",
@@ -1759,6 +1771,7 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
                 CREATE INDEX IF NOT EXISTS message_id ON message(id);",
             )
         }],
+        progress,
     )
     .map_err(io::Error::other)?;
     // An additive index understood by newer readers. Keep the transcript format at v1:
@@ -1793,7 +1806,7 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 }
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
-    write_messages_retaining(folder, rows, None, false)
+    write_messages_retaining(folder, rows, None, None)
 }
 
 /// The transcript row `row` of the conversation kept in `folder`, as saved.
@@ -1825,7 +1838,7 @@ fn write_messages_retaining(
     folder: &Path,
     rows: Vec<Value>,
     pictures: Option<(&Path, &str)>,
-    defer_checkpoint: bool,
+    progress: Option<&sqlite::WalBatch>,
 ) -> io::Result<()> {
     let mut references = None;
     let settled = rows.iter().rev().find(|row| row["type"] == "idle")
@@ -1842,14 +1855,19 @@ fn write_messages_retaining(
     let file = staging
         .as_ref()
         .map_or_else(|| destination.clone(), |dir| dir.path().join(TRANSCRIPT));
-    let mut db = open_transcript(&file)?;
+    let progress = progress.filter(|_| staging.is_none());
+    let mut db = open_transcript_for_write(&file, progress)?;
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(io::Error::other)?;
-    if defer_checkpoint && staging.is_none() {
-        // Each acknowledged transaction is synced in the WAL; SQLite still
-        // auto-checkpoints after its normal page threshold. The end of a turn,
-        // recovery, and other writers retain the usual last-close checkpoint.
-        // No connection or reader lease is held between writes or across moves.
+    // Each reopen can rebuild the WAL index from the entire log. A passive
+    // checkpoint alone leaves that log in place. Let SQLite checkpoint and
+    // retire it on last close once it reaches 384 KiB (about 96 4 KiB pages).
+    // Every commit is still FULL, even with readers delaying that checkpoint.
+    const PROGRESS_WAL_BYTES: u64 = 384 * 1024;
+    if progress.is_some()
+        && fs::metadata(folder.join(format!("{TRANSCRIPT}-wal")))
+            .is_ok_and(|wal| wal.len() < PROGRESS_WAL_BYTES)
+    {
         db.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
             true,
@@ -2164,7 +2182,7 @@ fn adopt_legacy(
         return Ok(false);
     }
     if !folder.join(TRANSCRIPT).try_exists()? {
-        write_messages_retaining(folder, vec![], attachments.map(|path| (path, id)), false)?;
+        write_messages_retaining(folder, vec![], attachments.map(|path| (path, id)), None)?;
     }
     Ok(true)
 }
@@ -2264,6 +2282,31 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn a_long_reply_batches_checkpoints_without_replaying_the_entire_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path();
+        let wal = folder.join(format!("{TRANSCRIPT}-wal"));
+        write_messages(folder, vec![json!({"id":"sent", "type":"user", "text":"Keep this"})]).unwrap();
+        let batch = sqlite::WalBatch::default();
+        let mut largest = 0;
+        let mut checkpoints = 0;
+        for i in 1..=40 {
+            let row = json!({"id":"reply", "type":"assistant",
+                "content":[{"type":"text", "text":"x".repeat(i * 1024)}]});
+            write_messages_retaining(folder, vec![row], None, Some(&batch)).unwrap();
+            if wal.try_exists().unwrap() {
+                largest = largest.max(fs::metadata(&wal).unwrap().len());
+            } else {
+                checkpoints += 1;
+            }
+        }
+        assert!(largest < 768 * 1024, "reopening had to replay {largest} bytes");
+        assert!(checkpoints < 10, "{checkpoints} checkpoints for 40 progress writes");
+        assert_eq!(read_row(folder, "sent").unwrap().unwrap()["text"], "Keep this");
+        assert_eq!(read_row(folder, "reply").unwrap().unwrap()["content"][0]["text"], "x".repeat(40 * 1024));
+    }
+
     // Undo and edit cut every agent's native lane in one go: a slot that isn't an object refuses
     // the cut and keeps the record as it was, rather than going quietly with its native IDs.
     #[test]
@@ -2314,7 +2357,7 @@ mod tests {
             let _held = OwnedLock::acquire(&lock, Duration::from_secs(1)).unwrap();
             let _moving = MOVING_IN.begin(&moved);
             began.send(()).unwrap();
-            write_messages_retaining(&moved, vec![], None, false).unwrap();
+            write_messages_retaining(&moved, vec![], None, None).unwrap();
             std::thread::sleep(Duration::from_millis(1500));
         });
         begun.recv().unwrap();

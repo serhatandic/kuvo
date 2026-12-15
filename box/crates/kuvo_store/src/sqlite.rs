@@ -8,6 +8,7 @@ use std::{
     io,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use thiserror::Error;
@@ -113,6 +114,45 @@ pub fn open_wal(
     family: &str,
     steps: &[fn(&Connection) -> rusqlite::Result<()>],
 ) -> Result<Connection, Error> {
+    open_wal_in_batch(path, busy, family, steps, None)
+}
+
+/// One active turn, with the session directory held stable by the caller during
+/// each write. Keep evidence of a successful publication, never a connection
+/// or a lease that could outlive a move. A new turn starts with no evidence.
+#[derive(Default, Clone)]
+pub struct WalBatch {
+    sealed: Arc<Mutex<Option<(PathBuf, crate::files::FileStamp)>>>,
+}
+
+impl WalBatch {
+    fn sync_parent(&self, path: &Path) -> io::Result<()> {
+        let folder = crate::files::parent(path)?;
+        let mut sealed = self.sealed.lock().unwrap_or_else(|e| e.into_inner());
+        let current = crate::files::file_stamp(folder)
+            .ok()
+            .flatten()
+            .map(|stamp| (folder.to_owned(), stamp));
+        if current.is_some() && current == *sealed {
+            // The directory's name was already sealed. Still flush the directory
+            // itself on every open for the database and SQLite's side files.
+            return crate::files::sync_folder_through(folder, folder);
+        }
+        *sealed = None;
+        crate::files::sync_parent(path)?;
+        *sealed = current;
+        Ok(())
+    }
+}
+
+/// Like `open_wal`, sharing only the ancestor barriers between progress writes.
+pub fn open_wal_in_batch(
+    path: &Path,
+    busy: Duration,
+    family: &str,
+    steps: &[fn(&Connection) -> rusqlite::Result<()>],
+    batch: Option<&WalBatch>,
+) -> Result<Connection, Error> {
     let mut connection = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -147,7 +187,10 @@ pub fn open_wal(
     if synchronous < 2 {
         return Err(io::Error::other("SQLite writer is not synchronous FULL").into());
     }
-    crate::files::sync_parent(path)?;
+    match batch {
+        Some(batch) => batch.sync_parent(path)?,
+        None => crate::files::sync_parent(path)?,
+    }
     Ok(connection)
 }
 

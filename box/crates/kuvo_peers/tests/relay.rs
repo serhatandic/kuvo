@@ -2641,3 +2641,269 @@ async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
         }
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn reconnect_reuses_acknowledged_lists_and_checks_the_directory_revision() {
+    use kuvo_peers::{directory::{Member, Roster}, lists::Local, setup_lists::ResidentPeers};
+    use std::sync::Arc;
+
+    let home = tempfile::tempdir().unwrap();
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+    let resident = ResidentPeers::start(home.path(), Roster {
+        here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Studio".into(),
+        members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Lab".into(), kind: ComputerKind::Machine }],
+    }, Some(relay), None, Arc::new(|| 1_000_000)).await.unwrap();
+    let deliver = |fields: serde_json::Value| frames::relay_send(&PEER_ADDRESS,
+        &Envelope(fields.as_object().unwrap().clone()).seal(&PEER_KEY, &public(RUST_KEY)).unwrap());
+    let edit = |seq| Local {
+        list: Some(serde_json::from_value(json!({
+            "epoch":"e","seq":seq,"projects":{},"gone":{},"needsYou":[],
+            "sessions": {
+                "ses_a":{"facts":{"kind":"chat","directory":"/scratch","created":1,"updated":seq},"place":"bridge"},
+                "ses_b":{"facts":{"kind":"chat","directory":"/scratch","created":1,"updated":1},"place":"bridge"}
+            }
+        })).unwrap()),
+        bots: Some(Default::default()),
+        ..Default::default()
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        wire.mailed("agents").await;
+        resident.local(edit(1)).await;
+        wire.send(deliver(json!({"at":1,"ask":"agents","agents":{"at":1,"list":[],
+            "features":["line.setup-lists","bots.peer-activity","line.setup-list-deltas","line.agents-revision"]}}))).await;
+        let full = wire.mailed("setupLists").await;
+        assert_eq!(full["sessions"].as_array().unwrap().len(), 2);
+        wire.send(deliver(json!({"setupListsAck":full["at"]}))).await;
+        let mut reader = resident.reader();
+        wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
+        while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
+        resident.local(edit(2)).await;
+        wire.send(deliver(json!({"at":2,"ask":"agents"}))).await;
+        let patch = loop {
+            let (_, _, body) = wire.frame().await;
+            let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+            assert!(!mail.0.contains_key("setupLists"));
+            if let Some(delta) = mail.0.get("setupListsDelta") { break delta.clone(); }
+        };
+        assert_eq!(patch["base"], full["at"]);
+        assert_eq!(patch["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(patch["sessions"][0]["id"], "ses_a");
+        wire.send(deliver(json!({"at":3,"setupListsAck":patch["at"],"ask":"agents"}))).await;
+        let mut checks = 0;
+        loop {
+            let (_, _, body) = wire.frame().await;
+            let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+            assert!(!mail.0.contains_key("agents"));
+            checks += usize::from(mail.0.contains_key("agentsAt"));
+            if let Some(delta) = mail.0.get("setupListsDelta") {
+                assert_eq!(delta["base"], patch["at"]);
+                assert!(delta.get("sessions").is_none());
+                break;
+            }
+        }
+        assert_eq!(checks, 1);
+        wire.send(deliver(json!({"at":4,"setupListsAck":0,"ask":"agentsFull"}))).await;
+        wire.mailed("agents").await;
+        assert_eq!(wire.mailed("setupLists").await["sessions"].as_array().unwrap().len(), 2);
+        // A rollback advertises only whole lists.
+        wire.send(deliver(json!({"at":5,"ask":"agents","agents":{"at":5,"list":[],"features":["line.setup-lists"]}}))).await;
+        wire.mailed("agents").await;
+        let old = wire.mailed("setupLists").await;
+        assert_eq!(old["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(old["sessions"][0]["facts"]["updated"], 2);
+    }).await.unwrap();
+}
+
+mod reconnect {
+    use super::*;
+    use kuvo_peers::{directory::{Member, Roster}, lists::Local, setup_lists::ResidentPeers};
+    use serde_json::Value;
+    use std::{path::Path, sync::{Arc, atomic::{AtomicI64, Ordering}}};
+
+    // Forward the publisher's actual encrypted messages through a test relay,
+    // re-sealed as the other computer. Only forward the replies selected by each test.
+    async fn start(home: &Path, now: Arc<AtomicI64>) -> (ResidentPeers, TestRelay) {
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let resident = ResidentPeers::start(home, Roster {
+            here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Studio".into(),
+            members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS),
+                name: "Lab".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, Arc::new(move || now.load(Ordering::SeqCst))).await.unwrap();
+        wire.mailed("agents").await;
+        (resident, wire)
+    }
+
+    fn mail(fields: Value) -> Vec<u8> {
+        frames::relay_send(&PEER_ADDRESS, &Envelope(fields.as_object().unwrap().clone())
+            .seal(&PEER_KEY, &public(RUST_KEY)).unwrap())
+    }
+
+    fn edit(id: &str, seq: usize) -> Local {
+        Local {
+            list: Some(serde_json::from_value(json!({
+                "epoch":"e","seq":seq,"projects":{},"gone":{},"needsYou":[],
+                "sessions":{(id):{"facts":{"kind":"chat","directory":"/scratch","created":1,"updated":seq},"place":"bridge"}}
+            })).unwrap()),
+            bots: Some(Default::default()),
+            ..Local::default()
+        }
+    }
+
+    async fn seed(resident: &ResidentPeers, wire: &mut TestRelay) -> Value {
+        resident.local(edit("ses_initial", 1)).await;
+        wire.send(mail(json!({"at":1,"ask":"agents","agents":{"at":1,"list":[],
+            "features":["line.setup-lists","bots.peer-activity","line.setup-list-deltas","line.agents-revision"]}}))).await;
+        wire.mailed("setupLists").await
+    }
+
+    async fn expect(resident: &ResidentPeers, id: &str) {
+        let mut reader = resident.reader();
+        while reader.view().peer_sessions(&public(PEER_KEY)).is_none_or(|rows| !rows.iter().any(|r| r.id == id)) {
+            reader.changed().await.unwrap();
+        }
+        assert_eq!(reader.view().peer_sessions(&public(PEER_KEY)).unwrap().len(), 1);
+    }
+
+    async fn next_list(wire: &mut TestRelay) -> Value {
+        loop {
+            let (_, _, body) = wire.frame().await;
+            let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+            for field in ["setupLists", "setupListsDelta"] {
+                if let Some(value) = mail.0.get(field) { return json!({(field):value}); }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lost_delta_and_lost_ack_replay_then_a_restored_receiver_recovers() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (a, mut wa) = start(home.path(), clock.clone()).await;
+            let saved = tempfile::tempdir().unwrap();
+            let (b, mut wb) = start(saved.path(), clock.clone()).await;
+            let full = seed(&a, &mut wa).await;
+            wb.send(mail(json!({"agents":{"at":1,"list":[],"features":["line.setup-list-deltas"]},"setupLists":full}))).await;
+            let ack = wb.mailed("setupListsAck").await;
+            expect(&b, "ses_initial").await;
+            wa.send(mail(json!({"setupListsAck":ack}))).await;
+            a.local(edit("ses_second", 2)).await;
+            let lost = next_list(&mut wa).await;
+            assert_eq!(lost["setupListsDelta"]["base"], ack);
+            wa.send(mail(json!({"ask":"agents"}))).await;
+            let retry = next_list(&mut wa).await;
+            assert_eq!(retry, lost);
+            wb.send(mail(retry)).await;
+            let lost_ack = wb.mailed("setupListsAck").await;
+            drop(b);
+            let (b, mut wb) = start(saved.path(), clock.clone()).await;
+            expect(&b, "ses_second").await;
+            // An unrelated full copy colliding with the journal tip must
+            // neither be acknowledged nor retire the persisted journal.
+            let mut conflict = full.clone();
+            conflict["at"] = lost_ack.clone();
+            wb.send(mail(json!({"setupLists":conflict}))).await;
+            assert_eq!(wb.mailed("setupListsAck").await, 0);
+            drop(b);
+            let (b, mut wb) = start(saved.path(), clock.clone()).await;
+            expect(&b, "ses_second").await;
+            a.local(edit("ses_third", 3)).await;
+            wa.send(mail(json!({"ask":"agents"}))).await;
+            wb.send(mail(next_list(&mut wa).await)).await;
+            let ack = wb.mailed("setupListsAck").await;
+            assert_eq!(ack, lost_ack);
+            wa.send(mail(json!({"setupListsAck":ack}))).await;
+            let next = next_list(&mut wa).await;
+            // Restore only the original checkpoint, without the journal.
+            drop(b);
+            let restored = tempfile::tempdir().unwrap();
+            let (b, mut wb) = start(restored.path(), clock).await;
+            wb.send(mail(json!({"agents":{"at":1,"list":[],"features":["line.setup-list-deltas"]},"setupLists":full}))).await;
+            assert_eq!(wb.mailed("setupListsAck").await, full["at"]);
+            wb.send(mail(next)).await;
+            let missing = wb.mailed("setupListsAck").await;
+            assert_eq!(missing, 0);
+            wa.send(mail(json!({"setupListsAck":missing}))).await;
+            let recovery = next_list(&mut wa).await;
+            assert!(recovery.get("setupLists").is_some());
+            wb.send(mail(recovery)).await;
+            expect(&b, "ses_third").await;
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restarted_sender_reusing_a_timestamp_cannot_confirm_different_rows() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let home = tempfile::tempdir().unwrap();
+            let (resident, mut wire) = start(home.path(), Arc::new(AtomicI64::new(1_000_000))).await;
+            let current = seed(&resident, &mut wire).await;
+            // Before a clock correction and restart the same key published a different list.
+            let mut previous = current.clone();
+            previous["sessions"][0]["id"] = json!("ses_previous");
+            wire.send(mail(json!({"setupLists":previous}))).await;
+            assert_eq!(wire.mailed("setupListsAck").await, previous["at"]);
+            expect(&resident, "ses_previous").await;
+            wire.send(mail(json!({"setupLists":current}))).await;
+            let reply = wire.mailed("setupListsAck").await;
+            wire.send(mail(json!({"setupListsAck":reply,"ask":"agents"}))).await;
+            let repair = next_list(&mut wire).await;
+            assert_eq!(repair["setupLists"]["sessions"][0]["id"], "ses_initial", "{repair}");
+            wire.send(mail(repair)).await;
+            expect(&resident, "ses_initial").await;
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unacknowledged_delta_cannot_block_later_edits_forever() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            let full = seed(&resident, &mut wire).await;
+            wire.send(mail(json!({"setupLists":full}))).await;
+            let ack = wire.mailed("setupListsAck").await;
+            wire.send(mail(json!({"setupListsAck":ack}))).await;
+            resident.local(edit("ses_transient", 2)).await;
+            let lost = next_list(&mut wire).await;
+            assert_eq!(lost["setupListsDelta"]["base"], ack);
+            // A recipient cannot decode this transient revision. Even its ACK
+            // timeout must eventually allow a readable, newer snapshot through.
+            clock.fetch_add(180_000, Ordering::SeqCst);
+            resident.local(edit("ses_final", 3)).await;
+            let latest = next_list(&mut wire).await;
+            assert_eq!(latest["setupLists"]["sessions"][0]["id"], "ses_final", "{latest}");
+            wire.send(mail(latest)).await;
+            expect(&resident, "ses_final").await;
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_whole_copies_travel_both_ways_and_a_missing_directory_is_requested() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let home = tempfile::tempdir().unwrap();
+            let (resident, mut wire) = start(home.path(), Arc::new(AtomicI64::new(1_000_000))).await;
+            resident.local(edit("ses_studio", 1)).await;
+            wire.send(mail(json!({"agents":{"at":1,"list":[],"features":["line.setup-lists"]},"ask":"agents"}))).await;
+            let mut whole = wire.mailed("setupLists").await;
+            assert_eq!(whole["sessions"].as_array().unwrap().len(), 1);
+            assert_eq!(whole["sessions"][0]["id"], "ses_studio");
+            whole["sessions"][0]["id"] = json!("ses_lab");
+            wire.send(mail(json!({"setupLists":whole}))).await;
+            expect(&resident, "ses_lab").await;
+            resident.local(edit("ses_updated", 2)).await;
+            let sent = next_list(&mut wire).await;
+            assert_eq!(sent["setupLists"]["sessions"][0]["id"], "ses_updated");
+            wire.send(mail(json!({"agentsAt":2}))).await;
+            assert_eq!(wire.mailed("ask").await, "agentsFull");
+            wire.send(mail(json!({"agents":{"at":3,"list":[
+                {"kind":"bot","name":"Lab","id":"bot_lab","session":"ses_lab"}
+            ]}}))).await;
+            let mut reader = resident.reader();
+            while reader.view().told_agents(&public(PEER_KEY)).is_empty() { reader.changed().await.unwrap(); }
+            let agents = reader.view().told_agents(&public(PEER_KEY));
+            assert_eq!(agents.len(), 1);
+            assert_eq!(agents[0].id.as_deref(), Some("bot_lab"));
+            assert_eq!(agents[0].session, "ses_lab");
+        }).await.unwrap();
+    }
+}

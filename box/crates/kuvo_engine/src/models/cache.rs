@@ -75,8 +75,18 @@ impl CatalogCache {
         });
     }
 
-    pub(crate) fn event(&self, kind: &str, data: &serde_json::Value) {
-        if matches!(
+    pub(crate) fn event(&self, engine: &Engine, kind: &str, data: &serde_json::Value) {
+        if kind == "models-dev.refreshed" {
+            self.invalidate(false);
+            // Keep the new computer-wide answer even if no picker opens before
+            // this server parks. A failed passive read leaves the last good list.
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                if let Some(lease) = engine.opencode(Demand::Passive).await {
+                    engine.catalogs.get(&engine, &lease, "", false).await;
+                }
+            });
+        } else if matches!(
             kind,
             "credential.updated"
                 | "credential.switched"

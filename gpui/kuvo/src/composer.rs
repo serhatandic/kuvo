@@ -936,7 +936,7 @@ impl Composer {
     /// Picks where a new conversation runs: another computer by its key, or this one (none).
     /// What it starts on is that computer's to offer, so what was picked for the last is let go.
     pub fn pick_computer(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Chat)) || self.on == key {
+        if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Placed(_) | StartIn::Chat)) || self.on == key {
             return;
         }
         // (Only one Runs on lists and can be reached: this window's own box otherwise.)
@@ -1019,7 +1019,7 @@ impl Composer {
     /// computers; one that's away says when it was seen, and can't be picked. None with only one.
     fn runs_on_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // (A side chat runs where its conversation is.)
-        if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Chat)) || self.item_editor || self.runs_on.len() < 2 {
+        if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Placed(_) | StartIn::Chat)) || self.item_editor || self.runs_on.len() < 2 {
             return None;
         }
         let label = self.runs_on_name(self.on.as_deref());
@@ -1721,10 +1721,12 @@ impl Composer {
                 // (Another computer's project starts in its folder there.)
                 let place = match place {
                     StartIn::Project(project) => StartIn::Project(there(&project).to_owned()),
-                    StartIn::Chat => StartIn::Chat,
-                    StartIn::Side(main) => StartIn::Side(main),
+                    place => place,
                 };
                 let (paths, here, pasted) = (files.clone(), client.here(), crate::pasted::folder(cx));
+                // (A project put there as it starts: asked of this computer's box, which puts it
+                // there and forwards the start.)
+                let client = if matches!(place, StartIn::Placed(_)) { self.home.clone() } else { client };
                 let names = self.sent_names(&files);
                 let kept_names = names.clone();
                 self.spawn(

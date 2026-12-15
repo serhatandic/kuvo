@@ -95,7 +95,7 @@ pub fn agent_rows(mut shown: Shown, on: OnPress, cx: &App) -> Vec<AnyElement> {
 
 /// Rows in a list, divided by hairlines (as the first run's lists are).
 fn list(id: &'static str, rows: Vec<AnyElement>, _cx: &App) -> AnyElement {
-    kuvo_ui::Card::new().selector(id).flush().flex_none().children(rows).into_any_element()
+    kuvo_ui::Card::new().selector(id).flush_with_inset(space::S4).flex_none().children(rows).into_any_element()
 }
 
 /// An agent's mark: its service's, else its name's first letter in a small round tile.

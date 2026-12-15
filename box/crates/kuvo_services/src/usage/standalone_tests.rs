@@ -386,12 +386,7 @@ mod cursor_calls {
             "nextResetTimestampUtc":time(reset)})
     }
 
-    /// A ↻ whose question about Grok Bot's limit failed hasn't learnt that the limit is gone:
-    /// the account stays unknown until Cursor says what the limit is, or that there's none.
-    #[tokio::test]
-    async fn a_refresh_that_could_not_read_grok_bot_keeps_the_account_unknown() {
-        let cursor = Cursor::new().await;
-        cursor.pro();
+    async fn cursor_limits() -> (tempfile::TempDir, Service) {
         let home = tempfile::tempdir().unwrap();
         let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
             .await
@@ -405,6 +400,55 @@ mod cursor_calls {
             "Fixture".into(),
             "fixture-local".into(),
         );
+        (home, limits)
+    }
+
+    #[tokio::test]
+    async fn usage_skips_cursor_model_pools_until_the_plan_is_known() {
+        let cursor = Cursor::new().await;
+        cursor.pro();
+        cursor.says("GetPlanInfo", 503, json!({}));
+        cursor.says("GetCurrentPeriodUsage", 200, json!({
+            "enabled":true, "billingCycleEnd":AT + 20 * DAY,
+            "planUsage":{"totalPercentUsed":20,"autoPercentUsed":10,"apiPercentUsed":30}
+        }));
+        let (windows, facts) = cursor.read(AT).await;
+        assert!(facts.partial);
+        assert_eq!(windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["total"]);
+    }
+
+    #[tokio::test]
+    async fn usage_drops_legacy_cursor_pools_on_a_partial_merged_read() {
+        let cursor = Cursor::new().await;
+        cursor.pro();
+        cursor.says("GetCurrentPeriodUsage", 200, json!({
+            "enabled":true, "billingCycleStart":AT - DAY, "billingCycleEnd":AT + 20 * DAY,
+            "planUsage":{"totalPercentUsed":20,"autoPercentUsed":10,"apiPercentUsed":30}
+        }));
+        let (_home, limits) = cursor_limits().await;
+        let (windows, facts) = cursor.read(AT).await;
+        assert_eq!(windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["total", "auto", "api"]);
+        limits.observe_facts(account(), windows, Some(Facts { checked: Some(AT), ..facts }), AT).unwrap();
+
+        let at = AT + 6 * HOUR;
+        cursor.says("GetPlanInfo", 200, json!({"isMerged":true,"planInfo":{"planName":"pro"}}));
+        let (windows, facts, _) = cursor.readers.cursor_read(&account(), "fixture-cursor", at, false)
+            .await.unwrap();
+        assert!(facts.partial);
+        limits.observe_facts(account(), windows, Some(Facts { checked: Some(at), ..facts }), at).unwrap();
+        let row = &limits.answer(at)["data"]["rows"][0];
+        assert_eq!(row["windows"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["windows"][0]["id"], "total");
+        assert_eq!(row["card"]["left"], 0.8);
+    }
+
+    /// A ↻ whose question about Grok Bot's limit failed hasn't learnt that the limit is gone:
+    /// the account stays unknown until Cursor says what the limit is, or that there's none.
+    #[tokio::test]
+    async fn a_refresh_that_could_not_read_grok_bot_keeps_the_account_unknown() {
+        let cursor = Cursor::new().await;
+        cursor.pro();
+        let (_home, limits) = cursor_limits().await;
         let reset = AT + 2 * HOUR;
         let late = reset + HOUR;
         let read = grok_bot(50, reset);

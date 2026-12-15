@@ -11,6 +11,7 @@ mod session_branch;
 pub use session_branch::{SessionBranch, SessionGit, session_branch};
 mod removal;
 pub use removal::Removal;
+pub mod remote;
 mod routes;
 pub mod safe;
 mod trees;
@@ -45,6 +46,7 @@ pub const FEATURES: &[&str] = &[
     "git.pull-request.draft",
     "git.push",
     "git.status",
+    "projects.remote",
     "projects.remove",
     removal::FEATURE,
     "worktrees",

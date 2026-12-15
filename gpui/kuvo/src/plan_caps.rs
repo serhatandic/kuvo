@@ -334,7 +334,7 @@ pub(crate) fn section(bars: &WorkBars, on_follow: impl Fn(&mut App) + 'static, c
                 .into_any_element()
         }
     };
-    Some(div().debug_selector(|| "activity-caps".into()).px(space::S2).pb(space::S1).flex().flex_col().gap(space::S1).child(top).child(body).into_any_element())
+    Some(div().debug_selector(|| "activity-caps".into()).px(kuvo_ui::popover::ROW_SIDE).pb(space::S1).flex().flex_col().gap(space::S1).child(top).child(body).into_any_element())
 }
 
 /// One window: its name, how much is used with a mark where it pauses, and the share typed. With

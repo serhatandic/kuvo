@@ -55,7 +55,7 @@ pub use store::{Grant, How, State, Vault, Who};
 
 use std::{borrow::Cow, fmt, io};
 
-/// Copy default shared by Vault Add and the inline API key request.
+/// Copy default shared by Vault Add and inline item requests.
 pub(crate) const ADD_ONLY_HERE: bool = false;
 
 pub const LOCKED: &str = "This computer's vault is locked. Its older key is needed once, or the computer's safe store isn't available. The saved items haven't been removed.";

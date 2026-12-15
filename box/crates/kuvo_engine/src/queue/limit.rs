@@ -571,6 +571,10 @@ pub(crate) async fn bot_name(engine: &Engine, id: &str) -> Option<String> {
 /// True too where the conversation's saved state is late: that says nothing of its cap, so what
 /// waits stays until `check_later` has read it.
 pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
+    // (Its project isn't here yet: what's sent waits in the queue for it, as at a cap.)
+    if engine.project_holds(session) {
+        return Ok(true);
+    }
     let saved = engine.queues.get(session).await?;
     if saved.paused && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
         return Ok(true);

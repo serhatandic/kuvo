@@ -200,8 +200,14 @@ struct Open {
     answering: bool,
     live_receipt: bool,
     /// The user chose Save. A competing answer or withdrawal cannot win too.
-    saving: Option<String>,
+    saving: Option<Reservation>,
     told: Option<String>,
+}
+
+/// In memory only. A receipt for an item already here cannot stand in for a new save.
+struct Reservation {
+    ticket: String,
+    existing: BTreeSet<String>,
 }
 
 pub(super) enum Reply {
@@ -315,6 +321,11 @@ impl Question {
         if one.words.is_some() && other.words.is_some() {
             one.need = other.need.clone();
             one.why = other.why.clone();
+            if one.kind == AskKind::Item {
+                // The mark covers the original name and site, including any hidden parts.
+                one.want_name = other.want_name.clone();
+                one.site = other.site.clone();
+            }
         }
         &one == other
     }
@@ -516,11 +527,11 @@ impl Book {
 
     /// Serialize the user's choice against both reply paths, withdrawal and a
     /// second resident. The client must receive success before it can send a key.
-    pub fn reserve_key(self: &Arc<Self>, id: &str, ticket: String, runtime: tokio::runtime::Handle) -> Result<()> {
+    pub fn reserve_key(self: &Arc<Self>, id: &str, ticket: String, existing: BTreeSet<String>, runtime: tokio::runtime::Handle) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         let entry = open.get_mut(id).filter(|e| !e.answering && e.told.is_none()).ok_or_else(gone)?;
         entry.answering = true;
-        entry.saving = Some(ticket.clone());
+        entry.saving = Some(Reservation { ticket: ticket.clone(), existing });
         if let Err(error) = self.save(&open) {
             if let Some(entry) = open.get_mut(id) {
                 entry.answering = false;
@@ -541,7 +552,7 @@ impl Book {
 
     fn expire_key(&self, id: &str, ticket: &str) {
         let Ok(mut open) = self.open.lock() else { return };
-        let Some(entry) = open.get_mut(id).filter(|e| e.saving.as_deref() == Some(ticket)) else { return };
+        let Some(entry) = open.get_mut(id).filter(|e| e.saving.as_ref().map(|save| save.ticket.as_str()) == Some(ticket)) else { return };
         entry.saving = None;
         entry.told = Some(interrupted_key());
         entry.sender.take();
@@ -553,7 +564,7 @@ impl Book {
 
     pub fn release_key(&self, id: &str, ticket: &str) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
-        let entry = open.get_mut(id).filter(|e| e.saving.as_deref() == Some(ticket)).ok_or_else(gone)?;
+        let entry = open.get_mut(id).filter(|e| e.saving.as_ref().map(|save| save.ticket.as_str()) == Some(ticket)).ok_or_else(gone)?;
         let saving = entry.saving.take();
         if let Err(error) = self.save(&open) {
             if let Some(entry) = open.get_mut(id) { entry.saving = saving; }
@@ -589,12 +600,17 @@ impl Book {
             .get_mut(id)
             .filter(|entry| {
                 entry.answering == ticket.is_some()
-                    && entry.saving.as_deref() == ticket
+                    && entry.saving.as_ref().map(|save| save.ticket.as_str()) == ticket
                     && entry.told.is_none()
                     && session
                         .is_none_or(|session| entry.question.session.as_deref() == Some(session))
             })
             .ok_or_else(gone)?;
+        if let Some(save) = &entry.saving
+            && answer.item.as_ref().is_none_or(|id| save.existing.contains(id))
+        {
+            return Err(Error::refused(409, "Choose the saved item on the request to give it access."));
+        }
         entry.saving = None;
         if let Some(sender) = entry.sender.take() {
             entry.answering = true;
@@ -795,7 +811,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 fn interrupted_key() -> String {
-    "Kuvo couldn't confirm the Vault save. No access was given. Ask again if you still need the key.".into()
+    "Kuvo couldn't confirm the Vault save. No access was given. Ask again if you still need the item.".into()
 }
 
 fn stopped() -> Error {

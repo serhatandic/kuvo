@@ -110,6 +110,11 @@ pub enum Problem {
     Gone(String),
 }
 
+/// Add SSH Key, asked over a conversation whose project is waiting for one: the Vault opens.
+pub struct OpenVault;
+
+impl gpui::EventEmitter<OpenVault> for ConversationView {}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -138,6 +143,8 @@ pub struct ConversationView {
     wake: Option<kuvo_box::messages::RentalWake>,
     /// The same, as drawn over its composer and its panel's Files, file and terminal tabs.
     waking: Entity<crate::waking::Waking>,
+    /// Its project being put on the computer it runs on, as its box says it.
+    project_place: Entity<crate::project_place::ProjectPlace>,
     /// Your rented computers, by key, as your computers' list says them: one whose plan ended
     /// says so over its conversations.
     rentals: Vec<(String, kuvo_box::plans::Rental)>,
@@ -206,6 +213,8 @@ pub struct ConversationView {
     _tiles: Option<Subscription>,
     /// Its waking line, drawn again as it changes (Try Again under way).
     _waking: Option<Subscription>,
+    /// Its project's lines and cards, drawn again as they change; Add SSH Key, to the Vault.
+    _project_place: Vec<Subscription>,
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
@@ -323,6 +332,7 @@ impl ConversationView {
             away: None,
             wake: None,
             waking: crate::waking::new(nearest.clone(), cx),
+            project_place: crate::project_place::new(nearest.clone(), live, cx),
             rentals: Vec::new(),
             show_plans: None,
             taking_action: false,
@@ -393,8 +403,13 @@ impl ConversationView {
             edit_sent_keys: None,
             import_reminder: None,
             _waking: None,
+            _project_place: Vec::new(),
         };
         view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
+        view._project_place = vec![
+            cx.observe(&view.project_place, |_, _, cx| cx.notify()),
+            cx.subscribe(&view.project_place, |_, _, _: &crate::project_place::AddKey, cx| cx.emit(OpenVault)),
+        ];
         let previews = view.composer.read(cx).previews().clone();
         view._tiles = Some(cx.observe(&previews, |this: &mut ConversationView, _, cx| this.sent_tiles_changed(cx)));
         view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
@@ -1531,6 +1546,8 @@ impl ConversationView {
                 self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
                 let (computer, wake) = (self.away.as_ref().map(|away| away.computer.id.clone()), self.wake.clone());
                 self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
+                let project = conversation.project.clone();
+                self.project_place.update(cx, |place, cx| place.set(project, cx));
                 let line = self.away_line();
                 self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
                 // A page that couldn't be read is said until Try Again, or until there's another
@@ -2857,8 +2874,12 @@ impl ConversationView {
         // Its rented computer waking, where the user opened it: calm, in its box's words; once
         // given up on, with Try Again.
         notices.extend(crate::waking::said(&self.waking, "rental-wake", cx).filter(|_| !gone));
+        // Its project being put on the computer it runs on: a line while it passes by itself, a
+        // card over the composer where there's something to decide or fix.
+        let (project_lines, project_cards) = if gone { Default::default() } else { crate::project_place::said(&self.project_place, cx) };
+        notices.extend(project_lines);
         notices.extend(self.composer.read(cx).notices());
-        let mut over: Vec<AnyElement> = Vec::new();
+        let mut over: Vec<AnyElement> = project_cards;
         let composer = if gone {
             // (No composer: the notices alone, on the row's line.)
             crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()

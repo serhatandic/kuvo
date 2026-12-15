@@ -476,17 +476,18 @@ impl Service {
         true
     }
     pub fn needs_native_refresh(&self, provider: &str, now: u64) -> bool {
+        use super::super::readings::{IDLE_READ_MS, REFRESH_INTERVAL_MS};
         let state = self.state.lock().expect("limits lock");
         state.entries.get(provider).is_some_and(|entry| {
-            !entry.no_allowance()
-                && (entry.trails.values().any(|t| !t.current.fresh(now))
-                    || entry.account.service == Provider::Claude
-                        && entry.trails.values().all(|t| t.current.source == super::super::readings::Source::Turn)
-                        && (entry.facts.next.is_none_or(|at| at <= now)
-                            || entry.facts.problem.is_none() && entry.facts.plan.is_none())
-                    || entry.account.service == Provider::Codex
-                        && !super::observe::log_admitted(&state, &entry.account)
-                        && entry.facts.next.is_none_or(|at| at <= now))
+            // Leave a refresh round for the next idle check to finish. A fresh
+            // turn updates the windows but cannot renew the plan name.
+            let through = now.saturating_add(IDLE_READ_MS + REFRESH_INTERVAL_MS);
+            entry.account.service == Provider::Codex
+                && !entry.no_allowance()
+                && (entry.trails.values().any(|t| !t.current.fresh(through))
+                    || entry.plan_deadline().is_some_and(|at| at <= through)
+                    || entry.facts.next.is_none_or(|at| at <= now)
+                        && (entry.trails.is_empty() || entry.current_plan(now).is_none()))
         })
     }
     pub fn defer_passive_provider(&self, provider: &str, now: u64, every: u64) -> bool {

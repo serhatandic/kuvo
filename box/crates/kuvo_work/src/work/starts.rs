@@ -22,7 +22,7 @@ use super::{Work, watch::tools::refusal_words};
 /// What a start's call may ask for, as start_session takes it here.
 const FIELDS: &[&str] = &[
     "task", "title", "project", "folder", "chat", "worktree", "model", "effort",
-    "approval", "wake", "wait", "review", "item", "skills",
+    "approval", "wake", "wait", "review", "item", "skills", "projectFrom",
 ];
 const APPROVALS: &[&str] = &["askFirst", "acceptEdits", "auto", "fullAccess"];
 const LIMITS: &[&str] = &["atOnce", "perDay", "depth", "tokensPerDay"];
@@ -316,10 +316,14 @@ impl Work {
             .member(&sender)
             .map(|member| member.name.clone());
         let computer = plain(computer.as_deref().unwrap_or_default(), 100);
-        let given = FIELDS
+        let mut given: Map<String, Value> = FIELDS
             .iter()
             .filter_map(|field| Some(((*field).to_owned(), call.request.args.get(*field)?.clone())))
             .collect();
+        // (A project of the computer that calls, only: never one it names on another's behalf.)
+        if given.get("projectFrom").is_some_and(|from| from["from"].as_str() != Some(key.as_str())) {
+            given.remove("projectFrom");
+        }
         let journal = kept.unwrap_or_else(|| Journal {
             id: call.id.as_str().to_owned(),
             from: call.from.clone(),
