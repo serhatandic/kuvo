@@ -136,6 +136,11 @@ test("native packs sign together with a separately signed stored bridge", t => {
   // What isn't this release's apps is never signed.
   const other = fs.mkdtempSync(path.join(root, "other-"));
   const refused = (packs, why, at = "https://test.invalid", ...more) => assert.throws(() => again("--apps", signed, at, ...packs, ...more), why);
+  // Reject an oversized download before reading a gigabyte into memory.
+  const mac = path.join(other, `app-${version}-aarch64-apple-darwin.zip`);
+  fs.writeFileSync(mac, "");
+  fs.truncateSync(mac, 1_000_000_001);
+  refused([mac], /larger than a computer takes/);
   fs.copyFileSync(all[0], path.join(other, `app-9.0.0-${apps[0].target}.tar.gz`));
   refused([path.join(other, `app-9.0.0-${apps[0].target}.tar.gz`)], /isn't an app of 9.0.0-beta.1/);
   refused(all.slice(1), /No app for x86_64-unknown-linux-musl/);

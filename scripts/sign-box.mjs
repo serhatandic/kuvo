@@ -80,10 +80,17 @@ if (process.argv[2] === "--apps") {
     // (The Mac's is its bundle as `ditto -c -k --keepParent` packs it, for Apple silicon, which it's built for.)
     const target = targetNames.find(target => name === `app-${body.version}-${target}.${target.includes("apple") ? "zip" : "tar.gz"}`);
     if (!target || target === "x86_64-apple-darwin" || !body.packs?.[target] || apps[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
+    // Match AppPack in box/crates/kuvo_keeper/src/manifest.rs.
+    const size = fs.statSync(pack).size;
+    if (!size || size > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    // COMPAT(2027-03-11): beta.65 skips app updates over 300 MB. Keep headroom for this first upgrade.
+    const firstMacUpgrade = body.version === "0.8.0-beta.66" && target.includes("apple");
+    if (firstMacUpgrade && size > 250_000_000) {
+      throw new Error(`${name} exceeds the 250 MB Mac update budget for beta.66.`);
+    }
     const data = fs.readFileSync(pack);
     const unpacked = target.includes("apple") ? bundleIn(name, data) : appIn(name, target, gunzipSync(data));
-    // (As a box reads it, box/crates/kuvo_keeper/src/manifest.rs: anything else is passed over there.)
-    if (data.length > 300_000_000 || unpacked > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    if (!unpacked || unpacked > (firstMacUpgrade ? 1_000_000_000 : 3_000_000_000)) throw new Error(`${name} is larger than a computer takes.`);
     commits.add(fs.readFileSync(`${pack}.built-from`, "utf8").trim());
     apps[target] = { url: new URL(name, folder).href, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length, unpacked };
   }
