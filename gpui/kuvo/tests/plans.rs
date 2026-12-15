@@ -83,7 +83,7 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     click(cx, "rail-bots");
     click(cx, "promo-card-plans");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
-    assert!(shown(cx, "plans-page") && shown(cx, "plans-headline") && shown(cx, "plans-scene"));
+    assert!(shown(cx, "plans-page") && shown(cx, "plans-headline") && shown(cx, "plans-sizes"));
     assert!(["starter", "pro", "max"].iter().all(|plan| shown(cx, &format!("plans-tier-{plan}")) && shown(cx, &format!("plans-buy-{plan}")) && shown(cx, &format!("plans-count-{plan}")) && shown(cx, &format!("plans-specs-{plan}"))));
     assert!(shown(cx, "plans-licence") && shown(cx, "plans-licence-get"));
     assert!(!shown(cx, "promo-card"), "the offer isn't said twice beside Plans");
@@ -350,7 +350,7 @@ fn the_waitlist_signs_in_then_joins_and_buys_nothing(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     // (No launch price unless the box marks one.)
-    assert!(!shown(cx, "plans-launch-price") && !shown(cx, "plans-launch-line"));
+    assert!(!shown(cx, "plans-launch-line"));
     assert!(shown(cx, "plans-sold-out") && !shown(cx, "plans-buy-max") && !shown(cx, "plans-count-max"));
     assert!(shown(cx, "plans-buy-pro"), "the others are still on sale");
     click(cx, "plans-waitlist-max");
@@ -381,8 +381,7 @@ fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx:
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-not-on-sale"));
-    // Launch prices, as the box marks them, on each card and said once over them.
-    assert!(shown(cx, "plans-launch-price") && shown(cx, "plans-launch-line"));
+    assert!(shown(cx, "plans-launch-line"));
     assert!(["starter", "pro", "max"].iter().all(|plan| shown(cx, &format!("plans-waitlist-{plan}")) && !shown(cx, &format!("plans-buy-{plan}")) && !shown(cx, &format!("plans-count-{plan}"))));
     assert!(!shown(cx, "plans-licence-get"), "the licence can't be bought while it isn't for sale");
     // Bought from a stale page: still nothing goes to checkout.
@@ -406,10 +405,9 @@ fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx:
     assert!(shown(cx, "plans-waitlisted-max") && !shown(cx, "plans-waitlist-max") && shown(cx, "plans-waitlist-pro"));
 }
 
-/// Each plan's words are the box's (#5586): its points and note on the cards, its recommended plan
-/// marked. A box from before them still shows every plan, without words, and Notify still works.
+/// An older service may omit the pitch. Each size and its waitlist still work.
 #[gpui::test]
-fn plans_say_the_boxs_words_and_raise_the_plan_it_recommends(cx: &mut TestAppContext) {
+fn plans_show_the_supplied_pitches_and_work_without_them(cx: &mut TestAppContext) {
     for older in [false, true] {
         let stand_in = StandIn::at(Replies::Never, NOW);
         let mut cloud = Cloud::signed_in(Vec::new(), Licence::None);
@@ -420,36 +418,35 @@ fn plans_say_the_boxs_words_and_raise_the_plan_it_recommends(cx: &mut TestAppCon
         workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
         cx.run_until_parked();
         assert!(["starter", "pro", "max"].iter().all(|plan| shown(cx, &format!("plans-tier-{plan}"))));
-        assert_eq!(shown(cx, "plans-recommended"), !older);
-        assert_eq!(shown(cx, "plans-points"), !older);
-        assert_eq!(shown(cx, "plans-note"), !older);
+        for id in ["starter", "pro", "max"] {
+            assert_eq!(shown(cx, &format!("plans-pitch-{id}")), !older);
+            assert_eq!(shown(cx, &format!("plans-specs-{id}")), !older);
+        }
+        assert!(!shown(cx, "plans-points") && !shown(cx, "plans-note"));
         click(cx, "plans-waitlist-starter");
         assert_eq!(stand_in.cloud_now().unwrap().waitlisted, vec!["starter".to_owned()]);
         assert!(shown(cx, "plans-waitlisted-starter"));
     }
 }
 
-/// At the most sandboxes an account can rent, as the box counts it, the page says so and no size
-/// can be bought; only the licence still can. With room for two, a stepper goes no higher.
+/// Starter includes the licence even at the rental limit. With room for two, a stepper goes no higher.
 #[gpui::test]
-fn at_the_sandbox_limit_no_size_can_be_bought_but_the_licence_can(cx: &mut TestAppContext) {
+fn starter_includes_the_licence_and_counts_towards_the_limit(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let five = ["a", "b", "c", "d", "e"].map(|name| Sandbox::new(name, "starter", "monthly", "ready", "2027-01-03T00:00:00.000Z")).to_vec();
-    stand_in.cloud(Cloud::signed_in(five, Licence::None));
+    stand_in.cloud(Cloud::signed_in(five, Licence::Included));
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-full") && !shown(cx, "plans-count-pro") && !shown(cx, "plans-total-pro-monthly-1"));
     click(cx, "plans-buy-pro");
     assert!(stand_in.cloud_now().unwrap().holds.is_empty() && sheet(&page, cx).is_none(), "its button can't be pressed");
-    click(cx, "plans-licence-get");
-    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()]);
+    assert!(!shown(cx, "plans-licence") && !shown(cx, "plans-licence-get"));
 
     let three = ["a", "b", "c"].map(|name| Sandbox::new(name, "starter", "monthly", "ready", "2027-01-03T00:00:00.000Z")).to_vec();
-    stand_in.cloud(Cloud::signed_in(three, Licence::None));
+    stand_in.cloud(Cloud::signed_in(three, Licence::Included));
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
     cx.run_until_parked();
-    click(cx, "plans-paying-cancel");
     for _ in 0..3 {
         click(cx, "plans-count-pro-more");
     }
@@ -850,4 +847,30 @@ fn account_entry_offers_only_sign_in_when_the_holder_is_away(cx: &mut TestAppCon
     click(cx, "plans-sign-in-go");
     assert!(shown(cx, "account-who") && !shown(cx, "account-holder-away"));
     assert!(stand_in.cloud_now().unwrap().holds.is_empty());
+}
+
+/// All three orders stay independent at the narrower desktop width.
+#[gpui::test]
+fn each_column_orders_its_own_quantity(cx: &mut TestAppContext) {
+    for id in ["starter", "pro", "max"] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+        let (workspace, _page, cx) = open(cx, stand_in.clone());
+        cx.simulate_resize(size(px(1000.), px(900.)));
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+        cx.run_until_parked();
+        click(cx, "plans-yearly");
+        click(cx, &format!("plans-count-{id}-more"));
+        for other in ["starter", "pro", "max"] {
+            let count = if other == id { 2 } else { 1 };
+            assert!(shown(cx, &format!("plans-total-{other}-yearly-{count}")));
+            let buy = bounds(cx, &format!("plans-buy-{other}")).unwrap();
+            let specs = bounds(cx, &format!("plans-specs-{other}")).unwrap();
+            assert!(buy.bottom() < specs.top());
+        }
+        click(cx, &format!("plans-buy-{id}"));
+        let requests = stand_in.seen_at("POST", "kuvo/account/holds");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].body, Some(serde_json::json!({"plan":id,"billing":"yearly","count":2})));
+    }
 }

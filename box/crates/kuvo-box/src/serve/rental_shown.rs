@@ -331,7 +331,7 @@ mod tests {
             resubscribe: if resubscribe { can } else { &|_| false },
             plan_name: &|plan| if plan == "pro" { "Pro".into() } else { plan.into() },
             price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490 a year".into() } else { "$49 a month".into() }),
-            includes_licence: &|plan| plan == "pro",
+            includes_licence: &|plan| matches!(plan, "starter" | "pro" | "max"),
             export: &|_| None,
         }
     }

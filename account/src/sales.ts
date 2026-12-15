@@ -318,11 +318,8 @@ export interface Availability {
     includesLicence: boolean;
     /** A launch price: kept by whoever subscribes at it, while they stay subscribed. */
     launchPrice: boolean;
-    /** What it's for, its points, and whether Plans raises it (`src/plans.ts`). */
+    /** What it is for and whether Plans raises it (`src/plans.ts`). */
     pitch: string;
-    points: string[];
-    /** A limit said quietly under the points; left out when there's none. */
-    note?: string;
     recommended: boolean;
   }[];
   /** `available`: whether the licence can be bought now (not while sales are paused). */
@@ -356,8 +353,6 @@ export function availability(deps: Deps, granted: ReadonlySet<PlanId> = new Set(
         includesLicence: plan.includesLicence,
         launchPrice: plan.launchPrice,
         pitch: plan.pitch,
-        points: [...plan.points],
-        ...(plan.note === null ? {} : { note: plan.note }),
         recommended: plan.recommended,
       };
     }),

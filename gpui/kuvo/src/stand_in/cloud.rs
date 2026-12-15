@@ -120,11 +120,11 @@ fn size(plan: &str) -> (u32, u32, u32) {
 }
 
 /// Each plan's words, as the account service says them (`account/src/plans.ts`).
-fn words(plan: &str) -> (&'static str, &'static [&'static str]) {
+fn pitch(plan: &str) -> &'static str {
     match plan {
-        "starter" => ("One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.", &["Works while your laptop sleeps", "Joins your Computers list"]),
-        "pro" => ("A faster sandbox and the work licence, for commercial work and parallel agents.", &["Everything in Starter", "Twice the CPUs and memory", "Work licence included"]),
-        _ => ("A heavy sandbox for big repos, long builds and full bot teams.", &["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"]),
+        "starter" => "A sandbox of your own for overnight jobs and builds.",
+        "pro" => "A faster sandbox for running several agents at once.",
+        _ => "A heavy sandbox for big repos, long builds and full bot teams.",
     }
 }
 
@@ -176,12 +176,7 @@ impl Cloud {
             let (cpus, memory, disk) = size(id);
             let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": !self.paused && self.sold_out != Some(id), "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
             if !self.no_words {
-                let (pitch, points) = words(id);
-                plan["pitch"] = json!(pitch);
-                plan["points"] = json!(points);
-                if id == "starter" {
-                    plan["note"] = json!("Personal projects only");
-                }
+                plan["pitch"] = json!(pitch(id));
                 plan["recommended"] = json!(id == "pro");
             }
             plan
@@ -191,7 +186,7 @@ impl Cloud {
             licence["available"] = json!(!self.paused);
         }
         let mut availability = json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
-            "plans": [plan("starter", "Starter", 1900, false), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
+            "plans": [plan("starter", "Starter", 1900, true), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
             "licence": licence });
         if !self.no_words {
             let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&format!("sub_{}", sandbox.name))).count() as u64 } else { 0 };

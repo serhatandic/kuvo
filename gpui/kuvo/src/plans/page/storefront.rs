@@ -1,32 +1,23 @@
-//! Plans as the user picked it (round 2): what a computer from Kuvo is beside a picture of it at
-//! work, then the sizes, each a card with its launch price said in a band across its top, its specs
-//! as rows, and its count and total above its buy button; last the work licence alone as one quiet
-//! row while it isn't held. Opened for one sandbox, the same cards change its plan: its own marked,
-//! each other one on sale switched to with its button.
-//!
-//! Every plan, price, size, count's label and word on a card is the box's
-//! (`kuvo/account/availability`, its `shown` words), as is how many more can be rented; the page
-//! says only its own lines. What the box doesn't say isn't drawn.
+//! One column per sandbox size. Each has its own count and total above its
+//! purchase button. Changing a sandbox uses the same columns with switch actions.
+//! The account supplies the pitches, rates, specs, totals and remaining capacity.
 
 use gpui::{AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_box::plans::{Availability, Billing, PlanOffer};
 use kuvo_ui::{
-    ActiveTheme as _, ButtonStyle, Card, Chip, ChipTone, Display, DotSize, Icon, IconName, IconSize, ListRow, Notice, Segment, Segmented, StatusDot, Stepper, StyledType as _, Tone, TypeSize,
+    ActiveTheme as _, ButtonStyle, Chip, ChipTone, Display, Divider, ListRow, Notice, Segment, Segmented, Stepper, StyledType as _, Tone, TypeSize,
     button::{Button, ButtonSize},
-    small::point,
     theme::space,
 };
 
 use super::{Choice, PlansView};
 use crate::plans::Held;
 
-/// The narrowest a size card is drawn.
-const CARD_MIN: gpui::Pixels = px(260.);
 const HEADLINE: [&str; 2] = ["A second computer for", "always-on bots and heavy work."];
-const PITCH: [(&str, &str); 2] = [
-    ("Overnight runs", "Bots keep their schedules while your laptop sleeps, waking for each run."),
-    ("Heavy work", "Big builds, big repos and many agents at once, while your laptop stays cool."),
-];
+
+fn stack() -> gpui::Div {
+    div().flex().flex_col().min_w_0()
+}
 
 /// What a size's buy button does now.
 enum Buy {
@@ -38,7 +29,9 @@ enum Buy {
     /// Changing a sandbox's plan: not to this one now (not on sale).
     Nothing,
     /// Not on sale yet, or sold out for now: be told when it is (told already: said so).
-    Notify { told: bool },
+    Notify {
+        told: bool,
+    },
     /// The account has the most it can rent: why.
     Full,
 }
@@ -85,9 +78,7 @@ impl PlansView {
         let name = sandbox.as_ref().and_then(|sandbox| sandbox.name.clone()).unwrap_or_else(|| "this sandbox".into());
         let hint = if open { "Pick its new plan. It keeps its sessions, bots and files." } else { "Plans can’t be changed while they’re not on sale." };
         let current = self.current_plan(cx);
-        let plans = availability.plans.clone();
-        let cards: Vec<AnyElement> = plans.iter().map(|plan| self.size_card(plan, availability, None, false, current.as_deref(), cx)).collect();
-        let narrow = self.narrow();
+        let columns = self.columns(availability, current.as_deref(), false, cx);
         div()
             .relative()
             .w_full()
@@ -115,15 +106,14 @@ impl PlansView {
                     )
                     .child(self.billing_pill(availability.saving.clone(), cx)),
             )
-            .child(Self::sizes(cards, narrow))
+            .child(columns)
             .children(self.problem_line().map(|line| line.pt(space::S3)))
             .into_any_element()
     }
 
-    /// Narrower than three sizes across (as last drawn): they stack, one to a row.
     fn narrow(&self) -> bool {
         let width = self.width.get();
-        width > px(0.) && width < CARD_MIN * 3. + space::S4 * 2.
+        width > px(0.) && width < kuvo_ui::theme::scaled(px(812.))
     }
 
     /// Measures the store as it's drawn, and draws it again where its width changed.
@@ -142,22 +132,11 @@ impl PlansView {
         .size_full()
     }
 
-    /// The size cards: side by side, or one to a row where it's narrow.
-    fn sizes(cards: Vec<AnyElement>, narrow: bool) -> AnyElement {
-        let row = div().debug_selector(|| "plans-sizes".into()).w_full().flex().gap(space::S4);
-        if narrow {
-            row.flex_col().children(cards.into_iter().map(|card| div().w_full().flex().child(card))).into_any_element()
-        } else {
-            row.flex_wrap().items_stretch().children(cards).into_any_element()
-        }
-    }
-
     /// A sandbox's plan changed to `plan`.
     fn switch(&mut self, plan: String, cx: &mut Context<Self>) {
         self.choice = Some(Choice::Plan(plan));
         self.go_on(cx);
     }
-
 
     /// How many of a size are to be bought, as its stepper says.
     pub fn count_of(&self, plan: &str) -> u32 {
@@ -186,135 +165,119 @@ impl PlansView {
         self.go_on(cx);
     }
 
-    pub(super) fn storefront(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn storefront(&mut self, offers: &Availability, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let account = self.account.read(cx);
-        let held = account.licence_now();
+        let licence = account.me.is_some() && (!account.signed_in() || account.licence.is_some()) && account.licence_now() == Held::None;
         let rented = account.sandboxes().len();
-        // (Not known yet: one at a time, and the box refuses what's past the limit.)
-        let room = availability.room;
-        let launch = availability.plans.iter().any(|plan| plan.price.launch_price);
-        let promise = if launch { "Launch prices stay yours while you’re subscribed. Prices before tax." } else { "Prices before tax." };
-        let head = div()
-            .pt(space::S10)
-            .pb(space::S4)
-            .flex()
-            .flex_wrap()
-            .items_end()
-            .justify_between()
-            .gap(space::S4)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(240.))
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Pick a size"))
-                    .child(div().when(launch, |d| d.debug_selector(|| "plans-launch-line".into())).text_ui(TypeSize::Small).text_color(c.text_muted).child(promise)),
-            )
-            .child(self.billing_pill(availability.saving.clone(), cx));
-        let full = (room == Some(0)).then(|| div().debug_selector(|| "plans-full".into()).pb(space::S3).text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("You have the most sandboxes an account can rent ({rented}).")));
-        let not_on_sale = (!availability.open()).then(|| div().debug_selector(|| "plans-not-on-sale".into()).pb(space::S3).text_ui(TypeSize::Small).text_color(c.text_muted).child("Opening soon: they can’t be bought yet. Ask to be told when they can."));
-        let plans = availability.plans.clone();
-        let cards: Vec<AnyElement> = plans.iter().map(|plan| self.size_card(plan, availability, room, launch, None, cx)).collect();
-        let licence = (held == Held::None).then(|| self.licence_line(availability, cx));
         let narrow = self.narrow();
-        div()
-            .relative()
+        let headline = stack().debug_selector(|| "plans-headline".into()).text_display(Display::Headline).text_color(c.text).children(HEADLINE.map(|line| div().child(line)));
+        let header = div().flex().gap(space::S4).flex_wrap().justify_between().items_end().child(headline).child(self.billing_pill(offers.saving.clone(), cx));
+        let status = if !offers.open() {
+            Some(("plans-not-on-sale", "Sales are paused. Choose a plan to get an email when it’s available.".to_owned()))
+        } else if offers.room == Some(0) {
+            Some(("plans-full", format!("You have the most sandboxes an account can rent ({rented}).")))
+        } else {
+            None
+        };
+        // Show common terms once. Annual equivalents still sit with their own rate.
+        let shared = offers
+            .plans
+            .first()
+            .and_then(|p| p.shown.as_ref())
+            .map(|s| &s.billed(self.billing).under)
+            .filter(|words| offers.open() && !words.is_empty() && offers.plans.iter().all(|p| p.shown.as_ref().is_some_and(|s| s.billed(self.billing).under == **words)));
+        let launch = offers.plans.iter().any(|plan| plan.price.launch_price);
+        let terms = if launch { "Launch prices stay yours while you’re subscribed. Prices before tax." } else { "Prices before tax." };
+        let terms = shared.map_or_else(|| terms.to_owned(), |words| format!("{words}. {terms}"));
+        stack()
             .w_full()
-            .pt(space::S8)
-            .flex()
-            .flex_col()
+            .relative()
+            .pt(if narrow { space::S6 } else { space::S10 })
+            .gap(if narrow { space::S4 } else { space::S10 })
             .child(self.measure())
-            .child(self.hero(narrow, cx))
-            .child(head)
-            .children(full)
-            .children(not_on_sale)
-            .child(Self::sizes(cards, narrow))
-            .children(self.problem_line().map(|line| line.pt(space::S3)))
-            .children(licence.map(|row| div().pt(space::S5).child(row)))
+            .child(header)
+            .children(status.map(|(id, line)| div().debug_selector(move || id.into()).text_ui(TypeSize::Body).text_color(c.text_muted).child(line)))
+            .child(
+                stack()
+                    .gap(if narrow { space::S3 } else { space::S5 })
+                    .child(self.columns(offers, None, shared.is_some(), cx))
+                    .children(self.problem_line())
+                    .child(div().when(launch, |d| d.debug_selector(|| "plans-launch-line".into())).text_ui(TypeSize::Small).text_color(c.text_muted).child(terms)),
+            )
+            .children(licence.then(|| self.licence_line(offers, cx)))
             .into_any_element()
     }
 
-    /// The headline and what a computer from Kuvo is for, beside a picture of one at work.
-    fn hero(&self, narrow: bool, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        let subline = format!("A Linux computer Kuvo runs for you. Your bots keep their schedules while {} sleeps, and big builds don’t slow it down.", if self.here_mac { "your Mac" } else { "this computer" });
-        let pitch = div().flex().gap(space::S6).children(PITCH.map(|(title, line)| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .pt(space::S3)
-                .relative()
-                .child(kuvo_ui::Divider::row_edge(px(0.)).strong().top_0())
-                .flex()
-                .flex_col()
-                .gap(space::S1)
-                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
-        }));
-        let words = div()
-            .flex_1()
-            .min_w(px(360.))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(space::S6)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S3)
-                    .child(div().debug_selector(|| "plans-headline".into()).flex().flex_col().text_display(Display::Headline).text_color(c.text).children(HEADLINE.map(|line| div().child(line))))
-                    .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(subline)),
-            )
-            .child(pitch);
-        div().flex().flex_wrap().gap(space::S8).child(words).child(div().map(|d| if narrow { d.w_full() } else { d.w(px(380.)) }).flex_none().flex().flex_col().child(self.scene(cx))).into_any_element()
-    }
-
-    /// The promise as a picture: this computer asleep, and a computer from Kuvo at work meanwhile.
-    /// (What's at work there is an illustration, the same for everyone.)
-    fn scene(&self, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        let asleep = div()
-            .px(space::S4)
-            .py(space::S3)
-            .bg(c.sunken)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .child(Icon::new(self.here_icon).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(self.here.clone()))
-            .child(div().text_ui(TypeSize::Small).text_color(c.text_faint).child(if self.here_mac { "Lid closed" } else { "Asleep" }))
-            .child(Icon::new(IconName::Moon).size(IconSize::XSmall).color(c.text_faint));
-        let line = |icon: IconName, words: &'static str, when: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .child(div().flex_none().size(px(20.)).flex().items_center().justify_center().child(Icon::new(icon).size(IconSize::Nav).color(c.icon)))
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(words))
-                .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_muted).child(when))
+    fn columns(&mut self, offers: &Availability, current: Option<&str>, shared: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let narrow = self.narrow();
+        let width = self.width.get();
+        let single = width > px(0.) && width < kuvo_ui::theme::scaled(px(600.));
+        let mut tiers = div().debug_selector(|| "plans-sizes".into()).flex().items_stretch().gap(if narrow { space::S3 } else { space::S6 }).when(single, |d| d.flex_col());
+        let c = cx.theme().colors.clone();
+        let pitch = if narrow { TypeSize::Small } else { TypeSize::Body };
+        let lines = if single {
+            1.
+        } else if narrow {
+            3.
+        } else {
+            2.
         };
-        let working = div()
-            .p(space::S4)
-            .flex()
-            .flex_col()
-            .gap(space::S3)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(Icon::new(IconName::Cloud).size(IconSize::Medium).color(c.success))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Sandbox")).child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("A computer from Kuvo")))
-                    .child(div().flex().items_center().gap(space::S1_5).child(StatusDot::new(c.success).size(DotSize::Medium).halo()).child(div().text_ui(TypeSize::Small).text_color(c.text).child("At work"))),
-            )
-            .child(line(IconName::Bot, "Inbox Helper drafted 4 replies", "06:40"))
-            .child(line(IconName::Bot, "Release Captain shipped a release", "07:02"))
-            .child(line(IconName::Terminal, "Building a big repo with 8 agents", "3 min"));
-        Card::new().flush_with_inset(space::S4).fills().selector("plans-scene").child(asleep).child(working).into_any_element()
+        for (i, plan) in offers.plans.iter().enumerate() {
+            if i > 0 {
+                tiers = if single { tiers.child(Divider::horizontal()) } else { tiers.child(Divider::vertical().full()) };
+            }
+            let selector = format!("plans-tier-{}", plan.id);
+            let usage = format!("plans-pitch-{}", plan.id);
+            let specs = format!("plans-specs-{}", plan.id);
+            let name = stack().gap(space::S2).child(div().text_ui(TypeSize::Title).semibold().text_color(c.text).child(plan.price.name.clone())).children(
+                plan.pitch.clone().map(|words| div().debug_selector(move || usage).text_ui(pitch).text_color(c.text_muted).min_h(pitch.line_height() * lines).child(words)),
+            );
+            let sold_out = offers.open() && !plan.available;
+            let rate = plan.shown.as_ref().map(|shown| {
+                let b = shown.billed(self.billing);
+                stack()
+                    .gap(space::S1)
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(space::S1)
+                            .child(div().text_display(Display::Price).text_color(c.text).child(b.price.clone()))
+                            .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(b.per.clone())),
+                    )
+                    .when(offers.open() && plan.available && !shared, |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(b.under.clone())))
+            });
+            let order = self.buy_row(plan, offers, offers.room, current, cx);
+            let hardware = plan.shown.as_ref().filter(|s| !s.specs.is_empty()).map(|shown| {
+                stack().debug_selector(move || specs).gap(space::S2).child(Divider::horizontal().mb(space::S2)).children(shown.specs.iter().map(|spec| {
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(space::S2)
+                        .text_ui(TypeSize::Small)
+                        .child(div().text_color(c.text_muted).child(spec.label.clone()))
+                        .child(div().text_color(c.text).medium().tabular().child(spec.value.clone()))
+                }))
+            });
+            tiers = tiers.child(
+                stack()
+                    .debug_selector(move || selector)
+                    .gap(space::S5)
+                    .when(!single, |d| d.flex_1())
+                    .child(
+                        stack()
+                            .gap(space::S4)
+                            .flex_grow(1.)
+                            .child(name)
+                            .children(rate)
+                            .when(sold_out, |d| d.child(div().debug_selector(|| "plans-sold-out".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Sold out")))
+                            .child(order),
+                    )
+                    .children(hardware),
+            );
+        }
+        tiers
     }
 
     /// What a size's button does now.
@@ -329,97 +292,61 @@ impl PlansView {
         }
     }
 
-    /// One size: its name, what it's for, its price, its specs, how many and its buy button, and
-    /// what it gives.
-    fn size_card(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, launch: bool, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let id = plan.id.clone();
-        let sold_out = availability.open() && !plan.available;
-        let name = div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(plan.price.name.clone()))
-            .when(sold_out, |d| d.child(Chip::new("plans-sold-out", "Sold out").small().pill().strong().quiet()));
-        // (At least two lines, so the parts under it stay level across; a longer pitch is never cut.)
-        let fits = div().min_h(TypeSize::Small.line_height() * 2.).text_ui(TypeSize::Small).text_color(c.text_muted).children(plan.pitch.clone());
-        let billed = plan.shown.as_ref().map(|shown| shown.billed(self.billing).clone());
-        let price = billed.as_ref().map(|billed| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::S1)
-                .child(div().flex().items_baseline().gap(space::S1_5).child(div().text_display(Display::Price).text_color(c.text).child(billed.price.clone())).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(billed.per.clone())))
-                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(billed.under.clone()))
-        });
-        let about = div().flex().flex_col().gap(space::S4).child(div().flex().flex_col().gap(space::S1).child(name).child(fits)).children(price);
-        // What it is muted at the start, how much at the end: only what the box gives.
-        let specs: Vec<(String, String)> = plan.shown.iter().flat_map(|shown| shown.specs.iter().map(|spec| (spec.label.clone(), spec.value.clone()))).collect();
-        let last = specs.len().saturating_sub(1);
-        let specs = (!specs.is_empty()).then(|| {
-            let selector = format!("plans-specs-{id}");
-            div().debug_selector(move || selector).flex().flex_col().children(specs.into_iter().enumerate().map(|(ix, (label, value))| {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::S3)
-                    .when(ix > 0, |d| d.pt(space::S2).relative().child(kuvo_ui::Divider::row_edge(px(0.)).top_0()))
-                    .when(ix < last, |d| d.pb(space::S2))
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(label))
-                    .child(div().whitespace_nowrap().text_ui(TypeSize::Small).semibold().tabular().text_color(c.text).child(value))
-            }))
-        });
-        let buy = self.buy_row(plan, availability, room, current, cx);
-        let points = (!plan.points.is_empty() || plan.note.is_some()).then(|| {
-            div()
-                .debug_selector(|| "plans-points".into())
-                .flex()
-                .flex_col()
-                .gap(space::S2)
-                .children(plan.points.iter().map(|words| point(words.clone(), plan.recommended, &*cx)))
-                // (A limit, said plainly: no check beside it.)
-                .children(plan.note.clone().map(|note| div().debug_selector(|| "plans-note".into()).pl(px(20.)).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)))
-        });
-        let card = Card::new().fills().featured(plan.recommended).selector(format!("plans-tier-{id}"));
-        let card = match (launch && plan.price.launch_price, plan.recommended) {
-            (true, recommended) => card.band("Launch price", recommended.then(|| "Recommended".into())),
-            (false, true) => card.band("Recommended", None),
-            (false, false) => card,
-        };
-        let card = card.child(about).child(div().flex().flex_col().gap(space::S5).children(specs).child(buy)).children(points);
-        let mark = plan.recommended.then(|| div().debug_selector(|| "plans-recommended".into()));
-        let launch_mark = (launch && plan.price.launch_price).then(|| div().debug_selector(|| "plans-launch-price".into()));
-        div().flex_1().min_w(CARD_MIN).flex().flex_col().children(mark).children(launch_mark).child(card).into_any_element()
-    }
-
     /// The count and its total above the purchase action, or the action for a plan off sale.
     fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let id = plan.id.clone();
         let most = room.unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
-        let style = if plan.recommended { ButtonStyle::Accent } else { ButtonStyle::Secondary };
+        let style = ButtonStyle::Primary;
         let busy = self.changing_busy;
         let action = self.buy_now(plan, availability, room, current);
         let billed = plan.shown.as_ref().map(|shown| shown.billed(self.billing));
         let button: AnyElement = match action {
-            Buy::Current => Button::new(SharedString::from(format!("plans-current-{id}")), "Your Plan").style(ButtonStyle::Secondary).size(ButtonSize::Large).full_width().disabled(true).into_any_element(),
+            Buy::Current => Button::new(SharedString::from(format!("plans-current-{id}")), "Your Plan")
+                .style(ButtonStyle::Secondary)
+                .size(ButtonSize::Large)
+                .full_width()
+                .disabled(true)
+                .into_any_element(),
             Buy::Nothing => div().into_any_element(),
             Buy::Switch => {
                 let plan_id = id.clone();
-                Button::new(SharedString::from(format!("plans-switch-{id}")), format!("Switch to {}", plan.price.name)).style(style).size(ButtonSize::Large).full_width().disabled(busy).loading(busy).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.switch(plan_id.clone(), cx))).into_any_element()
+                Button::new(SharedString::from(format!("plans-switch-{id}")), format!("Switch to {}", plan.price.name))
+                    .style(style)
+                    .size(ButtonSize::Large)
+                    .full_width()
+                    .disabled(busy)
+                    .loading(busy)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.switch(plan_id.clone(), cx)))
+                    .into_any_element()
             }
             Buy::Notify { told: true } => Notice::inline(SharedString::from(format!("plans-waitlisted-{id}")), Tone::Success, "You’re on the list").into_any_element(),
             Buy::Notify { told: false } => {
                 let label = if availability.open() { "Tell Me When It’s Back" } else { "Notify Me" };
                 let plan = id.clone();
-                Button::new(SharedString::from(format!("plans-waitlist-{id}")), label).style(style).size(ButtonSize::Large).full_width().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.waitlist(plan.clone(), cx))).into_any_element()
+                Button::new(SharedString::from(format!("plans-waitlist-{id}")), label)
+                    .style(style)
+                    .size(ButtonSize::Large)
+                    .full_width()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.waitlist(plan.clone(), cx)))
+                    .into_any_element()
             }
-            Buy::Full => Button::new(SharedString::from(format!("plans-buy-{id}")), format!("Get {}", plan.price.name)).style(style).size(ButtonSize::Large).full_width().disabled(true).tooltip("You have the most sandboxes an account can rent").into_any_element(),
+            Buy::Full => Button::new(SharedString::from(format!("plans-buy-{id}")), format!("Get {}", plan.price.name))
+                .style(style)
+                .size(ButtonSize::Large)
+                .full_width()
+                .disabled(true)
+                .tooltip("You have the most sandboxes an account can rent")
+                .into_any_element(),
             Buy::Pay => {
                 let label = billed.and_then(|price| price.buy_label()).map_or_else(|| format!("Get {}", plan.price.name), str::to_owned);
                 let plan = id.clone();
-                Button::new(SharedString::from(format!("plans-buy-{id}")), label).style(style).size(ButtonSize::Large).full_width().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.buy(plan.clone(), count, cx))).into_any_element()
+                Button::new(SharedString::from(format!("plans-buy-{id}")), label)
+                    .style(style)
+                    .size(ButtonSize::Large)
+                    .full_width()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.buy(plan.clone(), count, cx)))
+                    .into_any_element()
             }
         };
         if !matches!(action, Buy::Pay) {
@@ -451,9 +378,7 @@ impl PlansView {
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Total"))
                 .child(div().text_ui(TypeSize::Body).semibold().tabular().text_color(c.text).child(amount.to_owned()))
         });
-        let summary = (stepper.is_some() || total.is_some()).then(|| {
-            div().flex().items_center().justify_between().gap(space::S2).children(stepper).children(total)
-        });
+        let summary = (stepper.is_some() || total.is_some()).then(|| div().flex().items_center().justify_between().gap(space::S2).children(stepper).children(total));
         div().flex().flex_col().gap(space::S2).children(summary).child(button).into_any_element()
     }
 
@@ -462,17 +387,26 @@ impl PlansView {
         let c = cx.theme().colors.clone();
         let can = availability.licence_available();
         let price = availability.licence_shown.as_ref().map(|shown| shown.short(self.billing).to_owned());
+        // Older account services may still exclude Starter.
+        let description = if !availability.plans.is_empty() && availability.plans.iter().all(|p| p.includes_licence) {
+            "Use Kuvo for work on computers you already have. Every sandbox plan includes it."
+        } else {
+            "Use Kuvo for work on computers you already have."
+        };
         ListRow::new("plans-licence", "Just the work licence")
             .selector("plans-licence")
-            .description("Use Kuvo for work on computers you already have. Every sandbox plan includes it.")
-            .end_slot(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S4)
-                    .children(price.map(|price| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(price)))
-                    .when(can, |d| d.child(Button::new("plans-licence-get", "Get Work Licence").outlined().size(ButtonSize::Row).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buy_licence(cx))))),
-            )
+            .description(description)
+            .end_slot(div().flex().items_center().gap(space::S4).children(price.map(|price| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(price))).when(
+                can,
+                |d| {
+                    d.child(
+                        Button::new("plans-licence-get", "Get Work Licence")
+                            .outlined()
+                            .size(ButtonSize::Row)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buy_licence(cx))),
+                    )
+                },
+            ))
             .in_card(true, true)
             .into_any_element()
     }

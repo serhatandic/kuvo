@@ -1834,7 +1834,7 @@ mod tests {
     }
 
     fn plan(id: &str) -> serde_json::Value {
-        json!({"id":id,"name":id,"units":1,"currency":"USD","monthlyCents":1900,"yearlyCents":19000,"available":true,"includesLicence":false})
+        json!({"id":id,"name":id,"units":1,"currency":"USD","monthlyCents":1900,"yearlyCents":19000,"available":true,"includesLicence":true})
     }
 
     fn subscription(id: &str, plan: &str, state: &str) -> serde_json::Value {
@@ -1875,9 +1875,9 @@ mod tests {
         let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false});
         let offer = |plans: Vec<serde_json::Value>| json!({"sales":"paused","plans":plans,"licence":licence});
         let mut pro = plan("pro");
-        pro["pitch"] = json!("A faster sandbox and the work licence.");
+        pro["pitch"] = json!("A faster sandbox for running several agents at once.");
         pro["points"] = json!(["Everything in Starter", "Work licence included"]);
-        pro["note"] = json!("Personal projects only");
+        pro["note"] = json!("An optional note");
         pro["recommended"] = json!(true);
         let said = conform("GET", "kuvo/account/availability", offer(vec![plan("starter"), pro.clone()])).expect("shown");
         assert_eq!(said, offer(vec![plan("starter"), pro.clone()]));

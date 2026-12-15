@@ -10,7 +10,7 @@ VPS beside the relay. It does:
 - **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
-- **the work licence**: $12 a month or $120 a year per person, included with Pro and Max;
+- **the work licence**: $12 a month or $120 a year per person, included with every sandbox plan;
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
@@ -95,7 +95,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's words for Plans (`pitch`, `points`, an optional quiet `note`, and `recommended` for the one Plans raises), and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
 | `POST /signin/holder` | anyone | `{setupId}` returns only the holder hint or null. The hint is base64url SHA-256 of the setup ID followed by the raw computer key. |
@@ -465,7 +465,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   subscription renews itself monthly and never reaches Creem; changing it in the app is refused
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
-  sandbox back on it. A granted Pro or Max includes the work licence, as a paid one does.
+  sandbox back on it. A granted sandbox includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
 (up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a

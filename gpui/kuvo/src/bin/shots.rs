@@ -1134,6 +1134,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
     Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
+    buy_screen("c4-buy-paused", false, p1b_plans),
+    buy_screen("c4-buy-narrow-paused", true, p1b_plans),
     buy_screen("c4-buy-monthly-1", false, buy_plans::<false, 1>),
     buy_screen("c4-buy-yearly-1", false, buy_plans::<true, 1>),
     buy_screen("c4-buy-yearly-3", false, buy_plans::<true, 3>),
@@ -2695,9 +2697,9 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     workspace.show_area(Area::Bots, window, cx);
 }
 
-/// Same window as the Plans shots, with extra height for three stacked purchase rows.
+/// Plans at a standard desktop height.
 const fn buy_screen(slug: &'static str, narrow: bool, panel: Panel) -> Screen {
-    let (width, height) = if narrow { (1000., 2580.) } else { (1280., 1500.) };
+    let (width, height) = (if narrow { 1000. } else { 1280. }, 900.);
     Screen { slug, width, height, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel) }
 }
 
@@ -5562,7 +5564,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 926);
+    assert_eq!(screens(&[]).count(), 928);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6322,7 +6324,7 @@ fn main() -> anyhow::Result<()> {
                     "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
                     _ => None,
                 };
-                cloud.paused = screen.slug.starts_with("p1-paused");
+                cloud.paused = screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);
