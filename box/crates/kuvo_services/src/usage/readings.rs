@@ -155,14 +155,6 @@ pub enum Milestone {
     HealthyToClose,
     CloseToRunningOut,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default, Deserialize, Serialize)]
-enum Pace {
-    #[default]
-    Unknown,
-    Healthy,
-    Close,
-    RunsOut,
-}
 /// The TypeScript peer state carries decisions even after their notice facts
 /// are no longer within the ten-minute catch-up window.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -189,12 +181,6 @@ pub struct NoticeState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub counts: BTreeMap<Milestone, u32>,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-struct Sample {
-    at: u64,
-    used: f64,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trail {
     pub current: Window,
@@ -205,8 +191,10 @@ pub struct Trail {
     // An uncorroborated early refill is not a current reading.
     candidate: Option<Window>,
     // Earlier readers require these two fields even though no new history is gathered.
-    samples: Vec<Sample>,
-    pace: Pace,
+    #[serde(skip_deserializing)]
+    samples: [(); 0],
+    #[serde(skip_deserializing, default = "unknown_pace")]
+    pace: &'static str,
     fired: BTreeSet<Milestone>,
     #[serde(default)]
     counts: BTreeMap<Milestone, u32>,
@@ -218,10 +206,10 @@ pub struct Trail {
     #[serde(default)]
     notice_under: Option<bool>,
     #[serde(default)]
-    notice_pace: Option<Pace>,
-    #[serde(default)]
     notice_dormant: bool,
 }
+fn unknown_pace() -> &'static str { "Unknown" }
+
 /// Local and per-peer projections keep the maker's real window ID. Look up
 /// equivalent limits by meaning before accepting a new observation.
 pub(super) fn equivalent_trail(
@@ -246,11 +234,6 @@ impl Trail {
     pub(super) fn valid_kept(&self) -> bool {
         self.current.valid_kept()
             && self.candidate.as_ref().is_none_or(Window::valid_kept)
-            && self
-                .samples
-                .iter()
-                .all(|s| s.at <= self.current.read && (0.0..=1.0).contains(&s.used))
-            && self.samples.windows(2).all(|pair| pair[0].at <= pair[1].at)
     }
     pub fn new(mut first: Window) -> Option<Self> {
         if !first.valid() {
@@ -261,14 +244,13 @@ impl Trail {
             current: first,
             codex_account_proven: false,
             candidate: None,
-            samples: vec![],
-            pace: Pace::Unknown,
+            samples: [],
+            pace: unknown_pace(),
             fired: BTreeSet::new(),
             counts: BTreeMap::new(),
             rearmed: BTreeMap::new(),
             recovering: BTreeMap::new(),
             notice_under: None,
-            notice_pace: None,
             notice_dormant: false,
         };
         trail.notice_under = Some(trail.current.used > 0.9);
@@ -357,8 +339,7 @@ impl Trail {
             return None;
         }
         next.used = next.used.clamp(0.0, 1.0);
-        // Go rounds its rolling reset to seconds. Preserve the warning and
-        // pace history for that same instant, in either direction.
+        // Go rounds its rolling reset to seconds. Preserve the warning history for that same instant, in either direction.
         if old.go_session_pair(&next)
             && old.resets_at.zip(next.resets_at)
                 .is_some_and(|(before, after)| before.abs_diff(after) <= 2_000)
@@ -409,7 +390,7 @@ impl Trail {
                 restarted = true;
             }
             (Some(before), _) => {
-                // Small timing noise must not create a new window or change its pace.
+                // Small timing noise must not create a new window.
                 next.resets_at = Some(before);
                 if next.used < old.used - DROP {
                     let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
@@ -428,9 +409,6 @@ impl Trail {
                     corrected = true;
                 }
             }
-            (None, Some(_)) => {
-                self.samples.clear();
-            }
             _ => {}
         }
         self.candidate = None;
@@ -438,7 +416,6 @@ impl Trail {
         let now = next.read;
         let under = next.used > 0.9;
         if restarted || corrected {
-            self.samples.clear();
             self.recovering.clear();
             if restarted {
                 self.clear_fired();

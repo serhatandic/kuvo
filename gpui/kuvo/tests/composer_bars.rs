@@ -337,13 +337,14 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     }), &[]);
     stand_in.set_subagents_done("ses_signup", (0..6).map(|ix| json!({
         "session": format!("ses_done{ix}"), "title": format!("Done {ix}"), "started": NOW - 9_000., "ended": NOW - 1_000.,
-        "state": "finished", "provider": if ix % 2 == 0 { "claude" } else { "codex" }, "model": if ix % 2 == 0 { "Claude Sonnet 4.6" } else { "GPT-5.4" },
+        "state": "finished", "provider": if ix % 2 == 0 { "claude" } else { "grok" }, "model": if ix % 2 == 0 { "Claude Sonnet 4.6" } else { "GPT-5.4" },
     })).collect());
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-subagents-row"));
     assert!(shown(cx, "activity-subagents-mark-codex") && shown(cx, "activity-subagents-mark-claude"));
     assert!(!shown(cx, "activity-session-ses_sub") && !shown(cx, "activity-session-ses_done0"));
+    assert!(!shown(cx, "activity-subagents-mark-grok"));
     assert!(shown(cx, "activity-subagents-working") && shown(cx, "activity-subagents-done"));
 }
 
@@ -1651,5 +1652,22 @@ fn a_narrow_activity_card_keeps_the_waiting_count_and_the_chat_readable(cx: &mut
     assert!(!tiles.is_empty());
     for tile in tiles.iter().chain((0..216).find_map(|n| bounds(cx, &format!("activity-pictures-more-{n}"))).iter()) {
         assert!(tile.right() <= strip.right() + px(0.5), "each tile and +N within its row: {tile:?} {strip:?}");
+    }
+}
+
+#[gpui::test]
+fn activity_acknowledged_failures_stay_in_history_without_a_red_count(cx: &mut TestAppContext) {
+    for acknowledged in [false, true] {
+        let stand = StandIn::at(Replies::Never, NOW);
+        stand.set_background("ses_mira", json!({"commands":[],"subagents":[], "finished":[
+            {"session":"ses_dark", "title":"Dark mode", "state":"failed", "folder":WEBSITE, "depth":1, "startedBy":"bot_mira", "tokens":12, "started":NOW - 1000., "acknowledged":acknowledged}
+        ]}), &[]);
+        let (_, cx) = open(cx, stand);
+        click(cx, "rail-bots");
+        click(cx, "bot-bot_mira");
+        click(cx, "conversation-activity-button");
+        assert_eq!(shown(cx, "activity-unread-failures"), !acknowledged);
+        click(cx, "activity-finished-sessions");
+        assert!(shown(cx, "activity-session-ses_dark"));
     }
 }

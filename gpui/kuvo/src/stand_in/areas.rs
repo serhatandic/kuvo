@@ -240,8 +240,7 @@ pub enum UsageSample {
     Landing,
     /// The same, Max's 5-hour used up until it resets at 15:11.
     LandingOut,
-    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max on pace to run
-    /// out, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
+    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
     /// The same with four Antigravity accounts, Claude before its first reading, and Codex with no reset.
     CardsFew,

@@ -240,6 +240,7 @@ fn a_usage_ring_opens_insights_narrowed_to_its_account(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "ring-0");
+    click(cx, "usage-insights");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Insights);
     assert!(last_asked(&stand_in).contains("&account="));
     assert!(shown(cx, "insights-narrow-chip"));

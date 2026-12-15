@@ -193,27 +193,6 @@ impl WorkBars {
         }));
     }
 
-    /// Runs `work` off the main thread where it follows its box (at once in tests and shots), then
-    /// `then` with what it gave.
-    pub(crate) fn run<T: Send + 'static>(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut WorkBars, T, &mut Context<Self>) + 'static) {
-        if self.live {
-            self.spawn(cx, work, then);
-        } else {
-            let result = work();
-            then(self, result, cx);
-        }
-    }
-
-    /// Whether it follows its box (the app), or shows what it's read once (tests and shots).
-    pub(crate) fn is_live(&self) -> bool {
-        self.live
-    }
-
-    /// Its conversation's box.
-    pub(crate) fn client(&self) -> &BoxClient {
-        &self.client
-    }
-
     /// How a row opens its conversation.
     pub fn set_panel_opener(&mut self, opener: PanelOpener) {
         self.panel = Some(opener);

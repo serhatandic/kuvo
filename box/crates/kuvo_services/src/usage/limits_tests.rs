@@ -2292,7 +2292,7 @@ async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_
     assert_eq!(service.plan_cap_at(&max.provider, "opus", &[], at).unwrap().percent, 75);
     assert!(service.plan_cap_at(&pro.provider, "opus", &[], at).is_none());
     assert_eq!(put(edit(0, Value::Null)).await, StatusCode::CONFLICT);
-    let read = prefs.route(None, false).await.unwrap();
+    let read = prefs.route(None, false).await.ok().unwrap();
     assert_eq!(read["data"]["accountCaps"]["accounts"][max.row("fixture-local")]["weekly"], 75);
     assert_eq!(put(edit(0, read["data"]["accountCaps"]["based"].clone())).await, StatusCode::OK);
     assert!(service.plan_cap_at(&max.provider, "opus", &[], at).is_none());

@@ -1086,3 +1086,39 @@ fn rail_keeps_the_pointed_ring_until_the_pointer_leaves(cx: &mut TestAppContext)
     settle(cx);
     assert!(!claude_above_codex(cx));
 }
+
+#[gpui::test]
+fn pinned_usage_saves_the_selected_account_once_per_drag(cx: &mut TestAppContext) {
+    let (stand, _, cx) = open(cx, UsageSample::Cards);
+    let route = "kuvo/agents/api/kuvo/usage/settings";
+    rest_on(cx, "ring-1");
+    assert!(!shown(cx, "usage-cap-primary") && !shown(cx, "usage-insights"));
+    click(cx, "ring-1");
+    settle(cx);
+    assert!(shown(cx, "usage-insights") && shown(cx, "usage-cap-secondary"));
+    let bar = bounds(cx, "usage-cap-primary").unwrap();
+    let drag = |cx: &mut VisualTestContext, to: f32, writes| {
+        let x = gpui::point(bar.left() + bar.size.width * to, bar.center().y);
+        cx.simulate_mouse_down(bar.center(), gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(x, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(stand.seen_at("PUT", route).len(), writes);
+        cx.simulate_mouse_up(x, gpui::MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(shown(cx, "usage-cap-primary"));
+        let sent = stand.seen_at("PUT", route);
+        assert_eq!(sent.len(), writes + 1);
+        sent.last().unwrap().body.clone().unwrap()["accountCap"].clone()
+    };
+    let first = drag(cx, 0.641, 0);
+    assert_eq!(first["minutes"], 300);
+    assert_eq!(first["account"], "codex#pro");
+    assert_eq!(first["percent"], 65);
+    let off = drag(cx, 1.1, 1);
+    assert_eq!(off["percent"], 0);
+    assert_ne!(first["based"], off["based"]);
+    cx.simulate_click(gpui::point(px(1100.), px(170.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shown(cx, "usage-insights"));
+}

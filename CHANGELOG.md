@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Click a usage circle to keep its card open. Drag the mark on either bar to pause that account at a usage limit, or drag to the end to turn pausing off.
+- Drag the mark on the Activity context bar to choose when a conversation is summarized. Activity groups subagents in one row and clears the red failure count when you open the session.
+
 - Plan limits show actual usage and reset times. Kuvo no longer predicts when a plan will run out or sends notices based on those predictions.
 
 - Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.

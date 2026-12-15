@@ -244,8 +244,7 @@ struct Card {
     in_use: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     resets: Option<Resets>,
-    /// Where a current reading shows trouble: the blocking limit first, then the soonest
-    /// forecast. At most two windows.
+    /// Up to two used-up windows, ordered by reset time.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     insights: Vec<Insight>,
     /// The window a closed row of this account shows: the one blocking it, else the tightest.

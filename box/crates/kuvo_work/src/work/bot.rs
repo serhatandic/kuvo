@@ -248,7 +248,8 @@ pub fn finished_sessions(
             {
                 row["provider"] = json!(provider);
             }
-            if state == "failed" && facts["unread"] == false {
+            // The catalog keeps the idle timestamp only until the session is viewed.
+            if state == "failed" && facts.get("unread").is_none() {
                 row["acknowledged"] = json!(true);
             }
             row["state"] = json!(state);

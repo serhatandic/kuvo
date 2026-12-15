@@ -1307,6 +1307,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
     Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "rail-card-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_pinned) },
     Screen { slug: "rail-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     // #5305: its ↻ while Antigravity isn't running: reading (its last numbers kept, the ↻ turning),
     // then read, as the Mac mini's ↻ read it.
@@ -1737,9 +1738,6 @@ const SCREENS: &[Screen] = &[
     // one with three messages, a reset known or not.
     Screen { slug: "caps-settings", width: 1280., height: 2400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::settings) },
     Screen { slug: "caps-card", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
-    Screen { slug: "caps-card-follows", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
-    Screen { slug: "caps-card-stricter", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
-    Screen { slug: "caps-card-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::card) },
     Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
     Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
 ];
@@ -5150,6 +5148,10 @@ fn ring_card_not_read(workspace: &mut Workspace, _: &mut Window, cx: &mut Contex
     });
 }
 
+fn ring_pinned(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| rings.pin_card(1, cx));
+}
+
 fn ring_card_1(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| rings.show_card(1, cx));
 }
@@ -5937,7 +5939,7 @@ fn main() -> anyhow::Result<()> {
                 "usage-one" => stand_in.set_usage_sample(UsageSample::One),
                 "usage-failed" => stand_in.set_usage_sample(UsageSample::Failed),
                 "usage-stale" => stand_in.set_usage_sample(UsageSample::Stale),
-                "rail-card-antigravity-4" | "rail-card-codex-no-resets" | "rail-card-plans-four" => stand_in.set_usage_sample(UsageSample::CardsFew),
+                "rail-card-antigravity-4" | "rail-card-codex-no-resets" | "rail-card-pinned" | "rail-card-plans-four" => stand_in.set_usage_sample(UsageSample::CardsFew),
                 "rail-card-plans-week-used-up" | "rail-card-plans-not-read" | "rail-card-plans-week-pinned" => stand_in.set_usage_sample(UsageSample::CardsPlans),
                 "rail-card-pin-waiting" => {
                     stand_in.set_usage_sample(UsageSample::Cards);

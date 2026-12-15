@@ -1969,12 +1969,12 @@ fn plan_notices_follow_the_senders_delivery_when_finishes_are_muted(cx: &mut Tes
     notifier.update(cx, |n, cx| n.take_notices("mac", told(true, &[]), cx));
     let notices = serde_json::from_value(json!({"telling":true,"notices":[
         {"id":"ntc_plan","at":1,"notice":{"title":"Almost Out","category":"usage","data":{"system":"0"}}},
-        {"id":"ntc_close","at":2,"notice":{"title":"Cutting It Close","category":"usage","data":{}}}
+        {"id":"ntc_second","at":2,"notice":{"title":"Almost Out","category":"usage","data":{}}}
     ]}))
     .unwrap();
     notifier.update(cx, |n, cx| n.take_notices("mac", notices, cx));
     assert_eq!(desk.borrow().posts.len(), 1);
-    assert_eq!(desk.borrow().posts[0].title, "Cutting It Close");
+    assert_eq!(desk.borrow().posts[0].title, "Almost Out");
     assert_eq!(notifier.read_with(cx, |n, _| n.in_kuvo().len()), 0);
     assert_eq!(cx.update(|cx| yours::now(cx).notifications.show(NoticeKind::Usage)), yours::Show::Everywhere);
 }
