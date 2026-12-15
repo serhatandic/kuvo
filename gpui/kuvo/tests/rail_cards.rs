@@ -1096,6 +1096,9 @@ fn pinned_usage_saves_the_selected_account_once_per_drag(cx: &mut TestAppContext
     click(cx, "ring-1");
     settle(cx);
     assert!(shown(cx, "usage-insights") && shown(cx, "usage-cap-secondary"));
+    assert!(shown(cx, "ledger-codex-pin-unpinned") && !shown(cx, "ledger-codex"));
+    click(cx, "ring-card-refresh");
+    assert_eq!(stand.usage_refreshes(), 1);
     let bar = bounds(cx, "usage-cap-primary").unwrap();
     let drag = |cx: &mut VisualTestContext, to: f32, writes| {
         let x = gpui::point(bar.left() + bar.size.width * to, bar.center().y);
@@ -1121,4 +1124,22 @@ fn pinned_usage_saves_the_selected_account_once_per_drag(cx: &mut TestAppContext
     cx.simulate_click(gpui::point(px(1100.), px(170.)), Modifiers::default());
     cx.run_until_parked();
     assert!(!shown(cx, "usage-insights"));
+}
+
+#[gpui::test]
+fn pinned_usage_edits_the_week_of_the_account_selected_in_the_card(cx: &mut TestAppContext) {
+    let (stand, _, cx) = open(cx, UsageSample::Cards);
+    click(cx, "ring-0");
+    settle(cx);
+    click(cx, "ledger-claude-$20");
+    let bar = bounds(cx, "usage-cap-seven_day").unwrap();
+    cx.simulate_click(gpui::point(bar.left() + bar.size.width * 0.86, bar.center().y), Modifiers::default());
+    cx.run_until_parked();
+    let writes = stand.seen_at("PUT", "kuvo/agents/api/kuvo/usage/settings");
+    assert_eq!(writes.len(), 1);
+    let cap = &writes[0].body.as_ref().unwrap()["accountCap"];
+    assert_eq!(cap["account"], "claude#twenty");
+    assert_eq!(cap["minutes"], 10080);
+    assert_eq!(cap["percent"], 85);
+    assert!(shown(cx, "ledger-claude-$20-selected"));
 }

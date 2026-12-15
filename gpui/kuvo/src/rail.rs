@@ -1700,7 +1700,7 @@ fn ledger_row() -> gpui::Div {
 /// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
 /// the box says it ("Updated 3m ago" or "1 of 4 limits current"), and its ↻, which reads
 /// them again (turning while it does).
-fn ledger_head(selected: Option<&Account>, service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
+fn ledger_head(selected: Option<&Account>, pin: Option<AnyElement>, service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
         Some(mark) => mark.in_tile(px(14.)).into_any_element(),
@@ -1741,10 +1741,17 @@ fn ledger_head(selected: Option<&Account>, service: &str, title: String, old: Op
         .child(icon)
         .tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx))
         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+    let full_title = selected.map(|account| {
+        let computers = computers_of(account);
+        if computers.is_empty() { title.clone() } else { format!("{title} · {computers}") }
+    });
     ledger_row()
+        .group("usage-head")
         .gap(space::S2)
         .child(mark)
-        .child(div().debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text).child(title))
+        .child(div().id("usage-title").debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text)
+            .child(title).when_some(full_title, |d, title| d.tooltip(move |_, cx| Tooltip::new(title.clone()).build(cx))))
+        .children(pin)
         .children(old.map(|old| div().debug_selector(|| "ring-card-aside".into()).flex_none().text_color(c.text_faint).child(old)))
         .children(said.clone().map(|(words, tip, refused)| {
             div().id("pin-notice").debug_selector(|| "ring-card-pin-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption)
@@ -2073,13 +2080,19 @@ fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating:
         }
     });
     let rest = account_rest(account, card, now, state, cx);
-    let choice = (!item.pin_options.is_empty()).then(|| {
+    let pin = (state.controls.pinned && !item.pin_options.is_empty()).then(|| {
+        pin_slot(pin_of(item, account, card, state), &account_key(account), "usage-head".into(), cx)
+    });
+    let title = if state.controls.pinned && !card.name.is_empty() && !card.title.contains(&card.name) {
+        format!("{} · {}", card.title, card.name)
+    } else { card.title.clone() };
+    let choice = (!state.controls.pinned && !item.pin_options.is_empty()).then(|| {
         account_row(account, card, true, Some(pin_of(item, account, card, state)), now, cx)
     });
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(state.controls.pinned.then_some(account), &account.service, card.title.clone(), old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .child(ledger_head(state.controls.pinned.then_some(account), pin, &account.service, title, old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         .children(choice)
         .children(rows)
         .children(rest)
@@ -2133,7 +2146,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         .min_h_0()
         .flex()
         .flex_col()
-        .child(ledger_head(marked.get(selected).filter(|_| state.controls.pinned).map(|(a, _)| *a), &service, item.title.clone(), None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .child(ledger_head(marked.get(selected).filter(|_| state.controls.pinned).map(|(a, _)| *a), None, &service, item.title.clone(), None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         // (Past six, or past the window's room, the list scrolls: its height is the same whichever
         // is selected, as all the rest's is.)
         .child(

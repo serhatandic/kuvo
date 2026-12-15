@@ -22,6 +22,9 @@ impl Rings {
         if self.card != Some(ix) {
             self.show_card(ix, cx);
         }
+        if !self.controls.pinned {
+            self.tallest.set(px(0.));
+        }
         self.controls.pinned = true;
         self.controls.preview = None;
         self.controls.failure = None;
@@ -104,7 +107,7 @@ pub(super) fn track(
     let window = account.windows.iter().find(|window| window.id == line.window && !window.expired)?;
     let minutes = window.minutes?;
     let account = account.id.clone().filter(|id| !id.is_empty())?;
-    let caps = controls.accepted.as_ref()?;
+    let caps = controls.accepted.as_ref();
     let field = |t: &Thresholds| if minutes == 300 { t.session } else { t.weekly };
     let name = match minutes {
         300 => "5 hours",
@@ -118,9 +121,8 @@ pub(super) fn track(
     let id = format!("usage-cap-{}", line.window);
     let preview = controls.preview.as_ref().filter(|(key, _)| key == &id).map(|(_, value)| *value);
     let dragging = preview.is_some();
-    let cap =
-        preview.or_else(|| caps.accounts.get(&account).and_then(field)).or_else(|| field(&caps.default)).unwrap_or(0);
-    let off = cap == 0 || cap == 100;
+    let cap = preview.or_else(|| caps.and_then(|caps| caps.accounts.get(&account).and_then(field).or_else(|| field(&caps.default)))).unwrap_or(0);
+    let off = cap == 0;
     let position = if off { 1. } else { cap as f32 / 100. };
     let reset = resets_of(line, now)
         .map(|when| {
@@ -153,6 +155,12 @@ pub(super) fn track(
     Some(
         track
             .row(cx, |strip| {
+                if caps.is_none() {
+                    // Keep the same layout while the edit is loading, or when an older
+                    // computer offers only usage. No thumb until we know its position.
+                    return div().mt(-space::S1).h(space::S6).flex().flex_col().justify_center()
+                        .child(kuvo_ui::Meter::new(reading).thin().color(tone_color(line.tone, cx).unwrap_or(c.text_muted))).into_any_element();
+                }
                 if controls.saving {
                     return strip.into_any_element();
                 }

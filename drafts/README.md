@@ -1,4 +1,15 @@
-# Compact A1 usage card
+# Activity and pinned usage
+
+| Surface | Built app | Approved draft |
+| --- | --- | --- |
+| Activity | [Light](activity-built-light.png) · [Dark](activity-built-dark.png) | [Light](a-light.png) · [Dark](a-dark.png) |
+| Pinned usage | [Light](pinned-built-light.png) · [Dark](pinned-built-dark.png) | [Light](pinned-light.png) · [Dark](pinned-dark.png) |
+
+The built screens use the Mac app with sample accounts. In Activity, drag the context tick to change the summary limit. Right-click a custom limit to follow Settings again. Opening a failed session clears its red count and keeps it in the history.
+
+Hover over a usage circle to preview it. Click to keep the card open, then drag a tick in 5% steps. The right end turns pausing off. A single account’s plan pin is available in the header. With several accounts, select one before adjusting its limits.
+
+## Compact A1 usage card
 
 - [Light](pinned-light.png) shows the five-hour tick at rest at 80%, snapped to 65% during a drag and dragged to Off.
 - [Dark](pinned-dark.png) shows the same sequence. The weekly tick stays at the far right, with pausing off.
@@ -27,6 +38,4 @@ Read the three Activity cards from left to right. Context stays at 246k while th
 
 ## Rendering
 
-From `gpui/`, run `../scripts/cargo-locked.sh run --locked --offline -p kuvo_gallery --features shots --bin shots -- pinned`.
-
-These are GPUI gallery scenes with sample data. The reusable slider strip, drag readout, provider stack and pause controls live in `kuvo_ui/src/limits.rs`. The strip reserves 24 points for a 3-point track. The gallery supplies the drag and open states. The samples show snapped positions. Live gestures, saving, session reads and accessibility bindings belong to the implementation after selection.
+From `gpui/`, run `../scripts/cargo-locked.sh run --locked --offline -p kuvo --features shots --bin shots -- caps-card rail-card-pinned`. The built screens are written to `gpui/shots/`. The approved gallery drafts above are preserved for comparison.

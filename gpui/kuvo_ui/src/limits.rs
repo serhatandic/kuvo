@@ -30,6 +30,10 @@ pub fn adjustable(
 ) -> gpui::Stateful<Div> {
     let bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
     let down = bounds.clone();
+    // A fast press and release can arrive within the same frame.
+    let active = Rc::new(Cell::new(dragging));
+    let pressed = active.clone();
+    let moving = active.clone();
     let change = Rc::new(change);
     let start = change.clone();
     let key = change.clone();
@@ -42,6 +46,7 @@ pub fn adjustable(
         .tab_index(0)
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             if let Some(b) = down.get() {
+                pressed.set(true);
                 start(Change::Preview(c(event.position.x, b)), window, cx);
                 cx.stop_propagation();
             }
@@ -64,16 +69,13 @@ pub fn adjustable(
             canvas(
                 move |b, _, _| bounds.set(Some(b)),
                 move |b, _, window, _| {
-                    if !dragging {
-                        return;
-                    }
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                        if phase.capture() && e.pressed_button == Some(MouseButton::Left) {
+                        if moving.get() && phase.capture() && e.pressed_button == Some(MouseButton::Left) {
                             change(Change::Preview(c(e.position.x, b)), window, cx);
                         }
                     });
                     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-                        if phase.capture() && e.button == MouseButton::Left {
+                        if phase.capture() && e.button == MouseButton::Left && active.replace(false) {
                             focus(Change::Commit(c(e.position.x, b)), window, cx);
                         }
                     });
@@ -177,16 +179,17 @@ impl UsageTrack {
     pub fn row(self, cx: &App, control: impl FnOnce(Div) -> AnyElement) -> Div {
         let c = &cx.theme().colors;
         let dragging = self.slider.dragging;
+        let show_reset = !self.reset.is_empty();
         let head = div()
             .flex()
             .items_center()
             .gap(space::S1_5)
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
-            .child(div().flex_1().child(self.name))
-            .child(div().text_ui(TypeSize::Caption).child(self.reset))
-            .child("·")
-            .child(div().medium().text_color(if dragging { c.accent_text } else { c.text }).child(if dragging {
+            .child(div().min_w_0().flex_1().truncate().child(self.name))
+            .children(show_reset.then(|| div().flex_none().text_ui(TypeSize::Caption).child(self.reset)))
+            .children(show_reset.then_some("·"))
+            .child(div().flex_none().medium().text_color(if dragging { c.accent_text } else { c.text }).child(if dragging {
                 self.preview
             } else {
                 self.usage
