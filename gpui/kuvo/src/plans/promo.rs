@@ -129,7 +129,7 @@ pub fn rail_card(rail: &Rail, plans: Act, open: Rc<dyn Fn(&str, &mut Window, &mu
                         .flex_col()
                         .gap(space::S3)
                         .child(div().flex().flex_col().gap(space::S0_5).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Computers from Kuvo")).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("A Linux computer Kuvo runs for you, ready in about a minute.")))
-                        .child(div().pt(space::S2).border_t_1().border_color(c.border).flex().flex_col().gap(space::S2).child(point("Overnight runs", "Bots keep working while your laptop sleeps.")).child(point("Heavy work", "Big builds and many agents at once.")))
+                        .child(div().flex().flex_col().gap(space::S2).child(kuvo_ui::Divider::horizontal()).child(point("Overnight runs", "Bots keep working while your laptop sleeps.")).child(point("Heavy work", "Big builds and many agents at once.")))
                         .child(
                             div()
                                 .pt(space::S1)
@@ -178,7 +178,7 @@ pub fn rail_card(rail: &Rail, plans: Act, open: Rc<dyn Fn(&str, &mut Window, &mu
                         .child(div().flex().flex_col().children(rows))
                         .when(*more, |d| {
                             d.child(
-                                div().pt(space::S1).border_t_1().border_color(c.border).child(
+                                div().flex().flex_col().gap(space::S1).child(kuvo_ui::Divider::horizontal().inset()).child(
                                     Button::new("rail-kuvo-computers-add", "Add Another").ghost().size(ButtonSize::Row).icon(IconName::Plus).full_width().align_start().on_click(move |_, window, cx| add(window, cx)),
                                 ),
                             )

@@ -9,7 +9,7 @@
 //! line on a raised surface. Room around it is the caller's (`.my(space::S2)`): a divider is only
 //! the line, never a box with a border on one side.
 
-use gpui::{App, Div, InteractiveElement as _, IntoElement, RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{App, Div, InteractiveElement as _, IntoElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px};
 
 use crate::theme::{ActiveTheme, space};
 
@@ -29,6 +29,17 @@ impl Divider {
     /// Across its parent, between two things one over the other.
     pub fn horizontal() -> Self {
         Self { base: div(), upright: false, full: false, inset: false, strong: false, accented: false, selector: None }
+    }
+
+    /// Between rows on a raised surface. The surface already supplies its outer padding.
+    pub fn popover() -> Self {
+        Self::horizontal().strong().mx(crate::popover::ROW_SIDE)
+    }
+
+    /// Inside a row with its own height or padding. Anchor with top_0 or bottom_0
+    /// so the line takes no room from the row's contents.
+    pub fn row_edge(side: Pixels) -> Self {
+        Self::horizontal().absolute().left(side).right(side)
     }
 
     /// Upright, 16 px tall, between two things side by side (in a bar).

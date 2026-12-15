@@ -2003,7 +2003,7 @@ fn ledger_foot(insights: &[CardInsight], accounts: &[(&Account, &Card)], now: f6
             .mt(space::S1)
             .flex()
             .flex_col()
-            .child(kuvo_ui::Divider::horizontal().strong())
+            .child(kuvo_ui::Divider::horizontal().strong().mx(LEDGER_PAD))
             .child(div().px(LEDGER_PAD).py(space::S2).flex().flex_col().gap(space::S1_5).text_ui(TypeSize::Small).children(entries))
             .into_any_element()
     })
@@ -2111,7 +2111,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                         .children(rows),
                 ),
         )
-        .child(div().flex_none().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
+        .child(div().flex_none().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong().mx(LEDGER_PAD)))
         .child(div().debug_selector(|| "ledger-details".into()).flex().flex_col().min_h_0().pb(space::S1).child(one_place(details, selected)))
         .children(updating_line(updating, cx))
         .into_any_element()

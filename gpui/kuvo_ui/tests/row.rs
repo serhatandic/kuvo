@@ -194,3 +194,28 @@ fn list_nav_and_section_rows_stay_within_container(cx: &mut TestAppContext) {
         assert!(item.size.width > px(0.), "{sel} should remain visible: {item:?}");
     }
 }
+
+#[gpui::test]
+fn headed_card_dividers_match_the_content_of_padded_and_flush_parts(cx: &mut TestAppContext) {
+    struct Cards;
+    impl Render for Cards {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let card = |id: &'static str| kuvo_ui::Card::new().selector(id).header(kuvo_ui::ListHeader::new(id, "Accounts"));
+            div()
+                .w(px(CONTAINER_W))
+                .child(card("padded").child("Personal").child(div().debug_selector(|| "work-row".into()).child("Work")))
+                .child(card("flush").flush_with_inset(space::S4)
+                    .child(div().p(space::S4).child("Work"))
+                    .child(div().p(space::S4).child(div().debug_selector(|| "personal-row".into()).child("Personal"))))
+        }
+    }
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let (_, cx) = cx.add_window_view(|_, _| Cards);
+    cx.simulate_resize(size(px(600.), px(600.)));
+    cx.run_until_parked();
+    for (selector, content) in [("padded-divider-1", "work-row"), ("flush-divider-1", "personal-row")] {
+        let line = bounds(cx, selector);
+        let row = bounds(cx, content);
+        assert_eq!((line.left(), line.size.width), (row.left(), row.size.width), "{selector}");
+    }
+}

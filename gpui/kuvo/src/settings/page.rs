@@ -1236,7 +1236,7 @@ impl Render for SettingsView {
                 };
                 div()
                     .py(space::S2)
-                    .when(ix > 0, |d| d.border_t_1().border_color(c.border))
+                    .when(ix > 0, |d| d.relative().child(kuvo_ui::Divider::row_edge(px(0.)).top_0()))
                     .flex()
                     .flex_col()
                     .gap(px(2.))

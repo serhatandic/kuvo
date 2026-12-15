@@ -2008,7 +2008,7 @@ impl Render for ModelPicker {
             .child(div().relative().child(list).children(self.account_list(cx)))
             .children(self.problem.clone().map(|problem| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
             .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| {
-                div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong()).child(div().px(space::S3).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
+                div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(space::S3)).child(div().px(space::S3).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
             }));
         let reasoning = self.reasoning_column(cx);
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
@@ -2021,8 +2021,8 @@ impl Render for ModelPicker {
                 .items_center()
                 .h(px(BAR))
                 .px(space::S2)
-                .border_t_1()
-                .border_color(c.border)
+                .relative()
+                .child(kuvo_ui::Divider::row_edge(space::S2).top_0())
                 .children(speed)
                 .child(div().flex_1())
                 .children(permissions)

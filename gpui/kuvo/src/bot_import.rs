@@ -1156,7 +1156,7 @@ impl BotImport {
         div()
             .flex()
             .flex_col()
-            .when(bordered, |d| d.mt(space::S1).child(Divider::horizontal()))
+            .when(bordered, |d| d.mt(space::S1).child(Divider::horizontal().mx(space::S1)))
             .child(
                 div()
                     .id("import-folded-toggle")

@@ -166,7 +166,7 @@ fn cards(cx: &App) -> impl IntoElement {
         .child(
             Card::new()
                 .header(ListHeader::new("c-flush", "Flush").meta("Parts that bring their own room: a log, a picture, a list."))
-                .flush()
+                .flush_with_inset(space::S4)
                 .child(div().p(space::S4).bg(c.sunken).text_mono(TypeSize::Small).text_color(c.text_muted).child("15:02:11 started"))
                 .child(div().p(space::S4).bg(c.sunken).text_mono(TypeSize::Small).text_color(c.text_muted).child("15:02:14 gave up")),
         )

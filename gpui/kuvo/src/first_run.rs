@@ -1214,7 +1214,7 @@ pub(crate) fn icon_tile(icon: IconName, cx: &App) -> AnyElement {
 
 /// Rows in a list, divided by hairlines.
 pub(crate) fn list(rows: Vec<AnyElement>, _cx: &App) -> AnyElement {
-    kuvo_ui::Card::new().flush().flex_none().children(rows).into_any_element()
+    kuvo_ui::Card::new().flush_with_inset(space::S4).flex_none().children(rows).into_any_element()
 }
 
 /// A step's title, and the line under it.
