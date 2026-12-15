@@ -5137,7 +5137,14 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         assert!(!main.join("run/work-queue/copy-transition.json").exists());
         assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 1,
             "a restart does not count an unchanged whole queue as another change");
-        assert!(fs::read_dir(member.join("run/work-queue/to-main")).unwrap().next().is_none());
+        // The copy can already show the accepted edit without waitingFor
+        // while the main's reply is still on its way. Wait for removal too.
+        let outbox = member.join("run/work-queue/to-main");
+        let mut writes = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        writes.set_targets(Vec::new(), vec![(outbox.clone(), false)]);
+        while fs::read_dir(&outbox).unwrap().next().is_some() {
+            writes.changed().await;
+        }
         assert_eq!(kuvo_store::files::file_stamp(&other_copy).unwrap(), Some(unchanged.clone()),
             "the unrelated queue file was not copied again");
         let (_, completed) = request(&a, "GET", &item, None, true).await;
