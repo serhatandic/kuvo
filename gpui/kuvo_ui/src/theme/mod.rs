@@ -443,6 +443,13 @@ impl Theme {
         }
     }
 
+    /// Fill and ink for a selected comparison column. Keep a large selection
+    /// close to the card in dark themes, where an inverse surface would glare.
+    pub fn comparison_selection(&self) -> (gpui::Hsla, gpui::Hsla) {
+        let c = &self.colors;
+        if self.appearance.is_dark() { (c.elevated, c.text) } else { (c.primary.opacity(0.88), c.text_on_primary) }
+    }
+
     /// The soft shadow under things lifted above the content (menus, popovers, hover cards).
     pub fn elevated_shadow(&self) -> Vec<BoxShadow> {
         let shadows = &self.colors.shadows;

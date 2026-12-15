@@ -34,7 +34,7 @@ fn description(plan: &PlanOffer, cx: &App) -> Div {
         .text_ui(TypeSize::Body)
         .text_color(c.text_muted)
         .children(plan.pitch.clone().map(|pitch| div().child(pitch)))
-        .children(plan.note.clone().map(|note| div().medium().text_color(c.text).child(note)))
+        .children(plan.note.clone().filter(|_| plan.includes_licence).map(|note| div().medium().text_color(c.text).child(note)))
 }
 
 fn hardware(plan: &PlanOffer, prominent: bool, cx: &App) -> Div {
@@ -96,6 +96,7 @@ impl PlansView {
             Direction::Split => self.split(offers, plan, billing, order, cx),
             Direction::Expand => self.expand(offers, plan, billing, order, cx),
         };
+        let compact = direction == Direction::Split && self.narrow();
         let width = match direction {
             Direction::Compare => px(840.),
             Direction::Split => px(940.),
@@ -105,16 +106,18 @@ impl PlansView {
             .w_full()
             .relative()
             .items_center()
-            .pt(space::S10)
+            .pt(if compact { space::S5 } else { space::S10 })
             .child(self.measure())
             .child(
                 stack()
                     .w_full()
                     .max_w(width)
-                    .gap(space::S4)
+                    .gap(if compact { space::S3 } else { space::S4 })
                     .child(body)
                     .child(div().text_center().text_ui(TypeSize::Small).text_color(c.text_muted).child(terms))
-                    .children(licence.then(|| div().pt(space::S4).child(self.licence_line(offers, "Use Kuvo for work on computers you already have.", cx)))),
+                    .children(licence.then(|| {
+                        div().when(!compact, |d| d.pt(space::S4)).child(self.licence_line(offers, "Use Kuvo for work on computers you already have.", cx))
+                    })),
             )
             .into_any_element()
     }
@@ -133,6 +136,7 @@ impl PlansView {
     /// some plans are missing a specification.
     fn compare(&self, offers: &Availability, plan: &PlanOffer, billing: AnyElement, order: Div, cx: &mut Context<Self>) -> Div {
         let c = cx.theme().colors.clone();
+        let (fill, selected_ink) = cx.theme().comparison_selection();
         let mut labels: Vec<&str> = Vec::new();
         for spec in offers.plans.iter().flat_map(|p| p.shown.iter()).flat_map(|s| &s.specs) {
             if !labels.contains(&spec.label.as_str()) {
@@ -146,13 +150,14 @@ impl PlansView {
             .gap(space::S4)
             .text_ui(TypeSize::Body)
             .text_color(c.text_muted)
-            .children(labels.iter().map(|label| div().child(label.to_string())));
+            .children(labels.iter().map(|label| div().child(label.to_string())))
+            .child(div().child("Licence"));
         let columns = offers
             .plans
             .iter()
             .map(|offer| {
                 let picked = offer.id == plan.id;
-                let ink = if picked { c.text_on_primary } else { c.text };
+                let ink = if picked { selected_ink } else { c.text };
                 let price = offer.shown.as_ref().map(|s| s.billed(self.billing));
                 let name = if offers.open() && !offer.available { format!("{} (sold out)", offer.price.name) } else { offer.price.name.clone() };
                 self.picker(offer, picked, cx).flex_1().min_w_0().px(px(0.)).child(
@@ -161,7 +166,7 @@ impl PlansView {
                         .items_center()
                         .py(space::S5)
                         .gap(space::S4)
-                        .when(picked, |d| d.bg(c.primary.opacity(0.88)).rounded(kuvo_ui::theme::radius::NAV))
+                        .when(picked, |d| d.bg(fill).rounded(kuvo_ui::theme::radius::NAV))
                         .text_color(ink)
                         .text_ui(TypeSize::Body)
                         .child(div().flex().items_center().gap(space::S2).child(radio(picked, c.accent, cx)).child(div().semibold().child(name)))
@@ -176,7 +181,8 @@ impl PlansView {
                         .children(labels.iter().map(|label| {
                             let value = offer.shown.iter().flat_map(|s| &s.specs).find(|s| s.label == *label);
                             div().h(TypeSize::Body.line_height()).medium().tabular().children(value.map(|s| s.value.clone()))
-                        })),
+                        }))
+                        .child(div().medium().child(if offer.includes_licence { "Work included" } else { "Personal only" })),
                 )
             })
             .collect::<Vec<_>>();
@@ -198,12 +204,28 @@ impl PlansView {
     fn option(&self, offers: &Availability, offer: &PlanOffer, picked: bool, large: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = cx.theme().colors.clone();
         let price = offer.shown.as_ref().map(|s| s.billed(self.billing));
+        let inline = large || self.narrow();
+        let licence = if offer.includes_licence { "Work licence included".to_string() } else { offer.note.clone().unwrap_or_else(|| "Personal only".into()) };
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .map(|d| if inline { d.items_center().gap(space::S4) } else { d.flex_col().gap(space::S0_5) })
+            .child(
+                div()
+                    .when(inline, |d| d.min_w(kuvo_ui::theme::scaled(if large { px(84.) } else { px(52.) })))
+                    .text_ui(if large { TypeSize::Title } else { TypeSize::Body })
+                    .medium()
+                    .text_color(c.text)
+                    .child(offer.price.name.clone()),
+            )
+            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(licence));
         self.picker(offer, picked && !large, cx)
             .w_full()
-            .py(space::S4)
+            .py(if large { space::S4 } else { space::S3 })
             .gap(space::S3)
             .child(radio(picked, c.accent, cx))
-            .child(div().flex_1().text_ui(if large { TypeSize::Title } else { TypeSize::Body }).medium().text_color(c.text).child(offer.price.name.clone()))
+            .child(title)
             .when(offers.open() && !offer.available, |d| d.child(div().text_color(c.text_muted).child("Sold out")))
             .children(price.map(|p| {
                 div()
@@ -219,11 +241,22 @@ impl PlansView {
     fn split(&self, offers: &Availability, plan: &PlanOffer, billing: AnyElement, order: Div, cx: &mut Context<Self>) -> Div {
         let options = offers.plans.iter().map(|offer| self.option(offers, offer, offer.id == plan.id, false, cx));
         let chooser = Card::new()
+            .when(self.narrow(), |card| card.dense())
             .child(stack().gap(space::S3).child(div().flex().justify_center().child(billing)).child(stack().gap(space::S1).children(options)))
             .child(order);
-        let gap = if self.narrow() { space::S4 } else { space::S8 };
+        let narrow = self.narrow();
+        let gap = if narrow { space::S3 } else { space::S5 };
+        let here = if self.here_mac { "your Mac" } else { "this computer" };
+        let pitch = format!("Kuvo runs a Linux computer for you. Your bots stay on schedule while {here} sleeps, and big builds don’t slow it down.");
+        let intro = stack().gap(space::S2).child(headline(cx)).child(div().text_ui(TypeSize::Body).text_color(cx.theme().colors.text_muted).child(pitch));
+        let specs = div()
+            .flex()
+            .gap(gap)
+            .map(|d| if narrow { d.items_center() } else { d.flex_col() })
+            .child(description(plan, cx).when(narrow, |d| d.flex_1()))
+            .child(hardware(plan, true, cx).flex_none());
         let details =
-            stack().flex_1().min_w(px(300.)).gap(gap).child(headline(cx)).child(description(plan, cx).max_w(px(420.))).child(hardware(plan, true, cx));
+            stack().min_w(px(300.)).map(|d| if narrow { d.w_full() } else { d.flex_1() }).gap(gap).child(intro).child(self.scene(true, cx)).child(specs);
         div()
             .flex()
             .items_center()
@@ -233,7 +266,7 @@ impl PlansView {
             .child(div().flex_none().map(|d| if self.narrow() { d.w_full() } else { d.w(px(348.)) }).child(chooser))
     }
 
-    /// The active size opens in place, with just name and rate for the others.
+    /// The active size opens in place, keeping each licence and rate in view.
     fn expand(&self, offers: &Availability, plan: &PlanOffer, billing: AnyElement, order: Div, cx: &mut Context<Self>) -> Div {
         let mut order = Some(order);
         let mut list = stack().gap(space::S3);
