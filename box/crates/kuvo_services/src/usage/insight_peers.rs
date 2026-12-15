@@ -108,6 +108,10 @@ impl Service {
     }
     pub(super) fn changed_index(&self) {
         self.index_changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.changed_summary();
+    }
+    fn changed_summary(&self) {
+        self.rail_update.notify_one();
         self.summary_revision
             .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
@@ -136,8 +140,7 @@ impl Service {
         }
         *old = scope;
         drop(old);
-        self.summary_revision
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.changed_summary();
         let Some(roster) = roster else {
             return Ok(());
         };
@@ -496,8 +499,7 @@ impl Service {
                 .remove(sender);
         }
         if changed {
-            self.summary_revision
-                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            self.changed_summary();
         }
         // Acknowledge even the final nonempty page by asking at its new cursor.
         // An empty final reply stops the exchange. Later live pages can be pushed

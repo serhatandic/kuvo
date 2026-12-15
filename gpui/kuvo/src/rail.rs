@@ -98,6 +98,14 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .pb(space::S3)
         .gap(space::S1_5)
         .children(top)
+        .on_hover(cx.listener(|workspace, hovered: &bool, _, cx| {
+            workspace.rings().update(cx, |rings, cx| {
+                rings.on_rail = *hovered;
+                if !hovered {
+                    cx.notify();
+                }
+            });
+        }))
         .child(div().flex_1())
         .child(workspace.rings().clone())
         .child(foot(workspace, open, cx))
@@ -353,6 +361,9 @@ pub struct Rings {
     accounts: Option<Vec<Account>>,
     waiting_for_row: Option<(String, Accounts)>,
     rail: Vec<RailItem>,
+    on_rail: bool,
+    /// Keep the targets still while pointing, even as their readings and pins change.
+    drawn_keys: Vec<String>,
     /// The plan picked in an agent's card to show its details (its row's id); none: the one its
     /// ring shows, as the box says. Only while the card is open: never kept.
     selected: Option<String>,
@@ -423,7 +434,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, waiting_for_row: None, rail: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { client, live, accounts: None, waiting_for_row: None, rail: Vec::new(), on_rail: false, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -757,15 +768,19 @@ impl Rings {
         self.now.unwrap_or_else(time::now_ms)
     }
 
-    /// The rings in the order supplied by the box.
+    /// Use the latest order once the pointer and any open cards have left.
     fn shown(&self) -> Vec<Shown> {
         let rows = self.accounts.as_deref().unwrap_or_default();
         let find = |id: &str| rows.iter().find(|row| row.id.as_deref() == Some(id)).cloned();
-        self.rail.iter().filter_map(|item| {
+        let mut shown: Vec<_> = self.rail.iter().filter_map(|item| {
             let ring = find(&item.ring)?;
             let members = item.rows.iter().filter_map(|id| find(id)).collect();
             Some(Shown { item: item.clone(), ring, members })
-        }).collect()
+        }).collect();
+        if self.on_rail || self.on_ring.is_some() || self.card.is_some() || self.more {
+            shown.sort_by_key(|ring| self.drawn_keys.iter().position(|key| key == &ring.item.key).unwrap_or(usize::MAX));
+        }
+        shown
     }
 
     /// A card's ↻: the box reads every account's limits again now, once a click (another click
@@ -1035,7 +1050,8 @@ impl Render for Rings {
         if self.accounts.is_none() {
             return div().into_any_element();
         }
-        let accounts: Vec<Shown> = self.shown();
+        let accounts = self.shown();
+        self.drawn_keys = accounts.iter().map(|ring| ring.item.key.clone()).collect();
         let now = self.now();
         // As many as the rail has room for (four at most), the rest behind "+N" (which takes a
         // ring's room itself), so Help and Settings stay in reach in a short window.

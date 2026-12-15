@@ -23,6 +23,8 @@ use std::{
 pub(super) mod lineage;
 #[path = "insight_peers.rs"]
 mod peers;
+#[path = "insight_rail.rs"]
+mod rail;
 #[path = "insight_summary.rs"]
 mod summary;
 
@@ -199,6 +201,7 @@ pub struct Service {
     history_peers: Arc<Mutex<super::history_peers::Book>>,
     index_changes: tokio::sync::watch::Sender<u64>,
     manual_refresh: tokio::sync::broadcast::Sender<()>,
+    rail_update: Arc<tokio::sync::Notify>,
     summary_revision: Arc<std::sync::atomic::AtomicU64>,
     summary_cache: Arc<Mutex<BTreeMap<String, summary::Kept>>>,
     kept_summary: Arc<Mutex<Option<summary::KeptSummaries>>>,
@@ -241,6 +244,7 @@ impl Service {
             history_peers: Arc::new(Mutex::new(peer_history)),
             index_changes: tokio::sync::watch::channel(0).0,
             manual_refresh: tokio::sync::broadcast::channel(4).0,
+            rail_update: Arc::default(),
             summary_revision: Arc::default(),
             summary_cache: Arc::default(),
             kept_summary: Arc::default(),
@@ -606,6 +610,7 @@ impl Service {
             // longer still, #5165.)
             let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
             let mut forward = tokio::task::JoinSet::new();
+            forward.spawn(service.clone().follow_rail());
             forward.spawn(async move {
                 while let Some(notice) = watch.recv().await {
                     if notices.send(notice).is_err() {

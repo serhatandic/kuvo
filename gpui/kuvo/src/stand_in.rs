@@ -1502,6 +1502,10 @@ impl StandIn {
         self.state().areas.insights = Some(sample);
     }
 
+    pub fn set_first_ring(&self, key: &str) {
+        self.state().areas.first_ring = Some(key.to_owned());
+    }
+
     pub fn set_usage_sample(&self, sample: areas::UsageSample) {
         let mut state = self.state();
         state.areas.usage = sample;
