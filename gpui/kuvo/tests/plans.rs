@@ -851,3 +851,55 @@ fn account_entry_offers_only_sign_in_when_the_holder_is_away(cx: &mut TestAppCon
     assert!(shown(cx, "account-who") && !shown(cx, "account-holder-away"));
     assert!(stand_in.cloud_now().unwrap().holds.is_empty());
 }
+
+#[gpui::test]
+fn workshop_picks_and_buys(cx: &mut TestAppContext) {
+    use kuvo::plans::page::Direction;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() });
+    let (workspace, page, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    for direction in [Direction::Compare, Direction::Split, Direction::Expand] {
+        page.update_in(cx, |page, _, cx| page.plans().unwrap().update(cx, |view, cx| {
+            view.direction = Some(direction);
+            view.pick(None, cx);
+        }));
+        cx.run_until_parked();
+        assert!(shown(cx, "plans-buy-pro"));
+        assert!(!shown(cx, "plans-buy-max"));
+        click(cx, "plans-tier-starter");
+        assert!(shown(cx, "plans-buy-starter"));
+        click(cx, "plans-tier-max");
+        click(cx, "plans-yearly");
+        click(cx, "plans-count-max-more");
+        assert!(shown(cx, "plans-total-max-yearly-2"));
+        click(cx, "plans-buy-max");
+        assert_eq!(sheet(&page, cx), Some("sign-in"));
+        click(cx, "plans-sign-in-cancel");
+        click(cx, "plans-count-max-fewer");
+        click(cx, "plans-monthly");
+    }
+}
+
+#[gpui::test]
+fn workshop_picks_while_paused(cx: &mut TestAppContext) {
+    use kuvo::plans::page::Direction;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { paused: true, ..Cloud::signed_out() });
+    let (workspace, page, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    for direction in [Direction::Compare, Direction::Split, Direction::Expand] {
+        page.update_in(cx, |page, _, cx| page.plans().unwrap().update(cx, |view, cx| {
+            view.direction = Some(direction);
+            view.pick(None, cx);
+        }));
+        cx.run_until_parked();
+        click(cx, "plans-tier-max");
+        assert!(!shown(cx, "plans-buy-max"));
+        click(cx, "plans-waitlist-max");
+        assert_eq!(sheet(&page, cx), Some("sign-in"));
+        click(cx, "plans-sign-in-cancel");
+    }
+}

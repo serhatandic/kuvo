@@ -20,6 +20,11 @@ use kuvo_ui::{
 use super::{Choice, PlansView};
 use crate::plans::Held;
 
+#[cfg(feature = "stand-in")]
+mod workshop;
+#[cfg(feature = "stand-in")]
+pub use workshop::Direction;
+
 /// The narrowest a size card is drawn.
 const CARD_MIN: gpui::Pixels = px(260.);
 const HEADLINE: [&str; 2] = ["A second computer for", "always-on bots and heavy work."];
@@ -187,6 +192,10 @@ impl PlansView {
     }
 
     pub(super) fn storefront(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(feature = "stand-in")]
+        if let Some(direction) = self.direction {
+            return self.workshop(direction, availability, cx);
+        }
         let c = cx.theme().colors.clone();
         let account = self.account.read(cx);
         let held = account.licence_now();
@@ -218,7 +227,7 @@ impl PlansView {
         let not_on_sale = (!availability.open()).then(|| div().debug_selector(|| "plans-not-on-sale".into()).pb(space::S3).text_ui(TypeSize::Small).text_color(c.text_muted).child("Opening soon: they can’t be bought yet. Ask to be told when they can."));
         let plans = availability.plans.clone();
         let cards: Vec<AnyElement> = plans.iter().map(|plan| self.size_card(plan, availability, room, launch, None, cx)).collect();
-        let licence = (held == Held::None).then(|| self.licence_line(availability, cx));
+        let licence = (held == Held::None).then(|| self.licence_line(availability, "Use Kuvo for work on computers you already have. Every sandbox plan includes it.", cx));
         let narrow = self.narrow();
         div()
             .relative()
@@ -370,7 +379,8 @@ impl PlansView {
                     .child(div().whitespace_nowrap().text_ui(TypeSize::Small).semibold().tabular().text_color(c.text).child(value))
             }))
         });
-        let buy = self.buy_row(plan, availability, room, current, cx);
+        let style = if plan.recommended { ButtonStyle::Accent } else { ButtonStyle::Secondary };
+        let buy = self.buy_row(plan, availability, room, current, style, cx);
         let points = (!plan.points.is_empty() || plan.note.is_some()).then(|| {
             div()
                 .debug_selector(|| "plans-points".into())
@@ -394,11 +404,10 @@ impl PlansView {
     }
 
     /// The count and its total above the purchase action, or the action for a plan off sale.
-    fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, style: ButtonStyle, cx: &mut Context<Self>) -> AnyElement {
         let id = plan.id.clone();
         let most = room.unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
-        let style = if plan.recommended { ButtonStyle::Accent } else { ButtonStyle::Secondary };
         let busy = self.changing_busy;
         let action = self.buy_now(plan, availability, room, current);
         let billed = plan.shown.as_ref().map(|shown| shown.billed(self.billing));
@@ -458,13 +467,13 @@ impl PlansView {
     }
 
     /// The work licence alone: a quiet row, never a fourth card.
-    fn licence_line(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
+    fn licence_line(&mut self, availability: &Availability, description: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let can = availability.licence_available();
         let price = availability.licence_shown.as_ref().map(|shown| shown.short(self.billing).to_owned());
         ListRow::new("plans-licence", "Just the work licence")
             .selector("plans-licence")
-            .description("Use Kuvo for work on computers you already have. Every sandbox plan includes it.")
+            .description(description)
             .end_slot(
                 div()
                     .flex()

@@ -21,6 +21,8 @@ use super::{Account, sign_in::{Outcome, Sheet}};
 use crate::areas::Reading;
 
 mod storefront;
+#[cfg(feature = "stand-in")]
+pub use storefront::Direction;
 
 
 /// What's picked: a sandbox's plan (by id), or only the licence.
@@ -57,6 +59,8 @@ pub enum PlansEvent {
 
 pub struct PlansView {
     account: Entity<Account>,
+    #[cfg(feature = "stand-in")]
+    pub direction: Option<Direction>,
     billing: Billing,
     choice: Option<Choice>,
     /// A sandbox's subscription whose plan this changes (none: a new purchase).
@@ -98,6 +102,13 @@ impl PlansView {
         let observed = cx.observe(&account, |_, _, cx| cx.notify());
         PlansView {
             account,
+            #[cfg(feature = "stand-in")]
+            direction: match std::env::var("KUVO_PLANS_DRAFT").as_deref() {
+                Ok("a") => Some(Direction::Compare),
+                Ok("b") => Some(Direction::Split),
+                Ok("c") => Some(Direction::Expand),
+                _ => None,
+            },
             billing: Billing::Monthly,
             choice: None,
             changing: None,
