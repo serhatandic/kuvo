@@ -618,7 +618,7 @@
      "body": {
       "name": "send_message",
       "arguments": {
-       "to": "&Other",
+       "to": "@Other",
        "text": "Hello there."
       },
       "session": "ses_sub"

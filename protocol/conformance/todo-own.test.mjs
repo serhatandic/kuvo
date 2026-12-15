@@ -80,7 +80,9 @@ test("an agent's to-do list is never said back to it, and its step is an ordinar
       assert.ok(JSON.parse(found.content[0].text.split("\n")[0]).some(tool => tool.name === "list_projects"), JSON.stringify(found));
       const catalog = await mcp("tools/call", { name: "find_tools", arguments: {} });
       assert.equal(catalog.isError ?? false, false, JSON.stringify(catalog));
-      const names = catalog.content[0].text.split("\n").map(line => line.split(":")[0]);
+      // Long catalogs give all names on the first line. Short ones describe each tool.
+      const [first, ...rest] = catalog.content[0].text.split("\n");
+      const names = first.includes(": ") ? [first, ...rest].map(line => line.split(": ")[0]) : first.split(", ");
       assert.ok(names.includes("list_projects"), JSON.stringify(catalog));
       assert.ok(!names.some(name => name.includes("todo")), JSON.stringify(catalog));
       assert.ok(!tools.some(name => name.includes("todo")), tools.join(", "));

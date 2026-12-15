@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::{
-    popover::Raised as _,
+    popover::{ROW_SIDE, Raised as _},
     anchor::{Placement, Popover, Side, choose_vertical_side},
     icon::{Icon, IconName, IconSize},
     small::spinner,
@@ -433,7 +433,10 @@ impl Render for Menu {
         let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || e.swatch.is_some() || mark(e).is_some() || e.loading));
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
-                MenuItem::Separator => crate::Divider::horizontal().inset().strong().my(space::S1).into_any_element(),
+                MenuItem::Separator => crate::Divider::popover()
+                    .my(space::S1)
+                    .selector(format!("menu-divider-{ix}"))
+                    .into_any_element(),
                 MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).dense().into_any_element(),
                 MenuItem::Empty(words) => crate::Empty::new(("menu-empty", ix), words.clone()).selector(format!("menu-empty-{words}")).dense().into_any_element(),
                 MenuItem::Failed(words) => crate::CouldntLoad::new(("menu-failed", ix), words.clone()).selector(format!("menu-failed-{words}")).dense().into_any_element(),
@@ -447,7 +450,7 @@ impl Render for Menu {
                 }
                 MenuItem::Header(label) => div()
                     .debug_selector({ let selector = format!("menu-header-{label}"); move || selector })
-                    .px(space::S2)
+                    .px(ROW_SIDE)
                     .pt(space::S2)
                     .pb(space::S1)
                     .text_ui(TypeSize::Caption)
@@ -494,7 +497,7 @@ impl Render for Menu {
                         .when(entry.description.is_none(), |d| d.h(px(30.)))
                         .when(entry.description.is_some(), |d| d.py(space::S1))
                         .flex_none()
-                        .px(space::S2)
+                        .px(ROW_SIDE)
                         .rounded(radius::NAV)
                         .text_ui(TypeSize::Small)
                         .text_color(color)
@@ -520,10 +523,12 @@ impl Render for Menu {
                                 entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color).into_any_element())
                             };
                             d.child(div().flex().w(IconSize::Nav.pixels()).flex_none()
+                                .debug_selector(move || format!("menu-leading-{ix}"))
                                 .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, description_color)))
                                 .children(leading.filter(|_| !entry.loading)))
                         })
                         .child(div().flex_1().min_w_0().flex().flex_col()
+                            .debug_selector(move || format!("menu-label-{ix}"))
                             .child(div().min_w_0().when(entry.description.is_none(), |d| d.truncate()).child(entry.label.clone()))
                             .children(entry.description.clone().map(|words| {
                                 div().min_w_0().debug_selector(move || description_selector).text_color(description_color).child(words)

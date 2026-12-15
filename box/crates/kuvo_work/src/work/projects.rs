@@ -56,28 +56,7 @@ fn base(folder: &Path) -> String {
     base.to_string_lossy().into_owned()
 }
 
-/// A repository address git clones without asking anything: https, or ssh (`git@host:path`,
-/// `ssh://`). Never a path here, or a command in disguise.
-pub fn cloneable(address: &str) -> bool {
-    let starts = |part: &str| part.starts_with(|ch: char| ch.is_ascii_alphanumeric());
-    let only = |part: &str, more: &str| {
-        let fits = |ch: char| ch.is_ascii_alphanumeric() || more.contains(ch);
-        starts(part) && part.chars().all(fits)
-    };
-    if address.starts_with('-') || address.contains(char::is_whitespace) {
-        return false;
-    }
-    let web = address.strip_prefix("https://");
-    if let Some(rest) = web.or(address.strip_prefix("ssh://")) {
-        let (host, path) = rest.split_once('/').unwrap_or_default();
-        return starts(host) && !path.is_empty();
-    }
-    let Some((user, rest)) = address.split_once('@') else {
-        return false;
-    };
-    let (host, path) = rest.split_once(':').unwrap_or_default();
-    only(&user.replace(['_', '.', '-'], "a"), "") && only(host, ".-") && !path.is_empty()
-}
+pub use kuvo_services::git::remote::cloneable;
 
 /// A path as you'd write it: under your home folder with `~`.
 pub fn shown_path(folder: &str, home: &Path) -> String {
@@ -162,23 +141,88 @@ pub(crate) async fn git(folder: &Path, args: &[&str], env: &[(&str, &str)]) -> O
     output.status.success().then(|| said.trim().to_owned())
 }
 
+/// The Vault's SSH agent for one clone the person asked for, where this computer has no agent of
+/// its own (a sandbox, say): a private socket that signs only with a key every bot may use as its
+/// own (`Registration::Clone`), gone when the clone ends.
+#[cfg(unix)]
+struct CloneAgent {
+    home: PathBuf,
+    name: String,
+    socket: PathBuf,
+}
+
+#[cfg(unix)]
+impl CloneAgent {
+    async fn start(home: &Path) -> Option<Self> {
+        let process = kuvo_os::process::ProcessIdentity::read(std::process::id()).ok()??;
+        let mut id = [0u8; 6];
+        getrandom::fill(&mut id).ok()?;
+        let registration = kuvo_store::vault_ssh::Registration::Clone { id: hex::encode(id), process };
+        let name = registration.name().ok()?;
+        let socket = kuvo_store::vault_ssh::register(home, &registration).ok()?;
+        kuvo_store::vault_ssh::ready(home, &socket).await;
+        Some(Self { home: home.to_owned(), name, socket })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CloneAgent {
+    fn drop(&mut self) {
+        kuvo_store::vault_ssh::retire(&self.home, &self.name);
+    }
+}
+
+/// How git runs ssh for a clone, never asking anything: a host it hasn't met is added to Kuvo's own
+/// list of known hosts (and the person's own list is read too), as Kuvo's other ssh does.
+fn clone_ssh(home: &Path) -> String {
+    let known = home.join("ssh/known_hosts");
+    let plain = |text: &str| !text.contains(|ch: char| ch.is_whitespace() || "'\"\\$`".contains(ch));
+    let known_text = known.to_string_lossy();
+    if !plain(&known_text) || std::fs::create_dir_all(home.join("ssh")).is_err() {
+        return "ssh -o BatchMode=yes".into();
+    }
+    format!(
+        "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o 'UserKnownHostsFile={known_text} ~/.ssh/known_hosts'"
+    )
+}
+
 /// git clone, for as long as a big repository takes (ten minutes at most), never asking anything:
-/// ssh too, unless you set how git runs it. Why not, if it failed.
-async fn clone_into(address: &str, folder: &Path) -> Option<String> {
+/// ssh too, unless you set how git runs it, signing with the Vault's keys where this computer has
+/// no SSH agent of its own. Why not, if it failed.
+async fn clone_into(address: &str, folder: &Path, home: &Path) -> Option<String> {
+    let into = folder.to_string_lossy();
+    reach_remote(&["clone", "--quiet", "--", address, &into], None, folder, home).await
+}
+
+/// git reaching a project's remote as the person asked (a clone, or a fetch in `cwd`), the same
+/// way as [`clone_into`]: never asking anything, ssh signing with the Vault where there's no agent
+/// here. `near` is the folder it's about. Why not, if it failed.
+pub(crate) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path, home: &Path) -> Option<String> {
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let parent = folder.parent().unwrap_or(folder);
+    // (Read where a folder is already: one that git makes for a project in a new folder has
+    // no parent yet, and git can't run there.)
+    let parent = near.ancestors().skip(usize::from(cwd.is_none())).find(|place| place.is_dir()).unwrap_or(near);
     let config = git(parent, &["config", "--get", "core.sshCommand"], &[]).await;
     let own_ssh = set("GIT_SSH_COMMAND") || set("GIT_SSH") || config.is_some();
-    let into = folder.to_string_lossy();
-    let args = ["clone", "--quiet", "--", address, &into].map(str::to_owned);
-    let asked = spawn_blocking(move || safe::asked_args(&args, None)).await;
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let at = cwd.map(Path::to_owned);
+    let asked = spawn_blocking(move || safe::asked_args(&args, at.as_deref())).await;
     let Ok(Ok(args)) = asked else {
         return Some("Kuvo Code won’t run git there.".into());
     };
     let mut command = Command::new(kuvo_os::git::program());
     command.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     if !own_ssh {
-        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        command.env("GIT_SSH_COMMAND", clone_ssh(home));
+    }
+    #[cfg(unix)]
+    let _agent = if set("SSH_AUTH_SOCK") { None } else { CloneAgent::start(home).await };
+    #[cfg(unix)]
+    if let Some(agent) = &_agent {
+        command.env("SSH_AUTH_SOCK", &agent.socket);
     }
     let output = match run(command, 600).await {
         Ok(output) if output.status.success() => return None,
@@ -256,7 +300,7 @@ pub async fn make_project(
             let _ = std::fs::remove_file(folder.join(".DS_Store"));
             std::fs::remove_dir(&folder).map_err(failed)?;
         }
-        if let Some(why) = clone_into(clone, &folder).await {
+        if let Some(why) = clone_into(clone, &folder, box_home).await {
             if !there && is_empty_folder(&folder) {
                 let _ = std::fs::remove_dir(&folder);
             }
@@ -331,32 +375,7 @@ pub fn made_words(made: &Made, home: &Path, here: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{cloneable, shown_path};
-
-    #[test]
-    fn only_addresses_git_clones_without_asking() {
-        for good in [
-            "https://github.com/a/b",
-            "ssh://host/x.git",
-            "git@github.com:a/b.git",
-        ] {
-            assert!(cloneable(good), "{good}");
-        }
-        let bad = [
-            "-u x",
-            "/tmp/repo",
-            "file:///tmp/repo",
-            "https://host",
-            "https:///x",
-            "git@host",
-        ];
-        for bad in bad
-            .into_iter()
-            .chain(["git@-h:x", "a b", "a@b@c:d", "x:y@h:p", "https://-h/x"])
-        {
-            assert!(!cloneable(bad), "{bad}");
-        }
-    }
+    use super::shown_path;
 
     #[tokio::test]
     async fn a_new_repository_starts_with_an_empty_commit_and_nothing_left_over() {

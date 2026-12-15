@@ -1091,6 +1091,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "r5065-files-waking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_files_waking) },
     Screen { slug: "r5065-terminal-wake-failed", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_terminal_wake_failed) },
     Screen { slug: "r5065-ended-conversation", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_ended_conversation) },
+    // A session's project put on another computer: getting it ready with the .env choice, a key missing, and
+    // its changes brought back, as its box says them (`project` on its page).
+    Screen { slug: "project-place-ready", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-place-key", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-place-brought", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "p1b-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1b-plans-picked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_picked) },
     // A narrow window: the preview under the words, the cards two to a row.
@@ -1129,6 +1134,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
     Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
+    buy_screen("c4-buy-monthly-1", false, buy_plans::<false, 1>),
+    buy_screen("c4-buy-yearly-1", false, buy_plans::<true, 1>),
+    buy_screen("c4-buy-yearly-3", false, buy_plans::<true, 3>),
+    buy_screen("c4-buy-yearly-10", false, buy_plans::<true, 10>),
+    buy_screen("c4-buy-narrow-monthly-1", true, buy_plans::<false, 1>),
+    buy_screen("c4-buy-narrow-yearly-1", true, buy_plans::<true, 1>),
+    buy_screen("c4-buy-narrow-yearly-3", true, buy_plans::<true, 3>),
     Screen { slug: "c4-plans", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "c4-plans-yearly-three", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c4_yearly_three) },
     Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
@@ -2682,7 +2694,25 @@ fn p1_card(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     account_read(workspace, cx);
     workspace.show_area(Area::Bots, window, cx);
 }
-/// Add a Computer where the box rents them: the two ways, a computer joining over both.
+
+/// Same window as the Plans shots, with extra height for three stacked purchase rows.
+const fn buy_screen(slug: &'static str, narrow: bool, panel: Panel) -> Screen {
+    let (width, height) = if narrow { (1000., 2580.) } else { (1280., 1500.) };
+    Screen { slug, width, height, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel) }
+}
+
+fn buy_plans<const YEARLY: bool, const COUNT: u32>(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_plans(workspace, window, cx);
+    plans_view(workspace, cx).expect("Plans").update(cx, |plans, cx| {
+        if YEARLY {
+            plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
+        }
+        for id in ["starter", "pro", "max"] {
+            plans.set_count(id, COUNT, cx);
+        }
+    });
+}
+
 /// Yearly, three Pro counted.
 fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     p1b_plans(workspace, window, cx);
@@ -2693,6 +2723,8 @@ fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
         });
     }
 }
+
+/// Add a Computer where the box rents them: the two ways, a computer joining over both.
 fn c3_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     pick(workspace, Area::Settings, "add", window, cx);
@@ -5530,7 +5562,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 916);
+    assert_eq!(screens(&[]).count(), 926);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6026,6 +6058,30 @@ fn main() -> anyhow::Result<()> {
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
                 ]);
             },
+            _ if screen.slug.starts_with("project-place-") => {
+                use serde_json::json;
+                let mut project = json!({ "placement": "plc_1", "computer": "key_studio", "from": "key_stand_in", "directory": "/home/kuvo/website", "state": "copying",
+                    "progress": { "doneBytes": 45, "totalBytes": 100 }, "waiting": null, "error": null, "env": { "found": [], "copied": false, "asked": false, "shown": null }, "changes": null, "bringBack": null,
+                    "shown": { "tone": "working", "words": "Getting website ready on Studio… 45%", "short": "Getting website ready on Studio… 45%", "card": false } });
+                match screen.slug {
+                    "project-place-ready" => {
+                        project["env"] = json!({ "found": [".env", ".env.local"], "asked": false, "copied": false, "shown": { "tone": "quiet", "words": "website has files Git doesn’t keep: .env and .env.local stay on MacBook Pro unless you copy them. Kuvo remembers this for website.", "short": "website has files Git doesn’t keep", "card": true, "action": { "id": "copy_env", "label": "Also copy .env files" } } });
+                    }
+                    "project-place-key" => {
+                        project["state"] = json!("waiting");
+                        project["shown"] = json!({ "tone": "working", "words": "Waiting for MacBook Pro to copy website: Studio can’t get it from GitHub without an SSH key bots may use. Add one to the Vault, or open Kuvo on MacBook Pro.", "short": "Waiting for MacBook Pro to copy website", "card": true, "action": { "id": "add_key", "label": "Add SSH Key…" } });
+                    }
+                    _ => {
+                        project["state"] = json!("ready");
+                        project["shown"] = serde_json::Value::Null;
+                        project["bringBack"] = json!({ "id": "bb_1", "state": "done", "branch": "kuvo/website-dec-14", "commits": 1, "files": 3, "error": null, "shown": { "tone": "done", "words": "Brought to MacBook Pro: on the new branch kuvo/website-dec-14", "short": "Brought to MacBook Pro", "card": false } });
+                    }
+                }
+                stand_in.set_project("ses_dark", Some(project));
+                if screen.slug != "project-place-brought" {
+                    stand_in.set_queue("ses_dark", vec![json!({ "id": "msg_p2s", "words": "Now do the same for the billing page", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false })]);
+                }
+            },
             "not-sent-yet" => {
                 let line = "Not sent yet · waiting to reach mini-local";
                 stand_in.set_queue("ses_signup", vec![
@@ -6250,6 +6306,7 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
+                    slug if slug.starts_with("c4-buy-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),

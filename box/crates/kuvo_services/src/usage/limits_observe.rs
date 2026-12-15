@@ -463,9 +463,12 @@ impl Service {
                     entry.facts.hold_until = facts.hold_until.or(entry.facts.hold_until);
                 }
             } else {
+                if facts.cursor_merged == Some(true) {
+                    entry.trails.retain(|_, trail| !matches!(trail.current.id.as_str(), "auto" | "api"));
+                }
                 // A successful reading replaces its old maker windows. A turn-only
                 // window stays, and a partial read keeps missing windows, even once
-                // they reset: only a complete read says a limit is gone. (A reset-less
+                // they reset, unless the maker ruled them out above. (A reset-less
                 // one stays for just one read, even across restart.)
                 let present = windows
                     .iter()

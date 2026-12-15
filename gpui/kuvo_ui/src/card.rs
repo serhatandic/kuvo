@@ -17,7 +17,7 @@ use gpui::{
 
 use crate::{
     group::ListHeader,
-    row::card_piece,
+    row::{card_hairline, card_piece},
     theme::{ActiveTheme as _, StyledType as _, TypeSize, radius, space},
 };
 
@@ -27,7 +27,7 @@ enum Room {
     #[default]
     Sparse,
     Dense,
-    Flush,
+    Flush(Pixels),
 }
 
 /// A card of parts, under its header.
@@ -96,10 +96,14 @@ impl Card {
         self
     }
 
-    /// Its parts bring their own room (rows, a list, a picture): none round them, and the
-    /// hairline between them goes from side to side.
-    pub fn flush(mut self) -> Self {
-        self.room = Room::Flush;
+    /// Its parts bring their own padding. Dividers still align with a standard card row.
+    pub fn flush(self) -> Self {
+        self.flush_with_inset(CARD_SIDE)
+    }
+
+    /// Flush parts whose content starts a different distance from the frame.
+    pub fn flush_with_inset(mut self, side: Pixels) -> Self {
+        self.room = Room::Flush(side);
         self
     }
 }
@@ -121,7 +125,6 @@ pub const CARD_SIDE: Pixels = space::S5;
 
 impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let border = cx.theme().colors.border;
         let accent = cx.theme().colors.accent;
         let mut glow = cx.theme().card_shadow();
         glow.push(gpui::BoxShadow { color: accent.opacity(0.18), offset: gpui::point(gpui::px(0.), gpui::px(10.)), blur_radius: gpui::px(28.), spread_radius: gpui::px(-6.), inset: false });
@@ -129,15 +132,15 @@ impl RenderOnce for Card {
         let featured = self.featured;
         // (Inside the frame's edge and rounded with it: a frame clips square.)
         let band = self.band.map(|(start, end)| {
-            let (fill, words, line) = if featured { (accent, cx.theme().colors.text_on_accent, accent) } else { (accent.opacity(0.07), cx.theme().colors.accent_text, border) };
+            let (fill, words) = if featured { (accent, cx.theme().colors.text_on_accent) } else { (accent.opacity(0.07), cx.theme().colors.accent_text) };
             div()
                 .w_full()
                 .px(CARD_SIDE)
                 .py(space::S1_5)
                 .rounded_t(radius::POPOVER - px(1.))
                 .bg(fill)
-                .border_b_1()
-                .border_color(line)
+                .relative()
+                .when(!featured, |d| d.child(crate::Divider::row_edge(CARD_SIDE).bottom_0()))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -148,19 +151,26 @@ impl RenderOnce for Card {
                 .child(div().min_w_0().truncate().child(start))
                 .children(end.map(|end| div().flex_none().child(end)))
         });
+        let side = match room {
+            Room::Flush(side) => side,
+            Room::Sparse | Room::Dense => CARD_SIDE,
+        };
         let parts = self.parts.into_iter().enumerate().map(|(ix, part)| {
-            let first = ix == 0;
-            match room {
-                Room::Flush => div().w_full().min_w_0().when(!first, |d| d.border_t_1().border_color(border)).child(part),
-                Room::Sparse | Room::Dense => div().w_full().min_w_0().px(CARD_SIDE).child(
-                    div()
-                        .w_full()
-                        .min_w_0()
+            div()
+                .w_full()
+                .min_w_0()
+                .when(ix > 0, |d| {
+                    let line = card_hairline(side, cx);
+                    d.child(line.when_some(self.selector.as_ref(), |line, id| line.selector(format!("{id}-divider-{ix}"))))
+                })
+                .child(match room {
+                    Room::Flush(_) => part,
+                    Room::Sparse | Room::Dense => div()
+                        .px(side)
                         .py(if room == Room::Dense { space::S3 } else { space::S4 })
-                        .when(!first, |d| d.border_t_1().border_color(border))
-                        .child(part),
-                ),
-            }
+                        .child(part)
+                        .into_any_element(),
+                })
         });
         let frame = card_piece(true, true, cx)
             .min_w_0()
@@ -169,9 +179,9 @@ impl RenderOnce for Card {
             .overflow_hidden()
             .when(featured, |d| d.border_color(accent).shadow(glow))
             .when(self.fills, |d| d.flex_grow(1.))
-            .when_some(self.selector, |d, selector| d.debug_selector(move || selector))
             .children(band)
-            .children(parts);
+            .children(parts)
+            .when_some(self.selector, |d, selector| d.debug_selector(move || selector));
         // (What the caller styles, its width and margins, is the card with its header.)
         self.base.min_w_0().flex().flex_col().when(self.fills, |d| d.flex_grow(1.)).children(self.header).child(frame)
     }

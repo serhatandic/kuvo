@@ -1207,6 +1207,7 @@ pub(crate) fn register(
                     "The conversation couldn't be read. Try again in a moment.",
                 ));
             }
+            let first_page = query.after.is_none();
             let mut page = sessions
                 .message_page(&id, query.after, query.limit, query.order)
                 .await
@@ -1233,9 +1234,16 @@ pub(crate) fn register(
                         None => format!("{order}:{last}"),
                     }
                 });
+            // (A conversation in a project put here from another computer says how that is, on
+            // its first page.)
+            let project = match first_page {
+                true => engine.session_project(&id).await.and_then(|project| serde_json::from_value(project).ok()),
+                false => None,
+            };
             Ok(RouteReply::json::<200>(transcript::Status200 {
                 data: engine.shown_page(&id, page.messages).await,
                 cursor: Cursor { next },
+                project,
             }))
         }
     });

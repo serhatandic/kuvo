@@ -428,6 +428,20 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }
     const summaryHeader = path.join(home, "agents/sessions/ses_golden/session.json");
     write(summaryHeader, JSON.stringify({ ...readJSON(summaryHeader), summarizeLimit: "900000" }));
+    // Synthetic native records added after the TypeScript capture. The installation
+    // stores a reference only. An unverified deletion receipt grants no file access.
+    write(path.join(home, "box/marketplace/standalone-v1.json"), JSON.stringify({
+      format: 1, skills: [], apps: [{
+        id: "sample", title: "Sample", category: "Tools", summary: "Sample integration",
+        url: "https://example.invalid/mcp", origin: "custom", auth: "vault",
+        installation: "5e542bf0-bf27-4226-850e-837318e9c464",
+        vault_header: { item: "v_sample", header: "Authorization", bearer: true },
+      }],
+    }));
+    write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
+    write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
+      id: "sample", original: "sample.txt", until: 4102444800000, signature: "unverified",
+    }]));
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",

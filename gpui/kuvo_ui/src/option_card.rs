@@ -300,7 +300,7 @@ impl RenderOnce for OptionCard {
                 .py(space::S3)
                 .when(selected, |d| d.bg(tint.opacity(0.08)))
                 .when(clickable && !selected, |d| d.hover(|s| s.bg(c.hover)))
-                .when(!last, |d| d.border_b_1().border_color(c.border))
+                .when(!last, |d| d.relative().child(crate::Divider::row_edge(space::S4).bottom_0()))
                 .when(clickable, |d| d.focus_visible(|s| s.bg(c.hover))),
         };
         base.when_some(self.on_click.filter(|_| clickable), |d, on_click| d.cursor_pointer().tab_index(0).on_click(move |event, window, cx| on_click(event, window, cx)))

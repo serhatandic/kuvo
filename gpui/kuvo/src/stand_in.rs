@@ -231,6 +231,13 @@ struct State {
     asks: HashMap<String, Vec<Value>>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
+    /// Each session's project being put on another computer, as its page carries it (`project`).
+    placed: HashMap<String, Value>,
+    /// What was asked of placements and bring-backs (`kuvo/projects/…`), in order: `{route, body}`.
+    project_calls: Vec<Value>,
+    /// The projects a session can start in on each other computer, by its key, as this box lists
+    /// them (`kuvo/projects/startable`); one not listed is away.
+    startable: HashMap<String, Value>,
     /// The files each message waiting went with, as they were sent (`{uri, name}`), by its id.
     queued_files: HashMap<String, Vec<Value>>,
     /// The conversations whose queue a Stop holds until Resume.
@@ -1495,6 +1502,10 @@ impl StandIn {
         self.state().areas.insights = Some(sample);
     }
 
+    pub fn set_first_ring(&self, key: &str) {
+        self.state().areas.first_ring = Some(key.to_owned());
+    }
+
     pub fn set_usage_sample(&self, sample: areas::UsageSample) {
         let mut state = self.state();
         state.areas.usage = sample;
@@ -2668,6 +2679,28 @@ impl StandIn {
         let mut state = self.state();
         state.queues.insert(session.to_owned(), items);
         state.told(session, Followed::Queue);
+    }
+
+    /// `session`'s project as its box says it now (`project` on its page; none: never placed), told
+    /// as its box tells it (`project.updated`).
+    pub fn set_project(&self, session: &str, project: Option<Value>) {
+        let mut state = self.state();
+        match project {
+            Some(project) => state.placed.insert(session.to_owned(), project),
+            None => state.placed.remove(session),
+        };
+        state.emit("project.updated", json!({ "sessionID": session }));
+    }
+
+    /// What was asked of placements and bring-backs, in order: `{route, body}`.
+    pub fn project_calls(&self) -> Vec<Value> {
+        self.state().project_calls.clone()
+    }
+
+    /// The projects a session can start in on `computer` (by its key), as this box lists them
+    /// (`projects.startable`): `[{name, computer, directory, start, placed}]`.
+    pub fn set_startable(&self, computer: &str, projects: Value) {
+        self.state().startable.insert(computer.to_owned(), projects);
     }
 
     /// An engine event, to those following the engine's events.
@@ -4395,6 +4428,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 features.push(kuvo_box::vault::REQUEST_KEY);
+                if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 if state.settings.caps.is_some() { features.push(kuvo_box::plan_caps::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
@@ -4446,6 +4480,20 @@ impl StandIn {
             },
             // Once handed off, the conversation's queue answers edits and removals.
             (_, ["kuvo", "sessions", _, "delivery", _, ..]) => answer(404, json!({ "message": "That message isn’t waiting here." })),
+            ("POST", ["kuvo", "projects", "placements", _, "action"]) => {
+                state.project_calls.push(json!({ "route": route, "body": body }));
+                // (What its box says of it comes as the page's `project` again.)
+                answer(200, json!({ "placement": null }))
+            }
+            ("GET", ["kuvo", "projects", "startable"]) => match query(path, "computer").map(decoded).and_then(|computer| state.startable.get(&computer).cloned()) {
+                Some(projects) => answer(200, json!({ "projects": projects })),
+                None => answer(503, json!({ "message": "That computer isn’t answering." })),
+            },
+            ("POST", ["kuvo", "projects", "bring-back"]) => {
+                state.project_calls.push(json!({ "route": route, "body": body }));
+                answer(202, json!({ "bringBack": { "id": "bb_1", "state": "fetching", "branch": null, "commits": 0, "files": 0, "error": null,
+                    "shown": { "tone": "working", "words": "Bringing the changes to MacBook Pro…", "short": "Bringing…", "card": false } } }))
+            }
             ("POST", ["kuvo", "sessions", session, "delivery"]) => {
                 let owner = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
                 if owner == "here" {
@@ -4713,6 +4761,14 @@ impl StandIn {
             }
             ("POST", ["kuvo", "sessions"]) => {
                 let body = request.body.clone().unwrap_or(Value::Null);
+                // (One whose project is put on the computer it runs on as it starts: forwarded
+                // there, as the box does.)
+                if body["project"].is_object()
+                    && let Some(peer) = body["computer"].as_str().and_then(|computer| state.peers.get(computer).cloned())
+                {
+                    drop(state);
+                    return Transport::send(&peer, request);
+                }
                 // (A side chat: in its conversation's folder, on its model, listed only with it.)
                 let side = body["side"].as_str().map(str::to_owned);
                 if let Some(main) = &side
@@ -4722,7 +4778,8 @@ impl StandIn {
                 }
                 let id = state.id("ses_new");
                 let now = now_ms();
-                let (kind, mut folder, project) = match (&side, body["project"].as_str()) {
+                // (One put here as it starts: in its folder as it was where it's from.)
+                let (kind, mut folder, project) = match (&side, body["project"].as_str().or_else(|| body["project"]["source"].as_str())) {
                     (Some(main), _) => ("hidden", state.sessions[main]["directory"].as_str().unwrap_or(HOME).to_owned(), state.sessions[main]["project"].as_str().map(str::to_owned)),
                     (None, Some(project)) => ("project", project.to_owned(), Some(project.to_owned())),
                     (None, None) => ("chat", format!("{HOME}/.kuvo-code/chats"), None),
@@ -5328,7 +5385,11 @@ impl StandIn {
                 let page: Vec<Value> = all.iter().rev().skip(skip).take(limit).cloned().collect();
                 let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
                 let cursor = next.map_or_else(|| json!({}), |next| json!({ "next": next }));
-                answer(200, json!({ "data": page, "cursor": cursor }))
+                let mut said = json!({ "data": page, "cursor": cursor });
+                if let Some(project) = state.placed.get(*session) {
+                    said["project"] = project.clone();
+                }
+                answer(200, said)
             }
             // (A route it doesn't have, refused as a box refuses one: bare.)
             _ => answer(404, json!({})),

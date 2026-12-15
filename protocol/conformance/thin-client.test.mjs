@@ -746,7 +746,10 @@ test("draws every Settings page by kind, changes one control of each kind from t
     for (const group of (await page(section.id)).groups) {
       for (const row of group.rows) {
         const drawn = draw.settingsRow(row);
-        assert.ok(drawn.title || group.title, `${section.id}/${row.id} has no title to draw`);
+        const program = group.rows[0];
+        const underProgram = row.value?.layout === "signIn" && program.value?.layout === "program"
+          && group.id === `agent-${program.value.id}` && draw.settingsRow(program).title;
+        assert.ok(drawn.title || group.title || underProgram, `${section.id}/${row.id} has no title to draw`);
         if (!kinds.has(row.kind)) kinds.set(row.kind, []);
         kinds.get(row.kind).push({ section: section.id, row });
       }

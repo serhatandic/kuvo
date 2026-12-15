@@ -572,6 +572,13 @@ fn engine_subscription_ended(
     super::plan_facts::latest_go_entitlement(local.into_iter().chain(peer))
         .is_some_and(|entitlement| entitlement.ended)
 }
+/// Ordered by turns in the last fortnight, then by most recent use.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct TurnUse {
+    pub turns: u64,
+    pub last: i64,
+}
+
 type Tell = dyn Fn(Fact, kuvo_setup::usage_notices::Delivery) -> bool + Send + Sync;
 #[derive(Clone)]
 pub struct Service {
@@ -600,6 +607,7 @@ pub struct Service {
     refresh_failed: Arc<std::sync::atomic::AtomicBool>,
     refresh_completed: Arc<std::sync::atomic::AtomicU64>,
     changes: tokio::sync::watch::Sender<u64>,
+    rail_use: Arc<Mutex<BTreeMap<String, TurnUse>>>,
     reset_permission: Arc<Mutex<BTreeMap<String, bool>>>,
     peer_file: PathBuf,
     peer_book: Arc<Mutex<Book>>,
@@ -697,6 +705,7 @@ impl Service {
             last_turn_save: Arc::default(),
             refresh_failed: Arc::default(),
             refresh_completed: Arc::default(),
+            rail_use: Arc::default(),
             changes: tokio::sync::watch::channel(0).0,
             reset_permission: Arc::default(),
             peer_file,
@@ -867,6 +876,15 @@ impl Service {
             .or_else(|| answer["data"]["accounts"].as_array()?.iter().find(|r|
                 r["provider"].as_str() == Some(provider)))?;
         Some((row["title"].as_str()?.to_owned(), row["currentPlan"].as_str().map(str::to_owned)))
+    }
+
+    pub(super) fn order_rail(&self, usage: BTreeMap<String, TurnUse>) {
+        let mut kept = self.rail_use.lock().expect("rail usage");
+        if *kept != usage {
+            *kept = usage;
+            drop(kept);
+            self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {

@@ -277,6 +277,17 @@ impl Work {
         }))
     }
 
+    /// The folder of this computer's project named `project` (by its name or its folder).
+    fn own_project(&self, project: &str) -> Option<String> {
+        kuvo_services::git::read_projects(&self.home).ok()?.into_iter()
+            .filter(|each| each.get("removed").is_none())
+            .find_map(|each| {
+                let directory = each.get("directory")?.as_str()?.to_owned();
+                let named = each.get("name").and_then(Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case(project));
+                (named || directory == project).then_some(directory)
+            })
+    }
+
     /// start_session on another of your computers (`peer`), from `caller` here.
     pub async fn start_elsewhere(
         &self,
@@ -410,6 +421,18 @@ impl Work {
             .filter_map(|field| Some(((*field).to_owned(), given(field)?.clone())))
             .collect();
         sent.insert("task".into(), json!(task));
+        // (One of this computer's projects, where it has none of that name: put there for it, as
+        // the session starts.)
+        if let (Some(project), Some(own)) = (text("project"), own.as_ref())
+            && self.peers.view().advertises(&peer.key, kuvo_peers::project_link::FEATURE)
+            && let Some(source) = self.own_project(project)
+        {
+            let mut from = json!({ "from": own, "source": source });
+            if let Some(remote) = kuvo_services::git::remote::of(std::path::Path::new(&source)) {
+                from["remote"] = json!(remote);
+            }
+            sent.insert("projectFrom".into(), from);
+        }
         // (A computer on beta.62 or older tells the session to review its work unless told not to.)
         sent.insert("review".into(), json!(false));
         if let Some(item) = item.filter(|item| !item.is_null()) {

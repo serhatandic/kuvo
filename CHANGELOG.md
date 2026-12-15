@@ -6,6 +6,19 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.
+
+- The rail puts your most-used agents first, based on the last 14 days across your computers. The usage circles stay in place while you point at the rail.
+- Kuvo uses less CPU and forces fewer writes to disk while coding agents stream replies.
+
+- A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
+- A session that runs on another of your computers shows its progress while its project is put there. It asks before copying .env files, offers a fix when something is in the way, and can bring that computer's changes back to the one you're on, on a new branch.
+- Dividers in popovers, cards and menus now line up with the text.
+- When the main computer catches up, Work Queue notes and items appear once, and a retried change leaves newer edits in place.
+
+- Codex plan limits stay current after Codex goes idle. Merged Cursor plans no longer show old limits for Cursor Models or Other Models.
+- The model picker keeps new and renamed OpenCode models up to date, even after OpenCode stops.
+
 - Vault hides suggested names and sites that contain a saved value the requesting agent can use in a command.
 
 - When saved items change on an open Vault request, number keys pause briefly so a key meant for one item can’t give another.
@@ -22,6 +35,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Sessions and side chats now take their title from the first words you send when the coding agent doesn’t provide one.
 - Add Integration can save an API key in the Vault or use one already saved for the same host. Bots can use the integration without seeing the key.
 
+- A session can start in a project on another of your computers: the project is copied or cloned there, the first message waits until it's ready, and what was done there can be brought back onto a new branch.
 - Claude errors now show when a token has expired while keeping the token hidden.
 
 - Settings stops showing a usage reset countdown when it reaches zero.

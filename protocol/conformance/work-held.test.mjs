@@ -1,5 +1,5 @@
 // What can't answer now (`kuvo/work/unanswering`), from a coding agent's conversations: a session a
-// lead started fails at its account's limit, its lead hears why, and the account is held back from
+// lead started pauses at its account's limit, its lead hears why, and the account is held back from
 // the sessions the lead starts; once the account changes it's no longer held back.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { bench } from "./bench.mjs";
 import { headers } from "./claude.mjs";
 
 
-test("a lead's session that fails at its account's limit holds the account back until it changes", { timeout: 90000 }, async t => {
+test("a lead's session that pauses at its account's limit holds the account back until it changes", { timeout: 90000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const work = { startedBy: "ses_lead", wake: ["finished"] };
@@ -20,7 +20,7 @@ test("a lead's session that fails at its account's limit holds the account back 
   const task = "[Message from Lead · ses_lead] (To answer, use send_message to ses_lead.)\n\nBuild it.";
   lab.agents.script("Build it.", [{ error: { code: -32003, message: "You've hit your usage limit." } }]);
   // (The lead takes in what it hears and keeps at it: no turn on the account answers meanwhile.)
-  lab.agents.script("[Session failed]", ["hang"]);
+  lab.agents.script("[Session paused]", ["hang"]);
   const sent = await ask("POST", "kuvo/agents/api/session/ses_step/prompt", { id: "msg_heldstep", text: task });
   assert.equal(sent.status, 200, sent.text);
   let held;
@@ -28,9 +28,11 @@ test("a lead's session that fails at its account's limit holds the account back 
     held = (await ask("GET", "kuvo/work/unanswering")).json?.held ?? [];
     return held.some(each => each.provider === "grok-cli");
   }, () => `Grok's account was never held back: ${JSON.stringify(held)}`, 30000, 200);
-  const told = await until(async () => (await lab.agents.rows(listener, "ses_lead"))
-    .find(row => row.type === "user" && row.text?.startsWith("[Session failed] \"Step\"")), "The lead never heard it failed.", 30000);
-  assert.match(told.text, /usage limit/);
+  const notice = await until(async () => (await lab.agents.rows(listener, "ses_lead"))
+    .find(row => row.type === "user" && row.text?.includes("ses_step")), "The lead never heard about its session.", 30000);
+  assert.ok(notice.text.startsWith("[Session paused]"), notice.text);
+  const { limit } = (await ask("GET", "kuvo/sessions/ses_step/queue")).json;
+  assert.equal(limit.goesOn, "check", JSON.stringify(limit));
   assert.ok((await ask("GET", "kuvo/work/unanswering")).json.held.some(each => each.provider === "grok-cli"), "still held back");
   // The account changes (here, you sign out of it, to sign in again): it's no longer held back.
   const out = await ask("POST", "kuvo/agents/api/integration/grok-cli/disconnect", {});

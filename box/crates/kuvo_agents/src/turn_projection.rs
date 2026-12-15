@@ -69,6 +69,7 @@ pub(crate) struct Projection {
     /// Rows streamed but not saved yet, by id, and since when: saved at most every `SAVE_EVERY`,
     /// and before anything else is written (told at once all the same).
     unsaved: BTreeMap<String, Value>,
+    progress: kuvo_store::sqlite::WalBatch,
     unsaved_since: Option<tokio::time::Instant>,
     /// A subagent's: since when its saves have found its database held by another.
     held_since: Option<tokio::time::Instant>,
@@ -201,6 +202,7 @@ impl Projection {
             told: Vec::new(),
             retried: false,
             unsaved: BTreeMap::new(),
+            progress: Default::default(),
             unsaved_since: None,
             held_since: None,
             accepted_start: None,
@@ -433,7 +435,7 @@ impl Projection {
             let result = if finished {
                 self.store.write_messages(&self.session, trying).await
             } else {
-                self.store.write_turn_progress(&self.session, trying).await
+                self.store.write_turn_progress(&self.session, trying, &self.progress).await
             };
             match result {
                 Ok(written) => {

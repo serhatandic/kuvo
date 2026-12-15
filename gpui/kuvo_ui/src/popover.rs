@@ -17,6 +17,9 @@ use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement,
 
 use crate::theme::{ActiveTheme, radius, space};
 
+/// Horizontal padding inside a menu entry or a popover row, beyond the surface's own inset.
+pub const ROW_SIDE: Pixels = space::S2;
+
 /// The room inside a popover's edge: none (a list that draws its own rows to the edge), a menu's,
 /// a small form's or a card's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
