@@ -302,6 +302,35 @@ fn update_now_for_the_windows_own_computer_asks_its_box(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_settled_check_and_its_open_card_leave_together(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    let report = |visible: bool, warning: bool| {
+        server.fleet_update(
+            json!({ "target": RELEASE, "stage": "finished", "phase": "done", "done": 1, "updating": 0, "behind": 0,
+                "failed": 0, "dismissed": false, "failures": [], "shown": visible, "warning": warning }),
+            vec![("key_stand_in", json!({ "current": RELEASE, "target": RELEASE, "state": "up-to-date", "canRetry": false }))],
+        );
+    };
+    report(true, false);
+    let (home, cx) = open(cx, server.clone());
+    assert!(shown(cx, "fleet-chip-check"));
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-card"));
+
+    report(false, false);
+    read_again(&home, cx);
+    assert!(!shown(cx, "fleet-chip"));
+    assert!(!shown(cx, "update-chip"));
+    assert!(!shown(cx, "fleet-card"));
+
+    report(false, true);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip"));
+    assert!(!shown(cx, "fleet-card"));
+}
+
+#[gpui::test]
 fn a_finished_fleet_still_waits_for_the_open_app(cx: &mut TestAppContext) {
     installed(cx, "0.8.0-beta.35", false);
     let stand_in = StandIn::at(Replies::Never, NOW);
