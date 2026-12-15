@@ -853,24 +853,22 @@ fn account_entry_offers_only_sign_in_when_the_holder_is_away(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn workshop_picks_and_buys(cx: &mut TestAppContext) {
+fn workshop_buys_each_size_directly(cx: &mut TestAppContext) {
     use kuvo::plans::page::Direction;
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() });
     let (workspace, page, cx) = open(cx, stand_in);
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
-    for direction in [Direction::Compare, Direction::Split, Direction::Expand] {
+    for direction in [Direction::Columns, Direction::Cards] {
         page.update_in(cx, |page, _, cx| page.plans().unwrap().update(cx, |view, cx| {
             view.direction = Some(direction);
-            view.pick(None, cx);
+            cx.notify();
         }));
         cx.run_until_parked();
         assert!(shown(cx, "plans-buy-pro"));
-        assert!(!shown(cx, "plans-buy-max"));
-        click(cx, "plans-tier-starter");
+        assert!(shown(cx, "plans-buy-max"));
         assert!(shown(cx, "plans-buy-starter"));
-        click(cx, "plans-tier-max");
         click(cx, "plans-yearly");
         click(cx, "plans-count-max-more");
         assert!(shown(cx, "plans-total-max-yearly-2"));
@@ -883,21 +881,23 @@ fn workshop_picks_and_buys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn workshop_picks_while_paused(cx: &mut TestAppContext) {
+fn workshop_offers_notifications_for_each_size_while_paused(cx: &mut TestAppContext) {
     use kuvo::plans::page::Direction;
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud { paused: true, ..Cloud::signed_out() });
     let (workspace, page, cx) = open(cx, stand_in);
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
-    for direction in [Direction::Compare, Direction::Split, Direction::Expand] {
+    for direction in [Direction::Columns, Direction::Cards] {
         page.update_in(cx, |page, _, cx| page.plans().unwrap().update(cx, |view, cx| {
             view.direction = Some(direction);
-            view.pick(None, cx);
+            cx.notify();
         }));
         cx.run_until_parked();
-        click(cx, "plans-tier-max");
-        assert!(!shown(cx, "plans-buy-max"));
+        for plan in ["starter", "pro", "max"] {
+            assert!(!shown(cx, &format!("plans-buy-{plan}")));
+            assert!(shown(cx, &format!("plans-waitlist-{plan}")));
+        }
         click(cx, "plans-waitlist-max");
         assert_eq!(sheet(&page, cx), Some("sign-in"));
         click(cx, "plans-sign-in-cancel");

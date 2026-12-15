@@ -1134,24 +1134,18 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
     Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
-    studio_screen("c4-studio-a-default", 1280., studio::<0, false>),
-    studio_screen("c4-studio-a-selected", 1280., studio::<0, true>),
-    studio_screen("c4-studio-a-paused", 1280., studio::<0, false>),
-    studio_screen("c4-studio-a-narrow-default", 1000., studio::<0, false>),
-    studio_screen("c4-studio-a-narrow-selected", 1000., studio::<0, true>),
-    studio_screen("c4-studio-a-narrow-paused", 1000., studio::<0, false>),
-    studio_screen("c4-studio-b-default", 1280., studio::<1, false>),
-    studio_screen("c4-studio-b-selected", 1280., studio::<1, true>),
-    studio_screen("c4-studio-b-paused", 1280., studio::<1, false>),
-    studio_screen("c4-studio-b-narrow-default", 1000., studio::<1, false>),
-    studio_screen("c4-studio-b-narrow-selected", 1000., studio::<1, true>),
-    studio_screen("c4-studio-b-narrow-paused", 1000., studio::<1, false>),
-    studio_screen("c4-studio-c-default", 1280., studio::<2, false>),
-    studio_screen("c4-studio-c-selected", 1280., studio::<2, true>),
-    studio_screen("c4-studio-c-paused", 1280., studio::<2, false>),
-    studio_screen("c4-studio-c-narrow-default", 1000., studio::<2, false>),
-    studio_screen("c4-studio-c-narrow-selected", 1000., studio::<2, true>),
-    studio_screen("c4-studio-c-narrow-paused", 1000., studio::<2, false>),
+    studio_screen("c4-studio-d-default", 1280., studio::<0, false>),
+    studio_screen("c4-studio-d-yearly", 1280., studio::<0, true>),
+    studio_screen("c4-studio-d-paused", 1280., studio::<0, false>),
+    studio_screen("c4-studio-d-narrow-default", 1000., studio::<0, false>),
+    studio_screen("c4-studio-d-narrow-yearly", 1000., studio::<0, true>),
+    studio_screen("c4-studio-d-narrow-paused", 1000., studio::<0, false>),
+    studio_screen("c4-studio-e-default", 1280., studio::<1, false>),
+    studio_screen("c4-studio-e-yearly", 1280., studio::<1, true>),
+    studio_screen("c4-studio-e-paused", 1280., studio::<1, false>),
+    studio_screen("c4-studio-e-narrow-default", 1000., studio::<1, false>),
+    studio_screen("c4-studio-e-narrow-yearly", 1000., studio::<1, true>),
+    studio_screen("c4-studio-e-narrow-paused", 1000., studio::<1, false>),
     buy_screen("c4-buy-monthly-1", false, buy_plans::<false, 1>),
     buy_screen("c4-buy-yearly-1", false, buy_plans::<true, 1>),
     buy_screen("c4-buy-yearly-3", false, buy_plans::<true, 3>),
@@ -2717,14 +2711,13 @@ const fn studio_screen(slug: &'static str, width: f32, panel: Panel) -> Screen {
     Screen { slug, width, height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel) }
 }
 
-fn studio<const DESIGN: usize, const PICKED: bool>(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    use kuvo::plans::page::{Choice, Direction};
+fn studio<const DESIGN: usize, const YEARLY: bool>(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::plans::page::Direction;
     p1b_plans(workspace, window, cx);
     plans_view(workspace, cx).expect("Plans").update(cx, |plans, cx| {
-        plans.direction = Some([Direction::Compare, Direction::Split, Direction::Expand][DESIGN]);
-        if PICKED {
+        plans.direction = Some([Direction::Columns, Direction::Cards][DESIGN]);
+        if YEARLY {
             plans.set_billing(kuvo_box::plans::Billing::Yearly, cx);
-            plans.pick(Some(Choice::Plan("max".into())), cx);
             plans.set_count("max", 3, cx);
         }
         cx.notify();
@@ -5598,7 +5591,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 944);
+    assert_eq!(screens(&[]).count(), 938);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);

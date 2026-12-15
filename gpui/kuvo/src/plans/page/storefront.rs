@@ -279,16 +279,16 @@ impl PlansView {
                     .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(subline)),
             )
             .child(pitch);
-        div().flex().flex_wrap().gap(space::S8).child(words).child(div().map(|d| if narrow { d.w_full() } else { d.w(px(380.)) }).flex_none().flex().flex_col().child(self.scene(false, cx))).into_any_element()
+        div().flex().flex_wrap().gap(space::S8).child(words).child(div().map(|d| if narrow { d.w_full() } else { d.w(px(380.)) }).flex_none().flex().flex_col().child(self.scene(cx))).into_any_element()
     }
 
     /// The promise as a picture: this computer asleep, and a computer from Kuvo at work meanwhile.
     /// (What's at work there is an illustration, the same for everyone.)
-    fn scene(&self, compact: bool, cx: &App) -> AnyElement {
+    fn scene(&self, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let asleep = div()
             .px(space::S4)
-            .py(if compact { space::S2 } else { space::S3 })
+            .py(space::S3)
             .bg(c.sunken)
             .flex()
             .items_center()
@@ -307,24 +307,22 @@ impl PlansView {
                 .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_muted).child(when))
         };
         let working = div()
-            .px(space::S4)
-            .py(if compact { space::S2 } else { space::S4 })
+            .p(space::S4)
             .flex()
             .flex_col()
-            .gap(if compact { space::S2 } else { space::S3 })
+            .gap(space::S3)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::S3)
                     .child(Icon::new(IconName::Cloud).size(IconSize::Medium).color(c.success))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Sandbox")).when(!compact, |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("A computer from Kuvo"))))
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Sandbox")).child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("A computer from Kuvo")))
                     .child(div().flex().items_center().gap(space::S1_5).child(StatusDot::new(c.success).size(DotSize::Medium).halo()).child(div().text_ui(TypeSize::Small).text_color(c.text).child("At work"))),
             )
             .child(line(IconName::Bot, "Inbox Helper drafted 4 replies", "06:40"))
-            .when(!compact, |d| d
-                .child(line(IconName::Bot, "Release Captain shipped a release", "07:02"))
-                .child(line(IconName::Terminal, "Building a big repo with 8 agents", "3 min")));
+            .child(line(IconName::Bot, "Release Captain shipped a release", "07:02"))
+            .child(line(IconName::Terminal, "Building a big repo with 8 agents", "3 min"));
         Card::new().flush_with_inset(space::S4).fills().selector("plans-scene").child(asleep).child(working).into_any_element()
     }
 

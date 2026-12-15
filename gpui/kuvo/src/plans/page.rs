@@ -104,9 +104,8 @@ impl PlansView {
             account,
             #[cfg(feature = "stand-in")]
             direction: match std::env::var("KUVO_PLANS_DRAFT").as_deref() {
-                Ok("a") => Some(Direction::Compare),
-                Ok("b") => Some(Direction::Split),
-                Ok("c") => Some(Direction::Expand),
+                Ok("d") => Some(Direction::Columns),
+                Ok("e") => Some(Direction::Cards),
                 _ => None,
             },
             billing: Billing::Monthly,
