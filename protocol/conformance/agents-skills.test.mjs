@@ -41,13 +41,20 @@ function plugin(start, name) {
   return path.join(root, "skills");
 }
 async function turns(harness, id, read, root, onProfile = false) {
+  if (onProfile) skill(root, "edited-proof", "before");
   await harness.start();
   await toggle(harness, "disabled-proof", false);
   await harness.prompt(id, "First");
   await harness.idles(id);
   const first = read();
   delivered(first.folder, "enabled-proof", "disabled-proof", "one");
-  if (onProfile) write(path.join(first.folder, "enabled-proof", "SKILL.md"), "A local edit of the generated copy.");
+  const edit = "A local edit of the generated copy.";
+  if (onProfile) {
+    const file = path.join(first.folder, "edited-proof", "SKILL.md");
+    assert.equal(fs.readFileSync(file, "utf8"), words("edited-proof", "before"));
+    write(file, edit);
+    await toggle(harness, "edited-proof", false);
+  }
   // The global switch changes the next launch, not the folder referenced by
   // an already started plugin. Antigravity has a native shared profile.
   await toggle(harness, "enabled-proof", false);
@@ -57,6 +64,7 @@ async function turns(harness, id, read, root, onProfile = false) {
   await harness.idles(id, 2);
   const next = read();
   delivered(next.folder, "disabled-proof", "enabled-proof", "edited");
+  if (onProfile) assert.equal(fs.readFileSync(path.join(next.folder, "edited-proof", "SKILL.md"), "utf8"), edit);
   assert.notEqual(first.started, next.started);
   if (!onProfile) delivered(first.folder, "enabled-proof", "disabled-proof", "one");
   assert.equal(fs.readFileSync(path.join(harness.env.HOME, ".claude", "skills", "outside-proof", "SKILL.md"), "utf8"), words("outside-proof", "untouched"));

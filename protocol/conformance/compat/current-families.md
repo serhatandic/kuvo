@@ -9,6 +9,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Family | Producer | Representative path | Reopening expectation |
 | --- | --- | --- | --- |
 | Link state | `startSetup`, `writeLink` | `machine/run/link.json` | Setup and identity answer |
+| Custom integration keys | Synthetic standalone installation | `machine/box/marketplace/standalone-v1.json` | Preserved Vault reference |
 | Signed documents | `checkpointedTransition`, `writeLink` | `machine/run/setup-checkpoints/*.json` | Preserved checkpoint envelopes |
 | Phone trust and sync | `refreshPhoneTrust` with a standby projection | `machine/run/phone-trust.json` | Preserved process-scoped cache |
 | Setup discovery and welcome | `writeCard`, `setWelcomed` | `machine/run/welcomed.json` | Preserved welcome receipt |
@@ -55,6 +56,8 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Cursor fallback cache | `CursorHistory.read` with a loopback Cursor stand-in | `machine/agents/usage/cursor-history/*.json` | Preserved daily cache |
 | Usage settings | `UsageSettings.take` | `machine/agents/usage/settings.json` | Preserved scoped usage preferences |
 | Insights SQLite | `InsightsStore.write` | `machine/agents/usage/insights.sqlite` | Schema and saved row |
+| Browser tabs | Synthetic verified tab | `machine/run/pages.json` | Preserved tab address |
+| Deleted browser downloads | Synthetic recovery index | `machine/run/deleted-downloads-v1.json` | Preserved recovery index |
 | Browser profile | Synthetic Chromium Preferences input | `machine/browser/profile/Default/Preferences` | Preserved external profile |
 | Browser history and settings | `mergeHistory`, `changeBrowserSettings` | `machine/browser/*.json` | Preserved history and preferences |
 | Desktop settings | Synthetic desktop settings input | `machine/desktop/settings.json` | Preserved external preferences |

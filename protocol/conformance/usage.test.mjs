@@ -373,6 +373,18 @@ test('Insights catches up before first open and folds changed transcripts withou
   assert.equal(updated.json.data.totals.processed,1304);
 });
 
+// A missing or expiring plan now warrants an idle app-server read. Keep both
+// the plan and the window current so only the new log entry changes the ring.
+async function seedCurrentCodex(codex, reset) {
+  const {createHash}=await import('node:crypto');
+  const identity=createHash('sha256').update('kuvo-code plan limits account v1\nchatgpt:fixture/fixture-user').digest('hex').slice(0,16);
+  const checked=Date.now()-60000;
+  write(path.join(codex.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':{
+    identity,plan:'Plus',checked,next:checked+600000,
+    windows:[{id:'primary',used:.12,read:checked,source:'usage',minutes:300,resetsAt:reset*1000}],
+  }},holds:{}}));
+}
+
 test('a subscribed rail reads Codex logs without starting an app-server (Rust reader)',async t=>{
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
@@ -380,6 +392,7 @@ test('a subscribed rail reads Codex logs without starting an app-server (Rust re
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:jwt,account_id:'fixture'}}));
   const reset=Math.floor(Date.now()/1000)+7200;
   const log=path.join(codex.root,'.codex','sessions','rate-limits.jsonl');
+  await seedCurrentCodex(codex,reset);
   const listener=await codex.start();
   const {openLine}=await import('./adapter.mjs');
   const line=await openLine(listener,'','kuvo/agents/api/kuvo/limits/events');
@@ -802,6 +815,7 @@ test('a connected Helper menu displays fresh log rings without launching Codex (
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:jwt,account_id:'fixture'}}));
   const reset=Math.floor(Date.now()/1000)+7200;
   const log=path.join(codex.root,'.codex','sessions','rate-limits.jsonl');
+  await seedCurrentCodex(codex,reset);
   const listener=await codex.start();
   assert.equal(codex.sent('account/rateLimits/read').length,0);
   const {openLine}=await import('./adapter.mjs');
@@ -5216,7 +5230,7 @@ test('A cold yearly Insights read and a price change do not hold the resident’
   const finished=await call('GET',base+'?period=365&zone=UTC');assert.equal(finished.json.data.totals.processed,65852);
 });
 
-for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='current'?'two Codex holders rejudge saved old windows and manually refresh stale readings while the rail is open':viewFrom==='old'?'opening the rail on the older Codex holder keeps the accepted week until a manual refresh':viewFrom==='manual-old'?'manual refresh on the older Codex holder refreshes the accepted week':'a manual refresh on the open rail refreshes a stale Codex reading from another computer',{timeout:120000},async t=>{
+for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='current'?'two Codex holders rejudge saved windows and refresh idle readings before a manual refresh':viewFrom==='old'?'opening the rail on the older Codex holder keeps the newer week through an idle refresh':viewFrom==='manual-old'?'manual refresh on the older Codex holder refreshes the accepted week':'a manual refresh on the open rail refreshes a stale Codex reading from another computer',{timeout:120000},async t=>{
   const localHolder=viewFrom!=='remote';
   const {standInCodex}=await import('./codex.mjs');
   const {isolatedEnv,releasedStart,openLine}=await import('./adapter.mjs');
@@ -5248,8 +5262,8 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
     await t.test('the five-hour observation is more than five hours old',()=>assert.equal(row.rings.short,undefined));
     await t.test('the newer week wins over the stale earlier week',()=>{assert.equal(row.rings.long.used,.41);assert.equal(row.card.asOf[0].at,now-19*hour);assert.equal(row.usage.updatedAt,now-19*hour);});
   }
-  // Passive focus/rail demand must not start an idle Codex (325ec30242).
-  // A manual refresh can, including from a computer that doesn't hold the sign-in.
+  // Opening the rail may start idle Codex to renew stale windows. Even an
+  // immediate answer from the older holder cannot replace the newer week.
   const action=viewFrom==='old'||viewFrom==='manual-old'?main:other;
   if(viewFrom!=='manual-old'){
     const line=await openLine(viewFrom==='old'?mainListener:listener,'',base+'/events',{},30000);t.after(()=>line.close());
@@ -5257,19 +5271,24 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
     const attention=await action('POST',base+'/attention',{});
     assert.equal(attention.status,200,attention.text);
     await until(async()=>!(await action('GET',base)).json.data.refreshPending,'Passive demand did not settle');
-    const unchanged=await read(other);
-    assert.equal(unchanged.rings.long.used,.41);
-    assert.equal(unchanged.card.asOf[0].at,now-19*hour);
-    for(const holder of localHolder?[studio,lab]:[studio]){
-      const heard=path.join(holder.env.KUVO_CODEX_ROOT,'codex-heard.jsonl');
-      const records=fs.existsSync(heard)?fs.readFileSync(heard,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[];
-      assert.equal(records.filter(record=>record.argv?.[0]==='app-server').length,0,'Passive rail demand started Codex');
+    if(localHolder){
+      const heard=path.join((viewFrom==='old'?studio:lab).env.KUVO_CODEX_ROOT,'codex-heard.jsonl');
+      await until(()=>fs.existsSync(heard)&&fs.readFileSync(heard,'utf8').includes('account/rateLimits/read'),
+        'The stale local Codex account was never checked');
     }
+    const accepted=await read(other);
+    assert.equal(accepted.rings.long.used,.41);
+    assert.equal(accepted.rings.long.resetsAt,newReset*1000);
   }
+  // A distinct reading proves the manual request worked even after an idle refresh.
+  const current=localHolder?lab:studio;
+  write(path.join(current.env.KUVO_CODEX_ROOT,'codex-limits.json'),JSON.stringify({
+    rateLimits:{secondary:{usedPercent:52,windowDurationMins:10080,resetsAt:newReset}},
+  }));
   const refreshed=await action('POST',base+'/refresh',{});
   assert.equal(refreshed.status,200,refreshed.text);
-  await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now)&&row;},'The manual refresh did not read the idle stale Codex account',20000,100);
-  await until(async()=>{const row=await read(main);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now);},'Fresh Codex reading did not reach the other computer',20000,100);
+  await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.52&&w.read>=now)&&row;},'The manual refresh did not read the idle stale Codex account',20000,100);
+  await until(async()=>{const row=await read(main);return row?.windows.some(w=>w.id==='secondary'&&w.used===.52&&w.read>=now);},'Fresh Codex reading did not reach the other computer',20000,100);
 });
 
 // Usage-card presentation regressions use the same area and real limits route.
