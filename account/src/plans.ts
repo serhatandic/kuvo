@@ -8,7 +8,7 @@ export type Billing = "monthly" | "yearly";
 export interface PlanSpec {
   vcpu: number;
   memoryGb: number;
-  /** What the machine really has, rounded down to a promise it keeps (boat's 51 GB says 50). */
+  /** Disk space rounded down to the advertised size (a 51 GB disk is listed as 50 GB). */
   diskGb: number;
 }
 
