@@ -1619,7 +1619,7 @@ impl Actor {
                             tool_call_id: tool_call.clone(),
                             metadata: Map::new(),
                         };
-                        match sink.question(ask).await {
+                        match sink.post_question(ask).await {
                             Ok(Answer::Submitted(values)) => OwnAnswer::Answered(values),
                             Ok(Answer::Dismissed { reason }) => OwnAnswer::Declined(reason),
                             Ok(Answer::Queued { .. }) | Err(_) => OwnAnswer::Declined(None),
@@ -1736,7 +1736,7 @@ impl Actor {
                 metadata: Map::new(),
             };
             self.asks.spawn(async move {
-                let (answer, declined) = match sink.question(ask).await {
+                let (answer, declined) = match sink.post_question(ask).await {
                     Ok(Answer::Submitted(values)) => {
                         match values.get("answer").and_then(Value::as_str) {
                             Some(chosen) => (

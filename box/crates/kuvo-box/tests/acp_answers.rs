@@ -89,6 +89,11 @@ fn an_answer_is_not_given_to_another_question_by_the_next_resident() {
 }
 
 #[test]
+fn a_question_arriving_during_handover_stays_answerable() {
+    case(GROK, ["question", "yes", "during"]);
+}
+
+#[test]
 fn the_same_question_from_the_same_holder_keeps_its_answer() {
     case(GROK, ["question", "yes", "replay"]);
 }
@@ -162,9 +167,14 @@ fn ask_scenario() {
         assert_eq!(shown.as_deref(), call);
     }
     match kind.as_str() {
-        "command" | "choice" => {
+        "command" => {
             assert_eq!(first["outcome"]["optionId"], "yes");
             assert_eq!(second["outcome"]["optionId"], "no");
+        }
+        "choice" => {
+            for response in [first, second] {
+                assert_eq!(response["outcome"]["outcome"], "cancelled");
+            }
         }
         "file" => {
             assert_eq!(first["content"], "one");
@@ -175,8 +185,10 @@ fn ask_scenario() {
             assert_eq!(second["content"]["q"], "no");
         }
         _ => {
-            assert_eq!(first["answers"][&words[0]], json!(["yes"]));
-            assert_eq!(second["answers"][&words[1]], json!(["no"]));
+            for (response, question) in [first, second].iter().zip(words) {
+                let status = response["answers"][&question][0].as_str().unwrap();
+                assert!(!matches!(status, "yes" | "no"));
+            }
         }
     }
 }
@@ -186,7 +198,7 @@ fn ask_scenario() {
 fn asking_agent() {
     let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
     let kind = env::var("ASK_KIND").unwrap();
-    let goes_on = matches!(env::var("ASK_PATH").unwrap().as_str(), "replay" | "drop");
+    let goes_on = matches!(env::var("ASK_PATH").unwrap().as_str(), "replay" | "drop" | "during");
     let words = words(&root, &kind);
     let say = |message: Value| {
         println!("{message}");
@@ -244,6 +256,11 @@ fn asking_agent() {
                 std::process::exit(1);
             }
             if which == 0 {
+                if env::var("ASK_PATH").unwrap() == "during" {
+                    while !root.join("kept").exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
                 which = 1;
                 ask(which);
                 continue;

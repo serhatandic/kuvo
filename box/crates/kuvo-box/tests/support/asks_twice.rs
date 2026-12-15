@@ -189,6 +189,13 @@ impl Resident {
     async fn makes_way(&self) -> Handover {
         let held = self.runtime.held_sessions().await.unwrap();
         let handover = self.runs.hand_over(held).await.unwrap();
+        if env::var("ASK_PATH").as_deref() == Ok("during") {
+            let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
+            fs::write(root.join("kept"), "").unwrap();
+            while answers(&root).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let failures = self.agents.prepare_replacement().await;
         assert!(failures.is_empty(), "{failures:?}");
         handover
@@ -269,6 +276,48 @@ async fn asks(
         .prompt(SESSION.into(), message, None)
         .await
         .unwrap();
+    if matches!(env::var("ASK_KIND").as_deref(), Ok("question" | "call question" | "choice")) {
+        // The agent can now ask both before either is answered, including across
+        // a process retry or an attachment to the same holder.
+        let mut pending = resident.runs.asks().pending();
+        let first = pending.wait_for(|asks| !asks.is_empty()).await.unwrap()
+            .keys().next().unwrap().clone();
+        let _before = if matches!(path.as_str(), "handover" | "replay" | "during") {
+            if path == "handover" {
+                loop {
+                    let page = resident.store.message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+                        .await.unwrap().unwrap();
+                    if page.messages.iter().any(|row| row["metadata"]["kuvo"]["nativeAttempt"] == true) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            let handover = resident.makes_way().await;
+            let next = Resident::start(asking, &root, &binary, Some(handover)).await;
+            Some(std::mem::replace(&mut resident, next))
+        } else {
+            None
+        };
+        let mut pending = resident.runs.asks().pending();
+        let cards = pending.wait_for(|asks| asks.len() >= 2).await.unwrap().clone();
+        assert_eq!(cards.len(), 2);
+        let second = cards.keys().find(|key| **key != first).unwrap();
+        while answers(&root).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let heard = answers(&root);
+        assert_eq!(heard.len(), 2);
+        let result = [0, 1].map(|i| {
+            let key = if i == 0 { &first } else { second };
+            let Ask::Question(question) = &cards[key].ask else { panic!() };
+            assert_eq!(question.fields[0].description.as_ref(), Some(&words[i]));
+            assert_eq!(heard[i]["asked"], words[i]);
+            (cards[key].ask.clone(), heard[i]["heard"].clone())
+        });
+        let _ = resident.agents.roster().all()[0].agent.shutdown().await;
+        return result;
+    }
     let (first, asked, said) = resident.asked().await;
     assert_eq!(said, words[0]);
     let yes = match env::var("ASK_REPLY").unwrap().as_str() {
@@ -463,9 +512,10 @@ fn submitted(ask: &Ask, words: &str) -> Reply {
 
 /// What the agent heard to its requests, in order.
 pub fn answers(root: &Path) -> Vec<Value> {
-    fs::read_to_string(root.join("answers"))
-        .unwrap_or_default()
-        .lines()
+    // The agent can still be writing its last JSON record as we read.
+    let records = fs::read_to_string(root.join("answers")).unwrap_or_default();
+    let complete = records.rsplit_once('\n').map_or("", |(lines, _)| lines);
+    complete.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }

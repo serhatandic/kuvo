@@ -1304,7 +1304,9 @@ impl Listener {
                     .as_str()
                     .or_else(|| data["id"].as_str())
                     .unwrap_or("");
-                self.ask_port(session).cancel_ask(id).await?;
+                // Deleting the native form releases the question tool. Its echo
+                // closes a waiting form but leaves the posted card with the user.
+                self.ask_port(session).native_closed(id).await?;
                 return Ok(None);
             }
             _ => {}
@@ -2021,7 +2023,7 @@ impl Listener {
         });
     }
 
-    /// One of its questions, as the app's card; your answer goes back to it.
+    /// Only the question tool can return early. Consent and integration forms still wait.
     fn question(&mut self, form: Value) {
         let sink = self.ask_port(form["sessionID"].as_str().unwrap_or(""));
         let turn = self.turn.clone();
@@ -2046,7 +2048,12 @@ impl Listener {
         };
         self.asks.spawn(async move {
             let at = format!("api/session/{session}/form/{id}");
-            match sink.question(ask).await {
+            let answer = if ask.metadata.get("kind").is_some_and(|kind| kind == "question") {
+                sink.post_question(ask).await
+            } else {
+                sink.question(ask).await
+            };
+            match answer {
                 Ok(Answer::Submitted(answer)) => {
                     let _ = turn
                         .caller

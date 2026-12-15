@@ -81,11 +81,12 @@ test("ask cards show the files it edits, its whole command and its question, and
   assert.equal(wrong.status, 400, wrong.text);
   assert.equal((await answer(id, pick.id, { dismiss: true })).status, 200);
   await until(() => answers().length === 3, () => "The dismissed question never reached the agent: " + JSON.stringify(answers()), 20000);
-  assert.deepEqual(answers(), [
+  assert.deepEqual(answers().slice(0, 2), [
     { outcome: { outcome: "selected", optionId: "yes" } },
     { outcome: { outcome: "selected", optionId: "yes" } },
-    { outcome: "cancelled" },
   ]);
+  assert.equal(answers()[2].outcome, "accepted");
+  assert.equal(answers()[2].answers["Which color?"].length, 1);
   await until(async () => (await asks(id)).length === 0, "The asks stayed.", 20000);
 });
 
@@ -128,7 +129,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
 test("a question changes the conversation's asks and the waiting counts on the line", { timeout: 60000 }, async t => {
   const id = "ses_asking";
   const asked = { id: "language", question: "Which language?", options: [{ label: "Rust" }] };
-  const { record, go, answer, answers } = await asking(t, "engine-asks", { [id]: { steps: [question("q1", asked), words("Rust it is.")] } });
+  const { here, record, go, answer, answers } = await asking(t, "engine-asks", { [id]: { steps: [question("q1", asked), words("Rust it is.")] } });
   const base = `kuvo/sessions/${id}/asks`;
   assert.deepEqual((await request(record, "GET", base, undefined, headers)).json, { asks: [] });
   const watch = Buffer.from(JSON.stringify({ asks: base + "/events", counts: "kuvo/waiting/events" })).toString("base64url");
@@ -159,14 +160,14 @@ test("a question changes the conversation's asks and the waiting counts on the l
   await next(frame => frame.t === "asks" && frame.d?.asks?.length === 0, "the answered question");
   await next(frame => frame.t === "counts" && frame.d?.sessions === 0, "zero waiting sessions");
   await until(() => answers().length, "the answer to reach the agent", 10000, 50);
-  assert.deepEqual(answers(), [{ outcome: "accepted", answers: { "Which language?": ["Rust"] } }]);
+  await until(() => here.agents.prompts().some(text => text.includes("Which language?") && text.includes("Rust")), "Missing answer");
 });
 
 test("archiving stops a conversation that asks, while an unrelated run keeps going", { timeout: 60000 }, async t => {
   const [parent, busy] = ["ses_archived", "ses_busy"];
   const asked = { id: "next", question: "Go on?", options: [{ label: "Yes" }] };
   const { here, record, go, card } = await asking(t, "engine-archive-waiting", {
-    [parent]: { steps: [question("q1", asked), words("Going on.")] },
+    [parent]: { steps: [question("q1", asked), words("Going on."), "hang"] },
     [busy]: { steps: [words("Working"), "hang"] },
   });
   for (const id of [parent, busy]) await go(id);
@@ -258,29 +259,41 @@ test("a bot’s own question counts under Bots only, and once on the dock", { ti
   await until(async () => (await setup()).dock === 0, "the dock to stop counting it", 20000, 100);
 });
 
-test("an ask answered while the box wasn't listening stops waiting", { timeout: 60000 }, async t => {
-  // (Every conversation is a coding agent's, whose asks are its turn's, answered only through the
-  // box: the ask that mustn't stay is one whose turn ended while no box listened.)
-  const { computer } = await bench(t, { agents: true });
-  const here = await computer("engine-asks-unheard");
-  const asking = "ses_answered";
-  here.agents.seed(asking, { title: asking, directory: here.home });
-  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
-  const waiting = async record => {
-    const list = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
-    assert.equal(list.status, 200, list.text);
-    return (list.json.needsYou ?? []).map(row => row.session).sort();
-  };
-  const first = here.start();
-  let record = await first.ready();
-  const sent = await request(record, "POST", `kuvo/sessions/${asking}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers);
-  assert.equal(sent.status, 200, sent.text);
-  await until(async () => (await waiting(record)).includes(asking), "the heard ask", 20000, 100);
-  await first.stop();
-  // Its turn ends while no box listens: its agent is gone.
-  await stopFixtureHolders(here.home);
-  record = await here.start().ready();
-  let now;
-  await until(async () => (now = await waiting(record)).length === 0, () => `the ask whose turn ended still waits: ${JSON.stringify(now)}`, 20000, 100);
-  assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
-});
+for (const posted of [false, true]) {
+  test(posted ? "a posted question waits for dismissal after its holder exits" :
+    "a permission stops waiting when its holder exits", { timeout: 60000 }, async t => {
+    const { computer } = await bench(t, { agents: true });
+    const here = await computer("engine-asks-unheard");
+    const asking = "ses_answered";
+    here.agents.seed(asking, { title: asking, directory: here.home, permissions: askFirst });
+    const steps = posted
+      ? [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] })]
+      : running("t1", "git status", "Run git status");
+    here.agents.script("Ask about it", [...steps, words("Shipping.")]);
+    const waiting = async record => {
+      const list = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
+      assert.equal(list.status, 200, list.text);
+      return (list.json.needsYou ?? []).map(row => row.session).sort();
+    };
+    const first = here.start();
+    let record = await first.ready();
+    const path = `kuvo/sessions/${asking}/asks`;
+    const cards = async () => (await request(record, "GET", path, undefined, headers)).json.asks;
+    const sent = await request(record, "POST", `kuvo/sessions/${asking}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers);
+    assert.equal(sent.status, 200, sent.text);
+    await until(async () => (await waiting(record)).includes(asking), "the heard ask", 20000, 100);
+    const [ask] = await cards();
+    await first.stop();
+    await stopFixtureHolders(here.home);
+    record = await here.start().ready();
+    if (posted) {
+      await until(async () => (await waiting(record)).includes(asking), "the restored question", 20000, 100);
+      assert.deepEqual((await cards()).map(card => card.id), [ask.id]);
+      const dismissed = await request(record, "POST", `${path}/${ask.id}`, { dismiss: true }, headers);
+      assert.equal(dismissed.status, 200, dismissed.text);
+    }
+    await until(async () => (await waiting(record)).length === 0, "the ask to stop counting", 20000, 100);
+    assert.deepEqual(await cards(), []);
+    assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
+  });
+}

@@ -8,6 +8,7 @@
 
 mod integration;
 mod key;
+mod stack;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -161,6 +162,7 @@ pub struct AskCard {
     /// only then is where each is among them as its box says it (`of`).
     as_told: bool,
     place: AskPlace,
+    expanded: bool,
     /// A question's: which of its questions shows, and what's picked for each (by its key).
     question: usize,
     drafts: HashMap<String, QuestionDraft>,
@@ -255,6 +257,7 @@ impl AskCard {
             asks: Vec::new(),
             as_told: true,
             place: AskPlace::default(),
+            expanded: false,
             question: 0,
             drafts: HashMap::new(),
             words,
@@ -294,7 +297,7 @@ impl AskCard {
     /// Whether its number keys answer now, so its numbers show: always where it takes the message
     /// box's place; beside one, only while the card has the keyboard.
     fn numbered_keys(&self, window: &Window) -> bool {
-        self.beside.is_none() || self.focus.is_focused(window)
+        (self.beside.is_none() && !self.leaves_composer()) || self.focus.is_focused(window)
     }
 
     /// What the box says waits now.
@@ -330,6 +333,7 @@ impl AskCard {
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
+        if !self.stacked() { self.expanded = false; }
         if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         }
@@ -484,6 +488,7 @@ impl AskCard {
         self.as_told &= self.asks.len() == before;
         let before = self.place.shown().map(str::to_owned);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
+        if !self.stacked() { self.expanded = false; }
         if self.place.shown() != before.as_deref() {
             self.reset(cx);
         }
@@ -661,7 +666,7 @@ impl AskCard {
     /// box's own, a form it can't take) doesn't hold the conversation up.
     pub fn leaves_composer(&self) -> bool {
         match self.shown() {
-            Some(Ask::Other { .. }) => true,
+            Some(Ask::Question(_) | Ask::Other { .. }) => true,
             Some(Ask::Vault(vault)) => offered(&vault.choices).is_empty(),
             _ => false,
         }
@@ -689,6 +694,7 @@ impl AskCard {
 
     /// Number keys pick, Return takes the first answer (Allow Once), Escape opens Instead's line.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.collapsed() { return; }
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         // What's typed in the card's line is words, never an answer.
@@ -740,7 +746,7 @@ impl AskCard {
         let index = self.place.index().unwrap_or(0);
         // A locally shortened list (answered or unsupported asks) has its own positions
         // until the next list arrives.
-        let pager = if self.as_told {
+        let pager = if self.as_told && self.shown().and_then(Ask::of).is_some() {
             self.shown().and_then(Ask::of).map(str::to_owned)
         } else {
             self.place.words()
@@ -753,7 +759,7 @@ impl AskCard {
                 .text_color(c.text_faint)
                 .child(Button::icon_only("ask-before", IconName::ChevronLeft, "Ask Before").size(ButtonSize::Small).disabled(index == 0).on_click(cx.listener(move |this, _, _, cx| this.show(index.saturating_sub(1), cx))))
                 .child(div().debug_selector({ let pager = self.named("ask-pager"); move || pager }).child(words))
-                .child(Button::icon_only("ask-after", IconName::ChevronRight, "Ask After").size(ButtonSize::Small).disabled(index + 1 >= count).on_click(cx.listener(move |this, _, _, cx| this.show(index + 1, cx))))
+                .child(div().debug_selector(|| "ask-after".into()).child(Button::icon_only("ask-after", IconName::ChevronRight, "Ask After").size(ButtonSize::Small).disabled(index + 1 >= count).on_click(cx.listener(move |this, _, _, cx| this.show(index + 1, cx)))))
         });
         div()
             .w_full()
@@ -763,6 +769,7 @@ impl AskCard {
             .gap(space::S2)
             .child(div().flex_none().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(c.warning)))
             .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+            .when(self.stacked(), |d| d.child(self.collapse(cx)))
             .children(pager.map(|p| div().flex_none().child(p)))
             .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| {
                 if this.presentation != presentation {
@@ -1022,6 +1029,7 @@ impl Render for AskCard {
         if std::mem::take(&mut self.refocus) && self.words.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
+        if self.collapsed() { return self.preview(cx); }
         self.numbers = self.numbered_keys(window);
         let theme = cx.theme().clone();
         let c = &theme.colors;
@@ -1057,7 +1065,7 @@ impl Render for AskCard {
                         .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
                         .children(parts).children(failed)
                 }
-            })
+            }).into_any_element()
     }
 }
 

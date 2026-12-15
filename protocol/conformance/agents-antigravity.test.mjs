@@ -292,6 +292,19 @@ describe("Antigravity's turns", () => {
     assert.deepEqual(await sessionAsks(acp.listener, id), []);
   });
 
+  test("an interaction question outlives the turn without choosing an option", { timeout: 60000 }, async () => {
+    const { id } = await begin([
+      { ask: ["session/request_permission", { toolCall: { toolCallId: "interaction_size", title: "Which size?" },
+        options: [{ optionId: "size_l", kind: "allow_once", name: "Large" }] }] },
+      words("Done."),
+    ], { ask: true });
+    const card = await until(async () => (await sessionAsks(acp.listener, id)).find(ask => ask.kind === "question"), "No question.");
+    await acp.idles(id);
+    await answerSessionAsk(acp.listener, id, card.id, { answers: { answer: "size_l" } });
+    await until(() => acp.sent("session/prompt").some(message => message.params.prompt.some(({ text = "" }) =>
+      text.includes("Which size?") && text.includes("Large"))), "No answer.");
+  });
+
   test("a file it has Kuvo read comes back to it", { timeout: 60000 }, async () => {
     const notes = path.join(pool.plain[0].directory, "notes.txt");
     const { id } = await begin([

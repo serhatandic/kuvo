@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Mac updates are smaller and need less disk space.
+- Agents keep working after asking a question. You can keep typing, expand a stack of questions above the message field, and answer or dismiss each one when you’re ready.
 
 - You can allow or decline OpenCode’s web search request and choose a search provider in the conversation.
 

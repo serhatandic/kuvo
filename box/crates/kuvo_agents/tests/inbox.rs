@@ -3428,3 +3428,118 @@ async fn first_message_title_uses_displayed_words_and_leaves_existing_titles_alo
         assert!(saved["firstMessageTitleHash"].is_null());
     }
 }
+
+#[tokio::test]
+async fn a_posted_answer_keeps_its_message_id_across_restart_during_steer() {
+    use kuvo_agents::session::Answer;
+    let mut case = Case::new().await;
+    let id = case.create("ses_posted");
+    let key = post_size(&case, &id).await;
+    let message = key.posted_message();
+
+    let handover = case.hands_over().await;
+    drop(case.next(handover).await);
+    let mut pending = case.runs.asks().pending();
+    answered(pending.wait_for(|cards| cards.contains_key(&key))).await.unwrap();
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::InDoubt;
+        script.receipts = true;
+    });
+    let first = case.send(&id, "other work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    case.runs.reply_question(key, Answer::Submitted(
+        json!({"size":"Large"}).as_object().unwrap().clone(),
+    )).await.unwrap();
+    until("the handoff", || case.with(|script| script.asked) == 1).await;
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    let waiting = case.inbox(&id).await;
+    assert_eq!(waiting[0].steer_receipt.as_ref().unwrap().receipt.message, message);
+    let mut previous = case.runs.events();
+    case.store = SessionStore::new(case.root.join("agents/sessions"));
+    case.restart().await;
+    answered(async {
+        while !matches!(previous.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {}
+    }).await;
+    case.with(|script| script.resolve = Some(false));
+    case.settled(&id, 2).await;
+    let turns = case.with(|script| script.turns.clone());
+    assert_eq!(turns.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&first, &message]);
+    assert_eq!(case.runs(), ["other work", "Which size?\nLarge"]);
+    assert!(case.runs.asks().pending().borrow().is_empty());
+    assert!(case.inbox(&id).await.is_empty());
+}
+
+
+async fn post_size(case: &Case, id: &str) -> kuvo_agents::live_asks::AskKey {
+    use kuvo_agents::session::{Field, FieldKind, QuestionAsk};
+    let turn = case.runs.asks().for_turn(id.to_owned(), "msg_first".into());
+    turn.post_question(QuestionAsk {
+        id: "call_one".into(),
+        title: "Size".into(),
+        fields: vec![Field {
+            key: "size".into(),
+            title: None,
+            description: Some("Which size?".into()),
+            required: true,
+            kind: FieldKind::String { options: vec![], custom: true, format: None },
+        }],
+        tool_call_id: None,
+        metadata: Default::default(),
+    }).await.unwrap();
+    turn.end().await.unwrap();
+    let key = case.runs.asks().pending().borrow().keys().next().unwrap().clone();
+    key
+}
+
+#[tokio::test]
+async fn stop_preserves_a_posted_answer_to_an_earlier_turn() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_other_turn");
+    let key = post_size(&case, &id).await;
+    let message = key.posted_message();
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::TurnsAway;
+    });
+    case.send(&id, "other work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    case.runs.reply_question(key, kuvo_agents::session::Answer::Submitted(
+        json!({"size":"Large"}).as_object().unwrap().clone(),
+    )).await.unwrap();
+    until("the handoff", || case.with(|script| script.asked) > 0).await;
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 1).await;
+    assert!(case.inbox(&id).await.iter().any(|input| input.id == message));
+    case.with(|script| script.mode = Mode::Replies);
+    case.runs.set_delivery(id.clone(), message, Delivery::Steer, false).await.unwrap();
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["other work", "Which size?\nLarge"]);
+}
+
+#[tokio::test]
+async fn a_posted_answer_starts_after_an_unrelated_turn_fails() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_late_answer");
+    let key = post_size(&case, &id).await;
+    let message = key.posted_message();
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::Never;
+    });
+    let first = case.send(&id, "other work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    case.runs.reply_question(key, kuvo_agents::session::Answer::Submitted(
+        json!({"size":"Large"}).as_object().unwrap().clone(),
+    )).await.unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Failed(TurnError {
+        kind: "agent".into(), message: "failed".into(), status: None, limit: None,
+    }));
+    case.settled(&id, 2).await;
+    let ids = case.with(|script| script.turns.iter().map(|t| t.0.clone()).collect::<Vec<_>>());
+    assert_eq!(ids, [first, message]);
+    assert!(case.inbox(&id).await.is_empty());
+}

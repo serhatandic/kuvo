@@ -379,15 +379,17 @@ for (const beforeAck of [true, false]) test(`a pending Codex question survives a
     });
     const reported = () => codex.sent("turn/start").filter(m => m.params.input[0].text === news);
     const recorded = async () => (await codex.rows(id)).some(row => row.type === "user" && row.text === news);
-    await until(beforeAck ? () => reported().length : recorded, "Report didn't arrive.", 15000);
+    await until(() => reported().length, "Report didn't arrive.", 15000);
+    if (!beforeAck) await until(recorded, "Report was not recorded.", 15000);
     await codex.crash();
     if (beforeAck) codex.go("ack-report");
     await codex.start();
     await until(async () => (await codex.forms(id)).some(card => card.id === form.id), "Question didn't return.", 15000);
     await until(recorded, "The accepted report wasn't recovered.", 15000);
     assert.equal((await codex.replyForm(id, form.id, { q0: "Red" })).status, 200);
-    const rows = await codex.idles(id);
-    assert.equal(rows.filter(row => row.type === "user" && row.text === "Red").length, 1);
+    await until(async () => (await codex.rows(id)).some(row => row.type === "user" && row.text === "Which colour?\nRed"), "Missing card answer.");
+    const rows = await codex.rows(id);
+    assert.equal(rows.filter(row => row.type === "user" && row.text === "Which colour?\nRed").length, 1);
     assert.equal(reported().length, 1);
   }, codex => codex.seed(id));
 });
@@ -709,7 +711,7 @@ describe("Codex, more of what it does", () => {
     const form = await until(async () => (await box.codex.forms(id))[0], "No card for its question.");
     assertMatch(form.fields[0], { description: "Which database?", options: [{ value: "Postgres" }, { value: "SQLite" }] });
     assert.equal((await box.codex.replyForm(id, form.id, { q0: "SQLite" })).status, 200);
-    const steered = await until(() => box.codex.sent("turn/steer").find((message) => message.params.input[0].text === "SQLite"), "Its answer never went into its turn.");
+    const steered = await until(() => box.codex.sent("turn/steer").find((message) => message.params.input[0].text === "Which database?\nSQLite"), "Its answer never went into its turn.");
     assert.ok(steered.params.expectedTurnId);
     box.codex.go("question-answered");
     const rows = await box.codex.idles(id);
@@ -734,7 +736,7 @@ describe("Codex, more of what it does", () => {
       assert.equal((await box.codex.rows(id)).filter((row) => row.type === "idle").length, 0);
       assert.equal((await box.codex.replyForm(id, form.id, { [form.fields[0].key]: "Turkish" })).status, 200);
       const thread = () => box.codex.agentState(id)?.codexThread;
-      await until(() => box.codex.sent("turn/steer").some((message) => message.params.threadId === thread() && message.params.input[0].text === "Turkish"), "Its answer never went into its turn.");
+      await until(() => box.codex.sent("turn/steer").some((message) => message.params.threadId === thread() && message.params.input[0].text === "Which language should the README use?\nTurkish"), "Its answer never went into its turn.");
       box.codex.go(`answered-${id_of(what)}`);
       const rows = await box.codex.idles(id);
       assert.equal(box.codex.sent("turn/start").filter((message) => message.params.threadId === thread()).length, 1);
@@ -742,20 +744,19 @@ describe("Codex, more of what it does", () => {
     });
   }
 
-  test("a question still open as its turn ends: the session waits, and your answer starts its next turn", { timeout: 60000 }, async () => {
+  test("a question still open as its turn ends: your answer starts its next turn", { timeout: 60000 }, async () => {
     const { id } = await box.begin([
       item("item/completed", { type: "agentMessage", id: "m1", text: "Waiting on you.", questions: [{ title: "Go ahead?", options: ["Yes", "No"] }] }),
     ]);
     const form = await until(async () => (await box.codex.forms(id))[0], "No card for its question.");
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(idles(await box.codex.rows(id)).length, 0);
-    box.codex.script("Yes", [item("item/completed", { type: "agentMessage", id: "m2", text: "Going ahead." })]);
+    await box.codex.idles(id);
+    box.codex.script("Go ahead?\nYes", [item("item/completed", { type: "agentMessage", id: "m2", text: "Going ahead." })]);
     assert.equal((await box.codex.replyForm(id, form.id, { q0: "Yes" })).status, 200);
-    const rows = await box.codex.idles(id);
-    assert.equal(idles(rows).length, 1);
+    const rows = await box.codex.idles(id, 2);
+    assert.equal(idles(rows).length, 2);
     assert.ok(texts(rows).includes("Going ahead."), JSON.stringify(texts(rows)));
     const thread = box.codex.agentState(id).codexThread;
-    assert.deepEqual(box.codex.sent("turn/start").filter((message) => message.params.threadId === thread).map((message) => message.params.input[0].text.split("\n")[0]), [`go ${id}`, "Yes"]);
+    assert.deepEqual(box.codex.sent("turn/start").filter((message) => message.params.threadId === thread).map((message) => message.params.input[0].text.split("\n\n")[0]), [`go ${id}`, "Go ahead?\nYes"]);
   });
 
   test("a routine wake reaches Codex between turns without answering its open question", { timeout: 60000 }, async () => {
@@ -789,11 +790,12 @@ describe("Codex, more of what it does", () => {
     await until(async () => (await box.codex.rows(id)).some(row => row.type === "user" && row.text.includes(wake)), "Wake wasn't recorded.");
     assert.equal((await box.codex.forms(id))[0]?.id, form.id);
     assert.equal((await box.codex.replyForm(id, form.id, { q0: "Blue" })).status, 200);
-    const rows = await box.codex.idles(id);
+    await until(async () => (await box.codex.rows(id)).some(row => row.type === "user" && row.text === "Which colour?\nBlue"), "Missing card answer.");
+    const rows = await box.codex.rows(id);
     assert.equal(heard("turn/start").length, 1);
     assert.deepEqual(heard("turn/start", report), heard("turn/start"));
     assert.equal(rows.filter(row => row.type === "user" && row.text.includes(wake)).length, 1);
-    assert.equal(rows.filter(row => row.type === "user" && row.text === "Blue").length, 1);
+    assert.equal(rows.filter(row => row.type === "user" && row.text === "Which colour?\nBlue").length, 1);
   });
 
   test("its form question (request_user_input) is a form whose answers reach it", { timeout: 60000 }, async () => {
@@ -803,9 +805,9 @@ describe("Codex, more of what it does", () => {
     const form = await until(async () => (await box.codex.forms(id))[0], "No form.");
     assertMatch(form, { title: "Database" });
     assertMatch(form.fields[0], { key: "db", title: "Database", description: "Which one?", options: [{ value: "Postgres", description: "A server" }, { value: "SQLite" }] });
-    assert.equal((await box.codex.replyForm(id, form.id, { db: "SQLite" })).status, 200);
-    assert.deepEqual((await box.codex.answeredFor("q1")).result, { answers: { db: { answers: ["SQLite"] } } });
     await box.codex.idles(id);
+    assert.equal((await box.codex.replyForm(id, form.id, { db: "SQLite" })).status, 200);
+    await until(() => box.codex.sent("turn/start").some(line => line.params.input.some(part => part.text?.includes("Which one?") && part.text.includes("SQLite"))), "No answer.");
   });
 
   test("the app's cards: its command and its question are the conversation's asks, and the answers given there reach it", { timeout: 60000 }, async () => {
@@ -821,9 +823,9 @@ describe("Codex, more of what it does", () => {
     assert.deepEqual((await box.codex.answeredFor("c9")).result, { decision: "accept" });
     const question = await until(async () => (await sessionAsks(box.codex.listener, id)).find((ask) => ask.kind === "question"), "No card for the question.");
     assertMatch(question.questions[0], { key: "size", question: "Which size?", options: [{ value: "Small" }, { value: "Large" }] });
-    await answerSessionAsk(box.codex.listener, id, question.id, { answers: { size: "Large" } });
-    assert.deepEqual((await box.codex.answeredFor("q9")).result, { answers: { size: { answers: ["Large"] } } });
     await box.codex.idles(id);
+    await answerSessionAsk(box.codex.listener, id, question.id, { answers: { size: "Large" } });
+    await until(() => box.codex.sent("turn/start").some(line => line.params.input.some(part => part.text?.includes("Which size?") && part.text.includes("Large"))), "The answer never started a new turn.");
     assert.deepEqual(await sessionAsks(box.codex.listener, id), []);
   });
 
@@ -876,26 +878,26 @@ describe("Codex's cards, modes, context and summaries", () => {
     await box.codex.idles(id);
   });
 
-  test("a message you type while it works answers its open question: the card goes, and your words go into its turn", { timeout: 60000 }, async () => {
+  test("a message you type while it works leaves the card open and goes into its turn", { timeout: 60000 }, async () => {
     const { id } = await box.begin([asking("m1"), { until: "typed-answer" }]);
     await until(async () => (await box.codex.forms(id))[0], "No card.");
     const message = `msg_${id.slice(4)}_typed`;
     const answer = await request(box.codex.listener, "POST", box.codex.route(id) + "/prompt", { id: message, text: "Pick B", delivery: "steer" }, headers, 20000);
     assert.equal(answer.status, 200, answer.text);
     await until(() => box.codex.sent("turn/steer").find((each) => each.params.clientUserMessageId === message), "Your words never went into its turn.");
-    await until(async () => (await box.codex.forms(id)).length === 0, "The card stayed up.");
+    assert.equal((await box.codex.forms(id)).length, 1);
     box.codex.go("typed-answer");
     const rows = await box.codex.idles(id);
     assert.equal(idles(rows)[0].outcome, "succeeded");
   });
 
-  test("Stop with its card up and it at work: the card goes, and nothing more is sent", { timeout: 60000 }, async () => {
+  test("Stop with its card up and it at work: the card stays, and nothing more is sent", { timeout: 60000 }, async () => {
     const { id } = await box.begin([asking("m1"), "stop"]);
     await until(async () => (await box.codex.forms(id))[0], "No card.");
     await box.codex.interrupt(id);
     const rows = await box.codex.idles(id);
     assert.equal(idles(rows)[0].outcome, "interrupted");
-    assert.deepEqual(await box.codex.forms(id), []);
+    assert.equal((await box.codex.forms(id)).length, 1);
     const thread = box.codex.agentState(id).codexThread;
     assert.equal(box.codex.sent("turn/steer").filter((each) => each.params.threadId === thread).length, 0);
   });
@@ -911,16 +913,17 @@ describe("Codex's cards, modes, context and summaries", () => {
     await until(async () => JSON.stringify(await box.codex.rows(id)).includes("Routine run failed."), "Missing failure.", 15000);
     assert.equal((await box.codex.forms(id))[0]?.id, form.id);
     assert.equal((await box.codex.replyForm(id, form.id, { q0: "B" })).status, 200);
-    const rows = await box.codex.idles(id);
-    assert.equal(rows.filter(row => row.type === "user" && row.text === "B").length, 1);
+    await until(async () => (await box.codex.rows(id)).some(row => row.type === "user" && row.text === "Which?\nB"), "Missing card answer.");
+    const rows = await box.codex.rows(id);
+    assert.equal(rows.filter(row => row.type === "user" && row.text === "Which?\nB").length, 1);
   });
 
-  test("its turn fails with its card up: the card goes, and the failure is what you see", { timeout: 60000 }, async () => {
+  test("its turn fails with its card up: the card stays, and the failure is what you see", { timeout: 60000 }, async () => {
     const { id } = await box.begin([asking("m1"), { end: { status: "failed", error: { message: "The model broke." } } }]);
     const rows = await box.codex.idles(id);
     assertMatch(idles(rows)[0], { outcome: "failed" });
     assert.match(JSON.stringify(idles(rows)[0]), /The model broke\./);
-    assert.deepEqual(await box.codex.forms(id), []);
+    assert.equal((await box.codex.forms(id)).length, 1);
   });
 
   test("dismissing the card with its turn over ends the turn there, with nothing sent to Codex", { timeout: 60000 }, async () => {
@@ -1589,13 +1592,13 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await box.begin(asking("aa1"), undefined, session);
     const replied = new Set();
     await until(async () => {
-      if (idles(await box.codex.rows(id)).length) return true;
+      if (idles(await box.codex.rows(id)).length === 4) return true;
       for (const form of (await box.codex.forms(id)).filter((form) => !replied.has(form.id))) {
         replied.add(form.id);
         await turnDown(id, form.id, `${turnedDown(replied.size)} ${id}`);
       }
     }, () => "Its turn never ended: " + JSON.stringify(starts(id)), 20000, 50);
-    assert.deepEqual(starts(id), ["go", turnedDown(1), turnedDown(2)]);
+    assert.deepEqual(starts(id), ["go", turnedDown(1), turnedDown(2), turnedDown(3)]);
     assert.equal(replied.size, 3);
   });
 
@@ -1615,6 +1618,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     const form = forms[which];
     assert.equal((await box.codex.replyForm(id, form.id, { [form.fields[0].key]: value })).status, 200);
   };
+  const languageAnswer = "Which language should the README use?\nTurkish";
   const ends = (id) => box.codex.idles(id, 1, "Its turn never ended: " + JSON.stringify(steered(id)));
   const said = async (id) => texts(await box.codex.rows(id)).join("\n");
   const typed = async (id, text) => {
@@ -1627,7 +1631,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await asleep(id);
     await answer(id);
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish"]);
+    assert.deepEqual(steered(id), [languageAnswer]);
     assert.deepEqual(starts(id), ["go"]);
     assert.ok((await said(id)).includes("Writing it in Turkish."));
   });
@@ -1648,7 +1652,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await ends(id);
     const told = steered(id);
     assert.equal(told.length, 2, JSON.stringify(told));
-    assert.equal(told[0], "Turkish");
+    assert.equal(told[0], languageAnswer);
     assert.ok(told[1].includes("Turkish"), told[1]);
     assert.ok((await said(id)).includes("Writing it in Turkish."));
   });
@@ -1669,7 +1673,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     await typed(id, "carry on");
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish", "carry on"]);
+    assert.deepEqual(steered(id), [languageAnswer, "carry on"]);
   });
 
   test("answered before a sleep, one it starts after hearing it and working on isn't woken", { timeout: 60000 }, async () => {
@@ -1679,7 +1683,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     await typed(id, "carry on");
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish", "carry on"]);
+    assert.deepEqual(steered(id), [languageAnswer, "carry on"]);
   });
 
   test("telling it again as it starts to sleep doesn't go through: it's tried again, and the sleep ends with nobody typing", { timeout: 60000 }, async () => {
@@ -1688,7 +1692,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await ends(id);
     const told = steered(id);
     assert.equal(told.length, 3, JSON.stringify(told));
-    assert.equal(told[0], "Turkish");
+    assert.equal(told[0], languageAnswer);
     assert.ok(told[1].includes("Turkish"));
     assert.equal(told[2], told[1]);
     assert.deepEqual(starts(id), ["go"]);
@@ -1699,7 +1703,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await asleep(id);
     await answer(id);
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish", "Turkish"]);
+    assert.deepEqual(steered(id), [languageAnswer, languageAnswer]);
     assert.deepEqual(starts(id), ["go"]);
   });
 
@@ -1716,7 +1720,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     const messages = () => box.codex.heard().flatMap(line => line.message?.params?.threadId === thread(id) ? [line.message] : []);
     const at = messages().findIndex(message => message.method === "turn/interrupt");
     assert.ok(at >= 0, "Stop never reached Codex");
-    assert.ok(steered(id).length >= 2 && steered(id).every(text => text === "Turkish"));
+    assert.ok(steered(id).length >= 2 && steered(id).every(text => text === languageAnswer));
     assert.deepEqual(starts(id), ["go"]);
     // A refused answer is tried every second. Observe past the next deadline
     // with no user message before checking a genuinely new turn.
@@ -1747,7 +1751,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await ends(id);
     const told = steered(id);
     assert.equal(told.length, 2, JSON.stringify(told));
-    assert.equal(told[0], "Turkish");
+    assert.equal(told[0], languageAnswer);
     assert.ok(told[1].includes("Turkish"));
     assert.deepEqual(starts(id), ["go"]);
   });
@@ -1757,7 +1761,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await asleep(id);
     await answer(id);
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish", "Turkish"]);
+    assert.deepEqual(steered(id), [languageAnswer, languageAnswer]);
     assert.deepEqual(starts(id), ["go"]);
     assert.ok((await said(id)).includes("Writing it in Turkish."));
   });
@@ -1768,7 +1772,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await ends(id);
     const told = steered(id);
     assert.equal(told.length, 3, JSON.stringify(told));
-    assert.equal(told[0], "Turkish");
+    assert.equal(told[0], languageAnswer);
     assert.ok(told[1].includes("Turkish"));
     // (The new sleep is told its answer as it was, or again as it was told, as the refusal and the
     // new sleep reach it: either carries it.)
@@ -1797,7 +1801,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     }, "Its second question never showed.");
     assert.equal((await box.codex.replyForm(id, form.id, { [form.fields[0].key]: "Plain" })).status, 200);
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish", "Plain"]);
+    assert.deepEqual(steered(id), [languageAnswer, "Which tone?\nPlain"]);
   });
 
   const second = (n) => item("item/completed", { type: "agentMessage", id: `t-${n}`, text: "Which tone?", delivery: "async", questions: [{ title: "Which tone?", options: ["Plain", "Warm"] }] });
@@ -1815,11 +1819,11 @@ describe("What Codex asks, turned down, typed over and told again", () => {
   const stoppedIt = (id) => box.codex.sent("turn/interrupt").some((message) => message.params.threadId === thread(id));
 
   test("an answer its turn turns down, as it's ending, isn't lost: its next turn starts with it", { timeout: 60000 }, async () => {
-    box.codex.script("Turkish-e1", answered("e1"));
+    box.codex.script(languageAnswer + "-e1", answered("e1"));
     const { id } = await box.begin([{ refuses: true }, ...asking("e1"), { untilTold: true }]);
     await answer(id, "Turkish-e1");
-    await ends(id);
-    assert.deepEqual(starts(id), ["go", "Turkish-e1"]);
+    await box.codex.idles(id, 2);
+    assert.deepEqual(starts(id), ["go", languageAnswer + "-e1"]);
     assert.ok((await said(id)).includes("Writing it in Turkish."));
   });
 
@@ -1827,7 +1831,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     const { id } = await box.begin([...asking("e2"), { endsAsTold: true }]);
     await answer(id);
     await ends(id);
-    assert.deepEqual(steered(id), ["Turkish"]);
+    assert.deepEqual(steered(id), [languageAnswer]);
     assert.deepEqual(starts(id), ["go"]);
   });
 
@@ -1850,18 +1854,22 @@ describe("What Codex asks, turned down, typed over and told again", () => {
       assert.equal((await box.codex.replyForm(id, form.id, { [form.fields[0].key]: value })).status, 200);
     }
     await until(() => steered(id).length >= 2, () => JSON.stringify(steered(id)));
-    assert.deepEqual(steered(id).slice(0, 2).sort(), ["Plain", "Turkish"]);
+    assert.deepEqual(steered(id).slice(0, 2).sort(), ["Which language should the README use?\nTurkish", "Which tone?\nPlain"]);
     await ends(id);
   });
 
-  test("a message you type with two cards up answers both: it hears your words, and not that one was dismissed", { timeout: 60000 }, async () => {
+  test("a typed message leaves both open cards answerable after the turn ends", { timeout: 60000 }, async () => {
     const { id } = await box.begin([...asking("e5"), second("e5"), { sleeps: true }, ...answered("e5")]);
     await asleep(id);
-    await card(id, 2);
-    await typed(id, "english and warm please");
+    const forms = await card(id, 2);
+    await typed(id, "carry on");
     await ends(id);
-    assert.deepEqual(await box.codex.forms(id), []);
-    assert.deepEqual(steered(id), ["english and warm please"]);
+    assert.deepEqual((await box.codex.forms(id)).map(form => form.id), forms.map(form => form.id));
+    assert.deepEqual(steered(id), ["carry on"]);
+    const tone = forms.find(form => form.fields[0].description === "Which tone?");
+    assert.equal((await box.codex.replyForm(id, tone.id, { q0: "Warm" })).status, 200);
+    await until(() => starts(id).some(text => text.includes("Which tone?") && text.includes("Warm")), "Missing answer");
+    assert.equal((await card(id))[0].id, forms.find(form => form.id !== tone.id).id);
   });
 
   test("dismissed while it sleeps on it: it hears so, rather than sleep for hours", { timeout: 60000 }, async () => {
@@ -1900,13 +1908,13 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     assert.ok((await said(id)).includes("Writing it in Turkish."));
   });
 
-  test("Stop with its turn over and its card still up: the card goes, and no turn starts", { timeout: 60000 }, async () => {
+  test("Stop with its turn over and its card still up: the card stays, and no turn starts", { timeout: 60000 }, async () => {
     const { id } = await box.begin([...asking("e10"), item("item/completed", { type: "agentMessage", id: "w-e10", text: "I'll wait to hear." })]);
     await until(async () => (await said(id)).includes("I'll wait to hear."), "It never said so.");
     await card(id);
     await box.codex.interrupt(id);
     await ends(id);
-    assert.deepEqual(await box.codex.forms(id), []);
+    assert.equal((await box.codex.forms(id)).length, 1);
     assert.deepEqual(starts(id), ["go"]);
   });
 
@@ -2866,3 +2874,98 @@ test("Codex receives Kuvo skills, with a switch taking effect without a new app-
       codex.script(words, [["item/completed", {item:{type:"agentMessage", id:words, text:"Done."}}]]);
   });
 });
+
+async function childQuestion(check, asynchronous = false) {
+  const codex = await scriptedCodex();
+  const parent = "ses_childAsk", native = "native-child-ask", childTurn = "child-ask-turn";
+  const call = {
+    type: "collabAgentToolCall", id: "spawn-ask", tool: "spawnAgent", prompt: "Check the notes",
+    receiverThreadIds: [native], status: "inProgress"
+  };
+  const lane = { threadId: native, turnId: childTurn };
+  const command = { type: "commandExecution", id: "child-cmd", command: "printf notes" };
+  try {
+    codex.seed(parent, { permissions: askFirst });
+    const finished = [
+      ["item/completed", { ...lane, item: { ...command, status: "completed", exitCode: 0, aggregatedOutput: "notes" } }],
+      ["turn/completed", { threadId: native, turn: { id: childTurn, status: "completed" } }]
+    ];
+    const question = asynchronous ? {
+      background: [
+        ["item/completed", { ...lane, item: {
+          type: "agentMessage", id: "question-child", delivery: "async",
+          questions: [{ title: "Child database?", options: ["SQLite", "Postgres"] }]
+        } }],
+        ...finished
+      ]
+    } : {
+      backgroundAsk: ["item/tool/requestUserInput", {
+        ...lane, itemId: command.id, questions: [{ id: "db", header: "Database", question: "Child database?" }]
+      }],
+      then: finished
+    };
+    codex.script("Delegate with approval", [
+      ["item/started", { item: call }],
+      { spawn: native, direct: false },
+      ["turn/started", { threadId: native, turn: { id: childTurn } }],
+      ["item/started", { ...lane, item: command }],
+      { ...question, afterFile: "ask-child" },
+      ["item/completed", { item: { ...call, status: "completed" } }],
+      ["item/completed", { item: { type: "agentMessage", id: "parent-finished", text: "Reader started." } }]
+    ]);
+    await codex.start();
+    await codex.prompt(parent, "Delegate with approval");
+    const parentRows = await codex.idles(parent);
+    const child = toolCalls(parentRows).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID;
+    assert.ok(child);
+    codex.go("ask-child");
+    await codex.idles(child);
+    const forms = await codex.forms(parent);
+    assert.equal(forms.length, 1);
+    const starts = () => codex.sent("turn/start").filter(
+      line => line.params.clientUserMessageId?.startsWith("msg_ask_")
+    );
+    await check({ codex, parent, child, native, form: forms[0], starts });
+  } finally {
+    await codex.close();
+  }
+}
+
+for (const asynchronous of [false, true]) {
+  test(`a posted child question starts the next turn on the asking thread (async=${asynchronous})`,
+    { timeout: 90000 }, () => childQuestion(async ({ codex, parent, native, form, starts }) => {
+      const answer = asynchronous ? { q0: "SQLite" } : { db: "SQLite" };
+      assert.equal((await codex.replyForm(parent, form.id, answer)).status, 200);
+      const sent = await until(() => starts()[0], "The answer never started a turn.");
+      assert.equal(sent.params.threadId, native);
+    }, asynchronous));
+}
+
+test("a refused child answer stays retryable across restart", { timeout: 90000 }, () =>
+  childQuestion(async ({ codex, parent, child, native, form, starts }) => {
+    // The existing child thread uses its own model, so turn/start omits model.
+    const gate = path.join(codex.root, "codex-turn-refusals.json");
+    write(gate, JSON.stringify({ undefined: "temporary failure" }));
+    const reply = () => codex.replyForm(parent, form.id, { db: "SQLite" });
+    const failed = await reply();
+    await until(() => starts().length === 2, "Expected start and retry after thread/resume.");
+    assert.ok(failed.status >= 400);
+    assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+    await codex.stop();
+    write(gate, "{}");
+    await codex.start();
+    assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+    assert.equal((await reply()).status, 200);
+    await codex.idles(child, 2);
+    assert.deepEqual(starts().map(line => line.params.threadId), [native, native, native]);
+    assert.equal(new Set(starts().map(line => line.params.clientUserMessageId)).size, 1);
+    assert.deepEqual(await codex.forms(parent), []);
+  }));
+
+test("dismissing an idle child's question leaves it idle", { timeout: 90000 }, () =>
+  childQuestion(async ({ codex, parent, form, starts }) => {
+    assert.equal((await codex.dismissForm(parent, form.id)).status, 200);
+    assert.deepEqual(await codex.forms(parent), []);
+    await codex.stop();
+    assert.deepEqual(starts(), []);
+  }));

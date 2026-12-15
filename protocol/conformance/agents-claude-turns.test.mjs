@@ -928,9 +928,9 @@ describe("Claude Code's permissions", () => {
     assertMatch((await box.claude.answered(id, "c9")).response, { behavior: "allow" });
     const question = await until(async () => (await sessionAsks(box.claude.listener, id)).find(ask => ask.kind === "question"), "No card for the question.");
     assertMatch(question.questions[0], { question: "Which size?", options: [{ value: "Small" }, { value: "Large" }] });
-    await answerSessionAsk(box.claude.listener, id, question.id, { answers: { [question.questions[0].key]: "Large" } });
-    assertMatch((await box.claude.answered(id, "q9")).response, { behavior: "allow", updatedInput: { questions, answers: { "Which size?": "Large" } } });
     await box.claude.idles(id);
+    await answerSessionAsk(box.claude.listener, id, question.id, { answers: { [question.questions[0].key]: "Large" } });
+    await until(() => box.claude.heard().some(line => line.type === "user" && line.message.content.some(part => part.text?.includes("Which size?") && part.text.includes("Large"))), "The answer never started a new turn.");
     assert.deepEqual(await sessionAsks(box.claude.listener, id), []);
   });
 
@@ -1114,20 +1114,14 @@ describe("Claude Code's permissions", () => {
       canUse("q3", "AskUserQuestion", { questions }, "toolu_3"), { reply: "q3" },
       result(["$UUID"]),
     ]);
-    const form = async () => until(async () => (await box.claude.forms(id))[0], "No form.");
-    const first = await form();
-    assertMatch(first.fields[0], { title: "Database", description: "Which database?", options: [{ value: "Postgres" }, { value: "SQLite", description: "One file" }] });
-    assertMatch(first.metadata, { kind: "question", tool: { id: "toolu_1" } });
-    assert.equal((await box.claude.replyForm(id, first.id, { q0: "SQLite" })).status, 200);
-    assertMatch((await box.claude.answered(id, "q1")).response, { behavior: "allow", updatedInput: { questions, answers: { "Which database?": "SQLite" } } });
-    const second = await until(async () => (await box.claude.forms(id)).find(each => each.id !== first.id), "No second form.");
-    assert.equal((await box.claude.dismissForm(id, second.id)).status, 200);
-    assertMatch((await box.claude.answered(id, "q2")).response, { behavior: "deny" });
-    // Turned down by its box, with words: those are what it hears.
-    const third = await until(async () => (await box.claude.forms(id)).find(each => each.id !== first.id && each.id !== second.id), "No third form.");
-    assert.equal((await box.claude.dismissForm(id, third.id, "Leave it for now.")).status, 200);
-    assertMatch((await box.claude.answered(id, "q3")).response, { behavior: "deny", message: "Leave it for now." });
     await box.claude.idles(id);
+    const forms = await box.claude.forms(id);
+    assert.equal(forms.length, 3);
+    const [first, second, third] = [1, 2, 3].map(n => forms.find(each => each.metadata.tool.id === "toolu_" + n));
+    assert.equal((await box.claude.dismissForm(id, second.id)).status, 200);
+    assert.equal((await box.claude.replyForm(id, first.id, { q0: "SQLite" })).status, 200);
+    assert.equal((await box.claude.dismissForm(id, third.id, "Leave it for now.")).status, 200);
+    assert.deepEqual(await box.claude.forms(id), []);
   });
 });
 

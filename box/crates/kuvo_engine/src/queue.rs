@@ -3221,10 +3221,16 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                 .await?;
         }
         QueueEvent::Hold(_) | QueueEvent::Failed(_) => {
+            // The failure event can trail a new answer to an earlier question.
+            // That explicit send must survive both inbox reads, including when
+            // it arrives between them. A deliberate Stop still holds messages.
+            let late_answer = |row: &Inbox| matches!(operation, QueueEvent::Failed(_))
+                && row.send_now && row.id.starts_with("msg_ask_");
             let mut moved = Vec::new();
             for item in waiting
                 .iter()
                 .filter(|row| row.delivery == Delivery::Steer && !saved.held.contains(&row.id))
+                .filter(|row| !late_answer(row))
             {
                 if set_delivery(engine, lease, session, &item.id, Delivery::Queue)
                     .await
@@ -3233,7 +3239,8 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                     moved.push(item.id.clone());
                 }
             }
-            let remaining = inbox(engine, lease, session).await.unwrap_or(entries);
+            let mut remaining = inbox(engine, lease, session).await.unwrap_or(entries);
+            remaining.retain(|row| !late_answer(row));
             for summary in remaining.iter().filter(|row| !row.is_message()) {
                 let _ = lease.take_back(engine, session, &summary.id).await;
             }

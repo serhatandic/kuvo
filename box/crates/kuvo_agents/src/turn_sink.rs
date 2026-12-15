@@ -335,6 +335,10 @@ impl AskSink for AskPort {
         })
     }
 
+    fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
+        Box::pin(self.asks.post_question(ask))
+    }
+
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
         Box::pin(async move {
             let asked = std::time::Instant::now();
@@ -354,6 +358,9 @@ impl AskSink for AskPort {
     }
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         Box::pin(self.asks.cancel(id))
+    }
+    fn native_closed<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        Box::pin(self.asks.native_closed(id))
     }
 
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {
@@ -412,6 +419,10 @@ impl AskSink for ResidentSink {
     fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision> {
         self.port.permission(ask)
     }
+    fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
+        Box::pin(self.port.post_question(ask))
+    }
+
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
         self.port.question(ask)
     }
@@ -420,6 +431,9 @@ impl AskSink for ResidentSink {
     }
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         self.port.cancel_ask(id)
+    }
+    fn native_closed<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        self.port.native_closed(id)
     }
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {
         self.port.cancel_asks()

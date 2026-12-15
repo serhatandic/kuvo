@@ -1,6 +1,7 @@
 //! A conversation's Codex thread: loaded in the account's app-server, its turns started and
 //! steered, what Codex says made its steps, and what it asks put to you.
 
+use crate::session::field_text;
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{HashMap, HashSet},
@@ -105,7 +106,7 @@ enum Command {
     ResumeRoutine(String, Prompt, Reply<Steer>),
     Interrupt(String, Reply<()>),
     Resolve(SteerReceipt, Reply<Option<bool>>),
-    ChildRoute(String, Reply<Option<String>>),
+    ChildRoute(String, Option<CardAnswer>, Reply<Option<String>>),
     ChildStop(String, Reply<bool>),
     ChildPrompt(String, Prompt, crate::subagent::ResumeChild, Reply<bool>),
     Handover(Reply<()>),
@@ -258,10 +259,11 @@ impl Thread for Conversation {
     fn child_input<'a>(
         &'a self,
         child: &'a str,
+        answer: Option<CardAnswer>,
     ) -> AdapterCall<'a, Option<crate::subagent::ChildSender>> {
         Box::pin(async move {
             let Some(native) = self
-                .send(|reply| Command::ChildRoute(child.into(), reply))
+                .send(|reply| Command::ChildRoute(child.into(), answer, reply))
                 .await?
             else {
                 return Ok(None);
@@ -356,6 +358,8 @@ struct Active {
     routine: bool,
     /// Earlier cards to recover from the holder without replaying prior work.
     replay_cards: HashSet<String>,
+    // Earlier checkpoints keep the native turn open for their cards and receipts.
+    legacy_cards: bool,
     stopping: bool,
     stopped_asking: bool,
     problem: Option<String>,
@@ -423,6 +427,12 @@ struct KnownSpawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     direct: Option<bool>,
 }
+impl KnownSpawn {
+    fn accepts(&self, answer: Option<CardAnswer>) -> bool {
+        self.direct == Some(true) || answer.is_some()
+    }
+}
+
 fn agent_title(path: Option<&str>) -> Option<String> {
     let last = path?
         .split('/')
@@ -713,7 +723,7 @@ impl Actor {
                 };
                 let _ = reply.send(Ok(stop));
             }
-            Command::ChildRoute(child, reply) => {
+            Command::ChildRoute(child, answer, reply) => {
                 let native = self
                     .state
                     .get("codexSubagents")
@@ -721,7 +731,7 @@ impl Actor {
                     .and_then(|map| {
                         map.iter().find_map(|(native, value)| {
                             let known = serde_json::from_value::<KnownSpawn>(value.clone()).ok()?;
-                            (known.session_id == child && known.direct == Some(true))
+                            (known.session_id == child && known.accepts(answer))
                                 .then(|| native.clone())
                         })
                     });
@@ -1127,6 +1137,7 @@ impl Actor {
             routine_window: None,
             routine: false,
             replay_cards: HashSet::new(),
+            legacy_cards: false,
             stopping: false,
             stopped_asking: false,
             billing: None,
@@ -1215,7 +1226,7 @@ impl Actor {
         let from = server.rpc.seen();
         let mut turn_note = self.active.as_ref().filter(|_|!compact).map(|active|json!({
             "session":self.session,"from":from,"turn":active.id,
-            "state":{"model":crate::session::ModelRef{provider:active.input.provider.clone(),id:active.input.model.clone(),variant:active.input.effort.clone()}}
+            "state":{"postedQuestions":!active.legacy_cards,"model":crate::session::ModelRef{provider:active.input.provider.clone(),id:active.input.model.clone(),variant:active.input.effort.clone()}}
         }));
         let previous = server.turn_note(&native);
         if !self.cards.is_empty() && let (Some(note), Some(old)) = (&mut turn_note, &previous) {
@@ -1423,6 +1434,7 @@ impl Actor {
             input: start,
             turn,
             from: Some(note.state.as_ref().and_then(|s| s["nativeFrom"].as_u64()).unwrap_or(note.from)),
+            legacy_cards: !note.state.as_ref().is_some_and(|s| s["postedQuestions"] == true),
             replay_cards: note.state.as_ref().and_then(|s| s["openCards"].as_array())
                 .into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
             between: false,
@@ -1578,7 +1590,7 @@ impl Actor {
                 server.rpc.respond(id, asks::unasked(&method)).await;
                 return Ok(());
             };
-            let Some(sink) = lane.handle.asks() else {
+            let Some(sink) = lane.handle.direct_asks() else {
                 server.rpc.respond(id, asks::unasked(&method)).await;
                 return Ok(());
             };
@@ -2201,7 +2213,7 @@ impl Actor {
         resume: crate::subagent::ResumeChild,
     ) -> io::Result<bool> {
         let Some(known) =
-            known_spawn(&self.state, native).filter(|known| known.direct == Some(true))
+            known_spawn(&self.state, native).filter(|known| known.accepts(prompt.card_answer))
         else {
             return Ok(false);
         };
@@ -2358,6 +2370,12 @@ impl Actor {
         {
             child.turn_id = Some(turn.into());
         }
+        if let Some((item, questions)) = message_questions(method, params)
+            && let Some(sink) = child.handle.direct_asks()
+        {
+            let card = question_card(format!("codex-question-{item}"), &questions);
+            sink.post_question(card).await?;
+        }
         if method == "turn/started" {
             child.lane.start_step();
         } else {
@@ -2462,42 +2480,17 @@ impl Actor {
         if active.between && method != "turn/started" {
             return Ok(());
         }
-        // A question for you, its words shown as they are: asked now, whatever it does next.
-        if method == "item/completed" && params["item"]["type"] == "agentMessage" {
-            let titles: Vec<(String, Vec<String>)> = params["item"]["questions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|question| {
-                    let title = question["title"]
-                        .as_str()
-                        .filter(|title| !title.is_empty())?;
-                    let options = question["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    Some((title.to_owned(), options))
-                })
-                .collect();
-            if !titles.is_empty() {
-                let item = params["item"]["id"]
-                    .as_str()
-                    .unwrap_or("question")
-                    .to_owned();
-                let already_heard = active.from.is_some()
-                    && thread.zip(turn).is_some_and(|(thread, turn)| {
-                        self.server.as_ref().is_some_and(|server| {
-                            server.settled_questions.contains(thread, turn, &item)
-                        })
-                    });
-                // (What it heard before asking this isn't what a sleep from here on is about.)
-                self.answered.retain(|each| !each.heard);
-                if !already_heard {
-                    self.ask(item, titles);
-                }
+        if let Some((item, titles)) = message_questions(method, params) {
+            let already_heard = active.from.is_some()
+                && thread.zip(turn).is_some_and(|(thread, turn)| {
+                    self.server.as_ref().is_some_and(|server| {
+                        server.settled_questions.contains(thread, turn, &item)
+                    })
+                });
+            // (What it heard before asking this isn't what a sleep from here on is about.)
+            self.answered.retain(|each| !each.heard);
+            if !already_heard {
+                self.ask(item, titles).await?;
             }
         }
         if replay_card { return Ok(()); }
@@ -2741,46 +2734,18 @@ impl Actor {
 
     /// A question Codex asked (its request_user_input_async), put to you as it's asked: its tool
     /// returns at once, and the answer goes into its turn, or starts the next.
-    fn ask(&mut self, item: String, questions: Vec<(String, Vec<String>)>) {
-        let Some(active) = &self.active else { return };
+    async fn ask(&mut self, item: String, questions: Questions) -> io::Result<()> {
+        let Some(active) = &self.active else { return Ok(()) };
         let sink = active.sink.clone();
         let stable = format!("codex-question-{item}");
         if self.cards.contains_key(&stable) {
-            return;
+            return Ok(());
         }
-        let fields = questions
-            .iter()
-            .enumerate()
-            .map(|(index, (title, options))| Field {
-                key: format!("q{index}"),
-                title: Some("Question".into()),
-                description: Some(title.clone()),
-                required: true,
-                kind: FieldKind::String {
-                    options: options
-                        .iter()
-                        .map(|option| FormOption {
-                            value: option.clone(),
-                            label: option.clone(),
-                            description: None,
-                        })
-                        .collect(),
-                    custom: true,
-                    format: None,
-                },
-            })
-            .collect();
-        let ask = QuestionAsk {
-            id: stable.clone(),
-            title: if questions.len() == 1 {
-                "Question".into()
-            } else {
-                "Questions".into()
-            },
-            fields,
-            tool_call_id: None,
-            metadata: Map::new(),
-        };
+        let ask = question_card(stable.clone(), &questions);
+        if !active.legacy_cards {
+            sink.post_question(ask).await?;
+            return Ok(());
+        }
         let titles: Vec<String> = questions.into_iter().map(|(title, _)| title).collect();
         let task = self.replies.spawn({
             let stable = stable.clone();
@@ -2816,6 +2781,7 @@ impl Actor {
                 stable,
             },
         );
+        Ok(())
     }
 
     /// Your message, into the turn under way (Codex's turn/steer): it answers its questions too.
@@ -3302,6 +3268,70 @@ impl Actor {
 }
 
 /// Its background terminals as its app-server lists them; none when that failed.
+type Questions = Vec<(String, Vec<String>)>;
+
+fn message_questions(method: &str, params: &Value) -> Option<(String, Questions)> {
+    if method != "item/completed" || params["item"]["type"] != "agentMessage" {
+        return None;
+    }
+    let titles: Questions = params["item"]["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|question| {
+            let title = question["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())?;
+            let options = question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            Some((title.to_owned(), options))
+        })
+        .collect();
+    let item = params["item"]["id"].as_str().unwrap_or("question");
+    (!titles.is_empty()).then(|| (item.to_owned(), titles))
+}
+
+fn question_card(stable: String, questions: &[(String, Vec<String>)]) -> QuestionAsk {
+    let fields = questions
+        .iter()
+        .enumerate()
+        .map(|(index, (title, options))| Field {
+            key: format!("q{index}"),
+            title: Some("Question".into()),
+            description: Some(title.clone()),
+            required: true,
+            kind: FieldKind::String {
+                options: options
+                    .iter()
+                    .map(|option| FormOption {
+                        value: option.clone(),
+                        label: option.clone(),
+                        description: None,
+                    })
+                    .collect(),
+                custom: true,
+                format: None,
+            },
+        })
+        .collect();
+    QuestionAsk {
+        id: stable,
+        title: if questions.len() == 1 {
+            "Question".into()
+        } else {
+            "Questions".into()
+        },
+        fields,
+        tool_call_id: None,
+        metadata: Map::new(),
+    }
+}
+
 async fn list_terminals(server: &Server, thread: &str) -> Option<Vec<Listed>> {
     let mut listed = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -3365,21 +3395,6 @@ fn answer_turn<'a>(thread: &'a Value, message: &str) -> Option<&'a str> {
     })
 }
 
-pub(super) fn field_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .map_or_else(|| item.to_string(), str::to_owned)
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
 
 /// The approval policy and sandbox a turn starts with: Approve All asks so your rules can answer
 /// what Codex's own rules ask about, Ask First and Plan ask before all but a look.

@@ -530,12 +530,13 @@ pub fn next_in_line(
 ) -> Option<usize> {
     let free = |input: &Input| input.steer_receipt.is_none()
         && input.start_state != Some(StartState::Handing) && !handing(&input.id);
-    let mut next = None;
-    if ended_succeeded || go {
-        next = line
-            .iter()
-            .position(|input| input.delivery == Delivery::Steer && free(input));
-    }
+    // An answer can arrive while the failing turn is still listed as running.
+    // Its durable Send Now applies only to that answer. Stop clears it.
+    let mut next = line.iter().position(|input| {
+        input.delivery == Delivery::Steer
+            && (ended_succeeded || go || (input.send_now && input.card_answer.is_some()))
+            && free(input)
+    });
     if ended_succeeded && next.is_none() {
         next = line.iter().position(free);
     }
