@@ -106,7 +106,7 @@ enum Command {
     ResumeRoutine(String, Prompt, Reply<Steer>),
     Interrupt(String, Reply<()>),
     Resolve(SteerReceipt, Reply<Option<bool>>),
-    ChildRoute(String, Reply<Option<String>>),
+    ChildRoute(String, Option<CardAnswer>, Reply<Option<String>>),
     ChildStop(String, Reply<bool>),
     ChildPrompt(String, Prompt, crate::subagent::ResumeChild, Reply<bool>),
     Handover(Reply<()>),
@@ -259,10 +259,11 @@ impl Thread for Conversation {
     fn child_input<'a>(
         &'a self,
         child: &'a str,
+        answer: Option<CardAnswer>,
     ) -> AdapterCall<'a, Option<crate::subagent::ChildSender>> {
         Box::pin(async move {
             let Some(native) = self
-                .send(|reply| Command::ChildRoute(child.into(), reply))
+                .send(|reply| Command::ChildRoute(child.into(), answer, reply))
                 .await?
             else {
                 return Ok(None);
@@ -426,6 +427,12 @@ struct KnownSpawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     direct: Option<bool>,
 }
+impl KnownSpawn {
+    fn accepts(&self, answer: Option<CardAnswer>) -> bool {
+        self.direct == Some(true) || answer.is_some()
+    }
+}
+
 fn agent_title(path: Option<&str>) -> Option<String> {
     let last = path?
         .split('/')
@@ -716,7 +723,7 @@ impl Actor {
                 };
                 let _ = reply.send(Ok(stop));
             }
-            Command::ChildRoute(child, reply) => {
+            Command::ChildRoute(child, answer, reply) => {
                 let native = self
                     .state
                     .get("codexSubagents")
@@ -724,7 +731,7 @@ impl Actor {
                     .and_then(|map| {
                         map.iter().find_map(|(native, value)| {
                             let known = serde_json::from_value::<KnownSpawn>(value.clone()).ok()?;
-                            (known.session_id == child && known.direct == Some(true))
+                            (known.session_id == child && known.accepts(answer))
                                 .then(|| native.clone())
                         })
                     });
@@ -1583,7 +1590,7 @@ impl Actor {
                 server.rpc.respond(id, asks::unasked(&method)).await;
                 return Ok(());
             };
-            let Some(sink) = lane.handle.asks() else {
+            let Some(sink) = lane.handle.direct_asks() else {
                 server.rpc.respond(id, asks::unasked(&method)).await;
                 return Ok(());
             };
@@ -2206,7 +2213,7 @@ impl Actor {
         resume: crate::subagent::ResumeChild,
     ) -> io::Result<bool> {
         let Some(known) =
-            known_spawn(&self.state, native).filter(|known| known.direct == Some(true))
+            known_spawn(&self.state, native).filter(|known| known.accepts(prompt.card_answer))
         else {
             return Ok(false);
         };

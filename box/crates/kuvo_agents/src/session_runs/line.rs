@@ -987,11 +987,16 @@ impl Service {
         // (Read from the conversation as a whole: one kept without metadata, a model or a title
         // has none, and never stops its computer's conversations.)
         let fields = Value::Object(fields);
-        let route =
+        // A child can solicit an answer even when it takes no unsolicited messages.
+        // Never pass a card answer on to the parent.
+        let route = if input.card_answer.is_some() {
+            Messages::Direct
+        } else {
             serde_json::from_value::<Messages>(fields["metadata"]["kuvo"]["messages"].clone())
                 .unwrap_or_else(|_| Messages::None {
                     note: kuvo_store::helper_message_note(None),
-                });
+                })
+        };
         match route {
             Messages::None { .. } => {
                 let parent = self.store.read(parent).await?;
@@ -1019,7 +1024,7 @@ impl Service {
         if matches!(route, Messages::Direct) {
             self.arm_idle(state, parent);
             let thread=self.thread(parent,provider).await.map_err(|_|refused("This subagent's agent isn't connected: write to the conversation that started it."))?;
-            let send=thread.child_input(session).await?.ok_or_else(||refused(&format!("{name} has let this subagent go: write to the conversation that started it, which can pick it up again.")))?;
+            let send=thread.child_input(session, input.card_answer).await?.ok_or_else(||refused(&format!("{name} has let this subagent go: write to the conversation that started it, which can pick it up again.")))?;
             input.delivery = Delivery::Steer;
             let _ = self.events.send(InboxEvent::Enqueued {
                 session: session.into(),

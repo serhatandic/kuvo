@@ -129,6 +129,15 @@ impl ChildTurn {
             .cloned()
             .map(|port| port as Arc<dyn crate::session::AskSink>)
     }
+    /// For providers that can steer or restart this specific native child.
+    pub(crate) fn direct_asks(&self) -> Option<Arc<dyn crate::session::AskSink>> {
+        let port = self.permissions.get()?;
+        Some(Arc::new(crate::turn_sink::AskPort {
+            asks: port.asks.clone().with_child_replies(self.id.clone()),
+            policy: port.policy.clone(),
+        }))
+    }
+
     pub(crate) fn attach_parent_asks(&self, parent: &crate::turn_sink::AskPort) {
         if let Some(turn) = self.running_turn() {
             let _ = self.permissions.set(Arc::new(crate::turn_sink::AskPort {

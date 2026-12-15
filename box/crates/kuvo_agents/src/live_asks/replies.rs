@@ -57,7 +57,7 @@ pub(super) async fn read(
     sessions: Option<&Path>,
     key: &AskKey,
     ask: &Ask,
-    posted: bool,
+    posted_to: Option<&str>,
 ) -> io::Result<Option<Reply>> {
     let Some(sessions) = sessions else {
         return Ok(None);
@@ -80,15 +80,16 @@ pub(super) async fn read(
     .await??;
     if reply.is_none()
         && question
-        && (posted || key.answer_message().is_some())
+        && (posted_to.is_some() || key.answer_message().is_some())
     {
         let message = key.posted_message();
+        let target = posted_to.unwrap_or(&key.session);
         // The message line is committed first, in the old-readable agent
         // record. A crash between that commit and the reply marker must not
         // publish an unanswered card again.
         let store = crate::session_store::SessionStore::new(sessions.to_owned());
         if let Some(input) = store
-            .line(&key.session)
+            .line(target)
             .await?
             .and_then(|line| line.into_iter().find(|input| input.id == message))
         {
@@ -100,7 +101,7 @@ pub(super) async fn read(
                 dismissed,
             })));
         }
-        if store.has_message(&key.session, &message).await? {
+        if store.has_message(target, &message).await? {
             return Ok(Some(Reply::Question(crate::session::Answer::Queued {
                 message,
                 dismissed: false,

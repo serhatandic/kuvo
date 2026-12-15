@@ -274,6 +274,7 @@ pub trait Thread: Send + Sync {
     fn child_input<'a>(
         &'a self,
         _child: &'a str,
+        _answer: Option<CardAnswer>,
     ) -> AdapterCall<'a, Option<crate::subagent::ChildSender>> {
         Box::pin(async { Ok(None) })
     }

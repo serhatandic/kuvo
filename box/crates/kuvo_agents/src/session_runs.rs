@@ -784,12 +784,12 @@ impl SessionRuns {
         if matches!(answer, Answer::Queued { .. }) {
             return Err(ErrorKind::InvalidInput.into());
         }
-        let (ask, posted) = {
+        let (ask, posted, child) = {
             let pending = self.asks.pending();
             let current = pending.borrow();
             let found = current.get(&key).ok_or(ErrorKind::NotFound)?;
             match &found.ask {
-                Ask::Question(ask) => (ask.clone(), found.posted),
+                Ask::Question(ask) => (ask.clone(), found.posted, found.child.clone()),
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };
@@ -832,7 +832,7 @@ impl SessionRuns {
         // An answer wakes the waiting turn even if the resident is replaced
         // before it can hand the message over. Use the same receipt as Send Now.
         input.send_now = true;
-        self.prompt(key.session.clone(), input, None).await?;
+        self.prompt(child.unwrap_or_else(|| key.session.clone()), input, None).await?;
         // The line is durable now, even if the adapter has already cancelled
         // the card or the resident is making way. The marker is only for
         // suppressing a duplicate card; the line and its receipt own delivery.

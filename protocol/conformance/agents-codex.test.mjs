@@ -2874,3 +2874,50 @@ test("Codex receives Kuvo skills, with a switch taking effect without a new app-
       codex.script(words, [["item/completed", {item:{type:"agentMessage", id:words, text:"Done."}}]]);
   });
 });
+
+test("a posted child question starts the next turn on the asking thread", { timeout: 90000 }, async () => {
+  const codex = await scriptedCodex();
+  const parent = "ses_childAsk", native = "native-child-ask", childTurn = "child-ask-turn";
+  const call = {
+    type: "collabAgentToolCall", id: "spawn-ask", tool: "spawnAgent", prompt: "Check the notes",
+    receiverThreadIds: [native], status: "inProgress"
+  };
+  const lane = { threadId: native, turnId: childTurn };
+  const command = { type: "commandExecution", id: "child-cmd", command: "printf notes" };
+  try {
+    codex.seed(parent, { permissions: askFirst });
+    codex.script("Delegate with approval", [
+      ["item/started", { item: call }],
+      { spawn: native, direct: false },
+      ["turn/started", { threadId: native, turn: { id: childTurn } }],
+      ["item/started", { ...lane, item: command }],
+      {
+        backgroundAsk: ["item/tool/requestUserInput", {
+          ...lane, itemId: command.id, questions: [{ id: "db", header: "Database", question: "Child database?" }]
+        }],
+        afterFile: "ask-child",
+        then: [
+          ["item/completed", { ...lane, item: { ...command, status: "completed", exitCode: 0, aggregatedOutput: "notes" } }],
+          ["turn/completed", { threadId: native, turn: { id: childTurn, status: "completed" } }]
+        ]
+      },
+      ["item/completed", { item: { ...call, status: "completed" } }],
+      ["item/completed", { item: { type: "agentMessage", id: "parent-finished", text: "Reader started." } }]
+    ]);
+    await codex.start();
+    await codex.prompt(parent, "Delegate with approval");
+    const parentRows = await codex.idles(parent);
+    const child = toolCalls(parentRows).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID;
+    assert.ok(child);
+    codex.go("ask-child");
+    const form = await until(async () => (await codex.forms(parent))[0], "No child ask");
+    await codex.idles(child);
+    assert.equal((await codex.replyForm(parent, form.id, { db: "SQLite" })).status, 200);
+    const sent = await until(() => codex.sent("turn/start").find(
+      line => line.params.clientUserMessageId?.startsWith("msg_ask_")
+    ), "The answer never started a turn.");
+    assert.equal(sent.params.threadId, native);
+  } finally {
+    await codex.close();
+  }
+});

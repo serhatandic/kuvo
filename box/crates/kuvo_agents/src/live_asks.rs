@@ -56,6 +56,7 @@ pub enum Ask {
 pub struct PendingAsk {
     pub ask: Ask,
     pub(crate) posted: bool,
+    pub(crate) child: Option<String>,
     pub at: u64,
 }
 
@@ -70,7 +71,7 @@ type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
     Restored(ResultSender<()>),
-    Post(AskKey, QuestionAsk, ResultSender<Option<Reply>>),
+    Post(AskKey, QuestionAsk, Option<String>, ResultSender<Option<Reply>>),
     Ask(
         AskKey,
         Ask,
@@ -95,6 +96,7 @@ enum Withdrawal {
 
 struct Pending {
     ask: Ask,
+    child: Option<String>,
     at: u64,
     policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
     // Posted questions outlive the native request and its turn.
@@ -196,6 +198,7 @@ impl LiveAsks {
     pub fn for_turn(&self, session: String, turn: String) -> TurnAsks {
         TurnAsks {
             book: self.clone(),
+            child: None,
             session,
             turn,
             ended: Arc::new(AtomicBool::new(false)),
@@ -238,6 +241,8 @@ impl LiveAsks {
 #[derive(Clone)]
 pub struct TurnAsks {
     book: LiveAsks,
+    // Child cards are visible in the parent, but answered on the asking thread.
+    child: Option<String>,
     session: String,
     turn: String,
     ended: Arc<AtomicBool>,
@@ -279,6 +284,10 @@ impl TurnAsks {
     }
     pub(crate) fn child(&self, turn: String) -> Self {
         self.book.for_turn(self.session.clone(), turn)
+    }
+    pub(crate) fn with_child_replies(mut self, child: String) -> Self {
+        self.child = Some(child);
+        self
     }
     /// Explicit answers precede a new automatic permission decision. The
     /// caller still checks current blocks before replaying an approval.
@@ -353,7 +362,7 @@ impl TurnAsks {
         // A native response sealed by an older resident still belongs to its RPC.
         if let Some(Reply::Question(answer)) = self
             .book
-            .call(|result| Command::Post(key, ask, result))
+            .call(|result| Command::Post(key, ask, self.child.clone(), result))
             .await?
             && !matches!(answer, Answer::Queued { .. })
         {
@@ -453,14 +462,17 @@ async fn run(
         let mut answered = None;
         let mut joined = None;
         let reply = match command {
-            Command::Post(key, question, result) => {
+            Command::Post(key, question, child, result) => {
                 // Keep freezes user replies, but the holder can still send a new
                 // question until detach. Persist it before releasing the RPC so
                 // the next resident can restore it even without a holder replay.
                 let ask = Ask::Question(question.clone());
-                let outcome = match replies::read(sessions.as_deref(), &key, &ask, true).await {
+                let target = child.as_deref().unwrap_or(&key.session);
+                let outcome = match replies::read(sessions.as_deref(), &key, &ask, Some(target)).await {
                     Ok(None) => {
-                        let saved = posted::post(sessions.as_deref(), &mut pending, key, question).await;
+                        let saved = posted::post(
+                            sessions.as_deref(), &mut pending, key, question, child,
+                        ).await;
                         if saved.is_ok() {
                             publish(&published, &pending);
                         }
@@ -479,7 +491,10 @@ async fn run(
                 let replay = if kept {
                     Err(stopped())
                 } else {
-                    replies::read(sessions.as_deref(), &key, &ask, true).await
+                    let target = pending.get(&key)
+                        .and_then(|entry| entry.child.as_deref())
+                        .unwrap_or(&key.session);
+                    replies::read(sessions.as_deref(), &key, &ask, Some(target)).await
                 };
                 if let Ok(Some(reply)) = &replay {
                     let _ = ended.send(Ended {
@@ -506,6 +521,7 @@ async fn run(
                 }
                 if retired.load(Ordering::Acquire) {
                     Pending {
+                        child: None,
                         ask,
                         at: 0,
                         policy,
@@ -524,7 +540,7 @@ async fn run(
                     continue;
                 }
                 if !kept {
-                    match replies::read(sessions.as_deref(), &key, &ask, false).await {
+                    match replies::read(sessions.as_deref(), &key, &ask, None).await {
                         Ok(Some(reply)) => {
                             let _ = answer.send(Ok(reply.clone()));
                             let _ = ended.send(Ended {
@@ -552,6 +568,7 @@ async fn run(
                 pending.insert(
                     key,
                     Pending {
+                        child: None,
                         ask,
                         at,
                         policy,
@@ -692,6 +709,7 @@ fn publish(published: &watch::Sender<Snapshot>, pending: &BTreeMap<AskKey, Pendi
                     key.clone(),
                     PendingAsk {
                         posted: entry.answer.is_none(),
+                        child: entry.child.clone(),
                         ask: entry.ask.clone(),
                         at: entry.at,
                     },
