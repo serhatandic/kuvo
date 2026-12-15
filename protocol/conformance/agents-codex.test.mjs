@@ -2875,7 +2875,7 @@ test("Codex receives Kuvo skills, with a switch taking effect without a new app-
   });
 });
 
-test("a posted child question starts the next turn on the asking thread", { timeout: 90000 }, async () => {
+async function childQuestion(check, asynchronous = false) {
   const codex = await scriptedCodex();
   const parent = "ses_childAsk", native = "native-child-ask", childTurn = "child-ask-turn";
   const call = {
@@ -2886,21 +2886,30 @@ test("a posted child question starts the next turn on the asking thread", { time
   const command = { type: "commandExecution", id: "child-cmd", command: "printf notes" };
   try {
     codex.seed(parent, { permissions: askFirst });
+    const finished = [
+      ["item/completed", { ...lane, item: { ...command, status: "completed", exitCode: 0, aggregatedOutput: "notes" } }],
+      ["turn/completed", { threadId: native, turn: { id: childTurn, status: "completed" } }]
+    ];
+    const question = asynchronous ? {
+      background: [
+        ["item/completed", { ...lane, item: {
+          type: "agentMessage", id: "question-child", delivery: "async",
+          questions: [{ title: "Child database?", options: ["SQLite", "Postgres"] }]
+        } }],
+        ...finished
+      ]
+    } : {
+      backgroundAsk: ["item/tool/requestUserInput", {
+        ...lane, itemId: command.id, questions: [{ id: "db", header: "Database", question: "Child database?" }]
+      }],
+      then: finished
+    };
     codex.script("Delegate with approval", [
       ["item/started", { item: call }],
       { spawn: native, direct: false },
       ["turn/started", { threadId: native, turn: { id: childTurn } }],
       ["item/started", { ...lane, item: command }],
-      {
-        backgroundAsk: ["item/tool/requestUserInput", {
-          ...lane, itemId: command.id, questions: [{ id: "db", header: "Database", question: "Child database?" }]
-        }],
-        afterFile: "ask-child",
-        then: [
-          ["item/completed", { ...lane, item: { ...command, status: "completed", exitCode: 0, aggregatedOutput: "notes" } }],
-          ["turn/completed", { threadId: native, turn: { id: childTurn, status: "completed" } }]
-        ]
-      },
+      { ...question, afterFile: "ask-child" },
       ["item/completed", { item: { ...call, status: "completed" } }],
       ["item/completed", { item: { type: "agentMessage", id: "parent-finished", text: "Reader started." } }]
     ]);
@@ -2910,14 +2919,53 @@ test("a posted child question starts the next turn on the asking thread", { time
     const child = toolCalls(parentRows).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID;
     assert.ok(child);
     codex.go("ask-child");
-    const form = await until(async () => (await codex.forms(parent))[0], "No child ask");
     await codex.idles(child);
-    assert.equal((await codex.replyForm(parent, form.id, { db: "SQLite" })).status, 200);
-    const sent = await until(() => codex.sent("turn/start").find(
+    const forms = await codex.forms(parent);
+    assert.equal(forms.length, 1);
+    const starts = () => codex.sent("turn/start").filter(
       line => line.params.clientUserMessageId?.startsWith("msg_ask_")
-    ), "The answer never started a turn.");
-    assert.equal(sent.params.threadId, native);
+    );
+    await check({ codex, parent, child, native, form: forms[0], starts });
   } finally {
     await codex.close();
   }
-});
+}
+
+for (const asynchronous of [false, true]) {
+  test(`a posted child question starts the next turn on the asking thread (async=${asynchronous})`,
+    { timeout: 90000 }, () => childQuestion(async ({ codex, parent, native, form, starts }) => {
+      const answer = asynchronous ? { q0: "SQLite" } : { db: "SQLite" };
+      assert.equal((await codex.replyForm(parent, form.id, answer)).status, 200);
+      const sent = await until(() => starts()[0], "The answer never started a turn.");
+      assert.equal(sent.params.threadId, native);
+    }, asynchronous));
+}
+
+test("a refused child answer stays retryable across restart", { timeout: 90000 }, () =>
+  childQuestion(async ({ codex, parent, child, native, form, starts }) => {
+    // The existing child thread uses its own model, so turn/start omits model.
+    const gate = path.join(codex.root, "codex-turn-refusals.json");
+    write(gate, JSON.stringify({ undefined: "temporary failure" }));
+    const reply = () => codex.replyForm(parent, form.id, { db: "SQLite" });
+    const failed = await reply();
+    await until(() => starts().length === 2, "Expected start and retry after thread/resume.");
+    assert.ok(failed.status >= 400);
+    assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+    await codex.stop();
+    write(gate, "{}");
+    await codex.start();
+    assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+    assert.equal((await reply()).status, 200);
+    await codex.idles(child, 2);
+    assert.deepEqual(starts().map(line => line.params.threadId), [native, native, native]);
+    assert.equal(new Set(starts().map(line => line.params.clientUserMessageId)).size, 1);
+    assert.deepEqual(await codex.forms(parent), []);
+  }));
+
+test("dismissing an idle child's question leaves it idle", { timeout: 90000 }, () =>
+  childQuestion(async ({ codex, parent, form, starts }) => {
+    assert.equal((await codex.dismissForm(parent, form.id)).status, 200);
+    assert.deepEqual(await codex.forms(parent), []);
+    await codex.stop();
+    assert.deepEqual(starts(), []);
+  }));

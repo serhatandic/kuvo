@@ -196,11 +196,14 @@ pub(super) fn notices(store: crate::session_store::SessionStore, feed: crate::fe
     notices
 }
 
-/// A message for a subagent that the conversation that started it passes on: one for that one's
-/// line.
-pub(super) struct PassOn {
-    parent: String,
-    input: Input,
+/// A child message whose caller still needs a reply.
+enum PassOn {
+    Parent { parent: String, input: Input },
+    ChildAnswer {
+        parent: String,
+        input: Input,
+        accepted: tokio::sync::oneshot::Receiver<io::Result<bool>>,
+    },
 }
 
 /// A turn an agent began on its own, taken: it starts once nothing runs.
@@ -349,9 +352,28 @@ impl Service {
                 match self.enqueue(state, &session, *input, handoff).await {
                     // (For a subagent: in the line of the conversation that started it, in its
                     // place among that one's commands, now or once it's free.)
-                    Ok(Some(PassOn { parent, input })) => {
+                    Ok(Some(PassOn::Parent { parent, input })) => {
                         let request = Request::Prompt { session: parent, input: Box::new(input), handoff: None, reply };
                         Box::pin(self.handle(state, Command::Line(request))).await;
+                    }
+                    Ok(Some(PassOn::ChildAnswer { parent, input, accepted })) => {
+                        // Wait off the session actor. Until native acceptance the original
+                        // card is the durable retry, so write no transcript receipt yet.
+                        let service = self.clone();
+                        tokio::spawn(async move {
+                            let result = async {
+                                if !accepted.await.map_err(|_| ErrorKind::BrokenPipe)?? {
+                                    return Err(io::Error::other("The subagent didn't take the answer. Try again."));
+                                }
+                                let row = service.record(&session, &input).await?;
+                                service.delivered(&session, &id, row).await;
+                                Ok(())
+                            }.await;
+                            if let Some(commands) = service.commands.upgrade() {
+                                let _ = commands.send(Command::ChildInputFinished { parent, id }).await;
+                            }
+                            let _ = reply.send(result);
+                        });
                     }
                     answer => {
                         if answer.is_err() {
@@ -1026,12 +1048,6 @@ impl Service {
             let thread=self.thread(parent,provider).await.map_err(|_|refused("This subagent's agent isn't connected: write to the conversation that started it."))?;
             let send=thread.child_input(session, input.card_answer).await?.ok_or_else(||refused(&format!("{name} has let this subagent go: write to the conversation that started it, which can pick it up again.")))?;
             input.delivery = Delivery::Steer;
-            let _ = self.events.send(InboxEvent::Enqueued {
-                session: session.into(),
-                input: Box::new(input.clone()),
-            });
-            let row = self.record(session, &input).await?;
-            self.delivered(session, &input.id, row).await;
             let resume = crate::subagent::ResumeChild {
                 store: self.store.clone(),
                 feed: self.agents.feed().clone(),
@@ -1039,6 +1055,21 @@ impl Service {
                 parent: parent.into(),
                 thread: thread.clone(),
             };
+            if input.card_answer.is_some() {
+                let in_flight = &mut state.conversation(parent).child_inputs;
+                if in_flight.contains(&input.id) {
+                    return Err(io::Error::new(ErrorKind::AlreadyExists, "That answer is being sent."));
+                }
+                let accepted = send(input.prompt(), resume).await?;
+                in_flight.insert(input.id.clone());
+                return Ok(Some(PassOn::ChildAnswer { parent: parent.into(), input, accepted }));
+            }
+            let _ = self.events.send(InboxEvent::Enqueued {
+                session: session.into(),
+                input: Box::new(input.clone()),
+            });
+            let row = self.record(session, &input).await?;
+            self.delivered(session, &input.id, row).await;
             let name = name.to_owned();
             let answer = send(input.prompt(), resume.clone()).await;
             state
@@ -1123,7 +1154,7 @@ impl Service {
                 provider: provider.into(),
             },
         );
-        Ok(Some(PassOn { parent: parent.to_owned(), input: relay }))
+        Ok(Some(PassOn::Parent { parent: parent.to_owned(), input: relay }))
     }
     async fn relay_held(&self, state: &mut State, session: &str, id: &str, cancelled: bool) {
         let relay = if cancelled {

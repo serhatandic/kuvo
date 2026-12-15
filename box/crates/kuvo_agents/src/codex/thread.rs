@@ -2370,6 +2370,12 @@ impl Actor {
         {
             child.turn_id = Some(turn.into());
         }
+        if let Some((item, questions)) = message_questions(method, params)
+            && let Some(sink) = child.handle.direct_asks()
+        {
+            let card = question_card(format!("codex-question-{item}"), &questions);
+            sink.post_question(card).await?;
+        }
         if method == "turn/started" {
             child.lane.start_step();
         } else {
@@ -2474,42 +2480,17 @@ impl Actor {
         if active.between && method != "turn/started" {
             return Ok(());
         }
-        // A question for you, its words shown as they are: asked now, whatever it does next.
-        if method == "item/completed" && params["item"]["type"] == "agentMessage" {
-            let titles: Vec<(String, Vec<String>)> = params["item"]["questions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|question| {
-                    let title = question["title"]
-                        .as_str()
-                        .filter(|title| !title.is_empty())?;
-                    let options = question["options"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect();
-                    Some((title.to_owned(), options))
-                })
-                .collect();
-            if !titles.is_empty() {
-                let item = params["item"]["id"]
-                    .as_str()
-                    .unwrap_or("question")
-                    .to_owned();
-                let already_heard = active.from.is_some()
-                    && thread.zip(turn).is_some_and(|(thread, turn)| {
-                        self.server.as_ref().is_some_and(|server| {
-                            server.settled_questions.contains(thread, turn, &item)
-                        })
-                    });
-                // (What it heard before asking this isn't what a sleep from here on is about.)
-                self.answered.retain(|each| !each.heard);
-                if !already_heard {
-                    self.ask(item, titles).await?;
-                }
+        if let Some((item, titles)) = message_questions(method, params) {
+            let already_heard = active.from.is_some()
+                && thread.zip(turn).is_some_and(|(thread, turn)| {
+                    self.server.as_ref().is_some_and(|server| {
+                        server.settled_questions.contains(thread, turn, &item)
+                    })
+                });
+            // (What it heard before asking this isn't what a sleep from here on is about.)
+            self.answered.retain(|each| !each.heard);
+            if !already_heard {
+                self.ask(item, titles).await?;
             }
         }
         if replay_card { return Ok(()); }
@@ -2753,46 +2734,14 @@ impl Actor {
 
     /// A question Codex asked (its request_user_input_async), put to you as it's asked: its tool
     /// returns at once, and the answer goes into its turn, or starts the next.
-    async fn ask(&mut self, item: String, questions: Vec<(String, Vec<String>)>) -> io::Result<()> {
+    async fn ask(&mut self, item: String, questions: Questions) -> io::Result<()> {
         let Some(active) = &self.active else { return Ok(()) };
         let sink = active.sink.clone();
         let stable = format!("codex-question-{item}");
         if self.cards.contains_key(&stable) {
             return Ok(());
         }
-        let fields = questions
-            .iter()
-            .enumerate()
-            .map(|(index, (title, options))| Field {
-                key: format!("q{index}"),
-                title: Some("Question".into()),
-                description: Some(title.clone()),
-                required: true,
-                kind: FieldKind::String {
-                    options: options
-                        .iter()
-                        .map(|option| FormOption {
-                            value: option.clone(),
-                            label: option.clone(),
-                            description: None,
-                        })
-                        .collect(),
-                    custom: true,
-                    format: None,
-                },
-            })
-            .collect();
-        let ask = QuestionAsk {
-            id: stable.clone(),
-            title: if questions.len() == 1 {
-                "Question".into()
-            } else {
-                "Questions".into()
-            },
-            fields,
-            tool_call_id: None,
-            metadata: Map::new(),
-        };
+        let ask = question_card(stable.clone(), &questions);
         if !active.legacy_cards {
             sink.post_question(ask).await?;
             return Ok(());
@@ -3319,6 +3268,70 @@ impl Actor {
 }
 
 /// Its background terminals as its app-server lists them; none when that failed.
+type Questions = Vec<(String, Vec<String>)>;
+
+fn message_questions(method: &str, params: &Value) -> Option<(String, Questions)> {
+    if method != "item/completed" || params["item"]["type"] != "agentMessage" {
+        return None;
+    }
+    let titles: Questions = params["item"]["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|question| {
+            let title = question["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())?;
+            let options = question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            Some((title.to_owned(), options))
+        })
+        .collect();
+    let item = params["item"]["id"].as_str().unwrap_or("question");
+    (!titles.is_empty()).then(|| (item.to_owned(), titles))
+}
+
+fn question_card(stable: String, questions: &[(String, Vec<String>)]) -> QuestionAsk {
+    let fields = questions
+        .iter()
+        .enumerate()
+        .map(|(index, (title, options))| Field {
+            key: format!("q{index}"),
+            title: Some("Question".into()),
+            description: Some(title.clone()),
+            required: true,
+            kind: FieldKind::String {
+                options: options
+                    .iter()
+                    .map(|option| FormOption {
+                        value: option.clone(),
+                        label: option.clone(),
+                        description: None,
+                    })
+                    .collect(),
+                custom: true,
+                format: None,
+            },
+        })
+        .collect();
+    QuestionAsk {
+        id: stable,
+        title: if questions.len() == 1 {
+            "Question".into()
+        } else {
+            "Questions".into()
+        },
+        fields,
+        tool_call_id: None,
+        metadata: Map::new(),
+    }
+}
+
 async fn list_terminals(server: &Server, thread: &str) -> Option<Vec<Listed>> {
     let mut listed = Vec::new();
     let mut seen = std::collections::HashSet::new();

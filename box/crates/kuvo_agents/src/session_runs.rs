@@ -793,6 +793,10 @@ impl SessionRuns {
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };
+        // A plain dismissal closes the card without starting the child again.
+        if child.is_some() && matches!(answer, Answer::Dismissed { reason: None }) {
+            return self.asks.reply(key, AskReply::Question(answer)).await;
+        }
         let message = if posted { Some(key.posted_message()) } else { key.answer_message() };
         let words = message.and_then(|message| {
             let text = question_answer_text(&ask, &answer, posted)?;
@@ -833,9 +837,8 @@ impl SessionRuns {
         // before it can hand the message over. Use the same receipt as Send Now.
         input.send_now = true;
         self.prompt(child.unwrap_or_else(|| key.session.clone()), input, None).await?;
-        // The line is durable now, even if the adapter has already cancelled
-        // the card or the resident is making way. The marker is only for
-        // suppressing a duplicate card; the line and its receipt own delivery.
+        // The message is durable in the line or in the accepting child's
+        // transcript. The marker suppresses a duplicate card after restart.
         if let Err(error) = self
             .asks
             .reply(
