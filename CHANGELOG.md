@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo uses less CPU and forces fewer writes to disk while coding agents stream replies.
+
 - A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
 - A session that runs on another of your computers shows its progress while its project is put there. It asks before copying .env files, offers a fix when something is in the way, and can bring that computer's changes back to the one you're on, on a new branch.
 - Dividers in popovers, cards and menus now line up with the text.
