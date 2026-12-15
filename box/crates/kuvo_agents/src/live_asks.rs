@@ -1,6 +1,7 @@
 //! Ask ownership lives with the resident; vendors keep waiting asynchronously.
 
 use crate::session::{Answer, Decision, PermissionAsk, QuestionAsk};
+mod posted;
 mod replies;
 use std::{
     collections::BTreeMap,
@@ -31,11 +32,10 @@ impl AskKey {
             hex::encode(&self.id)
         )
     }
-    /// Codex's asynchronous question is answered as a user message, not an
-    /// RPC response. Reuse one message ID for the card, including on rollback.
+    /// Reuse one message ID for a posted question, including on rollback.
     pub fn answer_message(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
-        self.id.starts_with("codex-question-").then(|| {
+        (self.id.starts_with("codex-question-") || self.id.starts_with("posted-")).then(|| {
             let bytes =
                 serde_json::to_vec(&(&self.session, &self.turn, &self.id)).expect("string tuple");
             format!("msg_ask_{}", hex::encode(Sha256::digest(bytes)))
@@ -53,6 +53,7 @@ pub enum Ask {
 #[derive(Clone, Debug)]
 pub struct PendingAsk {
     pub ask: Ask,
+    pub(crate) posted: bool,
     pub at: u64,
 }
 
@@ -66,6 +67,7 @@ pub enum Reply {
 type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
+    Post(AskKey, QuestionAsk, ResultSender<()>),
     Ask(
         AskKey,
         Ask,
@@ -87,7 +89,8 @@ struct Pending {
     ask: Ask,
     at: u64,
     policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
-    answer: ResultSender<Reply>,
+    // Posted questions outlive the native request and its turn.
+    answer: Option<ResultSender<Reply>>,
 }
 
 impl Pending {
@@ -96,7 +99,9 @@ impl Pending {
             Ask::Permission(_) => Reply::Permission(Decision::Reject),
             Ask::Question(_) => Reply::Question(Answer::Dismissed { reason: None }),
         };
-        let _ = self.answer.send(Ok(answer));
+        if let Some(send) = self.answer {
+            let _ = send.send(Ok(answer));
+        }
     }
 }
 
@@ -263,8 +268,15 @@ impl TurnAsks {
     }
     /// Explicit answers precede a new automatic permission decision. The
     /// caller still checks current blocks before replaying an approval.
-    pub(crate) async fn replay_permission(&self, ask: &PermissionAsk) -> io::Result<Option<Decision>> {
-        match self.book.call(|reply| Command::Replay(self.key(&ask.id), Ask::Permission(ask.clone()), reply)).await? {
+    pub(crate) async fn replay_permission(
+        &self,
+        ask: &PermissionAsk,
+    ) -> io::Result<Option<Decision>> {
+        match self
+            .book
+            .call(|reply| Command::Replay(self.key(&ask.id), Ask::Permission(ask.clone()), reply))
+            .await?
+        {
             Some(Reply::Permission(decision)) => Ok(Some(decision)),
             None => Ok(None),
             Some(Reply::Question(_)) => Err(io::Error::other("Expected a permission decision.")),
@@ -286,7 +298,9 @@ impl TurnAsks {
     }
     /// Let this turn's waiting ask go ahead once, unless it has its answer already.
     pub(crate) async fn allow_once(&self, id: &str) -> io::Result<()> {
-        self.book.reply(self.key(id), Reply::Permission(Decision::Once)).await
+        self.book
+            .reply(self.key(id), Reply::Permission(Decision::Once))
+            .await
     }
     async fn permission_with(
         &self,
@@ -314,11 +328,50 @@ impl TurnAsks {
         }
     }
 
+    pub async fn post_question(&self, mut ask: QuestionAsk) -> io::Result<Answer> {
+        if ask.fields.iter().any(|field| {
+            matches!(&field.kind,
+            crate::session::FieldKind::String { format: Some(format), .. } if format == "password")
+        }) {
+            return self.question(ask).await;
+        }
+        // A native response sealed by an older resident still belongs to its RPC.
+        if let Some(Reply::Question(answer)) = self
+            .book
+            .saved_reply(self.key(&ask.id), Ask::Question(ask.clone()))
+            .await?
+        {
+            return Ok(answer);
+        }
+        // Codex already has stable card IDs understood by earlier residents.
+        if !ask.id.starts_with("codex-question-") {
+            ask.id = format!("posted-{}", ask.id);
+        }
+        let key = self.key(&ask.id);
+        self.book
+            .call(|result| Command::Post(key, ask, result))
+            .await?;
+        // Release the provider through its no-selection response, with a status in
+        // place of a choice. No user answer is invented or saved here.
+        Ok(Answer::Dismissed {
+            reason: Some("Kuvo showed your question. The user’s answer will arrive as a new message. Continue with other work meanwhile.".into()),
+        })
+    }
+
     pub async fn question(&self, ask: QuestionAsk) -> io::Result<Answer> {
         let key = self.key(&ask.id);
         match self
             .book
-            .call(|answer| Command::Ask(key, Ask::Question(ask), self.ended.clone(), None, None, answer))
+            .call(|answer| {
+                Command::Ask(
+                    key,
+                    Ask::Question(ask),
+                    self.ended.clone(),
+                    None,
+                    None,
+                    answer,
+                )
+            })
             .await?
         {
             Reply::Question(answer) => Ok(answer),
@@ -355,6 +408,12 @@ async fn run(
     sessions: Option<PathBuf>,
 ) {
     let mut pending = BTreeMap::<AskKey, Pending>::new();
+    if let Some(root) = &sessions {
+        posted::restore(root, &mut pending).await;
+        if !pending.is_empty() {
+            publish(&published, &pending);
+        }
+    }
     let mut kept = false;
     while let Some(command) = commands.recv().await {
         let command = match command {
@@ -376,10 +435,26 @@ async fn run(
         let mut answered = None;
         let mut joined = None;
         let reply = match command {
+            Command::Post(key, question, result) => {
+                let outcome = if kept {
+                    Err(stopped())
+                } else {
+                    posted::post(sessions.as_deref(), &mut pending, key, question).await
+                };
+                Some((result, outcome))
+            }
             Command::Replay(key, ask, result) => {
-                let replay = if kept { Err(stopped()) } else { replies::read(sessions.as_deref(), &key, &ask).await };
+                let replay = if kept {
+                    Err(stopped())
+                } else {
+                    replies::read(sessions.as_deref(), &key, &ask).await
+                };
                 if let Ok(Some(reply)) = &replay {
-                    let _ = ended.send(Ended { key, ask, reply: Some(reply.clone()) });
+                    let _ = ended.send(Ended {
+                        key,
+                        ask,
+                        reply: Some(reply.clone()),
+                    });
                 }
                 let _ = result.send(replay);
                 continue;
@@ -402,15 +477,14 @@ async fn run(
                         ask,
                         at: 0,
                         policy,
-                        answer,
+                        answer: Some(answer),
                     }
                     .cancel();
                     continue;
                 }
-                if pending
-                    .get(&key)
-                    .is_some_and(|entry| !entry.answer.is_closed())
-                {
+                if pending.get(&key).is_some_and(|entry| {
+                    entry.answer.as_ref().is_none_or(|reply| !reply.is_closed())
+                }) {
                     let _ = answer.send(Err(io::Error::new(
                         ErrorKind::AlreadyExists,
                         "This agent is already waiting for that answer.",
@@ -421,7 +495,11 @@ async fn run(
                     match replies::read(sessions.as_deref(), &key, &ask).await {
                         Ok(Some(reply)) => {
                             let _ = answer.send(Ok(reply.clone()));
-                            let _ = ended.send(Ended { key, ask, reply: Some(reply) });
+                            let _ = ended.send(Ended {
+                                key,
+                                ask,
+                                reply: Some(reply),
+                            });
                             continue;
                         }
                         Ok(None) => {}
@@ -445,7 +523,7 @@ async fn run(
                         ask,
                         at,
                         policy,
-                        answer,
+                        answer: Some(answer),
                     },
                 );
                 joined = waiting;
@@ -453,11 +531,22 @@ async fn run(
             }
             Command::Answer(key, mut reply, result) => {
                 let outcome = match pending.get(&key) {
-                    Some(entry) if matches!((&entry.ask, &reply),
-                        (Ask::Permission(_), Reply::Permission(_)) |
-                        (Ask::Question(_), Reply::Question(_))) => {
-                        match replies::prepare(sessions.as_deref(), &key, &entry.ask, &mut reply).await {
+                    Some(entry)
+                        if matches!(
+                            (&entry.ask, &reply),
+                            (Ask::Permission(_), Reply::Permission(_))
+                                | (Ask::Question(_), Reply::Question(_))
+                        ) =>
+                    {
+                        match replies::prepare(sessions.as_deref(), &key, &entry.ask, &mut reply)
+                            .await
+                        {
                             Ok(durable) => {
+                                if entry.answer.is_none()
+                                    && let Some(root) = &sessions
+                                {
+                                    posted::forget(root, &key).await;
+                                }
                                 answered = Some((key.clone(), reply.clone()));
                                 let delivered = deliver(pending.remove(&key), reply);
                                 // A durable answer belongs to the native ask even if the
@@ -486,7 +575,7 @@ async fn run(
                 pending = pending
                     .into_iter()
                     .filter_map(|(key, ask)| {
-                        if key.session != session || key.turn != turn {
+                        if key.session != session || key.turn != turn || ask.answer.is_none() {
                             return Some((key, ask));
                         }
                         ask.cancel();
@@ -496,21 +585,8 @@ async fn run(
                 Some((result, Ok(())))
             }
         };
-        pending.retain(|_, entry| !entry.answer.is_closed());
-        let before = published.send_replace(Arc::new(
-            pending
-                .iter()
-                .map(|(key, entry)| {
-                    (
-                        key.clone(),
-                        PendingAsk {
-                            ask: entry.ask.clone(),
-                            at: entry.at,
-                        },
-                    )
-                })
-                .collect(),
-        ));
+        pending.retain(|_, entry| entry.answer.as_ref().is_none_or(|reply| !reply.is_closed()));
+        let before = publish(&published, &pending);
         if let Some(waiting) = joined {
             let _ = waiting.send(());
         }
@@ -561,12 +637,31 @@ async fn ask_time(sessions: Option<&Path>, key: &AskKey, question: bool) -> u64 
     }
 }
 
+type Snapshot = Arc<BTreeMap<AskKey, PendingAsk>>;
+
+fn publish(published: &watch::Sender<Snapshot>, pending: &BTreeMap<AskKey, Pending>) -> Snapshot {
+    published.send_replace(Arc::new(
+        pending
+            .iter()
+            .map(|(key, entry)| {
+                (
+                    key.clone(),
+                    PendingAsk {
+                        posted: entry.answer.is_none(),
+                        ask: entry.ask.clone(),
+                        at: entry.at,
+                    },
+                )
+            })
+            .collect(),
+    ))
+}
+
 fn deliver(pending: Option<Pending>, reply: Reply) -> io::Result<()> {
-    pending
-        .ok_or_else(gone)?
-        .answer
-        .send(Ok(reply))
-        .map_err(|_| gone())
+    match pending.ok_or_else(gone)?.answer {
+        Some(answer) => answer.send(Ok(reply)).map_err(|_| gone()),
+        None => Ok(()),
+    }
 }
 
 fn gone() -> io::Error {

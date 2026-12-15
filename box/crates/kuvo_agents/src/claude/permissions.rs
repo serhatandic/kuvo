@@ -376,7 +376,7 @@ async fn answer_question(
         _ => "Questions".into(),
     };
     let answer = sink
-        .question(QuestionAsk {
+        .post_question(QuestionAsk {
             id,
             title,
             fields,

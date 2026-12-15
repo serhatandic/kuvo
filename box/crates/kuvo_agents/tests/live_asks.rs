@@ -415,3 +415,36 @@ async fn an_answer_is_not_confirmed_until_its_record_can_be_saved() {
         .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);
 }
+
+#[tokio::test]
+async fn posted_questions_survive_turn_end_and_restart_until_answered() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = "ses_one";
+    let folder = temp.path().join(session);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    let start = || LiveAsks::start_with(Some(temp.path().into()));
+    let first = start();
+    let turn = first.for_turn(session.into(), "turn_one".into());
+    let question = QuestionAsk {
+        id: "call_one".into(),
+        title: "Build?".into(),
+        fields: vec![],
+        tool_call_id: Some("tool_one".into()),
+        metadata: Default::default(),
+    };
+    turn.post_question(question.clone()).await.unwrap();
+    turn.end().await.unwrap();
+    let key = first.pending().borrow().keys().next().unwrap().clone();
+    let next = start();
+    let replay = next.for_turn(session.into(), "turn_one".into());
+    replay.end().await.unwrap();
+    assert!(next.pending().borrow().contains_key(&key));
+    next.reply(key.clone(), Reply::Question(Answer::Queued {
+        message: key.answer_message().unwrap(),
+        dismissed: false,
+    })).await.unwrap();
+    let last = start();
+    last.for_turn(session.into(), "turn_one".into()).post_question(question).await.unwrap();
+    assert!(last.pending().borrow().is_empty());
+}

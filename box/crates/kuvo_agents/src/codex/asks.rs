@@ -251,7 +251,7 @@ pub(super) async fn answer(
                 _ => "Questions".to_owned(),
             };
             let answer = sink
-                .question(QuestionAsk {
+                .post_question(QuestionAsk {
                     id,
                     title,
                     fields,

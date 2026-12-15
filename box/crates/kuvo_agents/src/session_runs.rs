@@ -772,7 +772,7 @@ impl SessionRuns {
         self.events.subscribe()
     }
 
-    /// Native forms take a reply; Codex asynchronous question cards take
+    /// Native forms take a reply. Posted question cards take
     /// an ordinary user message. Keep that message in the existing durable
     /// line, using the card's ID so both a retry and a rollback send it once.
     pub async fn reply_question(
@@ -784,16 +784,17 @@ impl SessionRuns {
         if matches!(answer, Answer::Queued { .. }) {
             return Err(ErrorKind::InvalidInput.into());
         }
-        let ask = {
+        let (ask, posted) = {
             let pending = self.asks.pending();
             let current = pending.borrow();
-            match current.get(&key).map(|found| &found.ask) {
-                Some(Ask::Question(ask)) => ask.clone(),
+            let found = current.get(&key).ok_or(ErrorKind::NotFound)?;
+            match &found.ask {
+                Ask::Question(ask) => (ask.clone(), found.posted),
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };
         let words = key.answer_message().and_then(|message| {
-            let text = crate::codex::question_answer_text(&ask, &answer)?;
+            let text = question_answer_text(&ask, &answer, posted)?;
             Some((message, text))
         });
         let Some((message, text)) = words else {
@@ -3246,6 +3247,40 @@ fn stopped() -> io::Error {
         ErrorKind::BrokenPipe,
         "The resident's coding-agent sessions are stopping.",
     )
+}
+
+fn question_answer_text(
+    ask: &crate::session::QuestionAsk,
+    answer: &crate::session::Answer,
+    posted: bool,
+) -> Option<String> {
+    use crate::session::Answer;
+    match answer {
+        // A legacy holder can still be retrying the original single-answer text.
+        Answer::Submitted(values) if !posted && ask.fields.len() == 1 =>
+            Some(crate::session::field_text(values.get(&ask.fields[0].key))),
+        Answer::Submitted(values) => Some(
+            ask.fields
+                .iter()
+                .map(|field| {
+                    format!(
+                        "{}\n{}",
+                        field.description.as_deref().or(field.title.as_deref()).unwrap_or(&ask.title),
+                        field.answer_text(values.get(&field.key))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        ),
+        Answer::Dismissed {
+            reason: Some(reason),
+        } => Some(reason.clone()),
+        Answer::Dismissed { reason: None } => Some(
+            "The user dismissed this question without answering it. Don't wait for an answer."
+                .into(),
+        ),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -438,17 +438,19 @@ describe("OpenCode conversations", { skip }, () => {
   test("its question is the app's card; the answer chosen there is what it hears", { timeout: 90000 }, async () => {
     script.push(
       { tools: [{ name: "question", args: { questions: [{ question: "Which size?", header: "Size", options: [{ label: "Small", description: "A little" }, { label: "Large", description: "A lot" }] }] } }] },
-      messages => ({ text: `You chose ${JSON.stringify(messages.at(-1)?.content ?? "").includes("Large") ? "Large" : "nothing"}.` }),
+      { text: "Continuing." },
+      messages => ({ text: JSON.stringify(messages.at(-1)?.content ?? "") }),
     );
     const id = await begin();
     await send(id, "Ask me a size.");
     const ask = await until(async () => (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks?.find(each => each.kind === "question"),
       "No card for its question.", 60000, 250);
+    await answered(id, "Continuing.");
     assert.equal(ask.questions[0].question, "Which size?");
     assert.deepEqual(ask.questions[0].options.map(option => option.label), ["Small", "Large"]);
     const reply = await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answers: { [ask.questions[0].key]: "Large" } });
     assert.ok(reply.status < 300, reply.text);
-    await answered(id, "You chose Large.");
+    await until(() => words(lastUser(lastTurn())).includes("Which size?") && words(lastUser(lastTurn())).includes("Large"), "No follow-up.", 30000, 100);
   });
 
   test("Stop ends the turn where it is, and the next message is answered", { timeout: 90000 }, async () => {

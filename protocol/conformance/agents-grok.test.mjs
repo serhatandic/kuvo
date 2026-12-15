@@ -199,11 +199,10 @@ describe("Grok", () => {
       words("Blue it is."),
     ]);
     const form = await until(async () => (await acp.forms(id))[0], "No card for the question.");
+    await acp.idles(id);
     const answered = await acp.replyForm(id, form.id, { color: "Blue" });
     assert.ok(answered.status < 300, answered.text);
-    const answer = await acp.answered("_x.ai/ask_user_question");
-    assert.deepEqual(answer.result, { outcome: "accepted", answers: { "Which color?": ["Blue"] } });
-    await acp.idles(id);
+    await until(() => acp.sent("session/prompt").some(message => message.params.prompt.some(({text = ""}) => text.includes("Which color?") && text.includes("Blue"))), "No answer.");
   });
 
   test("the app's cards: its command and its question are the conversation's asks, and the answers given there reach it", { timeout: 60000 }, async () => {
@@ -238,7 +237,7 @@ describe("Grok", () => {
     assertMatch(question.questions[0], { question: "Which size?", options: [{ value: "Small" }, { value: "Large" }] });
     phase = "question answer";
     await answerSessionAsk(acp.listener, id, question.id, { answers: { [question.questions[0].key]: "Large" } });
-    assert.deepEqual((await acp.answered("_x.ai/ask_user_question")).result, { outcome: "accepted", answers: { "Which size?": ["Large"] } });
+    await until(() => acp.sent("session/prompt").some(message => message.params.prompt.some(({text = ""}) => text.includes("Which size?") && text.includes("Large"))), "No answer.");
     await acp.idles(id);
     assert.deepEqual(await sessionAsks(acp.listener, id), []);
     } catch(error) {

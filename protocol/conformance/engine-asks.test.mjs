@@ -81,11 +81,12 @@ test("ask cards show the files it edits, its whole command and its question, and
   assert.equal(wrong.status, 400, wrong.text);
   assert.equal((await answer(id, pick.id, { dismiss: true })).status, 200);
   await until(() => answers().length === 3, () => "The dismissed question never reached the agent: " + JSON.stringify(answers()), 20000);
-  assert.deepEqual(answers(), [
+  assert.deepEqual(answers().slice(0, 2), [
     { outcome: { outcome: "selected", optionId: "yes" } },
     { outcome: { outcome: "selected", optionId: "yes" } },
-    { outcome: "cancelled" },
   ]);
+  assert.equal(answers()[2].outcome, "accepted");
+  assert.equal(answers()[2].answers["Which color?"].length, 1);
   await until(async () => (await asks(id)).length === 0, "The asks stayed.", 20000);
 });
 
@@ -128,7 +129,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
 test("a question changes the conversation's asks and the waiting counts on the line", { timeout: 60000 }, async t => {
   const id = "ses_asking";
   const asked = { id: "language", question: "Which language?", options: [{ label: "Rust" }] };
-  const { record, go, answer, answers } = await asking(t, "engine-asks", { [id]: { steps: [question("q1", asked), words("Rust it is.")] } });
+  const { here, record, go, answer, answers } = await asking(t, "engine-asks", { [id]: { steps: [question("q1", asked), words("Rust it is.")] } });
   const base = `kuvo/sessions/${id}/asks`;
   assert.deepEqual((await request(record, "GET", base, undefined, headers)).json, { asks: [] });
   const watch = Buffer.from(JSON.stringify({ asks: base + "/events", counts: "kuvo/waiting/events" })).toString("base64url");
@@ -159,14 +160,14 @@ test("a question changes the conversation's asks and the waiting counts on the l
   await next(frame => frame.t === "asks" && frame.d?.asks?.length === 0, "the answered question");
   await next(frame => frame.t === "counts" && frame.d?.sessions === 0, "zero waiting sessions");
   await until(() => answers().length, "the answer to reach the agent", 10000, 50);
-  assert.deepEqual(answers(), [{ outcome: "accepted", answers: { "Which language?": ["Rust"] } }]);
+  await until(() => here.agents.prompts().some(text => text.includes("Which language?") && text.includes("Rust")), "Missing answer");
 });
 
 test("archiving stops a conversation that asks, while an unrelated run keeps going", { timeout: 60000 }, async t => {
   const [parent, busy] = ["ses_archived", "ses_busy"];
   const asked = { id: "next", question: "Go on?", options: [{ label: "Yes" }] };
   const { here, record, go, card } = await asking(t, "engine-archive-waiting", {
-    [parent]: { steps: [question("q1", asked), words("Going on.")] },
+    [parent]: { steps: [question("q1", asked), words("Going on."), "hang"] },
     [busy]: { steps: [words("Working"), "hang"] },
   });
   for (const id of [parent, busy]) await go(id);

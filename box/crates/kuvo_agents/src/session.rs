@@ -774,14 +774,14 @@ pub enum Preflight {
     Deny,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FormOption {
     pub value: String,
     pub label: String,
     pub description: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum FieldKind {
     String {
         options: Vec<FormOption>,
@@ -798,7 +798,7 @@ pub enum FieldKind {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     pub key: String,
     pub title: Option<String>,
@@ -807,7 +807,42 @@ pub struct Field {
     pub kind: FieldKind,
 }
 
-#[derive(Clone, Debug)]
+impl Field {
+    /// Native option IDs can be opaque. The agent needs the choice the user saw.
+    pub(crate) fn answer_text(&self, value: Option<&Value>) -> String {
+        let options = match &self.kind {
+            FieldKind::String { options, .. } | FieldKind::MultiSelect { options, .. } => options,
+            _ => return field_text(value),
+        };
+        let label = |value: &Value| {
+            options.iter().find(|option| value == option.value.as_str())
+                .map_or_else(|| field_text(Some(value)), |option| option.label.clone())
+        };
+        match value {
+            Some(Value::Array(values)) => values.iter().map(label).collect::<Vec<_>>().join(", "),
+            Some(value) => label(value),
+            None => String::new(),
+        }
+    }
+}
+
+pub(crate) fn field_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map_or_else(|| item.to_string(), str::to_owned)
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct QuestionAsk {
     pub id: String,
     pub title: String,
@@ -855,6 +890,10 @@ pub trait AskSink: Send + Sync {
     /// for the next resident, which asks again.
     fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision>;
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
+    /// Release a native question after the card is stored. Other forms still wait.
+    fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
+        self.question(ask)
+    }
 
     /// During a handover, distinguish a request still waiting for the person from one
     /// whose answer is being computed or delivered. External sinks without an ask book

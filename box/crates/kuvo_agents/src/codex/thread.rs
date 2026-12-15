@@ -1,6 +1,7 @@
 //! A conversation's Codex thread: loaded in the account's app-server, its turns started and
 //! steered, what Codex says made its steps, and what it asks put to you.
 
+use crate::session::field_text;
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{HashMap, HashSet},
@@ -356,6 +357,8 @@ struct Active {
     routine: bool,
     /// Earlier cards to recover from the holder without replaying prior work.
     replay_cards: HashSet<String>,
+    // Earlier checkpoints keep the native turn open for their cards and receipts.
+    legacy_cards: bool,
     stopping: bool,
     stopped_asking: bool,
     problem: Option<String>,
@@ -1127,6 +1130,7 @@ impl Actor {
             routine_window: None,
             routine: false,
             replay_cards: HashSet::new(),
+            legacy_cards: false,
             stopping: false,
             stopped_asking: false,
             billing: None,
@@ -1215,7 +1219,7 @@ impl Actor {
         let from = server.rpc.seen();
         let mut turn_note = self.active.as_ref().filter(|_|!compact).map(|active|json!({
             "session":self.session,"from":from,"turn":active.id,
-            "state":{"model":crate::session::ModelRef{provider:active.input.provider.clone(),id:active.input.model.clone(),variant:active.input.effort.clone()}}
+            "state":{"postedQuestions":!active.legacy_cards,"model":crate::session::ModelRef{provider:active.input.provider.clone(),id:active.input.model.clone(),variant:active.input.effort.clone()}}
         }));
         let previous = server.turn_note(&native);
         if !self.cards.is_empty() && let (Some(note), Some(old)) = (&mut turn_note, &previous) {
@@ -1423,6 +1427,7 @@ impl Actor {
             input: start,
             turn,
             from: Some(note.state.as_ref().and_then(|s| s["nativeFrom"].as_u64()).unwrap_or(note.from)),
+            legacy_cards: !note.state.as_ref().is_some_and(|s| s["postedQuestions"] == true),
             replay_cards: note.state.as_ref().and_then(|s| s["openCards"].as_array())
                 .into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
             between: false,
@@ -2496,7 +2501,7 @@ impl Actor {
                 // (What it heard before asking this isn't what a sleep from here on is about.)
                 self.answered.retain(|each| !each.heard);
                 if !already_heard {
-                    self.ask(item, titles);
+                    self.ask(item, titles).await?;
                 }
             }
         }
@@ -2741,12 +2746,12 @@ impl Actor {
 
     /// A question Codex asked (its request_user_input_async), put to you as it's asked: its tool
     /// returns at once, and the answer goes into its turn, or starts the next.
-    fn ask(&mut self, item: String, questions: Vec<(String, Vec<String>)>) {
-        let Some(active) = &self.active else { return };
+    async fn ask(&mut self, item: String, questions: Vec<(String, Vec<String>)>) -> io::Result<()> {
+        let Some(active) = &self.active else { return Ok(()) };
         let sink = active.sink.clone();
         let stable = format!("codex-question-{item}");
         if self.cards.contains_key(&stable) {
-            return;
+            return Ok(());
         }
         let fields = questions
             .iter()
@@ -2781,6 +2786,10 @@ impl Actor {
             tool_call_id: None,
             metadata: Map::new(),
         };
+        if !active.legacy_cards {
+            sink.post_question(ask).await?;
+            return Ok(());
+        }
         let titles: Vec<String> = questions.into_iter().map(|(title, _)| title).collect();
         let task = self.replies.spawn({
             let stable = stable.clone();
@@ -2816,6 +2825,7 @@ impl Actor {
                 stable,
             },
         );
+        Ok(())
     }
 
     /// Your message, into the turn under way (Codex's turn/steer): it answers its questions too.
@@ -3365,21 +3375,6 @@ fn answer_turn<'a>(thread: &'a Value, message: &str) -> Option<&'a str> {
     })
 }
 
-pub(super) fn field_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .map_or_else(|| item.to_string(), str::to_owned)
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
 
 /// The approval policy and sandbox a turn starts with: Approve All asks so your rules can answer
 /// what Codex's own rules ask about, Ask First and Plan ask before all but a look.
