@@ -2,7 +2,7 @@
 //! header button, holding one floating card of the sections chosen (Customize, kept by this
 //! computer's box). The chat narrows to make room for it, and it stays open while you read,
 //! scroll, type and click in the chat. The activity feeds stay live while it's closed.
-use kuvo_ui::Raised as _;
+use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -1261,7 +1261,7 @@ impl ActivityCard {
             .debug_selector(move || selector)
             .flex_none()
             .h(ROW_HEIGHT)
-            .px(space::S2)
+            .px(ROW_SIDE)
             .rounded(radius::NAV)
             .tab_index(0)
             .cursor_pointer()
@@ -1338,7 +1338,7 @@ impl ActivityCard {
             .w_full()
             .min_w_0()
             .h(px(30.))
-            .px(space::S2)
+            .px(ROW_SIDE)
             .flex()
             .items_center()
             .gap(space::S2)
@@ -1723,7 +1723,7 @@ impl ActivityCard {
         let row = summarize.map(|control| div().pt(space::S0_5).child(self.summarize_row(bars, control, near, cx)));
         Some(div()
             .debug_selector(|| "activity-context".into())
-            .px(space::S2)
+            .px(ROW_SIDE)
             .pb(space::S1)
             .flex()
             .flex_col()
@@ -1901,7 +1901,7 @@ impl ActivityCard {
                 .min_w_0()
                 .flex_none()
                 .h(ROW_HEIGHT)
-                .px(space::S2)
+                .px(ROW_SIDE)
                 .flex()
                 .items_center()
                 .gap(space::S2)
@@ -1960,7 +1960,7 @@ impl ActivityCard {
             .flex()
             .items_center()
             .gap(space::S1_5)
-            .pl(space::S2)
+            .pl(ROW_SIDE)
             // (Room for its chevron at its end, so it covers no words.)
             .pr(px(18.))
             .rounded(radius::NAV)
@@ -2176,7 +2176,7 @@ impl ActivityCard {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5))
+                .child(kuvo_ui::Divider::popover().mb(space::S1_5))
                 .when(filtered.is_empty(), |d| d.child(kuvo_ui::Empty::new("activity-outputs-none", "No files of this kind.").dense().into_any_element()))
                 .children(filtered.into_iter().map(|artifact| {
                     self.file_row(artifact, &folders, cx)
@@ -2304,7 +2304,7 @@ impl ActivityCard {
                         d.child(
                             div()
                                 .pt(space::S2)
-                                .px(space::S2)
+                                .px(ROW_SIDE)
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -2456,7 +2456,7 @@ impl ActivityCard {
                 .id("activity-finished-sessions")
                 .debug_selector(|| "activity-finished-sessions".into())
                 .h(px(30.))
-                .px(space::S2)
+                .px(ROW_SIDE)
                 .rounded(radius::NAV)
                 .tab_index(0)
                 .cursor_pointer()
@@ -2522,7 +2522,7 @@ impl ActivityCard {
 
     fn grok_hint(&self, bars: &WorkBars, cx: &App) -> Option<AnyElement> {
         bars.background.commands.iter().any(|command| command.grok_task.is_some()).then(|| {
-            div().debug_selector(|| "activity-grok-hint".into()).px(space::S2)
+            div().debug_selector(|| "activity-grok-hint".into()).px(ROW_SIDE)
                 .text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint)
                 .child("Ask Grok to stop a task by its ID.").into_any_element()
         })
@@ -2617,7 +2617,7 @@ impl ActivityCard {
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(listed.title()))
                     .child(div().debug_selector(move || format!("activity-all-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())),
             )
-            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5)).child(rows))
+            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).child(kuvo_ui::Divider::popover().mb(space::S1_5)).child(rows))
             .when(listed == Listed::Processes, |d| d.children(self.grok_hint(bars, cx)))
             .into_any_element()
     }
@@ -2625,7 +2625,7 @@ impl ActivityCard {
     fn preview(&self, name: &str, preview: &Preview, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         div().w_full().min_w_0().flex().flex_col().debug_selector(|| "activity-output-preview".into())
-            .child(div().w_full().min_w_0().flex().items_center().gap(space::S2).px(space::S2)
+            .child(div().w_full().min_w_0().flex().items_center().gap(space::S2).px(ROW_SIDE)
                 .child(Button::icon_only("activity-preview-back", IconName::ChevronLeft, "Back to Activity").ghost().size(ButtonSize::Small)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.preview = None;
@@ -2635,7 +2635,7 @@ impl ActivityCard {
                     })))
                 .child(div().flex_1().min_w_0().truncate().child(name.to_owned())))
             // (The popover scrolls as one: the preview has no scroll of its own.)
-            .child(kuvo_ui::Divider::horizontal().strong())
+            .child(kuvo_ui::Divider::popover())
             .child(div().id("activity-preview-body").p(space::S2)
                 .child(match preview {
                     Preview::Text(text) => crate::panel::files::text_preview(name, text, text.lines().count(), cx),
@@ -2733,11 +2733,11 @@ impl ActivityCard {
             // (Hairlines between sections, in the stronger border: the plain one doesn't show on
             // the card in dark.)
             for (index, section) in sections.into_iter().enumerate() {
-                list = list.when(index > 0, |d| d.child(kuvo_ui::Divider::horizontal().strong())).child(div().pt(px(10.)).pb(space::S2).child(section));
+                list = list.when(index > 0, |d| d.child(kuvo_ui::Divider::popover().selector(format!("activity-divider-{index}")))).child(div().pt(px(10.)).pb(space::S2).child(section));
             }
 
-            list.children(bars.failure.clone().map(|why| div().px(space::S2).pb(space::S2).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
-                .child(kuvo_ui::Divider::horizontal().strong())
+            list.children(bars.failure.clone().map(|why| div().px(ROW_SIDE).pb(space::S2).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
+                .child(kuvo_ui::Divider::popover().selector("activity-customize-divider"))
                 .child(div().py(space::S1).child(self.customize_row(cx)))
                 .into_any_element()
         }
@@ -2768,7 +2768,7 @@ impl ActivityCard {
             .flex()
             .flex_wrap()
             .gap(space::S1_5)
-            .px(space::S2)
+            .px(ROW_SIDE)
             .pt(space::S1)
             .pb(space::S1_5)
             .children(tiles)
@@ -2785,7 +2785,7 @@ impl ActivityCard {
             .id("activity-customize")
             .debug_selector(|| "activity-customize".into())
             .h(px(30.))
-            .px(space::S2)
+            .px(ROW_SIDE)
             .flex()
             .items_center()
             .gap(space::S2)
@@ -2818,7 +2818,7 @@ impl ActivityCard {
             div()
                 .debug_selector(move || selector)
                 .h(px(30.))
-                .px(space::S2)
+                .px(ROW_SIDE)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -2828,7 +2828,7 @@ impl ActivityCard {
                     .on_change(move |on, _, cx| { model.update(cx, |sections, cx| sections.set(section, on, cx)).ok(); }))
         });
         let note = (!sections.kept()).then(|| {
-            div().debug_selector(|| "activity-customize-unkept".into()).px(space::S2).pt(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted)
+            div().debug_selector(|| "activity-customize-unkept".into()).px(ROW_SIDE).pt(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted)
                 .child("Kuvo on this computer doesn’t keep this yet: it holds until the app quits.")
         });
         div()
@@ -2847,7 +2847,7 @@ impl ActivityCard {
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Customize")))
             .children(rows)
             .children(note)
-            .children(sections.failure.clone().map(|why| div().px(space::S2).pt(space::S1).child(kuvo_ui::Notice::said("activity-customize-failure", kuvo_ui::Tone::Warning, why))))
+            .children(sections.failure.clone().map(|why| div().px(ROW_SIDE).pt(space::S1).child(kuvo_ui::Notice::said("activity-customize-failure", kuvo_ui::Tone::Warning, why))))
             .into_any_element()
     }
 }
@@ -2955,7 +2955,7 @@ fn unlit_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
     row.into_div(cx)
         .flex_none()
         .h(px(30.))
-        .px(space::S2)
+        .px(ROW_SIDE)
         .rounded(radius::NAV)
         .tab_index(0)
         .cursor_pointer()

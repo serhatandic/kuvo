@@ -122,6 +122,15 @@ fn is_open(host: &Entity<Host>, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui::test]
+fn popover_separators_span_the_label_column_even_with_a_checkmark(cx: &mut TestAppContext) {
+    let (_, cx) = host(cx);
+    cx.simulate_click(point(px(20.), px(15.)), Modifiers::default());
+    let label = cx.debug_bounds("menu-label-3").unwrap();
+    let line = cx.debug_bounds("menu-divider-4").unwrap();
+    assert_eq!((line.left(), line.size.width), (label.left(), label.size.width));
+}
+
+#[gpui::test]
 fn the_keyboard_skips_what_cant_be_chosen_and_choosing_closes_the_menu(cx: &mut TestAppContext) {
     let (host, cx) = host(cx);
     cx.simulate_click(point(px(20.), px(15.)), Modifiers::default());

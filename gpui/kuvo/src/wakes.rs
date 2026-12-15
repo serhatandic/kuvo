@@ -405,6 +405,7 @@ impl Render for WakeSchedule {
         } else {
             None
         };
+        let pad_x = if self.embedded { space::S2 } else { space::S3 };
         let confirmation = self.confirm.as_ref().map(|(_, watch, summary)| {
             let (question, button) = if *watch {
                 ("Remove this watch?", "Remove watch")
@@ -412,7 +413,7 @@ impl Render for WakeSchedule {
                 ("Cancel this wake-up?", "Cancel wake-up")
             };
             let ask = div()
-                .px(if self.embedded { space::S2 } else { space::S3 })
+                .px(pad_x)
                 .py(space::S2)
                 .flex()
                 .flex_col()
@@ -445,9 +446,8 @@ impl Render for WakeSchedule {
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                 );
-            div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong()).child(ask)
+            div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(pad_x)).child(ask)
         });
-        let pad_x = if self.embedded { space::S2 } else { space::S3 };
         div()
             .id("wake-schedule")
             .debug_selector(|| "wake-schedule".into())
@@ -506,7 +506,7 @@ impl Render for WakeSchedule {
                                     .flex_col()
                                     .gap(px(2.))
                                     // (A line between them and the wake-ups over them.)
-                                    .when(has_wakes, |d| d.child(kuvo_ui::Divider::horizontal().strong().mb(space::S1)))
+                                    .when(has_wakes, |d| d.child(kuvo_ui::Divider::horizontal().strong().mx(pad_x).mb(space::S1)))
                                     .child(self.subgroup_header(
                                         "wake-group-watches",
                                         "Watches",

@@ -599,7 +599,7 @@ impl VaultSheet {
                             .flex()
                             .items_center()
                             .gap(space::S3)
-                            .when(ix + 1 < count, |d| d.border_b_1().border_color(c.border))
+                            .when(ix + 1 < count, |d| d.relative().child(kuvo_ui::Divider::row_edge(space::S3).bottom_0()))
                             .when(!quiet, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.tick(&id, cx))))
                             .child(Checkbox::new(SharedString::from(format!("vault-import-tick-{}", item.id)), on).disabled(quiet))
                             .child(div().flex().flex_none().items_center().justify_center().size(px(24.)).rounded(radius::NAV).border_1().border_color(c.border).bg(c.sunken).child(Icon::new(found_icon(item)).size(IconSize::Indicator).color(if quiet { c.text_faint } else { c.icon })))

@@ -999,7 +999,7 @@ impl QueueView {
             let composer = self.comment_box(Some(key.clone()), attach, cx);
             self.composer_card(&format!("reply-{ix}"), composer, Some(key), cx)
         });
-        Card::new().flush().selector(format!("item-comment-{ix}")).children(parts).children(reply_box).into_any_element()
+        Card::new().flush_with_inset(space::S4).selector(format!("item-comment-{ix}")).children(parts).children(reply_box).into_any_element()
     }
 
     /// A note written again in its place: its box, then Cancel and Save (⌘↵; Escape leaves it).

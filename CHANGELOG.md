@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Dividers in popovers, cards and menus now line up with the text.
+
 - Codex plan limits stay current after Codex goes idle. Merged Cursor plans no longer show old limits for Cursor Models or Other Models.
 
 - Vault hides suggested names and sites that contain a saved value the requesting agent can use in a command.

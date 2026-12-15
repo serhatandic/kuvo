@@ -363,8 +363,8 @@ impl RenderOnce for CodeBlock {
                 .h(px(32.))
                 .pl(space::S4)
                 .pr(space::S1)
-                .border_b_1()
-                .border_color(c.border)
+                .relative()
+                .child(crate::Divider::row_edge(space::S4).bottom_0())
                 .child(
                     div()
                         .text_ui(TypeSize::Caption)
