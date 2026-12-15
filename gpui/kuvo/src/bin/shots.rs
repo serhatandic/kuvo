@@ -12,7 +12,6 @@ use kuvo_box::git::Group;
 use kuvo::agent_rows::Pressed;
 use kuvo::first_run::{FirstRun, Step};
 use kuvo::stand_in::areas::UsageSample;
-use kuvo::stand_in::buy_row::BuyRow;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::moves::Scenario as MoveScenario;
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
@@ -1135,27 +1134,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
     Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
-    buy_screen("c4-buy-a-monthly-1", false, buy_plans::<false, 1>),
-    buy_screen("c4-buy-a-yearly-1", false, buy_plans::<true, 1>),
-    buy_screen("c4-buy-a-yearly-3", false, buy_plans::<true, 3>),
-    buy_screen("c4-buy-a-yearly-10", false, buy_plans::<true, 10>),
-    buy_screen("c4-buy-a-narrow-monthly-1", true, buy_plans::<false, 1>),
-    buy_screen("c4-buy-a-narrow-yearly-1", true, buy_plans::<true, 1>),
-    buy_screen("c4-buy-a-narrow-yearly-3", true, buy_plans::<true, 3>),
-    buy_screen("c4-buy-b-monthly-1", false, buy_plans::<false, 1>),
-    buy_screen("c4-buy-b-yearly-1", false, buy_plans::<true, 1>),
-    buy_screen("c4-buy-b-yearly-3", false, buy_plans::<true, 3>),
-    buy_screen("c4-buy-b-yearly-10", false, buy_plans::<true, 10>),
-    buy_screen("c4-buy-b-narrow-monthly-1", true, buy_plans::<false, 1>),
-    buy_screen("c4-buy-b-narrow-yearly-1", true, buy_plans::<true, 1>),
-    buy_screen("c4-buy-b-narrow-yearly-3", true, buy_plans::<true, 3>),
-    buy_screen("c4-buy-c-monthly-1", false, buy_plans::<false, 1>),
-    buy_screen("c4-buy-c-yearly-1", false, buy_plans::<true, 1>),
-    buy_screen("c4-buy-c-yearly-3", false, buy_plans::<true, 3>),
-    buy_screen("c4-buy-c-yearly-10", false, buy_plans::<true, 10>),
-    buy_screen("c4-buy-c-narrow-monthly-1", true, buy_plans::<false, 1>),
-    buy_screen("c4-buy-c-narrow-yearly-1", true, buy_plans::<true, 1>),
-    buy_screen("c4-buy-c-narrow-yearly-3", true, buy_plans::<true, 3>),
+    buy_screen("c4-buy-monthly-1", false, buy_plans::<false, 1>),
+    buy_screen("c4-buy-yearly-1", false, buy_plans::<true, 1>),
+    buy_screen("c4-buy-yearly-3", false, buy_plans::<true, 3>),
+    buy_screen("c4-buy-yearly-10", false, buy_plans::<true, 10>),
+    buy_screen("c4-buy-narrow-monthly-1", true, buy_plans::<false, 1>),
+    buy_screen("c4-buy-narrow-yearly-1", true, buy_plans::<true, 1>),
+    buy_screen("c4-buy-narrow-yearly-3", true, buy_plans::<true, 3>),
     Screen { slug: "c4-plans", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "c4-plans-yearly-three", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c4_yearly_three) },
     Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
@@ -5577,7 +5562,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 937);
+    assert_eq!(screens(&[]).count(), 926);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -5615,19 +5600,6 @@ fn main() -> anyhow::Result<()> {
         for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             cx.update(|cx| updater(screen.slug, cx));
-            cx.update(|cx| {
-                if cx.has_global::<BuyRow>() {
-                    cx.remove_global::<BuyRow>();
-                }
-                if let Some(draft) = screen.slug.strip_prefix("c4-buy-") {
-                    cx.set_global(match draft.split('-').next() {
-                        Some("a") => BuyRow::BesideCount,
-                        Some("b") => BuyRow::OnButton,
-                        Some("c") => BuyRow::BelowControls,
-                        _ => unreachable!(),
-                    });
-                }
-            });
             // The text size: the default, but where a screen's name says (kept only while the
             // shots run).
             let text_size = if screen.slug.ends_with("-small") {
@@ -6334,7 +6306,7 @@ fn main() -> anyhow::Result<()> {
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
                 let mut cloud = match screen.slug {
-                    slug if slug.starts_with("c4-buy-") => Cloud::signed_out(),
+                    slug if slug.starts_with("c4-buy-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),

@@ -87,9 +87,10 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert!(["starter", "pro", "max"].iter().all(|plan| shown(cx, &format!("plans-tier-{plan}")) && shown(cx, &format!("plans-buy-{plan}")) && shown(cx, &format!("plans-count-{plan}")) && shown(cx, &format!("plans-specs-{plan}"))));
     assert!(shown(cx, "plans-licence") && shown(cx, "plans-licence-get"));
     assert!(!shown(cx, "promo-card"), "the offer isn't said twice beside Plans");
-    // Two Pro: its stepper counts up, its button says what two cost (the box's words).
+    assert!(shown(cx, "plans-total-pro-monthly-1"));
     click(cx, "plans-count-pro-more");
     assert_eq!(page.read_with(cx, |page, cx| page.plans().map(|plans| plans.read(cx).count_of("pro"))), Some(2));
+    assert!(shown(cx, "plans-total-pro-monthly-2"));
     click(cx, "plans-buy-pro");
     assert_eq!(sheet(&page, cx), Some("sign-in"));
     assert!(shown(cx, "checkout-order"), "what's being bought is said while signing in");
@@ -117,15 +118,52 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
 }
 
+/// The amount next to the stepper follows the selection. The single full-width
+/// action below them submits that same plan, billing and quantity.
+#[gpui::test]
+fn plan_totals_follow_quantity_and_billing_into_checkout(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-yearly");
+    assert!(shown(cx, "plans-total-starter-yearly-1"));
+    for count in [2, 3] {
+        click(cx, "plans-count-pro-more");
+        assert!(shown(cx, &format!("plans-total-pro-yearly-{count}")));
+    }
+    assert!(shown(cx, "plans-total-starter-yearly-1"));
+    click(cx, "plans-monthly");
+    assert!(shown(cx, "plans-total-pro-monthly-3") && !shown(cx, "plans-total-pro-yearly-3"));
+    click(cx, "plans-yearly");
+    let stepper = bounds(cx, "plans-count-pro").unwrap();
+    let total = bounds(cx, "plans-total-pro-yearly-3").unwrap();
+    let buy = bounds(cx, "plans-buy-pro").unwrap();
+    assert!(stepper.right() < total.left() && (stepper.center().y - total.center().y).abs() <= px(1.));
+    assert!(buy.top() > stepper.bottom() && buy.left() <= stepper.left() && buy.right() >= total.right());
+    assert!(stand_in.cloud_now().unwrap().holds.is_empty());
+    click(cx, "plans-buy-pro");
+    let requests = stand_in.seen_at("POST", "kuvo/account/holds");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, Some(serde_json::json!({"plan":"pro","billing":"yearly","count":3})));
+    assert_eq!(sheet(&page, cx), Some("paying"));
+}
+
 /// One of a size asks the box for no count, so a box from before counts still takes it.
 #[gpui::test]
 fn buying_one_asks_for_no_count(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    stand_in.cloud(Cloud { sandbox_limit: Some(1), ..Cloud::signed_in(Vec::new(), Licence::None) });
     let (workspace, _page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
+    click(cx, "plans-count-starter-more");
+    assert!(shown(cx, "plans-total-starter-monthly-1"));
     click(cx, "plans-buy-starter");
+    let requests = stand_in.seen_at("POST", "kuvo/account/holds");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body, Some(serde_json::json!({"plan":"starter","billing":"monthly"})));
     let now = stand_in.cloud_now().unwrap();
     assert_eq!((now.holds, now.counts), (vec!["starter".to_owned()], vec![1]));
 }
@@ -401,7 +439,7 @@ fn at_the_sandbox_limit_no_size_can_be_bought_but_the_licence_can(cx: &mut TestA
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
-    assert!(shown(cx, "plans-full") && !shown(cx, "plans-count-pro"));
+    assert!(shown(cx, "plans-full") && !shown(cx, "plans-count-pro") && !shown(cx, "plans-total-pro-monthly-1"));
     click(cx, "plans-buy-pro");
     assert!(stand_in.cloud_now().unwrap().holds.is_empty() && sheet(&page, cx).is_none(), "its button can't be pressed");
     click(cx, "plans-licence-get");

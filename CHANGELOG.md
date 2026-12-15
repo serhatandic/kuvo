@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.
+
 - Kuvo uses less CPU and forces fewer writes to disk while coding agents stream replies.
 
 - A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
