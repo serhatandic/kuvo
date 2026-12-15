@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Plan limits show actual usage and reset times. Kuvo no longer predicts when a plan will run out or sends notices based on those predictions.
+
 - Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.
 
 - The rail puts your most-used agents first, based on the last 14 days across your computers. The usage circles stay in place while you point at the rail.

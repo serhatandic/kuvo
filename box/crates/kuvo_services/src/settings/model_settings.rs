@@ -147,16 +147,6 @@ const NOTICES: &[(&str, &str, &str)] = &[
         "Almost Out",
         "When a limit drops below 10% left.",
     ),
-    (
-        "healthyToClose",
-        "Cutting It Close",
-        "When a limit is on pace to end with little left.",
-    ),
-    (
-        "closeToRunningOut",
-        "Will Run Out",
-        "When a limit is on pace to run out before it starts over.",
-    ),
 ];
 const USAGE: &str = "kuvo/agents/api/kuvo/usage/settings";
 

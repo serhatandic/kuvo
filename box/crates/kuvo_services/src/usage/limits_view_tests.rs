@@ -924,8 +924,7 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
         ],
         Facts::default(),
     );
-    // The 5-hour runs out in twenty minutes, Sonnet's in thirty, and Opus is used up: three that
-    // need you, of which the foot names the two most pressing.
+    // Fast use alone should leave the foot clear for the exhausted window.
     m.entry.trails.insert(
         "five".into(),
         paced("five", 300, [0.5, 0.6, 0.7, 0.8], NOW + 2 * hour),
@@ -936,19 +935,11 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
     m.entry.trails.get_mut("opus").unwrap().current.model = Some("Opus".into());
     let card = card_of(&m, json!([]));
     let insights = card["insights"].as_array().unwrap();
-    assert_eq!(insights.len(), 2, "at most two: {card}");
+    assert_eq!(insights.len(), 1, "{card}");
     assert_eq!(insights[0]["window"], "opus", "used up comes first: {card}");
     assert_eq!(
         insights[0]["words"],
         json!([{"text":"Opus · Weekly used up · ","tone":"muted"},{"text":"back at ","at":NOW+3*hour,"as":"time","tone":"danger"}])
-    );
-    assert_eq!(
-        insights[1]["window"], "five",
-        "then the soonest to run out: {card}"
-    );
-    assert_eq!(
-        insights[1]["words"],
-        json!([{"text":"5-hour runs out ","tone":"muted"},{"text":"~","at":NOW+20*MINUTE,"as":"time","tone":"warning"}])
     );
     // A closed row shows the most pressing.
     assert_eq!(card["line"], "opus");
@@ -1136,7 +1127,6 @@ fn two_accounts_share_one_ring_with_their_shown_windows_and_whats_pressing_named
         }
         row
     };
-    let runs_out = |window: &str, at: u64| json!({"window":window,"words":[{"text":"Weekly runs out ","tone":"muted"},{"text":"~","at":at,"as":"time","tone":"warning"}]});
     let used_up = json!({"window":"five_hour","words":[{"text":"5-hour used up · ","tone":"muted"},{"text":"back at ","at":NOW+MINUTE,"as":"time","tone":"danger"}]});
     let items = rail(&[
         row(
@@ -1144,14 +1134,14 @@ fn two_accounts_share_one_ring_with_their_shown_windows_and_whats_pressing_named
             "Team",
             0.9,
             "weekly",
-            json!([runs_out("weekly", NOW + 9 * MINUTE)]),
+            Value::Null,
         ),
         row(
             "b",
             "Max",
             0.3,
             "five_hour",
-            json!([used_up, runs_out("seven_day", NOW + 5 * MINUTE)]),
+            json!([used_up]),
         ),
     ]);
     assert_eq!(items.len(), 1, "two accounts are one ring: {items:?}");
@@ -1171,7 +1161,7 @@ fn two_accounts_share_one_ring_with_their_shown_windows_and_whats_pressing_named
         ]
     );
     let insights = item["insights"].as_array().unwrap();
-    assert_eq!(insights.len(), 2);
+    assert_eq!(insights.len(), 1);
     assert_eq!(
         (&insights[0]["row"], &insights[0]["window"]),
         (&json!("b"), &json!("five_hour"))
@@ -1180,12 +1170,6 @@ fn two_accounts_share_one_ring_with_their_shown_windows_and_whats_pressing_named
         insights[0]["words"][0],
         json!({"text":"Max · ","tone":"muted"})
     );
-    assert_eq!(
-        (&insights[1]["row"], &insights[1]["window"]),
-        (&json!("b"), &json!("seven_day")),
-        "the soonest next"
-    );
-
     let calm = rail(&[
         row("a", "Team", 0.9, "weekly", Value::Null),
         row("b", "Max", 0.3, "weekly", Value::Null),
@@ -1389,7 +1373,7 @@ fn the_account_figure_follows_the_tightest_window_even_if_another_might_run_out_
     assert_eq!(card["line"], "weekly");
     assert_eq!((card["left"].as_f64().unwrap() * 100.).round(), 12.);
     assert_eq!(card["tone"], "calm");
-    assert_eq!(card["insights"][0]["window"], "five");
+    assert!(card["insights"].as_array().is_none_or(Vec::is_empty));
 }
 
 

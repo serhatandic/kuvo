@@ -1,5 +1,5 @@
 //! One accepted reading drives both notice transitions and the menu. Rejected observations
-//! never affect either, including the pace trail.
+//! never affect either, including notice delivery.
 use super::limits::Provider;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,6 +204,7 @@ pub struct Trail {
     pub(super) codex_account_proven: bool,
     // An uncorroborated early refill is not a current reading.
     candidate: Option<Window>,
+    // Earlier readers require these two fields even though no new history is gathered.
     samples: Vec<Sample>,
     pace: Pace,
     fired: BTreeSet<Milestone>,
@@ -239,18 +240,6 @@ pub(super) fn equivalent_trail(
         .find(|(_, trail)| trail.current.limit_key() == key)
         .map(|(id, _)| id.clone())
 }
-/// Where an accepted window is headed at its recent pace: what notices and the card both say.
-enum Projection {
-    Unknown,
-    Lasts { close: bool },
-    RunsOut { at: f64, reset: u64 },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CardPrediction {
-    UsedUp,
-    RunsOut { at: u64, reset: u64 },
-    Lasts,
-}
 impl Trail {
     /// A persisted trail is not a maker observation. Refuse impossible
     /// ratios and out-of-order/future samples before they enter a projection.
@@ -262,31 +251,6 @@ impl Trail {
                 .iter()
                 .all(|s| s.at <= self.current.read && (0.0..=1.0).contains(&s.used))
             && self.samples.windows(2).all(|pair| pair[0].at <= pair[1].at)
-    }
-    /// A card's estimate uses the very same accepted, current-window samples as notices.
-    pub fn card_prediction(&self, now: u64) -> Option<CardPrediction> {
-        let w = &self.current;
-        if !w.fresh(now) {
-            return None;
-        }
-        if w.used >= 0.995 {
-            return Some(CardPrediction::UsedUp);
-        }
-        if self.samples.last()?.at != w.read {
-            return None;
-        }
-        // The notices' own verdict: a card never says it lasts while a notice says it runs out.
-        match self.projection() {
-            Projection::Unknown => None,
-            Projection::Lasts { .. } => Some(CardPrediction::Lasts),
-            Projection::RunsOut { at, reset } => {
-                let rounded = (at / (5 * MINUTE) as f64).round() as u64 * (5 * MINUTE);
-                Some(CardPrediction::RunsOut {
-                    at: rounded.max(now),
-                    reset,
-                })
-            }
-        }
     }
     pub fn new(mut first: Window) -> Option<Self> {
         if !first.valid() {
@@ -307,9 +271,7 @@ impl Trail {
             notice_pace: None,
             notice_dormant: false,
         };
-        trail.note();
         trail.notice_under = Some(trail.current.used > 0.9);
-        trail.notice_pace = Some(trail.pace);
         Some(trail)
     }
     /// Before first use a maker can give zero with a provisional reset one
@@ -473,12 +435,10 @@ impl Trail {
         }
         self.candidate = None;
         let was_under = self.notice_under.unwrap_or(old.used > 0.9);
-        let before = self.notice_pace.unwrap_or(self.pace);
         let now = next.read;
         let under = next.used > 0.9;
         if restarted || corrected {
             self.samples.clear();
-            self.pace = Pace::Unknown;
             self.recovering.clear();
             if restarted {
                 self.clear_fired();
@@ -486,10 +446,8 @@ impl Trail {
         }
         self.current = next;
         self.codex_account_proven = false;
-        self.note();
         if restarted {
             self.notice_under = Some(under);
-            self.notice_pace = Some(self.pace);
             return Some(vec![]);
         }
         if corrected {
@@ -503,25 +461,6 @@ impl Trail {
             }
             return Some(vec![]);
         }
-        // A pace warning comes again only after the pace has stayed better for as long as the pace
-        // is judged over: a pause in steady use is no new state.
-        let settled = self.lookback();
-        for (milestone, recovered) in [
-            (Milestone::HealthyToClose, self.pace == Pace::Healthy),
-            (
-                Milestone::CloseToRunningOut,
-                matches!(self.pace, Pace::Healthy | Pace::Close),
-            ),
-        ] {
-            if recovered && self.fired.contains(&milestone) {
-                let since = *self.recovering.entry(milestone).or_insert(now);
-                if now.saturating_sub(since) >= settled {
-                    self.rearm(milestone, now);
-                }
-            } else {
-                self.recovering.remove(&milestone);
-            }
-        }
         let mut notices = vec![];
         let mut cross = |milestone, crossed| {
             if crossed && toggles.contains(&milestone) && self.fired.insert(milestone) {
@@ -534,22 +473,11 @@ impl Trail {
             }
         };
         let under_fired = cross(Milestone::UnderTenPercent, !was_under && under);
-        let close = cross(
-            Milestone::HealthyToClose,
-            before < Pace::Close && self.pace == Pace::Close,
-        );
-        let running = cross(
-            Milestone::CloseToRunningOut,
-            before < Pace::RunsOut && self.pace == Pace::RunsOut,
-        );
         if under_fired
             || !under && !self.fired.contains(&Milestone::UnderTenPercent)
             || under && was_under
         {
             self.notice_under = Some(under);
-        }
-        if self.pace != Pace::Unknown && (self.pace <= before || close || running) {
-            self.notice_pace = Some(self.pace);
         }
         Some(notices)
     }
@@ -717,104 +645,12 @@ impl Trail {
             debug_assert!(accepted.is_empty());
             self.notice_dormant = false;
             self.notice_under = Some(self.current.used > 0.9);
-            self.notice_pace = Some(self.pace);
             return Some(vec![]);
         }
         self.observe(next, toggles)
     }
-    fn lookback(&self) -> u64 {
-        self.current.minutes.map_or(60 * MINUTE, |m| {
-            (u64::from(m) * MINUTE / 5).clamp(30 * MINUTE, 1440 * MINUTE)
-        })
-    }
-    fn note(&mut self) {
-        let stretch = self.lookback();
-        let now = self.current.read;
-        if self.current.expired(now) {
-            self.pace = Pace::Unknown;
-            return;
-        }
-        let bucket = |at| at / (stretch / 24);
-        if self.samples.len() >= 2 && bucket(self.samples[self.samples.len() - 2].at) == bucket(now)
-        {
-            self.samples.pop();
-        }
-        self.samples.push(Sample {
-            at: now,
-            used: self.current.used,
-        });
-        self.samples
-            .retain(|s| s.at >= now.saturating_sub(2 * stretch));
-        self.pace = self.project();
-    }
-    fn project(&self) -> Pace {
-        match self.projection() {
-            Projection::Unknown => Pace::Unknown,
-            Projection::Lasts { close: false } => Pace::Healthy,
-            Projection::Lasts { close: true } => Pace::Close,
-            Projection::RunsOut { .. } => Pace::RunsOut,
-        }
-    }
-    fn projection(&self) -> Projection {
-        let window = &self.current;
-        let Some(reset) = window.resets_at else {
-            return Projection::Unknown;
-        };
-        let Some(period) = window
-            .minutes
-            .map(|m| u64::from(m) * MINUTE)
-            .filter(|p| *p > 0)
-        else {
-            return Projection::Unknown;
-        };
-        if window.expired(window.read) {
-            return Projection::Unknown;
-        }
-        if window.used >= 0.995 {
-            return Projection::RunsOut {
-                at: window.read as f64,
-                reset,
-            };
-        }
-        // Estimate only from real samples of this accepted window, never previous windows
-        // nor fictitious usage at the beginning of a time period.
-        let stretch = self.lookback();
-        let start = reset.saturating_sub(period);
-        let mut recent = self.samples.iter().filter(|s| {
-            s.at >= start && s.at >= window.read.saturating_sub(stretch) && s.at <= window.read
-        });
-        let Some(first) = recent.next() else {
-            return Projection::Unknown;
-        };
-        if recent.count() < 2 || window.read - first.at < (15 * MINUTE).max(stretch / 4) {
-            return Projection::Unknown;
-        }
-        let slope = (window.used - first.used) / (window.read - first.at) as f64;
-        let projected = window.used + slope * reset.saturating_sub(window.read) as f64;
-        if projected >= 1.0 {
-            Projection::RunsOut {
-                at: window.read as f64 + (1. - window.used) / slope,
-                reset,
-            }
-        } else {
-            Projection::Lasts {
-                close: projected > 0.9,
-            }
-        }
-    }
-    /// Wake only for a known reset or an estimate of the 90% crossing.
-    /// A wake confirms with the maker; it is not itself a new reading.
     pub fn notice_state(&self) -> NoticeState {
-        let previous = match if self.notice_dormant {
-            Pace::Unknown
-        } else {
-            self.notice_pace.unwrap_or(self.pace)
-        } {
-            Pace::Unknown => NoticeBucket::Untracked,
-            Pace::Healthy => NoticeBucket::Healthy,
-            Pace::Close => NoticeBucket::Close,
-            Pace::RunsOut => NoticeBucket::RunningOut,
-        };
+        let previous = NoticeBucket::Untracked;
         NoticeState {
             resets_at: self.current.resets_at,
             fired: self.fired.clone(),
@@ -935,33 +771,6 @@ impl Trail {
         if let Some(candidate) = &self.candidate {
             due = due.min(candidate.read.saturating_add(MINUTE));
         }
-        let window = &self.current;
-        let stretch = self.lookback();
-        if window.used < 0.9
-            && self.projected()
-            && !self.fired.contains(&Milestone::UnderTenPercent)
-            && let Some(first) = self
-                .samples
-                .iter()
-                .find(|s| s.at >= window.read.saturating_sub(stretch) && s.at < window.read)
-        {
-            let slope = (window.used - first.used) / (window.read - first.at) as f64;
-            if slope > 0.0 {
-                let crossing = window
-                    .read
-                    .saturating_add(((0.9 - window.used) / slope).ceil() as u64);
-                if crossing > window.read && crossing < reset {
-                    due = due.min(crossing);
-                }
-            }
-        }
         Some(due)
-    }
-
-    pub fn runs_out(&self) -> bool {
-        self.pace == Pace::RunsOut
-    }
-    pub fn projected(&self) -> bool {
-        matches!(self.pace, Pace::Healthy | Pace::Close | Pace::RunsOut)
     }
 }

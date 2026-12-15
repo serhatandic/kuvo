@@ -1458,7 +1458,7 @@ What a client must know that the routes don't say.
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.
   Read `GET kuvo/data/edits?kind=setupUsageNotices` for explicit delivery choices. Edit only
-  the chosen fields (`underTenPercent`, `healthyToClose`, `closeToRunningOut`) with the returned
+  `underTenPercent` (previous pace choices are retained but ignored) with the returned
   revision through `POST kuvo/data/edits`. Values are `never`, `inKuvo` (bell only) or `background`.
   An absent field leaves the existing switch in effect on each computer. A pending receipt
   leaves the accepted choice in effect. Older computers keep using their switches.

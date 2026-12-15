@@ -927,6 +927,7 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
 impl Service {
     /// Recheck at the forwarding computer, including retained and peer facts.
     pub(super) fn notice_delivery(&self, milestone: Milestone) -> Option<Delivery> {
+        if milestone != Milestone::UnderTenPercent { return Some(Delivery::Never); }
         shared_delivery(self.shared().as_ref(), milestone)
     }
 
@@ -1041,7 +1042,7 @@ impl Service {
             return Default::default();
         }
         Some(
-            [UnderTenPercent, HealthyToClose, CloseToRunningOut]
+            [UnderTenPercent]
                 .into_iter()
                 .filter(|&m| match shared_delivery(shared.as_ref(), m) {
                     Some(mode) => mode != Delivery::Never,
