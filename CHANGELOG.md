@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The rail puts your most-used agents first, based on the last 14 days across your computers. The usage circles stay in place while you point at the rail.
 - Kuvo uses less CPU and forces fewer writes to disk while coding agents stream replies.
 
 - A new session set to run on another of your computers can start in a project from the one you're on: it's put there as the session starts, and your first message waits until it's ready.
