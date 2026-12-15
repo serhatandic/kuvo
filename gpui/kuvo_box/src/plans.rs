@@ -134,12 +134,19 @@ pub struct Billed {
     /// What one, two… of it cost ("$98 a month").
     #[serde(default)]
     pub totals: Vec<String>,
+    /// Compact totals beside the stepper. Earlier boxes give only checkout totals.
+    #[serde(default)]
+    pub short_totals: Vec<String>,
 }
 
 impl Billed {
-    /// Its buy button's label for `count` of it.
-    pub fn buy(&self, count: u32) -> Option<&str> {
-        self.buy.get((count as usize).checked_sub(1)?).map(String::as_str)
+    /// The first label names the plan without repeating the quantity or price.
+    pub fn buy_label(&self) -> Option<&str> {
+        self.buy.first().map(String::as_str)
+    }
+
+    pub fn short_total(&self, count: u32) -> Option<&str> {
+        self.short_totals.get((count as usize).checked_sub(1)?).map(String::as_str).or_else(|| self.total(count))
     }
 
     /// What `count` of it cost.
@@ -703,6 +710,19 @@ impl BoxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_totals_follow_the_count_with_or_without_compact_prices() {
+        let mut price: Billed = serde_json::from_value(serde_json::json!({
+            "price": "", "per": "", "under": "", "buy": ["p1", "p2"], "totals": ["t1", "t2"]
+        })).unwrap();
+        assert_eq!(price.buy_label(), price.buy.first().map(String::as_str));
+        assert_eq!(price.short_total(2), price.total(2));
+        price.short_totals = vec!["s1".into(), "s2".into()];
+        assert_eq!(price.short_total(1), Some("s1"));
+        assert_eq!(price.short_total(2), Some("s2"));
+        assert!(price.short_total(0).is_none() && price.short_total(3).is_none());
+    }
 
     #[test]
     fn availability_reads_the_box_s_prices_and_sizes() {

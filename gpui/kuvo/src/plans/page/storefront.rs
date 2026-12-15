@@ -1,6 +1,6 @@
 //! Plans as the user picked it (round 2): what a computer from Kuvo is beside a picture of it at
 //! work, then the sizes, each a card with its launch price said in a band across its top, its specs
-//! as rows, and its own count beside its own buy button; last the work licence alone as one quiet
+//! as rows, and its count and total above its buy button; last the work licence alone as one quiet
 //! row while it isn't held. Opened for one sandbox, the same cards change its plan: its own marked,
 //! each other one on sale switched to with its button.
 //!
@@ -393,15 +393,16 @@ impl PlansView {
         div().flex_1().min_w(CARD_MIN).flex().flex_col().children(mark).children(launch_mark).child(card).into_any_element()
     }
 
-    /// How many, and beside it the button, saying what it buys and costs; or being told when it
-    /// can be bought.
+    /// The count and its total above the purchase action, or the action for a plan off sale.
     fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let id = plan.id.clone();
         let most = room.unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
         let style = if plan.recommended { ButtonStyle::Accent } else { ButtonStyle::Secondary };
         let busy = self.changing_busy;
-        let button: AnyElement = match self.buy_now(plan, availability, room, current) {
+        let action = self.buy_now(plan, availability, room, current);
+        let billed = plan.shown.as_ref().map(|shown| shown.billed(self.billing));
+        let button: AnyElement = match action {
             Buy::Current => Button::new(SharedString::from(format!("plans-current-{id}")), "Your Plan").style(ButtonStyle::Secondary).size(ButtonSize::Large).full_width().disabled(true).into_any_element(),
             Buy::Nothing => div().into_any_element(),
             Buy::Switch => {
@@ -416,16 +417,17 @@ impl PlansView {
             }
             Buy::Full => Button::new(SharedString::from(format!("plans-buy-{id}")), format!("Get {}", plan.price.name)).style(style).size(ButtonSize::Large).full_width().disabled(true).tooltip("You have the most sandboxes an account can rent").into_any_element(),
             Buy::Pay => {
-                let label = plan.shown.as_ref().and_then(|shown| shown.billed(self.billing).buy(count)).map_or_else(|| format!("Get {}", plan.price.name), str::to_owned);
+                let label = billed.and_then(|price| price.buy_label()).map_or_else(|| format!("Get {}", plan.price.name), str::to_owned);
                 let plan = id.clone();
                 Button::new(SharedString::from(format!("plans-buy-{id}")), label).style(style).size(ButtonSize::Large).full_width().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.buy(plan.clone(), count, cx))).into_any_element()
             }
         };
-        let paying = matches!(self.buy_now(plan, availability, room, current), Buy::Pay);
+        if !matches!(action, Buy::Pay) {
+            return button;
+        }
         let this = cx.entity().downgrade();
         let counted = id.clone();
-        // (Only where more than one can be had, as the box counts it.)
-        let stepper = (paying && most > 1).then(|| {
+        let stepper = room.map(|_| {
             Stepper::new(SharedString::from(format!("plans-count-{id}")), count, 1, most)
                 .large()
                 .counted(format!("{} sandboxes", plan.price.name))
@@ -438,7 +440,21 @@ impl PlansView {
                     .ok();
                 })
         });
-        div().flex().items_center().gap(space::S2).children(stepper).child(div().flex_1().min_w_0().child(button)).into_any_element()
+        let total = billed.and_then(|price| price.short_total(count)).map(|amount| {
+            let c = &cx.theme().colors;
+            let selector = format!("plans-total-{id}-{}-{count}", self.billing.id());
+            div()
+                .debug_selector(move || selector)
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Total"))
+                .child(div().text_ui(TypeSize::Body).semibold().tabular().text_color(c.text).child(amount.to_owned()))
+        });
+        let summary = (stepper.is_some() || total.is_some()).then(|| {
+            div().flex().items_center().justify_between().gap(space::S2).children(stepper).children(total)
+        });
+        div().flex().flex_col().gap(space::S2).children(summary).child(button).into_any_element()
     }
 
     /// The work licence alone: a quiet row, never a fourth card.

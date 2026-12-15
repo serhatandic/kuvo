@@ -78,6 +78,8 @@ pub struct Cloud {
     pub holder_away: bool,
     pub licence: Licence,
     pub sandboxes: Vec<Sandbox>,
+    /// Defaults to five for the sample account.
+    pub sandbox_limit: Option<u64>,
     /// Sales paused (`sales: paused`): nothing on sale yet, the licence included.
     pub paused: bool,
     /// No price marked as a launch price (`launchPrice: false`).
@@ -139,6 +141,7 @@ fn say_plans(availability: &mut Value, rented: u64) {
         let billed = |cents: u64, per: &str, short: &str, word: &str, under: String| json!({
             "price": money(cents), "per": per, "under": under,
             "buy": (1..=10u64).map(|n| if n == 1 { format!("Get {name}") } else { format!("Get {n} {name} · {}{short}", money(cents * n)) }).collect::<Vec<_>>(),
+            "shortTotals": (1..=10u64).map(|n| format!("{}{short}", money(cents * n))).collect::<Vec<_>>(),
             "totals": (1..=10u64).map(|n| format!("{} {word}", money(cents * n))).collect::<Vec<_>>(),
         });
         let (monthly, yearly) = (plan["monthlyCents"].as_u64().unwrap_or_default(), plan["yearlyCents"].as_u64().unwrap_or_default());
@@ -155,7 +158,7 @@ fn say_plans(availability: &mut Value, rented: u64) {
         "monthlyShort": format!("{}/mo", money(licence["monthlyCents"].as_u64().unwrap_or_default())), "yearlyShort": format!("{}/yr", money(licence["yearlyCents"].as_u64().unwrap_or_default())) });
     availability["from"] = json!("$19 a month");
     availability["saving"] = json!("2 months free");
-    availability["room"] = json!(5u64.saturating_sub(rented).min(10));
+    availability["room"] = json!(availability["sandboxLimit"].as_u64().unwrap().saturating_sub(rented).min(10));
 }
 
 impl Cloud {
@@ -187,7 +190,7 @@ impl Cloud {
         if !self.no_words {
             licence["available"] = json!(!self.paused);
         }
-        let mut availability = json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": 5,
+        let mut availability = json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
             "plans": [plan("starter", "Starter", 1900, false), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
             "licence": licence });
         if !self.no_words {

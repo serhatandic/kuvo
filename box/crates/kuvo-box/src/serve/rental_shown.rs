@@ -103,6 +103,8 @@ pub(super) fn say_plans(availability: &mut serde_json::Value, rented: Option<u64
             "per": per,
             "under": under,
             "totals": (1..=MOST_AT_ONCE).map(|count| format!("{} {}", money(cents * count, currency), if short == "/yr" { "a year" } else { "a month" })).collect::<Vec<_>>(),
+            "shortTotals": (1..=MOST_AT_ONCE).map(|count| format!("{}{short}", money(cents * count, currency))).collect::<Vec<_>>(),
+            // Older apps still put the count and price on the button.
             "buy": (1..=MOST_AT_ONCE).map(|count| if count == 1 { format!("Get {name}") } else { format!("Get {count} {name} · {}{short}", money(cents * count, currency)) }).collect::<Vec<_>>(),
         });
         let (cpus, memory, disk) = (plan["cpus"].as_u64(), plan["memoryGb"].as_u64(), plan["diskGb"].as_u64());
@@ -381,6 +383,13 @@ mod tests {
         assert_eq!(offer["room"], 2, "the account's limit less what it has");
         let pro = &offer["plans"][1]["shown"];
         assert_eq!((pro["monthly"]["price"].as_str(), pro["monthly"]["per"].as_str()), (Some("$49"), Some("/ month")));
+        for (billing, unit, period) in [("monthly", 4900, "/mo"), ("yearly", 49000, "/yr")] {
+            let totals = pro[billing]["shortTotals"].as_array().unwrap();
+            assert_eq!(totals.len(), MOST_AT_ONCE as usize);
+            for count in 1..=MOST_AT_ONCE {
+                assert_eq!(totals[count as usize - 1], format!("{}{period}", money(unit * count, "USD")));
+            }
+        }
         assert_eq!(pro["monthly"]["buy"][0], "Get Pro");
         assert_eq!(pro["monthly"]["buy"][1], "Get 2 Pro · $98/mo");
         assert_eq!(pro["monthly"]["totals"][1], "$98 a month");
