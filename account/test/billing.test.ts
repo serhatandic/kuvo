@@ -370,8 +370,8 @@ describe("the lifecycle of a sandbox's plan", () => {
 });
 
 describe("the work licence", () => {
-  async function buyLicence(token: string) {
-    const checkout = await call("POST", "/v1/licence/checkout", { token, body: { billing: "yearly" } });
+  async function buyLicence(token: string, billing = "yearly") {
+    const checkout = await call("POST", "/v1/licence/checkout", { token, body: { billing } });
     assert.equal(checkout.status, 201, checkout.text);
     return pay(checkout.json.checkoutUrl);
   }
@@ -405,19 +405,88 @@ describe("the work licence", () => {
     });
   }
 
+  async function existingOverlap(licenceBilling = "yearly", sandboxBilling = "monthly") {
+    await setCapacity(10);
+    const token = await signIn("overlap@example.com");
+    const licence = await buyLicence(token, licenceBilling);
+    const { subscriptionId: sandbox } = await buy(token, "starter", sandboxBilling);
+    // State before automatic cancellation existed, on both sides.
+    creem().sub(licence).status = "active";
+    db().run("UPDATE subscriptions SET status = 'active' WHERE id = ?", licence);
+    return { token, licence, sandbox };
+  }
+
   for (const changed of ["licence", "sandbox"]) {
     it(`an existing overlap is resolved on the next ${changed} renewal`, async () => {
-      await setCapacity(10);
-      const token = await signIn("overlap@example.com");
-      const licence = await buyLicence(token);
-      const { subscriptionId: sandbox } = await buy(token, "starter");
-      // State before automatic cancellation existed, on both sides.
-      creem().sub(licence).status = "active";
-      db().run("UPDATE subscriptions SET status = 'active' WHERE id = ?", licence);
+      const { token, licence, sandbox } = await existingOverlap();
       await deliver(creem().renew(changed === "licence" ? licence : sandbox));
       await checkOverlap(token, licence, sandbox);
     });
   }
+
+  it("ending monthly Starter before the annual licence renews keeps the licence renewing", async () => {
+    const { token, licence, sandbox } = await existingOverlap();
+    assert.ok(creem().sub(sandbox).periodEnd < creem().sub(licence).periodEnd);
+    const stopped = await call("POST", `/v1/subscriptions/${sandbox}/cancel`, { token });
+    assert.equal(stopped.status, 200);
+    await deliver(creem().updated(licence));
+    await minuteJob();
+    const listed = await subscriptions(token);
+    matches(listed.find(s => s.id === sandbox), { status: "scheduled_cancel" });
+    matches(listed.find(s => s.id === licence), { status: "active" });
+    assert.equal(creem().sub(licence).status, "active");
+  });
+
+  it("a final paid year of Starter still covers the monthly licence renewal", async () => {
+    const { token, licence, sandbox } = await existingOverlap("monthly", "yearly");
+    assert.ok(creem().sub(sandbox).periodEnd > creem().sub(licence).periodEnd);
+    await deliver(creem().setStatus(sandbox, "scheduled_cancel"));
+    const listed = await subscriptions(token);
+    matches(listed.find(s => s.id === sandbox), { status: "scheduled_cancel" });
+    matches(listed.find(s => s.id === licence), { status: "scheduled_cancel" });
+    assert.equal(creem().sub(licence).status, "scheduled_cancel");
+  });
+
+  it("respects a licence reactivated in the portal across later changes and renewals", async () => {
+    await setCapacity(10);
+    const token = await signIn("reactivate@example.com");
+    const licence = await buyLicence(token);
+    const { subscriptionId: sandbox } = await buy(token, "starter");
+    await checkOverlap(token, licence, sandbox);
+    await deliver(creem().setStatus(licence, "active"));
+    await deliver(creem().updated(licence));
+    await deliver(creem().renew(sandbox));
+    await deliver(creem().renew(licence));
+    await minuteJob();
+    matches((await subscriptions(token)).find(s => s.id === licence), { status: "active" });
+    assert.equal(creem().sub(licence).status, "active");
+    assert.equal(creem().calls.filter(c => c.path.endsWith("/cancel")).length, 1);
+  });
+
+  it("a sandbox refunded during the licence read prevents cancellation on retry", async () => {
+    await setCapacity(10);
+    const token = await signIn("refund@example.com");
+    const licence = await buyLicence(token);
+    const client = deps().creem;
+    const cancel = client.cancel.bind(client);
+    client.cancel = async () => { throw new Error("unavailable"); };
+    const { subscriptionId: sandbox } = await buy(token, "starter");
+    client.cancel = cancel;
+    const slow = creem().slowNextRead();
+    const retry = minuteJob();
+    await slow.received;
+    try {
+      await deliver(creem().refund(sandbox));
+      matches((await subscriptions(token)).find(s => s.id === sandbox), { status: "canceled", sandbox: { state: "ended" } });
+    } finally {
+      slow.release();
+      await retry;
+    }
+    await minuteJob();
+    assert.equal(creem().sub(licence).status, "active");
+    assert.equal(creem().calls.filter(c => c.path.endsWith("/cancel")).length, 0);
+    assert.deepEqual((await call("GET", "/v1/licence", { token })).json, { active: true, via: "subscription", subscriptionId: licence });
+  });
 
   for (const failure of ["request", "response"]) {
     it(`recovers a lost cancellation ${failure} without another webhook or a second cancellation`, async () => {

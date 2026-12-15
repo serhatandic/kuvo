@@ -311,16 +311,22 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan: null });
     }
 
-    if (product.kind === "licence" && (!isRunning || sub.status === "scheduled_cancel")) {
+    // Undoing a cancellation in the portal is a choice for this subscription. Remember it
+    // even when a later webhook or renewal reports both subscriptions as active again.
+    const reactivated = product.kind === "licence" && sub.status === "active" &&
+      (known?.status === "scheduled_cancel" || known?.status === "canceled");
+    if (reactivated) deps.db.run("UPDATE subscriptions SET licence_reactivated = 1 WHERE id = ?", sub.id);
+    if (product.kind === "licence" && (reactivated || !isRunning || sub.status === "scheduled_cancel")) {
       deps.db.run("DELETE FROM pending_licence_cancellations WHERE subscription_id = ?", sub.id);
-    } else if ((product.kind === "sandbox" || known) && licencePlan(deps, checkout.account_id, true)) {
+    } else if (product.kind === "sandbox" || known) {
       // Commit the request with the payment. A repeated webhook won't run the effects again.
-      const licences = deps.db.all<{ id: string }>(
-        `SELECT id FROM subscriptions WHERE account_id = ? AND kind = 'licence' AND grant_id IS NULL
-         AND status IN ('active', 'trialing', 'past_due')`,
+      const licences = deps.db.all<{ id: string; period_end: number | null }>(
+        `SELECT id, period_end FROM subscriptions WHERE account_id = ? AND kind = 'licence' AND grant_id IS NULL
+         AND licence_reactivated = 0 AND status IN ('active', 'trialing', 'past_due')`,
         checkout.account_id,
       );
-      for (const { id } of licences) {
+      for (const { id, period_end } of licences) {
+        if (!coversRenewal(deps, checkout.account_id, period_end)) continue;
         if (deps.db.run("INSERT OR IGNORE INTO pending_licence_cancellations (subscription_id) VALUES (?)", id)) {
           effects.push({ kind: "stop_licence_renewal", subscriptionId: id });
         }
@@ -724,35 +730,47 @@ export interface LicenceStatus {
 
 const licensedPlans = Object.values(PLANS).filter(p => p.includesLicence).map(p => `'${p.id}'`).join(", ");
 
-// A grant can provide a licence, but only a paid sandbox should change someone's billing.
-function licencePlan(deps: Deps, accountId: string, paidOnly = false) {
+function licencePlan(deps: Deps, accountId: string) {
   return deps.db.get<{ subscription_id: string | null }>(
-    `SELECT s.subscription_id FROM sandboxes s
-     LEFT JOIN subscriptions b ON b.id = s.subscription_id AND b.account_id = s.account_id
-     WHERE s.account_id = ?1 AND s.state = 'live' AND s.plan IN (${licensedPlans})
-       AND (?2 = 0 OR (b.kind = 'sandbox' AND b.grant_id IS NULL
-         AND (b.status = 'active' OR (b.status = 'scheduled_cancel' AND b.period_end > ?3))))
+    `SELECT subscription_id FROM sandboxes WHERE account_id = ? AND state = 'live' AND plan IN (${licensedPlans}) LIMIT 1`,
+    accountId,
+  );
+}
+
+// A renewing plan has no scheduled end. A plan on its last paid period must still
+// cover the licence renewal. Grants provide access without changing paid subscriptions.
+function coversRenewal(deps: Deps, accountId: string, renewal: number | null): boolean {
+  return !!deps.db.get(
+    `SELECT 1 FROM sandboxes s JOIN subscriptions b ON b.id = s.subscription_id AND b.account_id = s.account_id
+     JOIN accounts a ON a.id = s.account_id
+     WHERE s.account_id = ?1 AND a.blocked_at IS NULL AND s.state = 'live' AND s.plan IN (${licensedPlans})
+       AND b.kind = 'sandbox' AND b.grant_id IS NULL
+       AND (b.status = 'active' OR (b.status = 'scheduled_cancel' AND b.period_end > ?2 AND b.period_end >= ?3))
      LIMIT 1`,
-    accountId, paidOnly ? 1 : 0, deps.clock.now(),
+    accountId, deps.clock.now(), renewal,
   );
 }
 
 async function stopLicenceRenewal(deps: Deps, id: string): Promise<void> {
   const effects = await oneAtATime(deps, id, async () => {
-    // Another event may have ended the sandbox or cancelled the licence while we waited.
     const pending = deps.db.get<{ account_id: string }>(
       `SELECT b.account_id FROM pending_licence_cancellations p JOIN subscriptions b ON b.id = p.subscription_id
-       JOIN accounts a ON a.id = b.account_id WHERE p.subscription_id = ? AND a.blocked_at IS NULL`, id,
+       WHERE p.subscription_id = ? AND b.licence_reactivated = 0`, id,
     );
-    if (!pending || !licencePlan(deps, pending.account_id, true)) {
-      deps.db.run("DELETE FROM pending_licence_cancellations WHERE subscription_id = ?", id);
-      return [];
-    }
+    if (!pending) return [];
     // A previous request might have succeeded even if its response never reached us.
     const current = await deps.creem.subscription(id);
     if (current.id !== id) throw new Error("Unexpected licence subscription");
-    const result = runs(current, deps.clock.now()) && current.status !== "scheduled_cancel"
-      ? await deps.creem.cancel(id, "scheduled") : current;
+    if (!runs(current, deps.clock.now()) || current.status === "scheduled_cancel") {
+      return applySubscription(deps, current, null);
+    }
+    // A refund or cancellation can finish while Creem reads the licence. Check the
+    // latest sandbox state against Creem's renewal date immediately before cancelling.
+    if (!coversRenewal(deps, pending.account_id, current.periodEnd)) {
+      deps.db.run("DELETE FROM pending_licence_cancellations WHERE subscription_id = ?", id);
+      return [];
+    }
+    const result = await deps.creem.cancel(id, "scheduled");
     if (result.id !== id) throw new Error("Unexpected licence cancellation");
     return applySubscription(deps, result, null);
   });

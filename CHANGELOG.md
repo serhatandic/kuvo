@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Starter now includes the work licence, just like Pro and Max. When you buy a sandbox, your separate work licence stops renewing and stays valid through the period you paid for.
+- Starter now includes the work licence, just like Pro and Max. When a sandbox covers your next work licence renewal, the separate licence stops renewing and stays valid through the period you paid for. You can turn renewal back on in the billing portal.
 
 - Plans puts sandbox sizes side by side so you can compare prices and hardware. Each size shows the monthly or yearly total beside the quantity, above its buy button.
 

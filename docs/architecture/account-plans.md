@@ -94,8 +94,10 @@ other computers get the scheduled fields on their next successful subscription r
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
 name in the subscription list. All three live sandbox plans include the work licence. Once Creem confirms
-a sandbox payment, the account service schedules any separate licence to end at its paid-through
-date. The minute job retries pending requests after checking the sandbox still qualifies. Once
+a sandbox payment, the account service schedules a separate licence to end at its paid-through
+date if the sandbox renews or its scheduled end reaches the licence renewal. If the person
+reactivates that licence in the portal, the service leaves its renewals alone. The minute job
+retries pending requests and checks coverage again just before sending each cancellation. Once
 Creem confirms cancellation, the account reports the sandbox as the licence source. If the
 sandbox ends first, the separate licence still covers the rest of its paid period.
 
