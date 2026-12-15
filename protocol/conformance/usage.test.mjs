@@ -2531,7 +2531,7 @@ test('Insights groups bot chats, overseen starts and nested subagents without ex
   const bySession=await read('&session=ses_task');assert.equal(bySession.totals.tokens,3*652);assert.deepEqual(bySession.lists.find(l=>l.key==='sessions').rows.map(r=>r.id).sort(),['ses_task','ses_task_sub','ses_task_sub_sub']);
 });
 
-test('accepted pace and available accounts determine cards and rail, even after restart',async t=>{
+test('cards and rail ignore legacy pace data, even after restart',async t=>{
   const crypto=await import('node:crypto');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const latest=Math.floor(Date.now()/300000)*300000,start=latest-30*60000,reset=start+3*3600000;

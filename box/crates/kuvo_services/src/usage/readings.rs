@@ -229,8 +229,7 @@ pub(super) fn equivalent_trail(
         .map(|(id, _)| id.clone())
 }
 impl Trail {
-    /// A persisted trail is not a maker observation. Refuse impossible
-    /// ratios and out-of-order/future samples before they enter a projection.
+    /// Check both readings before restoring a persisted trail.
     pub(super) fn valid_kept(&self) -> bool {
         self.current.valid_kept()
             && self.candidate.as_ref().is_none_or(Window::valid_kept)

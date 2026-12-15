@@ -65,18 +65,13 @@ struct Settings {
     imported: bool,
 }
 
-fn notice_key(milestone: Milestone) -> &'static str {
-    match milestone {
-        Milestone::UnderTenPercent => usage_notices::UNDER_TEN,
-        Milestone::HealthyToClose => usage_notices::CLOSE,
-        Milestone::CloseToRunningOut => usage_notices::RUNNING_OUT,
-    }
-}
-
 // Absence keeps the existing behavior. A mode this version cannot read
 // must never fall through to an enabled legacy switch.
 fn shared_delivery(shared: Option<&kuvo_setup::UsageSetup>, milestone: Milestone) -> Option<Delivery> {
-    let value = shared?.notices.get(notice_key(milestone))?;
+    if milestone != Milestone::UnderTenPercent {
+        return Some(Delivery::Never);
+    }
+    let value = shared?.notices.get(usage_notices::UNDER_TEN)?;
     Some(Delivery::read(value).unwrap_or(Delivery::Never))
 }
 
@@ -954,7 +949,6 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
 impl Service {
     /// Recheck at the forwarding computer, including retained and peer facts.
     pub(super) fn notice_delivery(&self, milestone: Milestone) -> Option<Delivery> {
-        if milestone != Milestone::UnderTenPercent { return Some(Delivery::Never); }
         shared_delivery(self.shared().as_ref(), milestone)
     }
 
@@ -1074,7 +1068,7 @@ impl Service {
                 .filter(|&m| match shared_delivery(shared.as_ref(), m) {
                     Some(mode) => mode != Delivery::Never,
                     None => settings.units.get("notifications")
-                        .is_some_and(|unit| unit.value[notice_key(m)] == true),
+                        .is_some_and(|unit| unit.value[usage_notices::UNDER_TEN] == true),
                 })
                 .collect(),
         )
