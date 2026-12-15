@@ -71,7 +71,7 @@ fn three() -> Vec<Sandbox> {
 }
 
 /// Signed out, with nothing rented: the sidebar's quiet offer opens Plans, each size with its own
-/// count and buy button; buying two Pro asks you to sign in only then, with a code by email (a wrong
+/// count and buy button; buying two Medium asks you to sign in only then, with a code by email (a wrong
 /// one says why in the box's words); signed in, checkout for two opens in the browser and the
 /// window waits; once it's paid, you're back among your computers. Nothing is bought until the box
 /// says it's paid.
@@ -103,7 +103,7 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert!(stand_in.cloud_now().unwrap().holds.is_empty(), "nothing held before signing in");
     cx.simulate_input("ABCD1234");
     click(cx, "plans-sign-in-go");
-    // Signed in: checkout for two Pro, open in the browser, and the window waits for it.
+    // Signed in: checkout for two Medium, open in the browser, and the window waits for it.
     let now = stand_in.cloud_now().unwrap();
     assert_eq!((now.holds, now.counts), (vec!["pro".to_owned()], vec![2]));
     assert_eq!(opened(&page, cx).as_deref(), Some("https://checkout.example/hold_1"));
@@ -223,9 +223,9 @@ fn a_sandbox_changing_its_plan_or_billing_at_renewal_says_so(cx: &mut TestAppCon
         click(cx, &format!("settings-computer-key_sb_{key}"));
         page.read_with(cx, |page, _| page.said("sandbox-plan")).map(|(_, words)| words).unwrap_or_default()
     };
-    assert!(plan(cx, "ci-runner").starts_with("Changes to Max, billed monthly, at renewal"), "plan and billing");
-    assert!(plan(cx, "big-builds").starts_with("Changes to Max, billed yearly, at renewal"), "billing alone");
-    assert!(plan(cx, "plain").starts_with("Changes to Pro at renewal"), "plan alone, as before");
+    assert!(plan(cx, "ci-runner").starts_with("Changes to Large, billed monthly, at renewal"), "plan and billing");
+    assert!(plan(cx, "big-builds").starts_with("Changes to Large, billed yearly, at renewal"), "billing alone");
+    assert!(plan(cx, "plain").starts_with("Changes to Medium at renewal"), "plan alone, as before");
 }
 
 /// Sandboxes are computers: listed among yours with their plan, one getting ready says so; a
@@ -246,7 +246,7 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     assert!(shown(cx, "settings-computer-sandbox:sb_scratch-standing") && !shown(cx, "settings-computer-sandbox:sb_scratch-dot"));
     assert!(!shown(cx, "settings-computer-key_sb_ci-runner-standing"));
     click(cx, "settings-computer-key_sb_ci-runner");
-    assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · $490 a year".into(), "Renews 28 December 2026 · includes your work licence".into())));
+    assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Medium sandbox · $490/yr".into(), "Renews 28 December 2026 · includes your work licence".into())));
     assert!(!shown(cx, "action-remove"), "a sandbox is cancelled, not removed");
     // Change Plan: Plans for this sandbox, its plan marked, then the box changes it.
     click(cx, "sandbox-change-plan");
@@ -429,7 +429,7 @@ fn plans_show_the_supplied_pitches_and_work_without_them(cx: &mut TestAppContext
     }
 }
 
-/// Starter includes the licence even at the rental limit. With room for two, a stepper goes no higher.
+/// Small includes the licence even at the rental limit. With room for two, a stepper goes no higher.
 #[gpui::test]
 fn starter_includes_the_licence_and_counts_towards_the_limit(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -533,12 +533,12 @@ fn sandbox_saying(said: serde_json::Value, row: serde_json::Value, state: &'stat
 #[gpui::test]
 fn a_granted_plan_says_so_and_offers_no_cancel_or_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let grant = serde_json::json!({ "granted": true, "grant": { "title": "Pro · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } });
+    let grant = serde_json::json!({ "granted": true, "grant": { "title": "Medium sandbox · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } });
     stand_in.cloud(Cloud::signed_in(sandbox_saying(grant, serde_json::json!({}), "ready"), Licence::Included));
     let (_, page, cx) = open(cx, stand_in);
     to_settings(cx);
     click(cx, "settings-computer-key_sb_Sandbox");
-    assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Pro · Complimentary grant".into(), "Managed outside billing, no renewal or charge.".into())));
+    assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Medium sandbox · Complimentary grant".into(), "Managed outside billing, no renewal or charge.".into())));
     assert!(!shown(cx, "sandbox-change-plan"), "no Change Plan on a granted plan");
     assert!(!shown(cx, "action-cancel-sandbox-button"), "no Cancel Sandbox on a granted plan");
 }

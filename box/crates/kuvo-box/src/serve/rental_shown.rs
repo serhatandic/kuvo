@@ -36,8 +36,8 @@ pub(super) struct Said<'a> {
     /// Whether its plan can be taken again now: on sale to the account (sales open and the plan
     /// available, as a grant makes it).
     pub resubscribe: &'a dyn Fn(&str) -> bool,
-    pub plan_name: &'a dyn Fn(&str) -> String,
-    /// A plan's price for a billing as people read it ("$49 a month"), where the plans are known.
+    pub plan_name: &'a dyn Fn(&str) -> Option<String>,
+    /// A plan's price for a billing as people read it ("$49/mo"), where the plans are known.
     pub price: &'a dyn Fn(&str, &str) -> Option<String>,
     /// Whether a plan includes the work licence.
     pub includes_licence: &'a dyn Fn(&str) -> bool,
@@ -63,15 +63,22 @@ pub(super) fn money(cents: u64, currency: &str) -> String {
     }
 }
 
-fn per(billing: &str) -> &'static str {
-    if billing == "yearly" { "a year" } else { "a month" }
+/// Only the service knows the display name. An ID is never a size label.
+pub(super) fn plan_name(availability: Option<&serde_json::Value>, plan: &str) -> Option<String> {
+    let offer = availability?["plans"].as_array()?.iter().find(|offer| offer["id"] == plan)?;
+    offer["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+fn sandbox_title(name: Option<&str>) -> String {
+    name.map_or_else(|| NAME.to_owned(), |name| format!("{name} sandbox"))
 }
 
 /// A plan's price for a billing as people read it, from the plans as the service offers them.
 pub(super) fn price(availability: &serde_json::Value, plan: &str, billing: &str) -> Option<String> {
     let offer = availability["plans"].as_array()?.iter().find(|offer| offer["id"] == plan)?;
     let cents = offer[if billing == "yearly" { "yearlyCents" } else { "monthlyCents" }].as_u64()?;
-    Some(format!("{} {}", money(cents, offer["currency"].as_str().unwrap_or_default()), per(billing)))
+    let period = if billing == "yearly" { "/yr" } else { "/mo" };
+    Some(format!("{}{period}", money(cents, offer["currency"].as_str().unwrap_or_default())))
 }
 
 /// A size as far as the service says it: "4 CPUs · 8 GB memory · 80 GB disk".
@@ -95,7 +102,6 @@ pub(super) fn say_plans(availability: &mut serde_json::Value, rented: Option<u64
     });
     let shown: Vec<serde_json::Value> = plans.iter().map(|plan| {
         let currency = plan["currency"].as_str().unwrap_or_default();
-        let name = plan["name"].as_str().unwrap_or_default();
         let monthly = plan["monthlyCents"].as_u64().unwrap_or_default();
         let yearly = plan["yearlyCents"].as_u64().unwrap_or_default();
         let billed = |cents: u64, per: &str, short: &str, under: String| json!({
@@ -104,15 +110,14 @@ pub(super) fn say_plans(availability: &mut serde_json::Value, rented: Option<u64
             "under": under,
             "totals": (1..=MOST_AT_ONCE).map(|count| format!("{} {}", money(cents * count, currency), if short == "/yr" { "a year" } else { "a month" })).collect::<Vec<_>>(),
             "shortTotals": (1..=MOST_AT_ONCE).map(|count| format!("{}{short}", money(cents * count, currency))).collect::<Vec<_>>(),
-            // Older apps still put the count and price on the button.
-            "buy": (1..=MOST_AT_ONCE).map(|count| if count == 1 { format!("Get {name}") } else { format!("Get {count} {name} · {}{short}", money(cents * count, currency)) }).collect::<Vec<_>>(),
+            "buy": (1..=MOST_AT_ONCE).map(|count| if count == 1 { "Add".to_owned() } else { format!("Add {count} · {}{short}", money(cents * count, currency)) }).collect::<Vec<_>>(),
         });
         let (cpus, memory, disk) = (plan["cpus"].as_u64(), plan["memoryGb"].as_u64(), plan["diskGb"].as_u64());
         let specs: Vec<serde_json::Value> = [("CPUs", cpus.map(|n| n.to_string())), ("Memory", memory.map(|n| format!("{n} GB"))), ("Disk", disk.map(|n| format!("{n} GB")))]
             .into_iter().filter_map(|(label, value)| value.map(|value| json!({"label": label, "value": value}))).collect();
         let mut shown = json!({
-            "monthly": billed(monthly, "/ month", "/mo", "Billed monthly, cancel anytime".into()),
-            "yearly": billed(yearly, "/ year", "/yr", format!("{} a month, billed yearly", money(yearly / 12, currency))),
+            "monthly": billed(monthly, "/ month per sandbox", "/mo", "Billed monthly, cancel anytime".into()),
+            "yearly": billed(yearly, "/ year per sandbox", "/yr", format!("{} a month per sandbox, billed yearly", money(yearly / 12, currency))),
             "specs": specs,
         });
         if let Some(size) = size(cpus, memory, disk) { shown["size"] = json!(size); }
@@ -153,8 +158,8 @@ pub(super) fn new_name<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// A granted plan's one line, in place of its price, renewal, Change and Cancel.
-pub(super) fn grant(plan_name: &str) -> Grant {
-    Grant { title: format!("{plan_name} · Complimentary grant"), words: GRANTED.into() }
+pub(super) fn grant(plan_name: Option<&str>) -> Grant {
+    Grant { title: format!("{} · Complimentary grant", sandbox_title(plan_name)), words: GRANTED.into() }
 }
 
 /// Fills in what a client draws of `rental`.
@@ -165,7 +170,7 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
     }
     let name = key.as_deref().and_then(said.listed).or_else(|| rental.name.clone()).unwrap_or_else(|| NAME.into());
     if rental.granted == Some(true) {
-        rental.grant = Some(grant(&(said.plan_name)(&plan_id(rental))));
+        rental.grant = Some(grant((said.plan_name)(&plan_id(rental)).as_deref()));
     }
     rental.line = None;
     rental.banner = None;
@@ -262,7 +267,7 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     }
     let day = |iso: &str| iso.parse::<jiff::Timestamp>().ok().map(|at| at.to_zoned(said.zone.clone()).strftime("%-d %B %Y").to_string());
     let plan = plan_id(rental);
-    let plan_name = (said.plan_name)(&plan);
+    let plan_name = sandbox_title((said.plan_name)(&plan).as_deref());
     let billing = text("billing").unwrap_or_default();
     let title = match (said.price)(&plan, &billing) {
         Some(price) => format!("{plan_name} · {price}"),
@@ -271,10 +276,10 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     let mut words: Vec<String> = Vec::new();
     let (pending_plan, pending_billing) = (text("pendingPlan"), text("pendingBilling"));
     if pending_plan.is_some() || pending_billing.is_some() {
-        let to = (said.plan_name)(pending_plan.as_deref().unwrap_or(&plan));
+        let to = (said.plan_name)(pending_plan.as_deref().unwrap_or(&plan)).map(|size| format!(" to {size}")).unwrap_or_default();
         words.push(match pending_billing {
-            Some(billing) => format!("Changes to {to}, billed {billing}, at renewal"),
-            None => format!("Changes to {to} at renewal"),
+            Some(billing) => format!("Changes{to}, billed {billing}, at renewal"),
+            None => format!("Changes{to} at renewal"),
         });
     }
     let renews = text("renews").and_then(|iso| day(&iso));
@@ -329,8 +334,8 @@ mod tests {
             given: &|_| None,
             exports_here: if export_here { Ok(()) } else { Err(Some("Studio".into())) },
             resubscribe: if resubscribe { can } else { &|_| false },
-            plan_name: &|plan| if plan == "pro" { "Pro".into() } else { plan.into() },
-            price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490 a year".into() } else { "$49 a month".into() }),
+            plan_name: &|plan| match plan { "pro" => Some("Medium".into()), "max" => Some("Large".into()), _ => None },
+            price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490/yr".into() } else { "$49/mo".into() }),
             includes_licence: &|plan| matches!(plan, "starter" | "pro" | "max"),
             export: &|_| None,
         }
@@ -346,8 +351,8 @@ mod tests {
         })).expect("a rental");
         say(&mut ready, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         let line = ready.plan_line.as_ref().expect("its plan");
-        assert_eq!(line.title, "Pro · $49 a month");
-        assert_eq!(line.words, "Changes to max at renewal · Renews 28 December 2026 · includes your work licence");
+        assert_eq!(line.title, "Medium sandbox · $49/mo");
+        assert_eq!(line.words, "Changes to Large at renewal · Renews 28 December 2026 · includes your work licence");
         assert_eq!(ready.size.as_deref(), Some("4 CPUs · 8 GB memory · 80 GB disk"));
         let cancel = ready.cancel.as_ref().expect("cancelled from its page");
         assert_eq!(cancel.title, "Cancel Builder?");
@@ -374,15 +379,17 @@ mod tests {
     #[test]
     fn plans_say_their_prices_counts_and_room() {
         let mut offer = serde_json::json!({"sales":"open","sandboxLimit":3,"plans":[
-            {"id":"starter","name":"Starter","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":true},
-            {"id":"pro","name":"Pro","currency":"USD","monthlyCents":4900,"yearlyCents":49000,"units":2,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8}
+            {"id":"starter","name":"Small","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":true},
+            {"id":"pro","name":"Medium","currency":"USD","monthlyCents":4900,"yearlyCents":49000,"units":2,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8}
         ],"licence":{"name":"","currency":"USD","monthlyCents":900,"yearlyCents":9000}});
         say_plans(&mut offer, Some(1));
+        assert_eq!(price(&offer, "pro", "monthly").as_deref(), Some("$49/mo"));
+        assert_eq!(price(&offer, "pro", "yearly").as_deref(), Some("$490/yr"));
         assert_eq!(offer["from"], "$19 a month");
         assert_eq!(offer["saving"], "2 months free");
         assert_eq!(offer["room"], 2, "the account's limit less what it has");
         let pro = &offer["plans"][1]["shown"];
-        assert_eq!((pro["monthly"]["price"].as_str(), pro["monthly"]["per"].as_str()), (Some("$49"), Some("/ month")));
+        assert_eq!((pro["monthly"]["price"].as_str(), pro["monthly"]["per"].as_str()), (Some("$49"), Some("/ month per sandbox")));
         for (billing, unit, period) in [("monthly", 4900, "/mo"), ("yearly", 49000, "/yr")] {
             let totals = pro[billing]["shortTotals"].as_array().unwrap();
             assert_eq!(totals.len(), MOST_AT_ONCE as usize);
@@ -390,10 +397,12 @@ mod tests {
                 assert_eq!(totals[count as usize - 1], format!("{}{period}", money(unit * count, "USD")));
             }
         }
-        assert_eq!(pro["monthly"]["buy"][0], "Get Pro");
-        assert_eq!(pro["monthly"]["buy"][1], "Get 2 Pro · $98/mo");
+        assert_eq!(pro["monthly"]["buy"][0], "Add");
+        assert_eq!(pro["monthly"]["buy"][1], "Add 2 · $98/mo");
         assert_eq!(pro["monthly"]["totals"][1], "$98 a month");
-        assert_eq!(pro["yearly"]["under"], "$40.83 a month, billed yearly");
+        assert_eq!(pro["yearly"]["per"], "/ year per sandbox");
+        assert_eq!(pro["yearly"]["buy"][1], "Add 2 · $980/yr");
+        assert_eq!(pro["yearly"]["under"], "$40.83 a month per sandbox, billed yearly");
         assert_eq!(pro["monthly"]["buy"].as_array().map(Vec::len), Some(MOST_AT_ONCE as usize));
         assert_eq!(pro["specs"].as_array().map(Vec::len), Some(2), "only the specs the service gives");
         assert!(offer["plans"][0]["shown"]["size"].is_null());
@@ -478,7 +487,7 @@ mod tests {
         let mut granted = rental("ready", None);
         say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &|_| None, &|_| true));
         let grant = granted.grant.expect("a grant");
-        assert_eq!((grant.title.as_str(), grant.words.as_str()), ("Pro · Complimentary grant", GRANTED));
+        assert_eq!((grant.title.as_str(), grant.words.as_str()), ("Medium sandbox · Complimentary grant", GRANTED));
         assert!(granted.banner.is_none());
     }
 

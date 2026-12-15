@@ -6,7 +6,7 @@ VPS beside the relay. It does:
 
 - **sign-in by email code**: an 8-character code, no passwords; the account is made when a code checks out;
 - **sessions**: listable and revocable, only their hashes stored;
-- **plans and capacity**: Starter, Pro and Max (`src/plans.ts`), units held atomically while someone pays;
+- **plans and capacity**: Small, Medium and Large (`src/plans.ts`), units held atomically while someone pays;
 - **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
@@ -400,8 +400,8 @@ deleted and made again; one that had joined is never silently replaced (the log 
 
 Worth knowing about boat:
 
-- **Sizes**: Starter runs on `small` (2 vCPU, 4 GB, 51 GB disk, $0.018 an hour), Pro on `default`
-  (4, 8 GB, 51 GB, $0.036), Max on `large` (8, 16 GB, 111 GB, $0.072). The $20 plan includes
+- **Sizes**: Small runs on `small` (2 vCPU, 4 GB, 51 GB disk, $0.018 an hour), Medium on `default`
+  (4, 8 GB, 51 GB, $0.036), Large on `large` (8, 16 GB, 111 GB, $0.072). The $20 plan includes
   $20 of machine time (555 `default` hours) a month; there's no charge for egress.
 - **Starts are limited**: on the $20 plan 12 a minute, 60 an hour and 200 a day (the limits
   page's example says 10/50/150: check `GET /limits`). Every wake is a start. Past the included
@@ -460,7 +460,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
 - Signed in as that email, the app shows the granted plan on sale, even while sales are paused.
   Renting it takes a hold under capacity (a grant skips only the pause) and makes the sandbox at
   once: the app opens the after-payment page instead of Creem's checkout and moves on.
-- It counts against capacity like a sale: set capacity to cover it (Starter 1 unit, Pro 2, Max 4).
+- It counts against capacity like a sale: set capacity to cover it (Small 1 unit, Medium 2, Large 4).
 - From there it's a paid sandbox: the same machine, joining, sleep, wake, lease and refresh. Its
   subscription renews itself monthly and never reaches Creem; changing it in the app is refused
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
@@ -590,11 +590,11 @@ unless it says root):
 7. From outside: `https://sandbox-broker.kuvo.run/v1/admin/overview` and `/health` answer 404;
    `POST https://api.kuvo.run/v1/rentals/sbx_x/claim` and `…/v1/rentals/wake-from-relay` answer 404.
 8. Keep sales paused (`POST /v1/admin/pauses {"reason":"rentals in acceptance"}`), set capacity to
-   1 (`PUT /v1/admin/capacity {"units":1}`) and grant the owner one Starter (above).
+   1 (`PUT /v1/admin/capacity {"units":1}`) and grant the owner one Small (above).
 
 **Then the owner checks, in the app (a release with this change, signed in to Kuvo Account):**
 
-9. Plans shows Starter on sale (the rest not on sale). Renting it opens the after-payment page
+9. Plans shows Small on sale (the rest not on sale). Renting it opens the after-payment page
    and the sheet moves on; Computers shows the new computer "Getting ready…".
 10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
     /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).

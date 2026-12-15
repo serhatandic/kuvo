@@ -24,7 +24,7 @@ describe("the waitlist", () => {
     // 3 free units: Ann (2) fits, Bob (4) doesn't and keeps his place, Cal (1) fits; then nothing is left.
     await setCapacity(3);
     assert.deepEqual(roomMails(), ["ann@example.com", "cal@example.com"]);
-    assert.equal(mail.to("ann@example.com").find((m) => m.subject.startsWith("There's room"))!.subject, "There's room for a Kuvo Pro sandbox");
+    assert.equal(mail.to("ann@example.com").find((m) => m.subject.startsWith("There's room"))!.subject, "There's room for a Kuvo Medium sandbox");
 
     // Capacity rises: the next in order who fit.
     await setCapacity(8);

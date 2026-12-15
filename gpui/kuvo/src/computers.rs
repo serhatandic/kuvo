@@ -1216,10 +1216,8 @@ impl ComputersView {
         }
         // (A plan that ended has no plan to name: its line says so.)
         let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
-        Some(match &self.account {
-            Some(account) => account.read(cx).plan_name(&sandbox.plan),
-            None => capital(&sandbox.plan),
-        })
+        sandbox.grant.as_ref().or(sandbox.plan_line.as_ref()).map(|line| line.title.clone())
+            .or_else(|| self.account.as_ref()?.read(cx).plan_name(&sandbox.plan))
     }
 
     /// How a computer in the list stands, at its row's right: away first, then a sandbox's own
@@ -2374,12 +2372,6 @@ pub(crate) fn state_word(computer: &Computer) -> String {
 /// How an away computer stands, in the box's words.
 fn away_words(computer: &Computer) -> String {
     [computer.title.clone(), computer.reach_title("away")].into_iter().find(|words| !words.is_empty()).unwrap_or_else(|| "Offline".into())
-}
-
-/// A word with its first letter capitalised (a plan's id where its name isn't read yet).
-fn capital(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// How far something has got, as a thin bar `width` wide.

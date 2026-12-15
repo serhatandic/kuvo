@@ -2564,7 +2564,7 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
         "r5065-saved" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "saved", "words": "✓ Saved (4.2 GB, verified)", "short": "Exported", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "path": "/Users/sam/Downloads/Sandbox-export-2026-12-06.tar", "revealLabel": "Reveal in Finder" })))),
         "r5065-export-failed" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "failed", "words": "Download failed", "short": "Export failed", "doneBytes": 900_000_000u64, "totalBytes": 4_200_000_000u64, "retryLabel": "Try Again" })))),
         "r5065-deletes" | "r5065-deletes-page" => ("ended", ended("Deletes in 2 days", "urgent", "Plan ended — Sandbox deletes on 8 December 2026 (2 days left)", None)),
-        _ => ("ready", (json!({ "granted": true, "grant": { "title": "Pro · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } }), json!({}))),
+        _ => ("ready", (json!({ "granted": true, "grant": { "title": "Medium sandbox · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } }), json!({}))),
     };
     Cloud::signed_in(vec![
         Sandbox::new("Sandbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, row),
@@ -2644,7 +2644,7 @@ fn p1b_picked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         plans.update(cx, |plans, cx| plans.pick(Some(kuvo::plans::page::Choice::Licence), cx));
     }
 }
-/// Yearly, Max picked, with a work licence bought on its own (it ends with Max).
+/// Yearly, Large picked, with a work licence bought on its own (it ends with Large).
 fn p1b_yearly(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     p1b_plans(workspace, window, cx);
     if let Some(plans) = plans_view(workspace, cx) {
@@ -2654,7 +2654,7 @@ fn p1b_yearly(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         });
     }
 }
-/// Pro picked, then Continue to Payment: signing in first, or the wait while checkout is open.
+/// Medium picked, then Continue to Payment: signing in first, or the wait while checkout is open.
 fn p1b_buy(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     p1b_plans(workspace, window, cx);
     if let Some(plans) = plans_view(workspace, cx) {
@@ -2671,7 +2671,7 @@ fn p1b_declined(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         plans.update(cx, |plans, cx| plans.check_now(cx));
     }
 }
-/// Change Plan from ci-runner's page: Max picked.
+/// Change Plan from ci-runner's page: Large picked.
 fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     workspace.show_in_computers("plans:sub_ci-runner", window, cx);
@@ -2713,7 +2713,7 @@ fn buy_plans<const YEARLY: bool, const COUNT: u32>(workspace: &mut Workspace, wi
     });
 }
 
-/// Yearly, three Pro counted.
+/// Yearly, three Medium counted.
 fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     p1b_plans(workspace, window, cx);
     if let Some(plans) = plans_view(workspace, cx) {

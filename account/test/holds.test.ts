@@ -46,15 +46,15 @@ describe("capacity holds", () => {
       sales: "open",
       plans: [
         {
-          id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
           recommended: false,
         },
         {
-          id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
           recommended: true,
         },
         {
-          id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
+          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
           recommended: false,
         },
       ],
