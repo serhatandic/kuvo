@@ -33,9 +33,6 @@ pub(super) async fn post(
         return Ok(());
     }
     let ask = Ask::Question(question.clone());
-    if replies::read(sessions, &key, &ask, true).await?.is_some() {
-        return Ok(());
-    }
     let at = ask_time(sessions, &key, true).await;
     if let Some(root) = sessions {
         let file = path(root, &key)?;

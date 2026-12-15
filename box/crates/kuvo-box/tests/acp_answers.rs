@@ -89,6 +89,11 @@ fn an_answer_is_not_given_to_another_question_by_the_next_resident() {
 }
 
 #[test]
+fn a_question_arriving_during_handover_stays_answerable() {
+    case(GROK, ["question", "yes", "during"]);
+}
+
+#[test]
 fn the_same_question_from_the_same_holder_keeps_its_answer() {
     case(GROK, ["question", "yes", "replay"]);
 }
@@ -193,7 +198,7 @@ fn ask_scenario() {
 fn asking_agent() {
     let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
     let kind = env::var("ASK_KIND").unwrap();
-    let goes_on = matches!(env::var("ASK_PATH").unwrap().as_str(), "replay" | "drop");
+    let goes_on = matches!(env::var("ASK_PATH").unwrap().as_str(), "replay" | "drop" | "during");
     let words = words(&root, &kind);
     let say = |message: Value| {
         println!("{message}");
@@ -251,6 +256,11 @@ fn asking_agent() {
                 std::process::exit(1);
             }
             if which == 0 {
+                if env::var("ASK_PATH").unwrap() == "during" {
+                    while !root.join("kept").exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
                 which = 1;
                 ask(which);
                 continue;

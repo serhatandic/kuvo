@@ -189,6 +189,13 @@ impl Resident {
     async fn makes_way(&self) -> Handover {
         let held = self.runtime.held_sessions().await.unwrap();
         let handover = self.runs.hand_over(held).await.unwrap();
+        if env::var("ASK_PATH").as_deref() == Ok("during") {
+            let root = PathBuf::from(env::var_os("FIXTURE_ROOT").unwrap());
+            fs::write(root.join("kept"), "").unwrap();
+            while answers(&root).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let failures = self.agents.prepare_replacement().await;
         assert!(failures.is_empty(), "{failures:?}");
         handover
@@ -275,7 +282,7 @@ async fn asks(
         let mut pending = resident.runs.asks().pending();
         let first = pending.wait_for(|asks| !asks.is_empty()).await.unwrap()
             .keys().next().unwrap().clone();
-        let _before = if matches!(path.as_str(), "handover" | "replay") {
+        let _before = if matches!(path.as_str(), "handover" | "replay" | "during") {
             if path == "handover" {
                 loop {
                     let page = resident.store.message_page(SESSION, None, 500, MessageOrder::OldestFirst)
@@ -505,9 +512,10 @@ fn submitted(ask: &Ask, words: &str) -> Reply {
 
 /// What the agent heard to its requests, in order.
 pub fn answers(root: &Path) -> Vec<Value> {
-    fs::read_to_string(root.join("answers"))
-        .unwrap_or_default()
-        .lines()
+    // The agent can still be writing its last JSON record as we read.
+    let records = fs::read_to_string(root.join("answers")).unwrap_or_default();
+    let complete = records.rsplit_once('\n').map_or("", |(lines, _)| lines);
+    complete.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }

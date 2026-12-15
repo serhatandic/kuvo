@@ -70,7 +70,7 @@ type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
     Restored(ResultSender<()>),
-    Post(AskKey, QuestionAsk, ResultSender<()>),
+    Post(AskKey, QuestionAsk, ResultSender<Option<Reply>>),
     Ask(
         AskKey,
         Ask,
@@ -344,20 +344,16 @@ impl TurnAsks {
         }) {
             return self.question(ask).await;
         }
+        let key = self.key(&ask.id);
         // A native response sealed by an older resident still belongs to its RPC.
         if let Some(Reply::Question(answer)) = self
             .book
-            .saved_reply(self.key(&ask.id), Ask::Question(ask.clone()))
-            .await?
-        {
-            if !matches!(answer, Answer::Queued { .. }) {
-                return Ok(answer);
-            }
-        }
-        let key = self.key(&ask.id);
-        self.book
             .call(|result| Command::Post(key, ask, result))
-            .await?;
+            .await?
+            && !matches!(answer, Answer::Queued { .. })
+        {
+            return Ok(answer);
+        }
         // Release the provider through its no-selection response, with a status in
         // place of a choice. No user answer is invented or saved here.
         Ok(Answer::Dismissed {
@@ -447,12 +443,26 @@ async fn run(
         let mut joined = None;
         let reply = match command {
             Command::Post(key, question, result) => {
-                let outcome = if kept {
-                    Err(stopped())
-                } else {
-                    posted::post(sessions.as_deref(), &mut pending, key, question).await
+                // Keep freezes user replies, but the holder can still send a new
+                // question until detach. Persist it before releasing the RPC so
+                // the next resident can restore it even without a holder replay.
+                let ask = Ask::Question(question.clone());
+                let outcome = match replies::read(sessions.as_deref(), &key, &ask, true).await {
+                    Ok(None) => {
+                        let saved = posted::post(sessions.as_deref(), &mut pending, key, question).await;
+                        if saved.is_ok() {
+                            publish(&published, &pending);
+                        }
+                        saved.map(|()| None)
+                    }
+                    Ok(Some(reply)) => {
+                        let _ = ended.send(Ended { key, ask, reply: Some(reply.clone()) });
+                        Ok(Some(reply))
+                    }
+                    Err(error) => Err(error),
                 };
-                Some((result, outcome))
+                let _ = result.send(outcome);
+                continue;
             }
             Command::Replay(key, ask, result) => {
                 let replay = if kept {
