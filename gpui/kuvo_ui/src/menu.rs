@@ -434,7 +434,6 @@ impl Render for Menu {
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => crate::Divider::popover()
-                    .when(has_leading, |d| d.ml(ROW_SIDE + IconSize::Nav.pixels() + space::S2))
                     .my(space::S1)
                     .selector(format!("menu-divider-{ix}"))
                     .into_any_element(),
@@ -524,6 +523,7 @@ impl Render for Menu {
                                 entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color).into_any_element())
                             };
                             d.child(div().flex().w(IconSize::Nav.pixels()).flex_none()
+                                .debug_selector(move || format!("menu-leading-{ix}"))
                                 .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, description_color)))
                                 .children(leading.filter(|_| !entry.loading)))
                         })

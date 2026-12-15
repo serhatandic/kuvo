@@ -15,8 +15,7 @@ use kuvo_ui::{
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
-fn model_menu(log: Log, window: &mut Window, cx: &mut gpui::App) -> Entity<Menu> {
-    let _ = window;
+fn model_menu(log: Log, checked: bool, cx: &mut gpui::App) -> Entity<Menu> {
     let entry = |label: &'static str, log: &Log| {
         let log = log.clone();
         MenuEntry::new(label).on_select(move |_, _| log.borrow_mut().push(label))
@@ -24,7 +23,7 @@ fn model_menu(log: Log, window: &mut Window, cx: &mut gpui::App) -> Entity<Menu>
     cx.new(|cx| {
         Menu::new(cx)
             .header("Models")
-            .entry(entry("Claude Opus 5.5", &log).checked(true))
+            .entry(entry("Claude Opus 5.5", &log).checked(checked))
             .entry(entry("Claude Sonnet 5.5", &log).disabled(true))
             .entry(entry("GPT-6", &log))
             .separator()
@@ -75,13 +74,13 @@ impl Render for Host {
             .size_full()
             .child(
                 // The trigger sits at the top left, 120 × 30.
-                PopoverMenu::new("model", div().w(px(120.)).h(px(30.)), move |window, cx| model_menu(a.clone(), window, cx))
+                PopoverMenu::new("model", div().w(px(120.)).h(px(30.)), move |_, cx| model_menu(a.clone(), true, cx))
                     .with_handle(self.handle.clone()),
             )
             .child(
                 // The second trigger sits at (200, 0), 120 × 30, over the first's menu's row.
                 div().absolute().top_0().left(px(200.)).child(
-                    PopoverMenu::new("other", div().w(px(120.)).h(px(30.)), move |window, cx| model_menu(d.clone(), window, cx))
+                    PopoverMenu::new("other", div().w(px(120.)).h(px(30.)), move |_, cx| model_menu(d.clone(), false, cx))
                         .with_handle(self.other.clone()),
                 ),
             )
@@ -122,12 +121,16 @@ fn is_open(host: &Entity<Host>, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui::test]
-fn popover_separators_span_the_label_column_even_with_a_checkmark(cx: &mut TestAppContext) {
+fn popover_separators_span_the_row_with_and_without_a_leading_icon(cx: &mut TestAppContext) {
     let (_, cx) = host(cx);
-    cx.simulate_click(point(px(20.), px(15.)), Modifiers::default());
-    let label = cx.debug_bounds("menu-label-3").unwrap();
-    let line = cx.debug_bounds("menu-divider-4").unwrap();
-    assert_eq!((line.left(), line.size.width), (label.left(), label.size.width));
+    for (x, start) in [(20., "menu-leading-1"), (220., "menu-label-1")] {
+        cx.simulate_click(point(px(x), px(15.)), Modifiers::default());
+        let left = cx.debug_bounds(start).unwrap().left();
+        let right = cx.debug_bounds("menu-label-1").unwrap().right();
+        let line = cx.debug_bounds("menu-divider-4").unwrap();
+        assert_eq!((line.left(), line.size.width), (left, right - left), "{start}");
+        cx.simulate_keystrokes("escape");
+    }
 }
 
 #[gpui::test]
