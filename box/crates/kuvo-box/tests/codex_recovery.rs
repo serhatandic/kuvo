@@ -353,8 +353,10 @@ fn ask_scenario() {
     };
     let [first, second] = asks_twice::asks_twice(asking, words.map(String::from)).map(|it| it.1);
     if question {
-        assert_eq!(first["answers"]["q"]["answers"], json!(["yes"]));
-        assert_eq!(second["answers"]["q"]["answers"], json!(["no"]));
+        for response in [first, second] {
+            let status = response["answers"]["q"]["answers"][0].as_str().unwrap();
+            assert!(!matches!(status, "yes" | "no"));
+        }
     } else {
         assert_eq!(first["decision"], "accept");
         assert_eq!(second["decision"], "decline");

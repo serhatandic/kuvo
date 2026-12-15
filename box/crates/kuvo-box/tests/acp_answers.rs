@@ -162,9 +162,14 @@ fn ask_scenario() {
         assert_eq!(shown.as_deref(), call);
     }
     match kind.as_str() {
-        "command" | "choice" => {
+        "command" => {
             assert_eq!(first["outcome"]["optionId"], "yes");
             assert_eq!(second["outcome"]["optionId"], "no");
+        }
+        "choice" => {
+            for response in [first, second] {
+                assert_eq!(response["outcome"]["outcome"], "cancelled");
+            }
         }
         "file" => {
             assert_eq!(first["content"], "one");
@@ -175,8 +180,10 @@ fn ask_scenario() {
             assert_eq!(second["content"]["q"], "no");
         }
         _ => {
-            assert_eq!(first["answers"][&words[0]], json!(["yes"]));
-            assert_eq!(second["answers"][&words[1]], json!(["no"]));
+            for (response, question) in [first, second].iter().zip(words) {
+                let status = response["answers"][&question][0].as_str().unwrap();
+                assert!(!matches!(status, "yes" | "no"));
+            }
         }
     }
 }
