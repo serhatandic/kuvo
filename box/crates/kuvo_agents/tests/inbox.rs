@@ -3518,3 +3518,28 @@ async fn stop_preserves_a_posted_answer_to_an_earlier_turn() {
     case.settled(&id, 2).await;
     assert_eq!(case.runs(), ["other work", "Which size?\nLarge"]);
 }
+
+#[tokio::test]
+async fn a_posted_answer_starts_after_an_unrelated_turn_fails() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_late_answer");
+    let key = post_size(&case, &id).await;
+    let message = key.posted_message();
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::Never;
+    });
+    let first = case.send(&id, "other work", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    case.runs.reply_question(key, kuvo_agents::session::Answer::Submitted(
+        json!({"size":"Large"}).as_object().unwrap().clone(),
+    )).await.unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Failed(TurnError {
+        kind: "agent".into(), message: "failed".into(), status: None, limit: None,
+    }));
+    case.settled(&id, 2).await;
+    let ids = case.with(|script| script.turns.iter().map(|t| t.0.clone()).collect::<Vec<_>>());
+    assert_eq!(ids, [first, message]);
+    assert!(case.inbox(&id).await.is_empty());
+}

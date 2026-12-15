@@ -265,6 +265,18 @@ impl AgentSessionSource for Ran {
         })
     }
 
+    fn set_delivery<'a>(&'a self, _: &'a str, id: &'a str, queue: bool) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            let mut waiting = self.waiting.lock().unwrap();
+            let row = waiting.iter_mut().find(|row| row["id"] == id).unwrap();
+            row["delivery"] = json!(if queue { "queue" } else { "steer" });
+            if queue {
+                row["sendNow"] = false.into();
+            }
+            Ok(())
+        })
+    }
+
     fn line_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.line_changed.as_ref().map(|watch| watch.subscribe())
     }
@@ -287,6 +299,32 @@ impl AgentSessionSource for Ran {
 
     fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move { Ok(self.rows.lock().unwrap().clone()) })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_turn_cannot_hold_a_late_card_answer() {
+    use super::{QueueEvent, react};
+
+    for with_waiting in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        *agents.rows.lock().unwrap() = vec![json!({"type":"idle", "outcome":"failed"})];
+        // The answer was committed after the failure, before its queue event was handled.
+        let answer = json!({"id":"msg_ask_late", "delivery":"steer", "sendNow":true,
+            "payload":{"metadata":{"kuvo":{"note":"askAnswer"}}}});
+        let mut inbox = vec![answer.clone()];
+        if with_waiting {
+            inbox.push(json!({"id":"msg_waiting", "delivery":"steer"}));
+        }
+        *agents.waiting.lock().unwrap() = inbox;
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(agents.clone());
+        react(&engine, SESSION, QueueEvent::Failed(None), crate::disk::now()).await.unwrap();
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        assert_eq!(agents.waiting.lock().unwrap()[0], answer);
+        assert_eq!(queue.is_paused(), with_waiting);
+        assert_eq!(queue.held, if with_waiting { vec!["msg_waiting"] } else { vec![] });
     }
 }
 
