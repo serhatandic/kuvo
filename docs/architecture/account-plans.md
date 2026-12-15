@@ -93,8 +93,8 @@ Computers rental from the accepted change immediately, including if the next lis
 other computers get the scheduled fields on their next successful subscription refresh.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
-name in the subscription list. A previously bought separate licence ends when Pro or Max is actually
-paid, not when checkout is opened. The payment service must make that transition; the client never
+name in the subscription list. All three live sandbox plans include the work licence. When a separate
+licence is also active, the account service reports that subscription first. The client never
 cancels the existing licence itself.
 
 ## Computers

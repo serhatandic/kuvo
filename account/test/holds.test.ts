@@ -41,22 +41,18 @@ describe("capacity holds", () => {
       sales: "open",
       plans: [
         {
-          id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: false, launchPrice: true,
-          pitch: "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
-          points: ["Works while your laptop sleeps", "Joins your Computers list"],
-          note: "Personal projects only",
+          id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
+          pitch: "A sandbox of your own for overnight jobs and builds.",
           recommended: false,
         },
         {
           id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
-          pitch: "A faster sandbox and the work licence, for commercial work and parallel agents.",
-          points: ["Everything in Starter", "Twice the CPUs and memory", "Work licence included"],
+          pitch: "A faster sandbox for running several agents at once.",
           recommended: true,
         },
         {
           id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
           pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
-          points: ["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"],
           recommended: false,
         },
       ],

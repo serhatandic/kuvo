@@ -697,7 +697,7 @@ export async function portalLink(deps: Deps, who: Signedin): Promise<string> {
 
 export interface LicenceStatus {
   active: boolean;
-  /** A licence bought on its own, or the one a Pro or Max sandbox includes. */
+  /** A licence bought on its own, or the one a live sandbox includes. */
   via: "subscription" | "plan" | null;
   subscriptionId: string | null;
 }

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Starter now includes the work licence, just like Pro and Max.
+
 - Plans shows the monthly or yearly total beside the number of sandboxes you choose, above the buy button.
 
 - The rail puts your most-used agents first, based on the last 14 days across your computers. The usage circles stay in place while you point at the rail.

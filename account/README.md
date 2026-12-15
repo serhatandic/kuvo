@@ -10,7 +10,7 @@ VPS beside the relay. It does:
 - **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
-- **the work licence**: $12 a month or $120 a year per person, included with Pro and Max;
+- **the work licence**: $12 a month or $120 a year per person, included with every sandbox plan;
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
@@ -465,7 +465,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   subscription renews itself monthly and never reaches Creem; changing it in the app is refused
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
-  sandbox back on it. A granted Pro or Max includes the work licence, as a paid one does.
+  sandbox back on it. A granted sandbox includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
 (up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a

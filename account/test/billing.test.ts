@@ -370,7 +370,7 @@ describe("the lifecycle of a sandbox's plan", () => {
 });
 
 describe("the work licence", () => {
-  it("the work licence bought, and included with Pro and Max", async () => {
+  it("the work licence bought on its own or included with any sandbox", async () => {
     await setCapacity(10);
     const [lea, max, ned] = [await signIn("lea@example.com"), await signIn("max@example.com"), await signIn("ned@example.com")];
     assert.deepEqual((await call("GET", "/v1/licence", { token: lea })).json, { active: false, via: null, subscriptionId: null });
@@ -386,13 +386,14 @@ describe("the work licence", () => {
     assert.equal((await call("POST", "/v1/licence/checkout", { token: lea, body: { billing: "monthly" } })).json.error, "licence_active");
     matches(await overview(), { licences: { monthly: 0, yearly: 1 }, liveUnits: 0 });
 
-    // Included with Pro and Max, not with Starter.
+    // Every live sandbox includes the licence and blocks a duplicate checkout.
     await setCapacity(10);
     const pro = await buy(max, "pro");
     matches((await call("GET", "/v1/licence", { token: max })).json, { active: true, via: "plan", subscriptionId: pro.subscriptionId });
     assert.equal((await call("POST", "/v1/licence/checkout", { token: max, body: { billing: "monthly" } })).json.error, "licence_active");
-    await buy(ned, "starter");
-    matches((await call("GET", "/v1/licence", { token: ned })).json, { active: false });
+    const starter = await buy(ned, "starter");
+    assert.deepEqual((await call("GET", "/v1/licence", { token: ned })).json, { active: true, via: "plan", subscriptionId: starter.subscriptionId });
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: ned, body: { billing: "monthly" } })).json.error, "licence_active");
 
     // A cancelled licence runs to its period's end.
     await call("POST", `/v1/subscriptions/${licence}/cancel`, { token: lea });

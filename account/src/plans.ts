@@ -29,34 +29,24 @@ export interface Plan {
   launchPrice: boolean;
   /** What it's for, in one line, as Plans says it under its name. */
   pitch: string;
-  /** What it gets you, in a few short points. */
-  points: string[];
-  /** A limit worth knowing, said quietly under the points; none: nothing to say. */
-  note: string | null;
   /** The plan Plans raises as the one to pick. */
   recommended: boolean;
 }
 
 export const PLANS: Record<PlanId, Plan> = {
   starter: {
-    id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 50 }, includesLicence: false, launchPrice: true,
-    pitch: "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
-    points: ["Works while your laptop sleeps", "Joins your Computers list"],
-    note: "Personal projects only",
+    id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 50 }, includesLicence: true, launchPrice: true,
+    pitch: "A sandbox of your own for overnight jobs and builds.",
     recommended: false,
   },
   pro: {
     id: "pro", name: "Pro", units: 2, cents: { monthly: 4900, yearly: 49000 }, spec: { vcpu: 4, memoryGb: 8, diskGb: 50 }, includesLicence: true, launchPrice: true,
-    pitch: "A faster sandbox and the work licence, for commercial work and parallel agents.",
-    points: ["Everything in Starter", "Twice the CPUs and memory", "Work licence included"],
-    note: null,
+    pitch: "A faster sandbox for running several agents at once.",
     recommended: true,
   },
   max: {
     id: "max", name: "Max", units: 4, cents: { monthly: 9900, yearly: 99000 }, spec: { vcpu: 8, memoryGb: 16, diskGb: 110 }, includesLicence: true, launchPrice: true,
     pitch: "A heavy sandbox for big repos, long builds and full bot teams.",
-    points: ["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"],
-    note: null,
     recommended: false,
   },
 };
