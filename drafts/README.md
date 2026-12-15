@@ -1,21 +1,19 @@
-# Pinned usage card
+# Compact A1 usage card
 
-[Compare in light](pinned-light.png) · [Compare in dark](pinned-dark.png)
+- [Light](pinned-light.png) shows the five-hour tick at rest at 80%, snapped to 65% during a drag and dragged to Off.
+- [Dark](pinned-dark.png) shows the same sequence. The weekly tick stays at the far right, with pausing off.
 
-**I recommend A1.** Usage is what you check most often. A1 keeps that number visible at rest and shows the exact pause setting when you move the tick, just like the approved Context bar.
+The reference keeps the window name on the left and groups the reset time with a stronger percentage on the right. Each label sits close to its own full-width bar. The space between bars separates the two windows without a divider. Kuvo keeps its own type, marks and usage colours.
 
-- **A1 · Show usage.** The current percentage gives way to “Pause at 65% used” during the drag. The reset time stays beside the window name.
-- **A2 · Show the pause setting.** Shared column headings line up reset times and exact caps. The green fill alone shows current usage.
+Refresh and Insights share the account header. The refresh tooltip gives the last update time. Removing the footer brings the card from 173 to 145 points tall. The tradeoff is that checking freshness now takes a hover.
 
-Each window has one full-width bar. The green fill stays put as the tick moves. Read across from the five-hour cap set at 80%, through a drag snapped to 65%, to Off at the right edge. The weekly cap stays Off. Both versions use the agreed **5% steps** and keep the account header and Insights link.
-
-**Units for Serhat to confirm.** Both new samples use a single scale increasing from left to right. The green fill shows 42% used, equivalent to 58% left. Should the hover preview also show **used**? I recommend the same scale on hover and click so the bar stays still when pinned. Only the pinned card is redrawn here.
+Percentages at rest show usage. Only the moving tick reveals its setting, in 5% steps. The bar continues to show actual usage throughout the drag. The quiet tick at the end means Off.
 
 ## Approved Activity design
 
 [A in light](a-light.png) · [A in dark](a-dark.png)
 
-The three Activity cards on the left are approved and unchanged. The pinned card on the right is superseded by the comparisons above.
+The three Activity cards on the left are approved and unchanged. The pinned card on the right is superseded by the compact card above.
 
 Read the three Activity cards from left to right. Context stays at 246k while the summary limit moves from 250k to 450k. The middle card is 224 points wide, the smallest Activity column after padding. Opening the failed session once changes “60 finished” and the red “1 failed” to “61 finished”. The subagent marks follow the working group until everyone finishes, then show the finished group. Each provider appears once, up to four, as in the current card.
 

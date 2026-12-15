@@ -7,7 +7,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, Meter, OpensMark, Raised, StyledType, TypeSize,
     column_row,
     icon::Mark,
-    limits::{Handle, LimitSlider, PauseReadout, UsageTrack, limit_header, pause_control, provider_stack},
+    limits::{Handle, LimitSlider, UsageTrack, limit_header, pause_control, provider_stack},
     theme::{UI_FONT, space},
 };
 
@@ -245,65 +245,59 @@ enum Adjustment {
     Off,
 }
 
-fn pinned(placement: PauseReadout, state: Adjustment, cx: &App) -> Div {
+fn pinned(state: Adjustment, cx: &App) -> Div {
     let c = &cx.theme().colors;
-    let (cap, pause) = match state {
-        Adjustment::Rest => (Some(0.8), "80% used"),
-        Adjustment::Lower => (Some(0.65), "65% used"),
-        Adjustment::Off => (None, "Off"),
+    let (position, preview) = match state {
+        Adjustment::Rest => (0.8, "Pause at 80% used"),
+        Adjustment::Lower => (0.65, "Pause at 65% used"),
+        Adjustment::Off => (1., "Off"),
     };
-    let mut card = account_head(cx);
-    if let PauseReadout::Columns = placement {
-        card = card.child(UsageTrack::headings(cx));
-    }
-    for (name, reset, long_reset, reading, current, position, setting, dragging) in [
-        ("5 hours", "2h 10m", "Resets in 2h 10m", 0.42, "42% used", cap, pause, state != Adjustment::Rest),
-        ("Week", "Fri 09:00", "Resets Fri 09:00", 0.27, "27% used", None, "Off", false),
+    let mut card = frame(px(340.), cx).child(
+        column_row()
+            .pr(space::S1)
+            .child(Mark::of_service("claude").unwrap().size(space::S4))
+            .child(div().flex_1().medium().text_ui(TypeSize::Body).child("Claude · Work"))
+            .child(
+                Button::icon_only("refresh", IconName::Refresh, "Refresh usage")
+                    .size(ButtonSize::Small)
+                    .icon_size(IconSize::Nav)
+                    .ghost()
+                    .quiet()
+                    .tooltip("Refresh usage · Updated 3m ago"),
+            )
+            .child(Button::new("insights", "Insights").ghost().quiet().size(ButtonSize::Small).opens()),
+    );
+    let reset =
+        if TypeSize::Small.size() > px(13.) && state == Adjustment::Lower { "2h 10m" } else { "Resets in 2h 10m" };
+    for (name, reset, reading, usage, position, preview, dragging) in [
+        ("5 hours", reset, 0.42, "42%", position, preview, state != Adjustment::Rest),
+        ("Week", "Resets Fri 09:00", 0.27, "27%", 1., "Off", false),
     ] {
-        let (when, readout) = match placement {
-            PauseReadout::Header => {
-                let words = match (dragging, position) {
-                    (true, Some(_)) => format!("Pause at {setting}"),
-                    (true, None) => setting.to_owned(),
-                    (false, None) => format!("{current}  ·  Off"),
-                    (false, Some(_)) => current.to_owned(),
-                };
-                let when = if TypeSize::Caption.size() > px(13.) { reset } else { long_reset };
-                (when, words)
-            }
-            PauseReadout::Columns => (reset, setting.to_owned()),
-        };
         let slider = LimitSlider {
             reading,
             fill: c.success,
-            position: position.unwrap_or(1.),
+            position,
             handle: Handle::Tick,
             dragging,
             ink: if dragging {
                 c.accent
-            } else if position.is_some() {
+            } else if position < 1. {
                 c.text
             } else {
-                c.text_muted
+                c.text_faint
             },
         };
         card = card.child(
-            UsageTrack { name: name.into(), reset: when.into(), readout: readout.into(), placement, slider }.row(cx),
+            UsageTrack { name: name.into(), reset: reset.into(), usage: usage.into(), preview: preview.into(), slider }
+                .row(cx),
         );
     }
-    with_insights(card)
+    card
 }
 
 impl Render for Pinned {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = &cx.theme().colors;
-        let line = |title, placement| {
-            div().flex().flex_col().gap(space::S3).child(div().text_ui(TypeSize::Body).medium().child(title)).child(
-                div().flex().items_start().gap(space::S6).children(
-                    [Adjustment::Rest, Adjustment::Lower, Adjustment::Off].map(|state| pinned(placement, state, cx)),
-                ),
-            )
-        };
         div()
             .size_full()
             .bg(c.background)
@@ -311,16 +305,23 @@ impl Render for Pinned {
             .text_color(c.text)
             .text_ui(TypeSize::Small)
             .flex()
-            .flex_col()
+            .items_start()
             .p(space::S8)
             .gap(space::S6)
-            .child(
-                div().flex().gap(space::S6).children(
-                    ["At rest", "Dragging in 5% steps", "Dragging to Off"]
-                        .map(|state| div().w(px(340.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(state)),
-                ),
+            .children(
+                [
+                    ("At rest", Adjustment::Rest),
+                    ("Dragging in 5% steps", Adjustment::Lower),
+                    ("Dragging to Off", Adjustment::Off),
+                ]
+                .map(|(label, state)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S3)
+                        .child(div().text_ui(TypeSize::Body).medium().text_color(c.text_muted).child(label))
+                        .child(pinned(state, cx))
+                }),
             )
-            .child(line("A1   Show usage", PauseReadout::Header))
-            .child(line("A2   Show the pause setting", PauseReadout::Columns))
     }
 }

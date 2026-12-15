@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(&drafts)?;
         for appearance in [Appearance::Light, Appearance::Dark] {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
-            let window = cx.open_window(size(px(1132.), px(574.)), |_, cx| cx.new(|_| Pinned))?;
+            let window = cx.open_window(size(px(1132.), px(236.)), |_, cx| cx.new(|_| Pinned))?;
             let any = window.into();
             cx.run_until_parked();
             cx.update_window(any, |_, window, _| window.refresh())?;
