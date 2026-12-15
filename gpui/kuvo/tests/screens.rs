@@ -1237,10 +1237,9 @@ fn the_agents_question_takes_a_choice_or_your_own_words(cx: &mut TestAppContext)
     assert!(bounds(cx, "ask-question-back").is_none());
     assert!(bounds(cx, "ask-question-forward").is_none());
     assert!(bounds(cx, "ask-answer").is_some());
-    assert!(card_has_keys(&card, cx));
+    assert!(!card_has_keys(&card, cx));
 
-    // A Return as it comes, meant for the composer, answers nothing; the keyboard is on the card,
-    // not its line, so what you were typing doesn't land there.
+    // A Return meant for the composer answers nothing.
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
@@ -2988,4 +2987,43 @@ fn a_number_for_a_vault_item_cannot_give_a_replacement_at_the_same_position(cx: 
     cx.simulate_keystrokes("1");
     cx.run_until_parked();
     assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"itm_cloud"})));
+}
+
+#[gpui::test]
+fn open_questions_leave_the_composer_ready_to_send(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_cms", cx);
+    assert!(bounds(cx, "composer-card").is_some());
+    assert!(!card_has_keys(&card, cx));
+    cx.simulate_input("continue");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/send").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
+    assert!(bounds(cx, "ask-answer").is_some());
+}
+
+#[gpui::test]
+fn open_questions_expand_and_page_without_losing_the_composer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut second = kuvo::stand_in::cms_question();
+    second["id"] = json!("frm_next");
+    stand_in.set_asks("ses_cms", vec![kuvo::stand_in::cms_question(), second]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_cms", cx);
+    assert!(bounds(cx, "ask-option-0").is_none());
+    assert!(bounds(cx, "composer-card").is_some());
+    click(cx, "ask-stack");
+    assert!(bounds(cx, "ask-option-0").is_some());
+    assert!(bounds(cx, "ask-pager").is_some());
+    click(cx, "ask-after");
+    assert_eq!(card.read_with(cx, |card, _| card.place().shown().unwrap().to_owned()), "frm_next");
+    click(cx, "ask-collapse");
+    assert!(bounds(cx, "ask-option-0").is_none());
+    click(cx, "ask-stack");
+    click(cx, "ask-dismiss");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_next").len(), 1);
+    assert!(bounds(cx, "ask-option-0").is_some());
+    assert!(bounds(cx, "composer-card").is_some());
 }
