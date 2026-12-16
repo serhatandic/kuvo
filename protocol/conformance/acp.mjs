@@ -188,13 +188,28 @@ const setup = (sessionId) => ({
        { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default" }, { value: "yolo" }, { value: "plan" }] }]
     : [{ id: "reasoning_effort", category: "thought_level", currentValue: "high", options: [] }],
 });
+// What an interjected message says at its next safe point: the script matching its words.
+async function steeredSteps(sessionId, state) {
+  const queued = (state.steers ?? []).splice(0);
+  if (!queued.length) return;
+  const scripts = read("acp-script.json", {});
+  for (const steer of queued) {
+    const steps = Object.entries(scripts).find(([key]) => steer.text.includes(key))?.[1] ?? [];
+    for (const step of steps) {
+      if (step.update) send({ method: "session/update", params: { sessionId, update: step.update } });
+      else if (step.ext) send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } });
+    }
+    heard({ steeredInto: { sessionId, interjectionId: steer.interjectionId, text: steer.text } });
+  }
+}
 async function play(sessionId, id, steps, earlier) {
-  const state = { stop: undefined, id };
+  const state = { stop: undefined, id, over: false };
   state.done = new Promise((resolve) => (state.ended = resolve));
   running.set(sessionId, state);
   let stopReason = "end_turn";
   let own;
   for (const step of steps) {
+    if (state.steers?.length) await steeredSteps(sessionId, state);
     // {own: {until, steps}}: once this prompt is answered and the file is there, it goes on by itself.
     if (step.own) { own = step.own; continue; }
     if (state.cancelled) break;
@@ -229,9 +244,11 @@ async function play(sessionId, id, steps, earlier) {
     if (step.ext) { send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } }); continue; }
     if (step.ask) await askBox(sessionId, step.ask);
   }
+  if (state.steers?.length) await steeredSteps(sessionId, state);
   // (What it left running ends within the newest prompt, answered after it.)
   if (earlier) { state.left = true; await earlier.done; state.left = false; }
   if (running.get(sessionId) === state) running.delete(sessionId);
+  state.over = true;
   state.ended();
   if (state.id !== undefined) send({ id: state.id, result: { stopReason: state.cancelled ? "cancelled" : stopReason, ...(state.usage && { usage: state.usage }) } });
   if (own) {
@@ -291,6 +308,16 @@ process.stdin.on("data", (chunk) => {
     else if (method === "session/close") { quotaGone(); answer({}); }
     else if (method === "session/set_model" || method === "session/set_config_option") answer({});
     else if (method === "session/cancel") { const state = running.get(params.sessionId); if (state) { state.cancelled = true; state.stop?.(); } }
+    else if (name === "grok" && method === "_x.ai/interject") {
+      const state = running.get(params.sessionId);
+      if (!state || state.over) refuse(-32602, "session not found: " + params.sessionId);
+      else {
+        state.steers = state.steers ?? [];
+        state.steers.push({ text: params.text, interjectionId: params.interjectionId, content: params.content });
+        heard({ interjected: { sessionId: params.sessionId, text: params.text, interjectionId: params.interjectionId } });
+        answer({ result: { status: "queued" } });
+      }
+    }
     else if (method === "session/prompt") {
       const text = params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       const queue = read("acp-observe-queue.json", null);

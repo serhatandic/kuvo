@@ -47,6 +47,8 @@ use super::{
 /// How long opening a session, choosing its model, or a stop is waited for.
 const OPEN: Duration = Duration::from_secs(120);
 const STOP: Duration = Duration::from_secs(15);
+/// How long an interject into the turn under way is waited for.
+const STEER: Duration = Duration::from_secs(30);
 /// A turn the agent began on its own that goes this long with nothing from it is over; one
 /// turned away is let go after as long.
 pub(super) const OWN_QUIET: Duration = Duration::from_secs(20);
@@ -73,7 +75,8 @@ type Reply<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
     Start(Box<TurnInput>, Arc<dyn TurnSink>, Reply<()>),
-    /// A message for the turn under way, taken only while it waits on what it left running.
+    /// A message for the turn under way: at its next step where the agent takes one, or while it
+    /// waits on what it left running.
     Steer(String, Box<Prompt>, Reply<Steer>),
     Interrupt(String, Reply<()>),
     DiscardOwn(Reply<bool>),
@@ -94,11 +97,14 @@ pub(super) struct Conversation {
     _handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     /// Its turn takes a message now: it only waits on what it left running (#5776).
     steerable: Arc<AtomicBool>,
+    /// Its agent takes a message into a running turn at its next step.
+    steers: bool,
 }
 
 impl Conversation {
     pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, context: SessionContext) -> Self {
         let (commands, receiver) = mpsc::channel(16);
+        let steers = shared.flavour.steers_mid_turn();
         let (events_in, events) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
         let steerable = Arc::new(AtomicBool::new(false));
@@ -156,6 +162,7 @@ impl Conversation {
             commands,
             _handed: handed,
             steerable,
+            steers,
         }
     }
 
@@ -217,11 +224,11 @@ impl Thread for Conversation {
         Box::pin(self.send(Command::DiscardOwn))
     }
 
-    /// ACP v1 has no accepted mid-prompt submission: a message waits for the prompt's own end.
-    /// Antigravity takes another prompt while it only waits on a command it left running, so
-    /// then a message goes to it as one (#5776).
+    /// Grok takes a message into the running turn through `_x.ai/interject`. ACP v1 itself has
+    /// no accepted mid-prompt submission: a message waits for the prompt's own end, except that
+    /// Antigravity takes another prompt while it only waits on work it left running (#5776).
     fn takes_steers(&self) -> bool {
-        self.steerable.load(Ordering::Relaxed)
+        self.steers || self.steerable.load(Ordering::Relaxed)
     }
 }
 
@@ -2144,10 +2151,12 @@ impl Actor {
             .await
     }
 
-    /// A message for the turn under way while it only waits on what it left running: sent as
-    /// another prompt of the turn's, which `agy` takes, answering the one before at once. The
-    /// command goes on, and its end comes within this prompt, whose answer ends the turn.
+    /// A message for the turn under way: Grok's own interject, or (Antigravity) another prompt
+    /// while it only waits on what it left running.
     async fn steer(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
+        if self.shared.flavour.steers_mid_turn() {
+            return self.interject(turn, prompt).await;
+        }
         let taken = self.steerable.load(Ordering::Relaxed)
             && self.active.as_ref().is_some_and(|active| {
                 active.id == turn && !active.stopping && !active.own && !active.process.closed()
@@ -2191,6 +2200,70 @@ impl Actor {
             .as_ref()
             .is_some_and(|active| active.id == turn && active.request.is_some());
         Ok(if sent { Steer::Accepted } else { Steer::Declined })
+    }
+
+    /// Grok's `_x.ai/interject`: the message joins the running turn at its next safe point,
+    /// without another prompt. `queued` is its acknowledgement; a refusal declines it.
+    async fn interject(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
+        let taken = self.active.as_ref().is_some_and(|active| {
+            active.id == turn
+                && !active.stopping
+                && !active.own
+                && active.request.is_some()
+                && !active.process.closed()
+        });
+        let native = self.native.clone().unwrap_or_default();
+        if !taken || native.is_empty() {
+            return Ok(Steer::Declined);
+        }
+        let process = self.active.as_ref().expect("active").process.clone();
+        let images = process.capabilities().images;
+        // (The instructions went with the turn's first prompt: none with this one.)
+        let told = self
+            .state
+            .get("acpInstructions")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let (mut content, _) = self.prompt_content(&prompt, &told, images).await;
+        let Some(first) = content.first().cloned() else {
+            return Ok(Steer::Declined);
+        };
+        let Some(text) = first["text"].as_str().map(str::to_owned) else {
+            return Ok(Steer::Declined);
+        };
+        let attachments: Vec<Value> = content.drain(1..).collect();
+        let mut params = json!({
+            "sessionId": native,
+            "text": text,
+            "interjectionId": prompt.id,
+        });
+        if !attachments.is_empty() {
+            params["content"] = json!(attachments);
+        }
+        match process
+            .rpc
+            .request("_x.ai/interject", Some(params), Some(STEER))
+            .await
+        {
+            Ok(answer) => {
+                let status = answer["result"]["status"]
+                    .as_str()
+                    .or_else(|| answer["status"].as_str());
+                if matches!(
+                    status,
+                    Some("queued" | "delivered" | "accepted" | "injected")
+                ) {
+                    if let Some(active) = self.active.as_mut().filter(|active| active.id == turn) {
+                        active.projection.steered = true;
+                    }
+                    Ok(Steer::Accepted)
+                } else {
+                    Ok(Steer::Declined)
+                }
+            }
+            Err(_) => Ok(Steer::Declined),
+        }
     }
 
     /// Stop: what it asks is withdrawn (it hears each was cancelled) and it's told to cancel; a

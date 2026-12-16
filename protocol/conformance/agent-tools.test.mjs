@@ -172,8 +172,7 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
   assert.equal(listed.split("\n").filter(line => line.includes("Look again.")).length, 1, listed);
 });
 
-// (Row 4.11 of the Rust box's plan deliberately changed the TypeScript box's delivery choice.)
-test("a letter to a busy Grok waits for its natural turn end, and an idle one starts a turn", { timeout: 60000 }, async t => {
+test("a letter to a busy Grok steers into its turn, a queued one waits, and an idle one starts a turn", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "lead"], ["ses_busy", "busy"], ["ses_idle", "idle"]]);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
@@ -189,25 +188,55 @@ test("a letter to a busy Grok waits for its natural turn end, and an idle one st
   "The busy agent didn't start its first prompt");
   lab.agents.script("Check this now.", [
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working on the letter." } } },
-    { until: "finish-now" },
+  ]);
+  lab.agents.script("Check this next step.", [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Heard next step." } } },
+  ]);
+  lab.agents.script("Check this later.", [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Later done." } } },
   ]);
   const send = (to, text, delivery) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: { to, text, ...(delivery ? { delivery } : {}) }, session: "ses_lead" });
-  const heard = text => lab.agents.prompts().filter(each => each.includes(text));
+  const interjected = text => lab.agents.sent("_x.ai/interject").filter(message => message.params.text.includes(text));
+  const prompts = text => lab.agents.prompts().filter(each => each.includes(text));
   const cancels = () => lab.agents.sent("session/cancel").length;
   const busy = await send("ses_busy", "Check this now.");
   assert.equal(busy.status, 200, busy.text);
-  assert.equal(busy.json.delivery, "queued", busy.text);
-  // ACP has no mid-turn steering receipt. Send Now selects the next input but
-  // must not interrupt Grok's current prompt.
-  assert.equal(heard("Check this now.").length, 0);
+  assert.equal(busy.json.delivery, "steered", busy.text);
+  await until(() => interjected("Check this now.").length === 1,
+    () => "Send Now didn't interject into Grok's turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  assert.equal(interjected("Check this now.")[0].params.sessionId, lab.agents.sent("session/prompt")[0].params.sessionId);
+  assert.equal(prompts("Check this now.").length, 0);
+  assert.equal(cancels(), 0);
+  const step = await send("ses_busy", "Check this next step.", "steer");
+  assert.equal(step.status, 200, step.text);
+  assert.equal(step.json.delivery, "steered", step.text);
+  const queued = await send("ses_busy", "Check this later.", "queue");
+  assert.equal(queued.status, 200, queued.text);
+  assert.equal(queued.json.delivery, "queued", queued.text);
+  await until(() => interjected("Check this next step.").length === 1,
+    () => "Next-step didn't interject into Grok's turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  assert.equal(interjected("Check this later.").length, 0);
+  assert.equal(lab.agents.sent("session/prompt").length, 1);
+  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox;
+  assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
+  assert.equal(inbox().some(row => row.text.includes("Check this now.") || row.text.includes("Check this next step.")), false);
   assert.equal(cancels(), 0);
   lab.agents.go("finish-first");
-  await until(() => heard("Check this now.").length === 1,
-    () => "Send Now didn't reach Grok after its turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  const finished = await until(async () => {
+    const rows = await lab.agents.rows(record, "ses_busy");
+    const said = rows.flatMap(row => row.type === "assistant" ? (row.content ?? []).filter(part => part.type === "text").map(part => part.text) : []).join("\n");
+    return said.includes("Working on the letter.") && said.includes("Heard next step.") && said.includes("First task finished.") && rows;
+  }, () => "The first turn didn't take both steered messages: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  assert.equal(finished.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this (now|next step)/.test(text)).length, 2);
   assert.equal(cancels(), 0);
-  assert.ok((await lab.agents.rows(record, "ses_busy")).some(row =>
-    row.type === "assistant" && row.content?.some(part => part.type === "text" && part.text.includes("First task finished."))),
-  "The first prompt was cut short");
+  await until(() => prompts("Check this later.").length === 1,
+    () => "The queued letter didn't reach the next turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  assert.equal(interjected("Check this later.").length, 0);
+  const nextRows = await until(async () => {
+    const rows = await lab.agents.rows(record, "ses_busy");
+    return rows.filter(row => row.type === "idle").length >= 2 && rows;
+  }, "The queued letter did not finish its new turn");
+  assert.equal(nextRows.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this/.test(text)).length, 3);
   const idle = await send("ses_idle", "Check this idle.");
   assert.equal(idle.json.delivery, "started a turn", idle.text);
   const rows = await until(async () => {
@@ -215,18 +244,7 @@ test("a letter to a busy Grok waits for its natural turn end, and an idle one st
     return rows.some(row => row.type === "idle") && rows;
   }, "The idle letter did not finish its new turn");
   assert.equal(rows.filter(row => row.type === "user" && row.text.includes("Check this idle.")).length, 1);
-  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox;
-  const queued = await send("ses_busy", "Check this later.", "queue");
-  assert.equal(queued.json.delivery, "queued", queued.text);
-  assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
   assert.equal(cancels(), 0);
-  const step = await send("ses_busy", "Check this next step.", "steer");
-  assert.equal(step.json.delivery, "queued", step.text);
-  assert.equal(inbox().find(row => row.text.includes("Check this next step."))?.delivery, "steer");
-  assert.equal(cancels(), 0, "An explicit next-step message does not cancel the turn");
-  assert.equal(heard("Check this later.").length, 0);
-  assert.equal(heard("Check this next step.").length, 0);
-  lab.agents.go("finish-now");
 });
 
 function seedImportedBuild(lab, directory) {

@@ -80,6 +80,11 @@ async function answer(method, params) {
     ).finally(() => runs.delete(params.run))
     return {}
   }
+  if (method === "steer") {
+    const run = runs.get(params.run)
+    if (!run || typeof run.steer !== "function") return { outcome: "unsupported" }
+    return { outcome: await run.steer(params.text) }
+  }
   if (method === "cancel") { await runs.get(params.run)?.cancel(); return {} }
   if (method === "close") { const a = agents.get(params.agent); agents.delete(params.agent); a?.close?.(); return {} }
   if (method === "identity") {

@@ -1101,7 +1101,7 @@ impl Flavour for Antigravity {
         Some(self.acp_folder().join("brain"))
     }
 
-    /// `agy` does (seen on 1.5.20 and 1.5.27).
+    /// `agy` does (seen on 1.5.20 and 1.5.27), for a command or a subagent it left running.
     fn prompts_while_left_running(&self) -> bool {
         true
     }

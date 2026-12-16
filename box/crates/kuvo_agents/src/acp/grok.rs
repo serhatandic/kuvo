@@ -546,6 +546,12 @@ impl Flavour for Grok {
         true
     }
 
+    /// `grok agent stdio` takes `_x.ai/interject` into a running turn, delivered at its next
+    /// safe point.
+    fn steers_mid_turn(&self) -> bool {
+        true
+    }
+
     fn select_model<'a>(
         &'a self,
         rpc: &'a Rpc,

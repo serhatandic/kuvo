@@ -979,9 +979,9 @@ test("a group turn on another computer survives that computer restarting mid-ans
 });
 
 // What you type into a bot's own chat while it answers its group waits for that answer, and is
-// answered after it, there: never mixed into the group's turn, nor posted to the group. (On the
-// scripted Grok: an ACP agent takes nothing mid-turn, so this holds the box to the wait and the
-// order; a queued message waits in the box's line the same way for every agent.)
+// answered after it, there: never mixed into the group's turn, nor posted to the group, because
+// it is explicitly queued for after the turn: a queued message waits in the box's line the same
+// way for every agent.
 test("a message typed into a bot's chat while it answers its group is answered after, in its chat only",{timeout:120000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});

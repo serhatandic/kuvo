@@ -220,6 +220,18 @@ const makeAgent = (agentId, options) => ({
     })();
     return {
       wait: () => runPromise,
+      async steer(message) {
+        log({ op: "steer", agentId, text: message });
+        if (cancelled || existsSync(join(root, "cursor-reverts-steers"))) return "revert_to_followup";
+        const steerScripts = readJson(scriptFile, {});
+        const steerEntry = Object.entries(steerScripts).find(([key]) => message.includes(key))?.[1];
+        const steerSpec = Array.isArray(steerEntry) ? { steps: steerEntry } : steerEntry;
+        for (const step of steerSpec?.steps ?? []) {
+          if (cancelled) return "revert_to_followup";
+          if (step && typeof step === "object" && step.type) await sendOptions.onDelta({ update: step });
+        }
+        return "complete_delivered";
+      },
       cancel: async () => {
         cancelled = true;
         log({ op: "cancel", agentId });
@@ -359,6 +371,7 @@ export async function scriptedCursor({ signedIn = true, installSdk = true, extra
       ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
       : []),
     sent: () => fixture.heard().filter((e) => e.op === "send"),
+    steers: () => fixture.heard().filter((e) => e.op === "steer"),
     cancels: () => fixture.heard().filter((e) => e.op === "cancel"),
     seed: (id, options) => seedCursorSession(home, id, options),
     route: (id) => `kuvo/agents/api/session/${id}`,
