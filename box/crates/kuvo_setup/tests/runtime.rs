@@ -238,12 +238,13 @@ async fn the_main_reads_and_saves_marketplace_installations_across_restarts() {
 
 // Preparation saves the configuration but does not start the network connection.
 #[tokio::test]
-async fn new_setups_use_the_new_relay_and_existing_setups_keep_their_saved_relay() {
+async fn new_setups_use_the_new_relay_and_saved_old_defaults_move_to_it() {
     let root = tempfile::tempdir().unwrap();
     let fresh = root.path().join("new");
-    let existing = root.path().join("existing");
-    let old = "wss://kuvolink.porigam.com.tr";
-    let new = "wss://link.kuvo.run";
+    let legacy = root.path().join("legacy");
+    let trailing = root.path().join("trailing");
+    let custom = root.path().join("custom");
+    let custom_relay = "wss://relay.example.invalid";
     let prepare = |home: std::path::PathBuf, relay: &'static str| async move {
         SetupRuntime::prepare(&home, "Studio".into(), false, Some(relay.into()))
             .await
@@ -253,12 +254,73 @@ async fn new_setups_use_the_new_relay_and_existing_setups_keep_their_saved_relay
             .unwrap()
             .url
     };
-    assert_eq!(prepare(existing.clone(), old).await, old);
-    assert_eq!(prepare(fresh.clone(), kuvo_setup::DEFAULT_RELAY).await, new);
-    assert_eq!(json_file(&fresh, "run/link.json")["relay"], new);
     assert_eq!(
-        prepare(existing.clone(), kuvo_setup::DEFAULT_RELAY).await,
-        old
+        prepare(fresh.clone(), kuvo_setup::DEFAULT_RELAY).await,
+        kuvo_setup::DEFAULT_RELAY
     );
-    assert_eq!(json_file(&existing, "run/link.json")["relay"], old);
+    assert_eq!(
+        json_file(&fresh, "run/link.json")["relay"],
+        kuvo_setup::DEFAULT_RELAY
+    );
+
+    let rewrite_relay = |home: &Path, relay: &str| {
+        let mut link = json_file(home, "run/link.json");
+        link["relay"] = json!(relay);
+        fs::write(home.join("run/link.json"), serde_json::to_vec(&link).unwrap()).unwrap();
+    };
+    for (home, saved) in [
+        (&legacy, kuvo_setup::LEGACY_RELAY.to_owned()),
+        (&trailing, format!("{}/", kuvo_setup::LEGACY_RELAY)),
+    ] {
+        assert_eq!(
+            prepare(home.clone(), kuvo_setup::DEFAULT_RELAY).await,
+            kuvo_setup::DEFAULT_RELAY
+        );
+        rewrite_relay(home, &saved);
+        assert_eq!(
+            prepare(home.clone(), kuvo_setup::DEFAULT_RELAY).await,
+            kuvo_setup::DEFAULT_RELAY
+        );
+        assert_eq!(
+            json_file(home, "run/link.json")["relay"],
+            kuvo_setup::DEFAULT_RELAY
+        );
+    }
+
+    assert_eq!(
+        prepare(custom.clone(), custom_relay).await,
+        custom_relay
+    );
+    rewrite_relay(&custom, custom_relay);
+    let before = fs::read(custom.join("run/link.json")).unwrap();
+    assert_eq!(
+        prepare(custom.clone(), kuvo_setup::DEFAULT_RELAY).await,
+        custom_relay
+    );
+    assert_eq!(fs::read(custom.join("run/link.json")).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_start_moves_a_macs_saved_old_default_relay_to_the_new_one() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("mac");
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::write(
+        home.join("run/mac-link.json"),
+        serde_json::to_vec(&json!({
+            "phones": true,
+            "relay": format!("{}/", kuvo_setup::LEGACY_RELAY),
+            "name": "Studio",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    SetupRuntime::prepare(&home, "Studio".into(), true, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        json_file(&home, "run/mac-link.json")["relay"],
+        kuvo_setup::DEFAULT_RELAY
+    );
+    assert_eq!(json_file(&home, "run/mac-link.json")["phones"], true);
 }
