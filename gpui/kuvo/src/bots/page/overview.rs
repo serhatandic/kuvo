@@ -10,13 +10,6 @@ impl BotsView {
         let status = self
             .snapshot()
             .and_then(|p| if offline { p.old_status.clone() } else { p.status.clone() });
-        let model = self.setting_rows(bot).remove(0);
-        let key = if self.overview.tab == Tab::Settings {
-            "bot-header-model"
-        } else {
-            "bot-model"
-        };
-        let control = self.control(key, model.control, None, cx);
         let tabs = kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(
             [
                 (Tab::Work, "bot-tab-work", "Work"),
@@ -49,7 +42,7 @@ impl BotsView {
                     .flex_wrap()
                     .items_center()
                     .gap(space::S4)
-                    .child(div().flex_none().size(face).child(profile_face(&bot.id, &bot.look, face)))
+                    .child(self.avatar(&bot.id, Some(&bot.look), !offline, face, true, cx))
                     .child(
                         div()
                             .flex_1()
@@ -86,32 +79,25 @@ impl BotsView {
                                     .text_color(c.text_muted)
                                     .child(bot.job.clone()),
                             )
-                            .child(
+                            .children(status.map(|s| {
                                 div()
                                     .flex()
                                     .items_center()
                                     .flex_wrap()
                                     .gap(space::S2)
-                                    .children(status.map(|s| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(s)))
-                                    .child(control),
-                            ),
+                                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(s))
+                            })),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
+                            .self_start()
                             .gap(space::S1)
                             .child(
                                 Button::new("bot-chat", "Open Chat")
                                     .icon(IconName::Message)
                                     .on_click(cx.listener(|this, _, _, cx| this.act(Act::Chat, cx))),
-                            )
-                            .child(
-                                Button::new("bot-edit-profile", "Edit Profile")
-                                    .ghost()
-                                    .icon(IconName::Pencil)
-                                    .disabled(offline)
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_tab(Tab::Settings, cx))),
                             ),
                     ),
             )

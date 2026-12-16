@@ -35,11 +35,6 @@ fn name_input_top() -> gpui::Pixels {
     TypeSize::Small.line_height() + PROFILE_LABEL_GAP
 }
 
-fn profile_avatar_size() -> gpui::Pixels {
-    let input_height = kuvo_ui::theme::scaled(kuvo_ui::input::FIELD_HEIGHT);
-    input_height * 2. + PROFILE_FIELD_GAP + name_input_top()
-}
-
 fn focus_by_tab(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let modifiers = event.keystroke.modifiers;
     if event.keystroke.key != "tab" || modifiers.platform || modifiers.alt || modifiers.control || modifiers.function {
@@ -61,10 +56,7 @@ impl BotsView {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
-            Item::Profile => {
-                let Some(bot)=self.bot() else{return div().into_any_element()};
-                div().pt(space::S5).child(self.profile_fields(self.avatar(&bot.id, Some(&bot.look),true,true,cx),true,cx)).into_any_element()
-            }
+            Item::Profile => div().pt(space::S5).child(self.profile_fields(None, true, cx)).into_any_element(),
             Item::Stale(line)=>crate::stale::bar("bot-stale",&line,false,cx.listener(|this,_,_,cx|this.act(Act::TryAgain,cx)),cx),
             Item::Prose{memory,text}=>self.prose(memory,text,cx),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
@@ -83,9 +75,9 @@ impl BotsView {
                 .flex()
                 .flex_col()
                 .gap(space::S4)
-                .when(editable, |d| d.child(self.profile_fields(self.avatar(&key, look.as_ref(), true, false, cx), false, cx)))
+                .when(editable, |d| d.child(self.profile_fields(Some(self.avatar(&key, look.as_ref(), true, px(ELSEWHERE_AVATAR_SIZE), false, cx)), false, cx)))
                 .when(!editable, |d| d
-                    .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, false, cx)))
+                    .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, px(ELSEWHERE_AVATAR_SIZE), false, cx)))
                     .child(div().text_ui(TypeSize::Title).medium().child(name)))
                 .child(moving.unwrap_or_else(|| {
                     // (What it says, for tests: "bot-line-Unfinished · Lives on lab".)
@@ -152,7 +144,7 @@ impl BotsView {
         ProfileField::ALL.into_iter().find(|&field| self.profile_field(field).focus_handle(cx).is_focused(window))
     }
 
-    fn profile_fields(&self, avatar: AnyElement, has_job: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn profile_fields(&self, avatar: Option<AnyElement>, has_job: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let field = |label, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>, lines: Option<usize>| {
             let input = kuvo_ui::TextInput::new(input).selector(key);
@@ -164,6 +156,45 @@ impl BotsView {
                 })
         };
         let errors = self.profile_errors().map(str::to_owned).collect::<Vec<_>>();
+        let body: AnyElement = match avatar {
+            Some(avatar) => div()
+                .flex()
+                .flex_col()
+                .gap(space::S6)
+                .child(
+                    div().flex().items_center()
+                        .when(has_job, |d| d.items_start().gap(space::S6))
+                        .when(!has_job, |d| d.gap(space::S4))
+                        .child(div().flex_none().when(has_job, |d| d.pt(name_input_top())).child(avatar))
+                        .child(
+                            div().flex_1().min_w_0().flex().flex_col().gap(PROFILE_FIELD_GAP)
+                                .child(field("Name", "bot-name-field", &self.name, None))
+                                .when(has_job, |d| d.child(field("Description", "bot-job-line", &self.line, None))),
+                        ),
+                )
+                .when(has_job, |d| d.child(field("Job", "bot-job-details", &self.details, Some(2))))
+                .into_any_element(),
+            None => {
+                let mut rows = vec![("bot-profile-name", field("Name", "bot-name-field", &self.name, None))];
+                if has_job {
+                    rows.push(("bot-profile-description", field("Description", "bot-job-line", &self.line, None)));
+                    rows.push(("bot-profile-job", field("Job", "bot-job-details", &self.details, Some(2))));
+                }
+                let count = rows.len();
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .children(rows.into_iter().enumerate().map(|(ix, (row_key, body))| {
+                        ListRow::new(SharedString::from(row_key), "")
+                            .selector(row_key)
+                            .body(body)
+                            .in_card(ix == 0, ix + 1 == count)
+                    }))
+                    .into_any_element()
+            }
+        };
         div()
             .id("bot-profile-fields")
             .flex()
@@ -189,14 +220,7 @@ impl BotsView {
                     this.queue_profile(&[ProfileField::Instructions], true, cx);
                 }
             }))
-            .child(div().flex().items_center()
-                .when(has_job, |d| d.items_start().gap(space::S6))
-                .when(!has_job, |d| d.gap(space::S4))
-                .child(div().flex_none().when(has_job, |d| d.pt(name_input_top())).child(avatar))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(PROFILE_FIELD_GAP)
-                    .child(field("Name", "bot-name-field", &self.name, None))
-                    .when(has_job, |d| d.child(field("Description", "bot-job-line", &self.line, None)))))
-            .when(has_job, |d| d.child(field("Job", "bot-job-details", &self.details, Some(2))))
+            .child(body)
             .when(!errors.is_empty() && self.sheet().is_none(), |d| {
                 d.child(div().debug_selector(|| "bot-edit-error".into())
                     .flex().flex_col()
@@ -208,15 +232,17 @@ impl BotsView {
             .into_any_element()
     }
 
-    fn avatar(&self, id: &str, look: Option<&Look>, editable: bool, profile: bool, cx: &mut Context<Self>) -> AnyElement {
-        let size = if profile { profile_avatar_size() } else { px(ELSEWHERE_AVATAR_SIZE) };
-        let avatar = match (profile, look) {
+    fn avatar(&self, id: &str, look: Option<&Look>, editable: bool, size: gpui::Pixels, steady: bool, cx: &mut Context<Self>) -> AnyElement {
+        let avatar = match (steady, look) {
             (true, Some(look)) => profile_face(id, look, size),
             _ => face_or_blank(id, look, size),
         };
         let ready = self.templates().is_some();
         let can_edit = editable && ready && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
         let c = cx.theme().colors.clone();
+        let group: SharedString = format!("bot-avatar-{id}").into();
+        let badge = if size >= px(80.) { px(28.) } else { px(20.) };
+        let glyph = if badge >= px(24.) { IconSize::Nav } else { IconSize::XSmall };
         div()
             .id("bot-avatar")
             .relative()
@@ -233,6 +259,7 @@ impl BotsView {
             })
             .when(can_edit, |d| d
                 .debug_selector(|| "bot-avatar-edit".into())
+                .group(group.clone())
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(|s| s.bg(c.hover))
@@ -244,7 +271,7 @@ impl BotsView {
                     .absolute()
                     .bottom(space::S0_5)
                     .right(space::S0_5)
-                    .size(px(28.))
+                    .size(badge)
                     .rounded(radius::PILL)
                     .border_2()
                     .border_color(c.sidebar)
@@ -252,17 +279,19 @@ impl BotsView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(IconName::Pencil).size(IconSize::Nav).color(c.icon))))
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .child(Icon::new(IconName::Pencil).size(glyph).color(c.icon))))
             .into_any_element()
     }
 
     #[cfg(feature = "shots")]
     pub fn avatar_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
         let head = self.list.bounds_for_item(0)?;
-        let half = profile_avatar_size() / 2.;
+        let half = (space::S8 + space::S6) / 2.;
         Some(gpui::point(
             head.left() + space::S8.max((head.size.width - px(PAGE_WIDTH)) / 2.) + half,
-            head.top() + space::S8 + name_input_top() + half,
+            head.top() + space::S8 + half,
         ))
     }
 

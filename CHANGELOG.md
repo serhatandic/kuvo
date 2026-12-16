@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a bot's page, change its avatar from the header; Name, Description and Job sit together in one card in Settings, and the extra model picker and Edit Profile button are gone.
+
 - You can now pin, rename, archive or delete chats on your other computers from the sidebar, using the same menus and shortcuts.
 
 - OpenCode shows provider logos in Settings and in the Add Provider picker, and the model picker shows every provider's logo.
