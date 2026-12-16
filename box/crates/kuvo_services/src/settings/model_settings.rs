@@ -73,6 +73,46 @@ fn at_path<'a>(config: &'a Value, path: &[&str]) -> &'a Value {
     path.iter().fold(config, |value, key| &value[*key])
 }
 
+/// A model setting's value: its model id as text, "automatic" when absent, or the raw setting
+/// when the settings file holds something other than text.
+fn setting_value(raw: &Value) -> String {
+    if raw.is_null() {
+        "automatic".into()
+    } else if let Some(text) = raw.as_str() {
+        text.to_owned()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn model_rows(config: &Value, offered: Option<&Value>, thinking: Option<String>) -> Vec<Value> {
+    let choices = offered.map(kuvo_protocol::settings_pages::model_choices).unwrap_or_default();
+    let known = offered.is_some_and(|answer| answer["known"]["engine"] == true || answer["known"]["agents"] == true);
+    MODELS.iter().map(|(id,path,title,line,none)| {
+        let raw = at_path(config,path);
+        let current = setting_value(raw);
+        let from_file = !raw.is_null() && !raw.is_string();
+        let mut choices = choices.clone();
+        choices.insert(0,json!({"id":"automatic","title":none}));
+        if !from_file && !choices.iter().any(|choice| choice["id"].as_str() == Some(current.as_str())) {
+            choices.push(json!({"id":current,"title":current}));
+        }
+        let can = if !known { json!({"why":"The models offered couldn’t be read."}) } else if from_file { json!({"why":"This model is set in the settings file."}) } else { json!(true) };
+        let mut words = if from_file {
+            "Set in the settings file".to_owned()
+        } else {
+            choices.iter().find(|choice| choice["id"].as_str() == Some(current.as_str())).and_then(|choice| choice["title"].as_str()).unwrap_or(&current).to_owned()
+        };
+        if *id == "new-model" && !from_file && current != "automatic" {
+            if let Some(level) = thinking.as_deref() {
+                words.push_str(" · ");
+                words.push_str(level);
+            }
+        }
+        json!({"id":id,"title":title,"line":line,"kind":"choice","value":current,"choices":choices,"can":can,"words":words})
+    }).collect()
+}
+
 pub async fn models(ctx: &Context) -> Value {
     let (config, offered) = tokio::join!(
         ctx.ask(Method::GET, "kuvo/config", None),
@@ -92,27 +132,9 @@ pub async fn models(ctx: &Context) -> Value {
             );
         }
     };
+    let thinking = kuvo_store::new_sessions::read(&ctx.settings.home).thinking.map(|level| kuvo_protocol::settings_pages::new_sessions::thinking_title(&level).to_owned());
+    let rows = model_rows(&config, offered.as_ref().ok(), thinking);
     let mut groups = Vec::new();
-    let choices = offered.as_ref().map(kuvo_protocol::settings_pages::model_choices).unwrap_or_default();
-    let rows = MODELS.iter().map(|(id,path,title,line,none)| {
-        let raw = at_path(&config,path);
-        let current = raw.as_str().unwrap_or("automatic");
-        let mut choices = choices.clone();
-        choices.insert(0,json!({"id":"automatic","title":none}));
-        if !choices.iter().any(|choice| choice["id"] == current) {
-            choices.push(json!({"id":current,"title":current}));
-        }
-        let can = if !offered.as_ref().is_ok_and(|answer| answer["known"]["engine"] == true || answer["known"]["agents"] == true) { json!({"why":"The models offered couldn’t be read."}) } else if !raw.is_null() && !raw.is_string() { json!({"why":"This model is set in the settings file."}) } else { json!(true) };
-        let mut words = choices.iter().find(|choice| choice["id"] == current).and_then(|choice| choice["title"].as_str()).unwrap_or(current).to_owned();
-        if *id == "new-model" && current != "automatic" {
-            let chosen = kuvo_store::new_sessions::read(&ctx.settings.home);
-            if let Some(level) = chosen.thinking {
-                words.push_str(" · ");
-                words.push_str(&kuvo_protocol::settings_pages::new_sessions::thinking_title(&level));
-            }
-        }
-        json!({"id":id,"title":title,"line":line,"kind":"choice","value":current,"choices":choices,"can":can,"words":words})
-    }).collect();
     groups.push(card("defaults", "Defaults", rows));
     page("models", "Models", groups)
 }
@@ -124,7 +146,7 @@ pub async fn change_model(ctx: &Context, at: &Value, value: &Value) -> Result<()
         .ok_or_else(no_action)?;
     let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
     let actual = at_path(&config, path);
-    if actual.as_str().unwrap_or("automatic") != at["value"] {
+    if setting_value(actual) != at["value"].as_str().unwrap_or_default() {
         return Err(stale(models(ctx).await));
     }
     let value = if value == "automatic" {
@@ -392,6 +414,23 @@ pub async fn act_account(
 mod tests {
     use super::*;
     use accounts::account_row;
+
+    #[test]
+    fn a_non_text_model_setting_does_not_read_as_the_default() {
+        let offered = json!({"known":{"engine":true},"models":[],"providers":[]});
+        let config = json!({"subagent_model":{"providerID":"openai","id":"second"}});
+        let rows = model_rows(&config, Some(&offered), None);
+        let row = rows.iter().find(|row| row["id"] == "subagent-model").unwrap();
+        assert_eq!(row["words"], "Set in the settings file");
+        assert_eq!(row["can"], json!({"why":"This model is set in the settings file."}));
+        assert_ne!(row["value"], "automatic");
+        let row = model_rows(&config, None, None).into_iter().find(|row| row["id"] == "subagent-model").unwrap();
+        assert_eq!(row["words"], "Set in the settings file");
+        assert_eq!(row["can"], json!({"why":"The models offered couldn’t be read."}));
+        let rows = model_rows(&json!({}), Some(&offered), None);
+        let row = rows.iter().find(|row| row["id"] == "subagent-model").unwrap();
+        assert_eq!((row["value"].as_str(), row["words"].as_str()), (Some("automatic"), Some("Same as the conversation")));
+    }
 
     #[test]
     fn one_update_per_install_and_only_its_sign_ins_underneath() {

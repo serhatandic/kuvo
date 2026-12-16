@@ -522,9 +522,9 @@ impl Service {
         let text = match std::fs::read_to_string(&self.file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(internal(e)),
+            Err(_) => return Err(unreadable_usage_settings()),
         };
-        let value: Value = serde_json::from_str(&text).map_err(internal)?;
+        let value: Value = serde_json::from_str(&text).map_err(|_| unreadable_usage_settings())?;
         if value["kuvo"].as_u64().is_some_and(|v| v > 1) {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
@@ -776,6 +776,12 @@ fn stale_ring_pins() -> Refusal {
 
 fn bad(message: &str) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, message)
+}
+fn unreadable_usage_settings() -> Refusal {
+    Refusal::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Usage settings couldn’t be read.",
+    )
 }
 fn internal(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -1116,6 +1122,26 @@ fn metric_name<'a>(service: &str, window: &'a super::readings::Window) -> &'a st
 mod notice_card_tests {
     use super::*;
     use crate::usage::readings::{Source, Window};
+
+    #[tokio::test]
+    async fn an_unreadable_usage_settings_file_is_a_plain_warning() {
+        use http_body_util::BodyExt;
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let file = home.path().join("agents/usage/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{not json").unwrap();
+        let service = Service::new(home.path().to_owned(), setup.handle());
+        let error = service.route(None, false).await.unwrap_err();
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = error.reply().body.collect().await.unwrap().to_bytes();
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["message"], "Usage settings couldn’t be read.");
+    }
 
     #[test]
     fn window_aliases_name_the_configured_meter() {
