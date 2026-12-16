@@ -153,9 +153,8 @@ uses numpy, OpenCV and Xcode.
 
 ### The coding agents
 
-Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode are coding agents, the way
-maker built it, signed in
-as you. The Rust box runs them in `box/crates/kuvo_agents` (OpenCode through its server, in
+Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode are coding agents, each run as its
+maker built it, signed in as you. The Rust box runs them in `box/crates/kuvo_agents` (OpenCode through its server, in
 `src/opencode`). The box routes sessions by their agent metadata (`kuvoAgent`).
 
 - **Claude Code**: your `claude`, over its command line (stream-json), with its sign-in.
