@@ -1050,7 +1050,7 @@ impl QueueView {
         // One status picked: its items alone, under no band (its chip says it). The bands carry no
         // counts: the chips over the list say them.
         let single = self.statuses.len() == 1;
-        // A sub-item sits where the box placed it: under its parent (in a status of its own, as
+        // A sub-item sits where the box placed it: under its parent (in a status of its own),
         // and not again in its own lane.
         // (With none picked, a closed sub-item isn't drawn under its open parent: the box lists a
         // closed lane a page at a time, and only its chip pages it. The parent's count says it.)

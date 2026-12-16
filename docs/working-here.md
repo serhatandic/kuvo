@@ -40,9 +40,9 @@ How coding sessions work on Kuvo, in full. CLAUDE.md keeps one line of each.
   Meanwhile build only what doesn't depend on the choice. A bug fix that restores an existing
   design needs none.
 - **Look at how good products do it:** say what you borrow, where we differ, and why. Where
-  what you borrow, where we differ, and why. Where they've settled a behavior (what a mode does,
-  what asks and what's refused, how a common control works), match it, showing ours, theirs and
-  what we'll do side by side; doing it differently is the user's call.
+  they've settled a behavior (what a mode does, what asks and what's refused, how a common
+  control works), match it, showing ours, theirs and what we'll do side by side; doing it
+  differently is the user's call.
 - Match how the app already draws the same kind of thing (`gpui/kuvo_ui` and the related views in
   `gpui/kuvo`): materials, spacing, wording, states, motion.
 - Work through every state: empty, loading, failed, long text, many items, a narrow window, light

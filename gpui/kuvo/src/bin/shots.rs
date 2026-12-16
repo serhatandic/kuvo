@@ -481,7 +481,7 @@ fn model_picker_accounts_open(workspace: &mut Workspace, window: &mut Window, cx
         });
     }
 }
-/// The one picker (#975), from a new conversation's composer on Codex's GPT-6-Luna at Medium, as
+/// The one picker (#975), from a new conversation's composer on Codex's GPT-6-Luna at Medium: on
 /// Codex, on Claude Code, on ★, a search across providers, a row highlighted
 /// with its ☆, and the permissions open.
 fn on_luna(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
