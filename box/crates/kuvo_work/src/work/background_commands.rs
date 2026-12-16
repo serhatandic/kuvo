@@ -1,0 +1,642 @@
+//! A Kuvo tool that runs one shell command in the background: it starts the command detached in
+//! the conversation's folder with the environment and shell permission rules an agent command
+//! gets, writes its output to a log file, shows it among the conversation's background work and,
+//! when it ends, wakes the conversation once with its exit status, duration, output tail and log
+//! path. Commands still marked running when the box starts again are reported as interrupted by a
+//! restart once, never listed as running.
+
+use std::{
+    collections::HashMap,
+    fs::OpenOptions,
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use futures_util::future::BoxFuture;
+use kuvo_agents::{
+    background::{Background, CommandSource, Printed, WorkOrder, now},
+    permissions::{ConfigLocation, Standing, command_standing},
+};
+use kuvo_engine::Engine;
+use kuvo_os::{
+    platform::user_shell_spawn,
+    process::{AdoptedProcess, ChildGroup, Stdio, exit_code},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// What the tool answers at once: the command's id and its log file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Started {
+    pub id: String,
+    pub log: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Running,
+    Done,
+    Interrupted,
+    Stopped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    id: String,
+    session: String,
+    command: String,
+    note: String,
+    folder: String,
+    log: String,
+    started: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_identity: Option<String>,
+    state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    woken: bool,
+}
+
+struct Running {
+    session: String,
+    cancel: CancellationToken,
+    suppress: Arc<AtomicBool>,
+}
+
+struct Inner {
+    home: PathBuf,
+    dir: PathBuf,
+    background: std::sync::OnceLock<Background>,
+    running: Mutex<HashMap<String, Running>>,
+}
+
+/// The conversation's background commands, shared by the tool, the background-work list and the
+/// stop paths.
+#[derive(Clone)]
+pub struct BackgroundCommands {
+    inner: Arc<Inner>,
+}
+
+impl BackgroundCommands {
+    pub fn new(home: &Path) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                home: home.to_owned(),
+                dir: home.join("run/background-commands"),
+                background: std::sync::OnceLock::new(),
+                running: Mutex::default(),
+            }),
+        }
+    }
+
+    /// The background work list the commands show in and can be stopped through.
+    pub fn attach(&self, background: Background) {
+        let _ = self.inner.background.set(background);
+    }
+
+    /// Runs one command for the conversation, after asking as its own shell commands would.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_tool(
+        &self,
+        engine: &Engine,
+        args: &Map<String, Value>,
+        session: &str,
+        caller: &str,
+        data: &Value,
+        is_mac: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Started, String> {
+        let given = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
+        let Some(command) = given("command") else {
+            return Err("Give the command to run (command).".into());
+        };
+        let folder = match given("folder") {
+            Some(folder) => {
+                let path = PathBuf::from(folder);
+                if !path.is_absolute() {
+                    return Err("Give the folder as a full path (folder).".into());
+                }
+                path
+            }
+            None => {
+                let Some(folder) = data["location"]["directory"]
+                    .as_str()
+                    .or_else(|| data["directory"].as_str())
+                    .map(str::trim)
+                    .filter(|folder| !folder.is_empty())
+                else {
+                    return Err("This conversation has no folder to run in. Give one (folder).".into());
+                };
+                PathBuf::from(folder)
+            }
+        };
+        if !folder.is_dir() {
+            return Err(format!("There's no folder at {}.", folder.display()));
+        }
+        let note = given("note").unwrap_or("Background command").to_owned();
+
+        let rules = data["permissions"].as_array().cloned().unwrap_or_default();
+        let applied = data["metadata"]["kuvo"]["applied"].as_str();
+        let location = if is_mac {
+            ConfigLocation::Desktop
+        } else {
+            ConfigLocation::Machine
+        };
+        let standing = command_standing(&self.inner.home, location, &folder, &rules, command)
+            .await
+            .map_err(|_| {
+                "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run."
+                    .to_owned()
+            })?;
+        let asks = match standing {
+            Standing::Refused => {
+                return Err("Settings › Permissions don’t let this command run.".into());
+            }
+            Standing::Allowed => false,
+            Standing::Asks => true,
+            Standing::ByMode => applied != Some("fullAccess"),
+        };
+        if asks {
+            let Some(source) = engine.agent_source() else {
+                return Err(
+                    "Kuvo couldn’t ask about this command: the coding agents aren’t running.".into(),
+                );
+            };
+            match source
+                .approve_command(session, caller, command, None, None, cancel.clone())
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => return Err("The user didn’t let this command run.".into()),
+                Err(error) => {
+                    return Err(format!("Kuvo couldn’t ask about this command: {error}"));
+                }
+            }
+            if cancel.is_cancelled() {
+                return Err("The user didn’t let this command run.".into());
+            }
+        }
+
+        let id = {
+            let mut bytes = [0u8; 8];
+            getrandom::fill(&mut bytes)
+                .map_err(|_| "Kuvo couldn’t make an id for the command.".to_owned())?;
+            format!("bg_{}", hex::encode(bytes))
+        };
+        let dir = &self.inner.dir;
+        kuvo_store::files::create_private_dirs(dir)
+            .map_err(|error| format!("Kuvo couldn’t prepare the background log folder: {error}"))?;
+        let log = dir.join(format!("{id}.log"));
+        let record_path = dir.join(format!("{id}.json"));
+        let log_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log)
+            .map_err(|error| format!("Kuvo couldn’t make the command’s log file: {error}"))?;
+        let started = now();
+        let mut record = Record {
+            id: id.clone(),
+            session: session.to_owned(),
+            command: command.to_owned(),
+            note,
+            folder: folder.to_string_lossy().into_owned(),
+            log: log.to_string_lossy().into_owned(),
+            started,
+            pid: None,
+            start_identity: None,
+            state: State::Running,
+            exit: None,
+            duration_ms: None,
+            woken: false,
+        };
+        write_record(&record_path, &record)
+            .map_err(|error| format!("Kuvo couldn’t keep the background command’s record: {error}"))?;
+
+        let environment = kuvo_services::vault::command_environment();
+        let mut spawn = user_shell_spawn(environment, &folder, command)
+            .map_err(|error| format!("Kuvo couldn’t start the command: {error}"))?;
+        spawn.stdout = Stdio::File(
+            log_file
+                .try_clone()
+                .map_err(|error| format!("Kuvo couldn’t start the command: {error}"))?,
+        );
+        spawn.stderr = Stdio::File(log_file);
+        let child = match spawn.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                record.state = State::Stopped;
+                record.woken = true;
+                let _ = write_record(&record_path, &record);
+                return Err(format!("Kuvo couldn’t start the command: {error}"));
+            }
+        };
+        let identity = child.identity().clone();
+        record.pid = Some(identity.pid);
+        record.start_identity = Some(identity.start_identity);
+        if let Err(error) = write_record(&record_path, &record) {
+            drop(child);
+            return Err(format!("Kuvo couldn’t keep the background command’s record: {error}"));
+        }
+
+        let cancel_child = CancellationToken::new();
+        let suppress = Arc::new(AtomicBool::new(false));
+        let (done, done_rx) = watch::channel(false);
+        let source = Arc::new(FileCommand {
+            log: log.clone(),
+            cancel: cancel_child.clone(),
+            done: done_rx,
+        });
+        {
+            let mut running = self
+                .inner
+                .running
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            running.insert(
+                id.clone(),
+                Running {
+                    session: session.to_owned(),
+                    cancel: cancel_child.clone(),
+                    suppress: suppress.clone(),
+                },
+            );
+        }
+        if let Some(background) = self.inner.background.get() {
+            background.add_with_id(
+                id.clone(),
+                session,
+                &folder.to_string_lossy(),
+                command,
+                source,
+                started,
+                WorkOrder::next(),
+                false,
+            );
+        }
+        let commands = self.clone();
+        let engine = engine.clone();
+        let cancel_wait = cancel_child.clone();
+        let record_path_task = record_path.clone();
+        let record_task = record.clone();
+        tokio::spawn(async move {
+            let waited =
+                kuvo_os::threads::own_thread("kuvo-background-command", move || {
+                    wait_child(child, cancel_wait)
+                })
+                .await;
+            let exit = match waited {
+                Ok((exit, _stopped)) => exit,
+                Err(error) => {
+                    eprintln!("Kuvo could not wait for a background command: {error}");
+                    None
+                }
+            };
+            commands
+                .finish(engine, record_task, record_path_task, exit, suppress, done)
+                .await;
+        });
+        Ok(Started { id, log })
+    }
+
+    async fn finish(
+        &self,
+        engine: Engine,
+        mut record: Record,
+        record_path: PathBuf,
+        exit: Option<i32>,
+        suppress: Arc<AtomicBool>,
+        done: watch::Sender<bool>,
+    ) {
+        record.exit = exit;
+        record.duration_ms = Some(now().saturating_sub(record.started));
+        if let Some(background) = self.inner.background.get() {
+            background.end(&record.id, exit);
+        }
+        if suppress.load(Ordering::SeqCst) {
+            record.state = State::Stopped;
+            record.woken = true;
+            let _ = write_record(&record_path, &record);
+        } else {
+            record.state = State::Done;
+            record.woken = false;
+            let _ = write_record(&record_path, &record);
+            let woke = self.wake_finished(&engine, &record).await;
+            record.woken = woke;
+            let _ = write_record(&record_path, &record);
+        }
+        {
+            let mut running = self
+                .inner
+                .running
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if running
+                .get(&record.id)
+                .is_some_and(|each| each.session == record.session)
+            {
+                running.remove(&record.id);
+            }
+        }
+        let _ = done.send(true);
+    }
+
+    /// Stops every command running for `session`; none of them wakes the conversation.
+    pub fn stop_session(&self, session: &str) {
+        let targets: Vec<(CancellationToken, Arc<AtomicBool>)> = {
+            let running = self
+                .inner
+                .running
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            running
+                .values()
+                .filter(|each| each.session == session)
+                .map(|each| (each.cancel.clone(), each.suppress.clone()))
+                .collect()
+        };
+        for (cancel, suppress) in targets {
+            suppress.store(true, Ordering::SeqCst);
+            cancel.cancel();
+        }
+    }
+
+    /// On start: every command still marked running was lost with the box that ran it, so its
+    /// conversation hears once that it was interrupted by a restart, and none is listed as running.
+    pub async fn recover(&self, engine: &Engine) {
+        let entries = match kuvo_store::files::list_checked(&self.inner.dir) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+        let mut records = Vec::new();
+        for entry in entries {
+            let Some(name) = entry.to_str() else { continue };
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let path = self.inner.dir.join(name);
+            if let Ok(Some(record)) = kuvo_store::files::read_state::<Record>(&path) {
+                records.push((path, record));
+            }
+        }
+        records.sort_by(|a, b| {
+            a.1.started
+                .cmp(&b.1.started)
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        for (path, mut record) in records {
+            if self
+                .inner
+                .running
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&record.id)
+            {
+                continue;
+            }
+            match record.state {
+                State::Running => {
+                    if let (Some(pid), Some(start)) = (record.pid, record.start_identity.clone()) {
+                        let _ = kuvo_os::threads::own_thread("kuvo-background-stop", move || {
+                            stop_leftover(pid, &start)
+                        })
+                        .await;
+                    }
+                    record.state = State::Interrupted;
+                    record.exit = None;
+                    record.woken = false;
+                    let _ = write_record(&path, &record);
+                    let woke = self.wake_interrupted(engine, &record).await;
+                    record.woken = woke;
+                    let _ = write_record(&path, &record);
+                }
+                State::Done if !record.woken => {
+                    let woke = self.wake_finished(engine, &record).await;
+                    record.woken = woke;
+                    let _ = write_record(&path, &record);
+                }
+                State::Interrupted if !record.woken => {
+                    let woke = self.wake_interrupted(engine, &record).await;
+                    record.woken = woke;
+                    let _ = write_record(&path, &record);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn wake_finished(&self, engine: &Engine, record: &Record) -> bool {
+        let Some(wake) = engine.agents_wake_engine() else {
+            return false;
+        };
+        if wake.stopped(&record.session).await {
+            return true;
+        }
+        let message = finished_message(record);
+        let occurrence = format!("background-command:{}", record.id);
+        match wake
+            .deliver_routine(
+                &record.session,
+                &occurrence,
+                &message,
+                Some("Background command ended"),
+            )
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!(
+                    "Kuvo could not wake {} when its background command ended: {error}",
+                    record.session
+                );
+                false
+            }
+        }
+    }
+
+    async fn wake_interrupted(&self, engine: &Engine, record: &Record) -> bool {
+        let Some(wake) = engine.agents_wake_engine() else {
+            return false;
+        };
+        if wake.stopped(&record.session).await {
+            return true;
+        }
+        let message = interrupted_message(record);
+        let occurrence = format!("background-command:{}", record.id);
+        match wake
+            .deliver_routine(
+                &record.session,
+                &occurrence,
+                &message,
+                Some("Background command interrupted"),
+            )
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                eprintln!(
+                    "Kuvo could not wake {} about its interrupted background command: {error}",
+                    record.session
+                );
+                false
+            }
+        }
+    }
+}
+
+struct FileCommand {
+    log: PathBuf,
+    cancel: CancellationToken,
+    done: watch::Receiver<bool>,
+}
+
+impl CommandSource for FileCommand {
+    fn output(&self) -> BoxFuture<'_, Printed> {
+        let log = self.log.clone();
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(move || read_printed(&log)).await {
+                Ok(Ok(printed)) => printed,
+                _ => Printed::default(),
+            }
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.cancel.cancel();
+            let mut done = self.done.clone();
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                done.wait_for(|done| *done),
+            )
+            .await;
+        })
+    }
+}
+
+fn wait_child(mut child: ChildGroup, cancel: CancellationToken) -> (Option<i32>, bool) {
+    loop {
+        match child.has_exited() {
+            Ok(true) => return (child.wait().ok().map(exit_code), false),
+            Ok(false) => {}
+            Err(_) => return (None, false),
+        }
+        if cancel.is_cancelled() {
+            let status = child.stop(Duration::from_secs(3), |_| {}).ok();
+            return (status.map(exit_code), true);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn stop_leftover(pid: u32, start: &str) {
+    if let Ok(Some(mut process)) = AdoptedProcess::open(pid, Some(start), |_| true, None) {
+        let _ = process.stop_group(Duration::from_secs(2));
+    }
+}
+
+fn write_record(path: &Path, record: &Record) -> io::Result<()> {
+    let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+    kuvo_store::files::write_atomic(path, &bytes)
+}
+
+fn read_printed(path: &Path) -> io::Result<Printed> {
+    let mut file = std::fs::File::open(path)?;
+    let total = file.metadata()?.len();
+    let keep = 64 * 1024u64;
+    let start = total.saturating_sub(keep);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let output = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(Printed { output, total })
+}
+
+fn tail_lines(path: &Path, max_lines: usize) -> String {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let Ok(metadata) = file.metadata() else {
+        return String::new();
+    };
+    let keep = 128 * 1024u64;
+    let start = metadata.len().saturating_sub(keep);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_end_matches(['\n', '\r']);
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.len().saturating_sub(max_lines);
+    let mut tail = lines[from..].join("\n");
+    while tail.chars().count() > 8_000 {
+        if tail.contains('\n') {
+            tail = tail.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_owned());
+        } else {
+            let count = tail.chars().count();
+            tail = tail.chars().skip(count - 8_000).collect();
+        }
+    }
+    tail
+}
+
+fn duration_words(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else {
+        let seconds = ms / 1_000;
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    }
+}
+
+fn finished_message(record: &Record) -> String {
+    let exit = record
+        .exit
+        .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
+    let duration = duration_words(record.duration_ms.unwrap_or(0));
+    let tail = tail_lines(Path::new(&record.log), 40);
+    let mut text = format!(
+        "Background command ended.\nNote: {}\nCommand: {}\nExit status: {}\nDuration: {}\nLog: {}\n",
+        record.note, record.command, exit, duration, record.log
+    );
+    if tail.trim().is_empty() {
+        text.push_str("Last 40 lines of output: (none)\n");
+    } else {
+        text.push_str("Last 40 lines of output:\n");
+        text.push_str(&tail);
+        text.push('\n');
+    }
+    text
+}
+
+fn interrupted_message(record: &Record) -> String {
+    format!(
+        "Background command interrupted by a restart.\nThe command was interrupted by a restart and did not finish.\nNote: {}\nCommand: {}\nLog: {}\n",
+        record.note, record.command, record.log
+    )
+}

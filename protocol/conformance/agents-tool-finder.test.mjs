@@ -17,7 +17,7 @@ import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
-const LISTED = ["queue_show", "queue_update", "queue_add", "queue_list", "send_message", "read_conversation", "plan_limits"];
+const LISTED = ["queue_show", "queue_update", "queue_add", "queue_list", "send_message", "read_conversation", "plan_limits", "run_in_background"];
 const PAIR = ["find_tools", "call_tool"];
 const INTEGRATIONS = ["integration_list", "integration_call"];
 // (A conversation that may use every tool without asking.)

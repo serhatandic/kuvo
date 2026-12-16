@@ -490,7 +490,7 @@ fn safe_file_name(name: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
-pub(crate) fn command_environment() -> kuvo_os::platform::Environment {
+pub fn command_environment() -> kuvo_os::platform::Environment {
     let original: kuvo_os::platform::Environment = env::vars_os().collect();
     let mut environment = original
         .iter()

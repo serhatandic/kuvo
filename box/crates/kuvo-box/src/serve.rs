@@ -553,7 +553,7 @@ pub async fn run(
     }
     agents::background::register(
         home,
-        agent_background,
+        agent_background.clone(),
         agents::background::Listed {
             sessions: sessions.clone(),
             peers: peers.reader(),
@@ -916,6 +916,7 @@ pub async fn run(
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
         bots.clone(),
     )
+    .with_background(agent_background.clone())
     .with_limits(limits.clone())
     .with_reset_asks(reset_asks)
     .with_resets(resets.clone());
@@ -1005,6 +1006,10 @@ pub async fn run(
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
+    {
+        let work = work.clone();
+        tokio::spawn(async move { work.recover_background_commands().await; });
+    }
     // (Told to your other computers only now that it takes their calls.)
     let work_rows = match work_calls {
         Some((calls, ready)) => {

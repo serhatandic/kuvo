@@ -44,6 +44,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "notify_user",
     "plan_limits",
     "use_limit_reset",
+    "run_in_background",
     "schedule_wake_up",
     "watch_for_change",
     "list_wake_ups",
@@ -638,6 +639,33 @@ impl Work {
                 )
                 .await
             }
+            "run_in_background" => match &caller {
+                None => refused("Only a conversation on this computer can run a background command."),
+                Some(caller) => {
+                    let actual = session.unwrap_or(&caller.session);
+                    let engine = self.list.engine().clone();
+                    match self
+                        .background_commands
+                        .run_tool(
+                            &engine,
+                            args,
+                            &caller.session,
+                            actual,
+                            &caller.data,
+                            self.settings.is_mac(),
+                            cancel,
+                        )
+                        .await
+                    {
+                        Ok(started) => said(format!(
+                            "Started background command {} (log: {}). Kuvo will wake this conversation when it ends.",
+                            started.id,
+                            started.log.display()
+                        )),
+                        Err(why) => refused(why),
+                    }
+                }
+            },
             "set_job" => self.set_job_tool(args, session, caller.as_ref()).await,
             "notify_user" => match &caller {
                 None => {

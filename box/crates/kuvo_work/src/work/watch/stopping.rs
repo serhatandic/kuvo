@@ -107,6 +107,7 @@ impl Work {
         self.kept().note_stopped(session);
         self.answer_request(engine, session).await;
         self.end_wake_ups(session);
+        self.background_commands.stop_session(session);
         let state = self.list.engine().stop_work(session, holds, items, turn).await?;
         self.end_background(engine, session).await;
         Ok(state)

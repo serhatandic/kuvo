@@ -6,6 +6,7 @@ mod accounts;
 pub mod agent_tools;
 pub mod answers;
 pub mod asks;
+pub mod background_commands;
 pub mod bot;
 pub mod elsewhere;
 pub mod placements;
@@ -89,6 +90,8 @@ pub struct Work {
     /// Each conversation's failure last told you (`run/notices/failures.json`): the same failure
     /// again isn't news.
     failures: crate::notices::failures::Failures,
+    /// Commands agents started with the `run_in_background` tool.
+    background_commands: background_commands::BackgroundCommands,
 }
 
 impl Work {
@@ -112,6 +115,7 @@ impl Work {
             reset_asks: reset_asks::ResetAsks::default(),
             names: kuvo_services::git::ProjectNames::default(),
             failures: crate::notices::failures::Failures::new(home),
+            background_commands: background_commands::BackgroundCommands::new(home),
             placements: placements::Placements::new(home, settings.clone()),
             settings,
             records: Records::new(&home.join("run")),
@@ -129,6 +133,19 @@ impl Work {
     pub fn with_limits(mut self, limits: kuvo_services::usage::limits::Service) -> Self {
         self.limits = Some(limits);
         self
+    }
+
+    /// The background work list `run_in_background` commands show in and are stopped through.
+    pub fn with_background(self, background: kuvo_agents::background::Background) -> Self {
+        self.background_commands.attach(background);
+        self
+    }
+
+    /// On start: running background commands were lost with the box that ran them; wake each
+    /// conversation once that its command was interrupted by a restart.
+    pub async fn recover_background_commands(&self) {
+        let engine = self.list.engine().clone();
+        self.background_commands.recover(&engine).await;
     }
 
     pub fn with_resets(mut self, resets: kuvo_services::usage::resets::Resets) -> Self {

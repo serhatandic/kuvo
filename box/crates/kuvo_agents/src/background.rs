@@ -261,6 +261,22 @@ impl Background {
         foreground: bool,
     ) -> String {
         let id = format!("shl_{}", uuid::Uuid::new_v4().simple());
+        self.add_with_id(id, session, cwd, command, source, started, order, foreground)
+    }
+
+    /// As [`Background::add`], with an id chosen by the caller (a tool command's own id).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_id(
+        &self,
+        id: String,
+        session: &str,
+        cwd: &str,
+        command: &str,
+        source: Arc<dyn CommandSource>,
+        started: u64,
+        order: WorkOrder,
+        foreground: bool,
+    ) -> String {
         let job = Command {
             id: id.clone(),
             running: true,
