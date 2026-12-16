@@ -190,6 +190,9 @@ struct Waiting {
     /// Open for editing (`queue.edit`): not sent until saved or let go.
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "editHold")]
     edit_hold: bool,
+    /// When the open edit's lease runs out (ms since epoch); 0 while not held.
+    #[serde(default, skip_serializing_if = "is_zero_ms", rename = "editLease")]
+    edit_lease: u64,
     /// The box's news of the conversation's sessions: other messages go ahead of it (`order`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     news: bool,
@@ -197,6 +200,10 @@ struct Waiting {
 
 fn is_zero(revision: &u32) -> bool {
     *revision == 0
+}
+
+fn is_zero_ms(ms: &u64) -> bool {
+    *ms == 0
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -667,6 +674,7 @@ impl QueueStore {
             payload_revision: None,
             send_now: false,
             edit_hold: false,
+            edit_lease: 0,
             news: is_news(prompt.metadata.as_ref()),
         };
         self.put(session, |state| {
@@ -865,6 +873,7 @@ impl Queue {
                 shown.payload_revision = None;
                 shown.send_now = false;
                 shown.edit_hold = false;
+                shown.edit_lease = 0;
                 shown.news = false;
                 shown
             }).collect::<Vec<_>>());
@@ -1757,6 +1766,8 @@ pub(crate) async fn pack_move(
                 let mut shown = shown.clone();
                 shown.payload_revision = None;
                 shown.send_now = false;
+                shown.edit_hold = false;
+                shown.edit_lease = 0;
                 message.send_now = false;
                 shown.files = file_names(&message.files);
                 CarriedWaiting { shown, message }
@@ -1785,6 +1796,7 @@ pub(crate) async fn pack_move(
                         payload_revision: None,
                         send_now: false,
                         edit_hold: false,
+                        edit_lease: 0,
                         news: is_news(entry.metadata()),
                     },
                     message: Prompt {
@@ -3044,7 +3056,28 @@ async fn scan_agents(engine: &Engine) {
     let Ok(index) = engine.queues.index().await else {
         return;
     };
-    for (session, state) in index {
+    for (session, mut state) in index {
+        // A persisted open-edit hold has no editor after a restart: let it go before deciding
+        // what the queue does now (it goes on as if Esc had been pressed).
+        if state.waiting.iter().any(|row| row.edit_hold || row.edit_lease != 0) {
+            let _turn = engine.turn(&session).await;
+            let _admitted = crate::session_move::admit(engine, &session, None).await;
+            match engine
+                .queues
+                .put(&session, |queue| {
+                    for row in &mut queue.waiting {
+                        row.edit_hold = false;
+                        row.edit_lease = 0;
+                    }
+                })
+                .await
+            {
+                Ok(cleared) => state = cleared,
+                Err(error) => {
+                    eprintln!("Kuvo could not release the edited waiting message in {session}: {error}");
+                }
+            }
+        }
         if state.waiting.iter().any(|row| row.payload_revision.is_some()) {
             let _turn = engine.turn(&session).await;
             if let Ok(current) = engine.queues.get(&session).await {

@@ -2275,6 +2275,61 @@ async fn esc_after_the_turn_ended_sends_the_original_queued_once() {
     assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
 }
 
+// When the editor stops renewing its lease, the queued message is released as Esc would let it
+// go: the original goes on once, at the turn's end.
+#[tokio::test]
+async fn a_queued_message_open_for_editing_is_released_when_its_lease_lapses() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_lease_lapse");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"], "held while the edit is open");
+    let line = case.inbox(&id).await;
+    assert!(line[0].edit_hold && line[0].edit_lease > 0, "held on a lease");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    until("the original after the lease lapsed", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+}
+
+// A stored edit hold with no live editor is let go when the resident starts again, and its
+// original queued message goes on once.
+#[tokio::test]
+async fn a_restart_releases_a_stored_edit_hold_and_delivers_the_original_once() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_restart");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"]);
+    let stored = case.store.line(&id).await.unwrap().unwrap();
+    assert!(stored.iter().any(|input| input.id == queued && input.edit_hold), "the hold is persisted");
+    case.restart().await;
+    until("the original after the restart", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+    assert!(case.inbox(&id).await.is_empty());
+}
+
 /// The next message said delivered in `events`: its id.
 async fn said_delivered(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) -> String {
     loop {

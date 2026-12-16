@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Editing a queued message holds it while the editor is open, so it isn't sent unedited when the turn ends; Save sends your change in its place and Esc puts the original back in the queue.
+- Editing a queued message holds it on a short lease while the editor is open, so it isn't sent unedited when the turn ends; Save sends your change in its place, Esc puts the original back in the queue, and quitting, crashing or losing the connection lets the original go on too.
 - A usage ring keeps showing a current limit's share when another window has started over, and long limit names such as Fable · Weekly are no longer cut to initials.
 - The side panel's tab bar has one + tab at the end of its tabs that opens a new browser tab (the New tab page with its search and address field).
 - Settings › Kuvo Account's See Plans buttons look like the in-app pages they open, without an external-link arrow, and Plans keeps each size's price, button and hardware level across the columns even when a description wraps.

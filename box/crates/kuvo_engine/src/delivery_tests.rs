@@ -110,6 +110,10 @@ impl AgentSessionSource for LostAnswers {
             Ok(true)
         })
     }
+
+    fn renew_edit<'a>(&'a self, _: &'a str, item: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.held.lock().unwrap().iter().any(|id| id == item)) })
+    }
 }
 
 async fn request(dispatcher: &Dispatcher, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
@@ -186,6 +190,8 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     let (status, opened) = request(&dispatcher, Method::GET, &path, json!({})).await;
     assert_eq!((status, &opened["words"], &opened["revision"]), (StatusCode::OK, &json!("Fix the failing test"), &json!(0)), "{opened}");
     assert_eq!(agents.held.lock().unwrap().as_slice(), [id], "opening the edit holds the message");
+    let (status, renewed) = request(&dispatcher, Method::POST, &format!("{path}/renew"), json!({})).await;
+    assert_eq!((status, renewed), (StatusCode::OK, json!({ "held": true })), "the open editor renews its hold");
     let (status, edited) = request(&dispatcher, Method::POST, &path, change.clone()).await;
     assert_eq!(status, StatusCode::OK, "{edited}");
     assert_eq!(edited["edited"], json!({ "id": id, "revision": 1 }));
@@ -240,6 +246,10 @@ async fn an_open_edit_holds_a_waiting_box_message_until_saved_or_cancelled() {
     let (status, opened) = request(&dispatcher, Method::GET, &path, json!({})).await;
     assert_eq!((status, &opened["words"], &opened["revision"]), (StatusCode::OK, &json!("original"), &json!(0)), "{opened}");
     assert_eq!(waiting(&engine).await["editHold"], true, "held open for editing");
+    let lease = waiting(&engine).await["editLease"].as_u64().expect("a held edit has a lease");
+    let (status, renewed) = request(&dispatcher, Method::POST, &format!("{path}/renew"), json!({})).await;
+    assert_eq!((status, renewed), (StatusCode::OK, json!({ "held": true })), "the open editor renews its hold");
+    assert!(waiting(&engine).await["editLease"].as_u64().unwrap() > lease, "the renewed lease runs later");
     let (status, let_go) = request(&dispatcher, Method::POST, &format!("{path}/cancel"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{let_go}");
     let row = waiting(&engine).await;
@@ -252,6 +262,55 @@ async fn an_open_edit_holds_a_waiting_box_message_until_saved_or_cancelled() {
     assert_eq!(saved["edited"], json!({ "id": id, "revision": 1 }));
     let row = waiting(&engine).await;
     assert_eq!((&row["text"], row.get("editHold"), &row["revision"]), (&json!("changed"), None, &json!(1)), "{row}");
+}
+
+/// A waiting message's open edit is held on a lease too: without renewal it lets go as Esc would.
+#[tokio::test]
+async fn a_waiting_box_edits_hold_lapses_without_renewal() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()));
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok(), "pause the queue");
+    let id = "msg_boxLease1";
+    let prompt = crate::queue::Prompt {
+        id: id.into(),
+        text: "original".into(),
+        delivery: crate::queue::Delivery::Queue,
+        send_now: false,
+        files: Vec::new(),
+        metadata: None,
+    };
+    assert!(engine.queues.keep(SESSION, &prompt, Some("original"), None, None).await.unwrap());
+    let path = format!("kuvo/sessions/{SESSION}/queue/{id}/edit");
+    let (status, _) = request(&dispatcher, Method::GET, &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let waiting = || {
+        let engine = engine.clone();
+        async move {
+            let queue = engine.queues.get(SESSION).await.unwrap();
+            serde_json::to_value(&queue).unwrap()["waiting"][0].clone()
+        }
+    };
+    assert_eq!(waiting().await["editHold"], true);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if waiting().await.get("editHold").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the lease lapsed");
+    let row = waiting().await;
+    assert_eq!((&row["text"], row.get("editHold"), row.get("editLease")), (&json!("original"), None, None), "{row}");
 }
 
 /// The conversation's computer, as this one knows it from what it announced.

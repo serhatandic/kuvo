@@ -1515,6 +1515,10 @@
       "area": "sessions",
       "description": "Let an open edit go without saving: the original goes on as it waited, queued in its place."
     },
+    "POST kuvo/sessions/:id/queue/:item/edit/renew": {
+      "area": "sessions",
+      "description": "Renew the lease of an open edit, so its message stays held while the editor is still there (`held: false` once it isn't held any more)."
+    },
     "POST kuvo/sessions/:id/queue/:item/ack": {
       "area": "sessions",
       "description": "Clear a removal's recovery copy (`receipt`) once the client has used it."

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, StatefulInteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, StatefulInteractiveElement, ParentElement, SharedString, Styled, Task, div, prelude::FluentBuilder};
 use kuvo_box::queue::{NotEdited, Opened};
 use kuvo_box::quoting::Quote;
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, theme::space};
@@ -26,6 +26,8 @@ pub(super) struct Editing {
     opened: String,
     kept: Kept,
     saving: bool,
+    /// Renews the box's hold on this message while the edit is open, as its line is heard.
+    _renew: Option<Task<()>>,
 }
 
 /// What was in the composer when Edit opened: back after Save or Esc.
@@ -93,7 +95,8 @@ impl Composer {
         });
         self.note = None;
         let words = opened.draft.clone();
-        self.editing = Some(Editing { id, revision: opened.revision, queued, opened: words.clone(), kept, saving: false });
+        let renew = self.edit_lease(id.clone(), cx);
+        self.editing = Some(Editing { id, revision: opened.revision, queued, opened: words.clone(), kept, saving: false, _renew: renew });
         self.restore(&words, opened.every_file(), cx);
         cx.emit(ComposerEvent::Outgoing);
         cx.notify();
@@ -110,6 +113,36 @@ impl Composer {
             self.release_edit(editing.id.clone(), cx);
         }
         self.end_edit(cx);
+    }
+
+    /// Renews the edit's hold on `id` each time its box's line is heard (a heartbeat, or after a
+    /// reconnect), until the edit closes or the box says it isn't held any more.
+    fn edit_lease(&self, id: String, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let super::Target::Session { id: session, .. } = self.target.clone() else { return None };
+        let client = self.client.clone();
+        Some(cx.spawn(async move |this, cx| {
+            loop {
+                let line = client.line();
+                line.next_heard().recv().await;
+                let still = this
+                    .update(cx, |composer, _| {
+                        composer.editing.as_ref().is_some_and(|editing| editing.id == id)
+                    })
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+                let (client, session, id) = (client.clone(), session.clone(), id.clone());
+                let renewed = cx
+                    .background_executor()
+                    .spawn(async move { client.renew_queued(&session, &id) })
+                    .await;
+                match renewed {
+                    Ok(true) | Err(NotEdited::Failed(_)) => {}
+                    _ => break,
+                }
+            }
+        }))
     }
 
     /// Tells its box an edit is let go without saving: its message goes on as it waited.

@@ -134,6 +134,9 @@ pub struct Input {
     /// Open for editing (`queue.edit`): held until it's saved or let go.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edit_hold: bool,
+    /// When the open edit's lease runs out (ms since epoch); 0 while not held.
+    #[serde(default, rename = "editLease", skip_serializing_if = "is_zero_lease")]
+    pub edit_lease: u64,
     /// How many times it was edited while it waited: an edit names the one it changes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub revision: u32,
@@ -143,6 +146,10 @@ pub struct Input {
 
 fn is_zero(revision: &u32) -> bool {
     *revision == 0
+}
+
+fn is_zero_lease(lease: &u64) -> bool {
+    *lease == 0
 }
 
 impl Input {
@@ -168,6 +175,7 @@ impl Input {
             card_answer: None,
             held: false,
             edit_hold: false,
+            edit_lease: 0,
             revision: 0,
             other: Map::new(),
         }

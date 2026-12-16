@@ -179,6 +179,8 @@ enum Command {
         id: String,
     },
     RoutineDue { session: String, at: u64 },
+    /// An open edit's lease ran out: let its message go as Esc would.
+    EditLeaseDue { session: String, id: String, until: u64 },
     RoutineJudged { session: String, candidates: Vec<routine::Candidate>, wake: bool },
     /// What waits goes on, once a change to the conversation's files ended or a turn failed to
     /// start: or what follows an end that waited for it. `idle`: said idle if nothing starts.
@@ -220,6 +222,7 @@ impl Command {
             | Self::RoutineAdmitted { session, .. }
             | Self::RoutineRetracted { session, .. }
             | Self::RoutineDue { session, .. }
+            | Self::EditLeaseDue { session, .. }
             | Self::RoutineJudged { session, .. }
             | Self::GoOn { session, .. }
             | Self::Started { session }
@@ -1113,6 +1116,12 @@ impl SessionRuns {
         .await
     }
 
+    /// Renew the lease on a message open for editing: false once it's no longer held.
+    pub async fn renew_edit(&self, session: String, id: String) -> io::Result<bool> {
+        self.line(|reply| line::Request::EditRenew { session, id, reply })
+            .await
+    }
+
     /// Whether the conversation has this message, waiting or sent, written
     /// to disk before answering.
     pub async fn confirm_prompt(&self, session: String, id: String) -> io::Result<bool> {
@@ -1853,6 +1862,11 @@ impl Service {
                     }
                 }
             },
+            Command::EditLeaseDue { session, id, until } => {
+                if let Err(error) = self.edit_lease_due(state, &session, &id, until).await {
+                    eprintln!("Kuvo could not release the edited message in {session}: {error}");
+                }
+            }
             Command::RoutineJudged { session, candidates, wake } => {
                 self.routine_judged(state, &session, candidates, wake).await;
             },

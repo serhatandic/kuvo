@@ -23,6 +23,20 @@ use std::{
 
 /// How often uncertain handoffs are looked at again.
 const CHECK_STEERS: Duration = Duration::from_secs(1);
+/// How long an open edit holds its message without the editor renewing it.
+const EDIT_LEASE_MS: u64 = 10_000;
+
+/// The next lease deadline, always later than the one it replaces so an old timer never ends
+/// a renewed edit.
+fn next_edit_lease(previous: u64) -> u64 {
+    let wanted = kuvo_store::now_ms_u64().saturating_add(EDIT_LEASE_MS);
+    if wanted <= previous {
+        previous.saturating_add(1)
+    } else {
+        wanted
+    }
+}
+
 /// An answer whose handoff was in flight at Stop. Keep its receipt until the
 /// native agent proves acceptance or refusal; only the latter may discard it.
 const STOPPED_ANSWER: &str = "askAnswerStopped";
@@ -91,6 +105,12 @@ pub(super) enum Request {
         hold: bool,
         reply: Reply<bool>,
     },
+    /// The open editor is still there: renew its lease on the held message.
+    EditRenew {
+        session: String,
+        id: String,
+        reply: Reply<bool>,
+    },
     Confirm {
         session: String,
         id: String,
@@ -146,6 +166,7 @@ impl Request {
             | Self::Cancel { session, .. }
             | Self::Edit { session, .. }
             | Self::EditHold { session, .. }
+            | Self::EditRenew { session, .. }
             | Self::Confirm { session, .. }
             | Self::CancelHandoff { session, .. }
             | Self::Interrupt { session, .. }
@@ -173,6 +194,9 @@ impl Request {
                 let _ = reply.send(Err(busy()));
             }
             Self::EditHold { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::EditRenew { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
             Self::Confirm { reply, .. }
@@ -433,6 +457,9 @@ impl Service {
                 reply,
             } => {
                 let _ = reply.send(self.edit_hold(state, &session, &id, hold).await);
+            }
+            Request::EditRenew { session, id, reply } => {
+                let _ = reply.send(self.renew_edit(&session, &id).await);
             }
             Request::Confirm { session, id, reply } => {
                 let _ = reply.send(self.confirm(&session, &id).await);
@@ -2109,6 +2136,7 @@ impl Service {
                     input.files = edit.files;
                     input.metadata = edit.metadata;
                     input.edit_hold = false;
+                    input.edit_lease = 0;
                     input.revision += 1;
                     (Edited::Changed(input.revision), true)
                 }
@@ -2129,8 +2157,8 @@ impl Service {
         Ok(outcome)
     }
 
-    /// Open a waiting message for editing (`queue.edit`), holding it; or let it go again
-    /// (Esc), when the original goes on as queued.
+    /// Open a waiting message for editing (`queue.edit`), holding it on a lease renewed by the
+    /// editor; or let it go again (Esc), when the original goes on as queued.
     async fn edit_hold(
         &self,
         state: &mut State,
@@ -2139,28 +2167,109 @@ impl Service {
         hold: bool,
     ) -> io::Result<bool> {
         let wanted = id.to_owned();
-        let (held, changed) = self
+        let (held, lease, changed) = self
             .store
             .edit_line(session, move |line| {
                 let Some(input) = line.find_mut(&wanted) else {
-                    return ((false, false), false);
+                    return ((false, None, false), false);
                 };
-                if input.edit_hold == hold {
-                    return ((true, false), false);
+                if hold {
+                    if input.steer_receipt.is_some() || input.start_state.is_some() {
+                        return ((false, None, false), false);
+                    }
+                    let until = next_edit_lease(input.edit_lease);
+                    let changed = !input.edit_hold || input.edit_lease != until;
+                    input.edit_hold = true;
+                    input.edit_lease = until;
+                    ((true, Some(until), changed), changed)
+                } else {
+                    let changed = input.edit_hold || input.edit_lease != 0;
+                    input.edit_hold = false;
+                    input.edit_lease = 0;
+                    ((true, None, changed), changed)
                 }
-                if hold && (input.steer_receipt.is_some() || input.start_state.is_some()) {
-                    return ((false, false), false);
-                }
-                input.edit_hold = hold;
-                ((true, true), true)
             })
             .await?
-            .unwrap_or((false, false));
+            .unwrap_or((false, None, false));
+        if let Some(until) = lease {
+            self.arm_edit_lease(session, id, until);
+        }
         if changed && !hold && matches!(state.conversation(session).doing, Doing::Idle) {
             let ended = self.last_succeeded(session).await;
             self.advance(state, session, Some(ended)).await;
         }
         Ok(held)
+    }
+
+    /// Keep an open edit's hold going while its editor is still there.
+    async fn renew_edit(&self, session: &str, id: &str) -> io::Result<bool> {
+        let wanted = id.to_owned();
+        let now = kuvo_store::now_ms_u64();
+        let (held, lease) = self
+            .store
+            .edit_line(session, move |line| {
+                let Some(input) = line.find_mut(&wanted) else {
+                    return ((false, None), false);
+                };
+                if !input.edit_hold || input.edit_lease <= now {
+                    return ((false, None), false);
+                }
+                let until = next_edit_lease(input.edit_lease);
+                input.edit_lease = until;
+                ((true, Some(until)), true)
+            })
+            .await?
+            .unwrap_or((false, None));
+        if let Some(until) = lease {
+            self.arm_edit_lease(session, id, until);
+        }
+        Ok(held)
+    }
+
+    /// The editor for a message stopped renewing its lease: let the original go as Esc would.
+    pub(super) async fn edit_lease_due(
+        &self,
+        state: &mut State,
+        session: &str,
+        id: &str,
+        until: u64,
+    ) -> io::Result<()> {
+        let wanted = id.to_owned();
+        let released = self
+            .store
+            .edit_line(session, move |line| {
+                let Some(input) = line.find_mut(&wanted) else {
+                    return (false, false);
+                };
+                if !input.edit_hold || input.edit_lease != until {
+                    return (false, false);
+                }
+                input.edit_hold = false;
+                input.edit_lease = 0;
+                (true, true)
+            })
+            .await?
+            .unwrap_or(false);
+        if released && matches!(state.conversation(session).doing, Doing::Idle) {
+            let ended = self.last_succeeded(session).await;
+            self.advance(state, session, Some(ended)).await;
+        }
+        Ok(())
+    }
+
+    fn arm_edit_lease(&self, session: &str, id: &str, until: u64) {
+        let commands = self.commands.clone();
+        let (session, id) = (session.to_owned(), id.to_owned());
+        let delay = Duration::from_millis(until.saturating_sub(kuvo_store::now_ms_u64()).max(1));
+        let deadline = tokio::time::Instant::now() + delay;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands
+                    .send(Command::EditLeaseDue { session, id, until })
+                    .await;
+            }
+        });
     }
 
     async fn confirm(&self, session: &str, id: &str) -> io::Result<bool> {
@@ -2926,7 +3035,7 @@ impl Service {
             } else if let Err(error) = crate::codex::read_kept_title(&self.store, &session).await {
                 eprintln!("Kuvo could not read Codex's citations in {session}: {error}");
             }
-            let line = match self.store.line(&session).await {
+            let mut line = match self.store.line(&session).await {
                 Ok(Some(line)) => line,
                 Ok(None) => continue,
                 Err(error) => {
@@ -2935,6 +3044,32 @@ impl Service {
                     continue;
                 }
             };
+            // A persisted open-edit hold has no editor after a restart: let its original go on as
+            // if Esc had been pressed.
+            let released_edit = line.iter().any(|input| input.edit_hold || input.edit_lease != 0);
+            if released_edit {
+                if let Err(error) = self
+                    .store
+                    .edit_line(&session, |line| {
+                        let mut changed = false;
+                        for input in &mut line.inputs {
+                            if input.edit_hold || input.edit_lease != 0 {
+                                input.edit_hold = false;
+                                input.edit_lease = 0;
+                                changed = true;
+                            }
+                        }
+                        ((), changed)
+                    })
+                    .await
+                {
+                    eprintln!("Kuvo could not release the edited message in {session}: {error}");
+                }
+                for input in &mut line {
+                    input.edit_hold = false;
+                    input.edit_lease = 0;
+                }
+            }
             for input in &line {
                 if input.start_state == Some(StartState::Handing)
                     && matches!(&state.conversation(&session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == input.id)
@@ -2986,7 +3121,16 @@ impl Service {
             if let Some(at) = line.iter().filter_map(Input::routine_at).min() {
                 self.arm_routine(state, &session, at);
             }
-            if !line.iter().any(|input| input.held && !input.is_routine()) {
+            let kept = line.iter().any(|input| input.held && !input.is_routine());
+            if !kept && !released_edit {
+                continue;
+            }
+            if released_edit && !kept && matches!(state.conversation(&session).doing, Doing::Idle) {
+                let ended = self.last_succeeded(&session).await;
+                self.advance(state, &session, Some(ended)).await;
+                continue;
+            }
+            if !kept {
                 continue;
             }
             self.wake(state, &session).await;

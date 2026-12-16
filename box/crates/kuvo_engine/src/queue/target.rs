@@ -117,6 +117,11 @@ impl Target<'_> {
         self.0.edit_hold(session, id, hold).await.map_err(answered)
     }
 
+    /// Renew an open edit's lease: false once it isn't held.
+    pub(crate) async fn renew_edit(self, session: &str, id: &str) -> Result<bool, api::Error> {
+        self.0.renew_edit(session, id).await.map_err(answered)
+    }
+
     pub(crate) async fn interrupt(self, _engine: &Engine, session: &str, resume: bool) -> Result<(), api::Error> {
         self.0.interrupt(session, resume).await.map(|_| ()).map_err(answered)
     }

@@ -5131,6 +5131,10 @@ impl StandIn {
                 }
                 answer(200, json!({ "paused": state.paused.contains(&session), "held": [], "edited": { "id": item, "revision": revision + 1 } }))
             }
+            ("POST", ["kuvo", "sessions", session, "queue", item, "edit", "renew"]) => {
+                let held = state.editing.contains(&((*session).to_owned(), (*item).to_owned()));
+                answer(200, json!({ "held": held }))
+            }
             ("POST", ["kuvo", "sessions", session, "queue", item, "edit", "cancel"]) => {
                 let session = (*session).to_owned();
                 state.editing.remove(&(session.clone(), (*item).to_owned()));

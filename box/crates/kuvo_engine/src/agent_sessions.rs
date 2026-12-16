@@ -622,6 +622,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Renew the open edit's lease on a waiting message: false once it isn't held.
+    fn renew_edit<'a>(&'a self, _id: &'a str, _item: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Stop the turn under way; `resume` starts what you steered next. True
     /// when a turn was under way.
     fn interrupt<'a>(&'a self, _id: &'a str, _resume: bool) -> AgentCall<'a, bool> {
