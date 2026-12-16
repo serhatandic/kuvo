@@ -24,6 +24,11 @@ use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
 use crate::time;
 
+pub(super) fn opencode_provider_mark(id: &str, selector: String) -> AnyElement {
+    div().debug_selector(move || selector).flex_none().flex()
+        .child(kuvo_ui::icon::Mark::opencode_provider(id)).into_any_element()
+}
+
 
 impl SettingsView {
     /// The sidebar: the search, this app's topics, then your computers by name, each with how
@@ -235,6 +240,7 @@ impl SettingsView {
         let (mark, letter) = (format!("{key}-mark"), format!("{key}-initial"));
         let leading: Option<AnyElement> = match leading {
             Leading::None => None,
+            Leading::OpenCodeProvider(id) => Some(opencode_provider_mark(&id, mark)),
             Leading::Mark(service) => Some(match kuvo_ui::icon::Mark::of_service(&service) {
                 Some(drawn) => kuvo_ui::AvatarFrame::new(tile).selector(mark).child(drawn.size(space::S5)).into_any_element(),
                 // A service a newer box names, with no mark here: its first letter.

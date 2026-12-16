@@ -292,6 +292,21 @@ const PROVIDER_MARKS: &[(&str, &str, &[u8])] = &[
     ("zai", "marks/providers/zai.svg", include_bytes!("../../assets/marks/providers/zai.svg")),
 ];
 
+// Settings uses the exact OpenCode provider ID, independent of model grouping and agent aliases.
+macro_rules! opencode_marks {
+    ([$($id:literal),*]) => {
+        &[$(($id, concat!("marks/opencode/", $id, ".svg"),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/marks/opencode/", $id, ".svg")))),*]
+    };
+}
+const OPENCODE_MARKS: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/opencode.rs"));
+
+fn opencode_mark(id: &str) -> Option<(&'static str, &'static [u8])> {
+    let index = OPENCODE_MARKS.binary_search_by_key(&id, |entry| entry.0).ok()?;
+    let (_, path, bytes) = OPENCODE_MARKS[index];
+    Some((path, bytes))
+}
+
 /// Providers drawn with another's mark: the same provider in another region or plan, and a coding
 /// agent by its product's (as `BrandMark.aliases`).
 const PROVIDER_ALIASES: &[(&str, &str)] = &[
@@ -419,6 +434,9 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(id) = path.strip_prefix("marks/opencode/").and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(opencode_mark(id).map(|(_, bytes)| Cow::Borrowed(bytes)));
+        }
         if let Some((_, _, bytes)) = MARKS.iter().chain(PROVIDER_MARKS).find(|(_, mark, _)| *mark == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -435,7 +453,7 @@ impl AssetSource for Assets {
         Ok(IconName::ALL
             .iter()
             .map(|icon| icon.path())
-            .chain(MARKS.iter().chain(PROVIDER_MARKS).map(|(_, mark, _)| *mark))
+            .chain(MARKS.iter().chain(PROVIDER_MARKS).chain(OPENCODE_MARKS).map(|(_, mark, _)| *mark))
             .filter(|p| p.starts_with(path))
             .map(SharedString::from)
             .collect())
@@ -502,6 +520,12 @@ impl Mark {
         Self { path, size: IconSize::Nav.pixels(), color: None }
     }
 
+    /// OpenCode's provider list and Add Provider picker share a text-coloured mark.
+    pub fn opencode_provider(id: &str) -> Self {
+        let path = opencode_mark(id).map_or("marks/opencode/_fallback.svg", |(path, _)| path);
+        Self::new(path).icon_size(IconSize::Medium)
+    }
+
     /// A service's mark, in its maker's colour where it has one; `None` for a service Kuvo has none for.
     pub fn of_service(service: &str) -> Option<Self> {
         let mark = Self::new(mark_path(service)?);
@@ -545,6 +569,39 @@ impl RenderOnce for Mark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_settings_use_catalogue_ids_and_a_generic_mark() {
+        let fallback = "marks/opencode/_fallback.svg";
+        for id in ["google", "nvidia", "openai", "opencode-go", "wafer.ai"] {
+            let mark = Mark::opencode_provider(id);
+            assert_eq!(mark.path, format!("marks/opencode/{id}.svg"));
+            assert_ne!(Assets.load(mark.path).unwrap().unwrap(), Assets.load(fallback).unwrap().unwrap());
+        }
+        for id in ["custom-provider", "../claude", ""] {
+            assert_eq!(Mark::opencode_provider(id).path, fallback);
+        }
+    }
+
+    #[test]
+    fn opencode_settings_logos_render_as_visible_masks() {
+        // Use GPUI's font resolver too, since some marks contain text.
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(Assets));
+        let side = gpui::DevicePixels(16);
+        let size = gpui::SvgSize::Size(gpui::size(side, side));
+        let mut invisible = Vec::new();
+        for (id, path, _) in OPENCODE_MARKS {
+            let bytes = Assets.load(path).unwrap().unwrap();
+            let svg = renderer.parse_svg(&bytes).unwrap_or_else(|err| panic!("{id}: {err}"));
+            let image = renderer.render_parsed(&svg, size).unwrap();
+            assert!(image.size(0).height <= side, "oversized mark for {id}");
+            let alpha = image.as_bytes(0).unwrap().iter().skip(3).step_by(4);
+            if alpha.clone().min() == alpha.max() {
+                invisible.push(id);
+            }
+        }
+        assert!(invisible.is_empty(), "empty or solid marks: {invisible:?}");
+    }
 
     /// Every icon loads through the asset source the app is given, and is an SVG GPUI can read.
     #[test]

@@ -428,6 +428,8 @@ pub enum Leading {
     None,
     /// A service's mark, by the box's service id.
     Mark(String),
+    /// An OpenCode sign-in, by its provider ID.
+    OpenCodeProvider(String),
     /// The name's first letter, in a round tile.
     Initial(String),
     /// A picture the box keeps (an integration's), by its route; its name's first letter until
