@@ -1856,18 +1856,26 @@ fn group_heading(account: &Account, lead: &str, first: &CardLine, cx: &App) -> A
 }
 
 /// A window's name as its row says it: under a heading, its span alone, set in from it; else its
-/// lead and its span, the lead shortened first where the row is too narrow for both, so the span
-/// always shows ("Claude and… · 5-hour"); else its title.
-fn window_name(line: &CardLine, stale: bool, cx: &App) -> gpui::Div {
+/// name over its span where the row is too narrow for both, so neither is cut to initials; else
+/// its title.
+fn window_name(line: &CardLine, stale: bool, prefix: &str, cx: &App) -> gpui::Div {
     let c = cx.theme().colors.clone();
     let color = if stale { c.text_muted } else { c.text };
-    let name = div().flex_1().min_w_0().overflow_hidden().text_color(color);
+    let selector = format!("{prefix}-name");
+    let name = div().debug_selector(move || selector).flex_1().min_w_0().overflow_hidden().text_color(color);
     match (line.lead.as_deref(), line.span.as_deref()) {
         (Some(_), Some(span)) if line.grouped => name.child(div().pl(GROUP_INDENT).truncate().child(span.to_owned())),
-        (Some(lead), Some(span)) => name
-            .flex()
-            .child(div().min_w_0().truncate().child(lead.to_owned()))
-            .child(div().flex_none().max_w(gpui::relative(0.6)).truncate().child(format!(" · {span}"))),
+        (Some(lead), Some(span)) => {
+            let lead_selector = format!("{prefix}-name-lead");
+            let span_selector = format!("{prefix}-name-span");
+            name.flex()
+                .flex_col()
+                .justify_center()
+                .items_start()
+                .text_ui(TypeSize::Caption)
+                .child(div().debug_selector(move || lead_selector).max_w_full().truncate().child(lead.to_owned()))
+                .child(div().debug_selector(move || span_selector).max_w_full().truncate().child(span.to_owned()))
+        }
         _ => name.truncate().child(line.title.clone()),
     }
 }
@@ -1887,7 +1895,7 @@ fn window_row(account: &Account, line: &CardLine, now: f64, cx: &App) -> AnyElem
     let c = cx.theme().colors.clone();
     ledger_row()
         .debug_selector(move || selector)
-        .child(window_name(line, stale, cx))
+        .child(window_name(line, stale, &prefix, cx))
         .children(label.map(|text| {
             let selector = format!("{prefix}-freshness-{text}");
             div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption)
