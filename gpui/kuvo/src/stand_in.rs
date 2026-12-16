@@ -1787,6 +1787,11 @@ impl StandIn {
         state.sync_bots();
     }
 
+    /// What `bot`'s MEMORY.md holds; none: it has no memory file yet.
+    pub fn set_bot_memory(&self, bot: &str, text: Option<&str>) {
+        self.state().bots.memory.insert(bot.to_owned(), text.map(str::to_owned));
+    }
+
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Lists its bots as a box from before their words does.
     pub fn bots_unworded(&self) {
