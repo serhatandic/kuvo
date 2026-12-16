@@ -529,6 +529,25 @@ impl SessionStore {
             if transcript.try_exists()? {
                 let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
+                let aliased: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_alias')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(io::Error::other)?;
+                if aliased {
+                    return db
+                        .query_row(
+                            "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN 1 ELSE EXISTS(
+                                SELECT 1 FROM message_alias WHERE alias = ?1) END",
+                            [&message],
+                            |row| row.get(0),
+                        )
+                        .map_err(io::Error::other);
+                }
+                // A transcript not written since the alias index was added: scan its aliases once;
+                // the next write builds the index.
                 return db
                     .query_row(
                         "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1 AND COALESCE(json_extract(body, '$.metadata.kuvo.steerPending'), 0) <> 1) THEN 1 ELSE EXISTS(
