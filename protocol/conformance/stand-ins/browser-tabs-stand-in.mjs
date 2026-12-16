@@ -11,14 +11,14 @@ function tabsChrome() {
   return `#!${process.execPath}
 const fs=require("node:fs"),http=require("node:http");
 if(process.argv.includes("--version")){console.log("Google Chrome for Testing ${tabsChromeVersion}");process.exit(0);}
-const tabs=new Map(),calls={};
-let next=0;
+const tabs=new Map(),calls={},fetchOutcomes=[];
+let next=0,nextContext=0;
 const say=message=>fs.writeSync(4,JSON.stringify(message)+"\\0");
 const tell=(method,params,tab)=>say({method,params,...(tab?{sessionId:"session-"+tab.id}:{})});
-const info=(tab,title=tab.title)=>({targetId:tab.id,type:"page",url:tab.url,title,attached:true,...(tab.opener?{openerId:tab.opener}:{})});
+const info=(tab,title=tab.title)=>({targetId:tab.id,type:"page",url:tab.url,title,attached:true,...(tab.opener?{openerId:tab.opener}:{}),...(tab.context?{browserContextId:tab.context}:{})});
 const titled=url=>url.startsWith("http")?"Page "+new URL(url).pathname:"";
-function open(url,opener){
-  const tab={id:"tab-"+(++next),url,title:titled(url),opener,entries:[{id:1,url}],at:0,drawn:0,click:null};
+function open(url,opener,context){
+  const tab={id:"tab-"+(++next),url,title:titled(url),opener,context,entries:[{id:1,url}],at:0,drawn:0,click:null};
   tabs.set(tab.id,tab);
   tell("Target.targetCreated",{targetInfo:info(tab)});
   return tab;
@@ -51,8 +51,12 @@ function answer({id,method,params,sessionId}){
     case "Target.getTargets":result={targetInfos:[...tabs.values()].map(tab=>info(tab))};break;
     case "Target.getTargetInfo":result={targetInfo:info(tab)};break;
     case "Target.attachToTarget":result={sessionId:"session-"+tab.id};break;
-    case "Target.createTarget":result={targetId:open(params.url).id};break;
+    case "Target.createBrowserContext":result={browserContextId:"context-"+(++nextContext)};break;
+    case "Target.disposeBrowserContext":after=()=>{for(const openTab of [...tabs.values()])if(openTab.context===params.browserContextId)close(openTab);};break;
+    case "Target.createTarget":result={targetId:open(params.url,undefined,params.browserContextId).id};break;
     case "Target.closeTarget":result={success:true};after=()=>close(tab);break;
+    case "Fetch.failRequest":fetchOutcomes.push({requestId:params.requestId,blocked:true,reason:params.errorReason});break;
+    case "Fetch.continueRequest":fetchOutcomes.push({requestId:params.requestId,blocked:false});break;
     case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
     case "Page.navigate":after=()=>load(tab,params.url);break;
     case "Page.getNavigationHistory":result={currentIndex:tab.at,entries:tab.entries};break;
@@ -96,6 +100,8 @@ const steps={
   closes:({id})=>close(tabs.get(id)),
   // Gone from Chrome, with nothing said yet.
   vanishes:({id})=>{const tab=tabs.get(id);tabs.delete(id);return info(tab);},
+  paused:({id,requestId,url})=>tell("Fetch.requestPaused",{requestId,request:{url}},{id}),
+  fetch:()=>fetchOutcomes,
   tell:({method,params,id})=>tell(method,params,id&&{id}),
 };
 const control=http.createServer((request,response)=>{

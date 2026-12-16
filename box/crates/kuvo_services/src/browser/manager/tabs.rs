@@ -38,10 +38,20 @@ impl Tabs {
     }
 
     pub(super) fn inherit(&mut self, target: &Target) {
+        let id = &target.target_id;
+        if !self.preview_targets.contains_key(id) {
+            let preview = target
+                .browser_context_id
+                .as_ref()
+                .and_then(|context| self.preview_contexts.get(context).map(|folder| super::PreviewTarget { context: context.clone(), folder: folder.clone() }))
+                .or_else(|| target.opener_id.as_ref().and_then(|opener| self.preview_targets.get(opener).cloned()));
+            if let Some(preview) = preview {
+                self.preview_targets.insert(id.clone(), preview);
+            }
+        }
         let Some(opener) = &target.opener_id else {
             return;
         };
-        let id = &target.target_id;
         if self.claims.contains_key(id) || self.panel_tabs.contains_key(id) {
             return;
         }
@@ -102,6 +112,9 @@ impl Tabs {
             .iter()
             .filter_map(|target| {
                 let id = &target.target_id;
+                if self.preview_targets.contains_key(id) {
+                    return None;
+                }
                 let panel = self.panel_tabs.get(id);
                 let address = (self.restore_urls.get(id) == Some(&target.url)
                     && ["http:", "https:", "file:"]

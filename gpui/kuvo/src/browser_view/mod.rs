@@ -148,6 +148,8 @@ pub struct BrowserView {
     refused: Option<String>,
     /// A New tab search waits for this tab’s own target, not the browser’s active page.
     initial_address: Option<String>,
+    /// The local file a fresh preview tab is for, until its tab and address are opened.
+    initial_preview: Option<String>,
     address: Entity<TextField>,
     /// What the address field was last set to: other text in it is yours, kept as pages change.
     address_set: String,
@@ -246,6 +248,7 @@ impl BrowserView {
             going: None,
             refused: None,
             initial_address: None,
+            initial_preview: None,
             address,
             address_set: String::new(),
             address_disabled: false,
@@ -326,6 +329,7 @@ impl BrowserView {
     /// Keep the view alive until creation and close have been answered.
     pub fn close_tab(&mut self, cx: &mut Context<Self>) {
         self.initial_address = None;
+        self.initial_preview = None;
         if self.panel.is_none() { return; }
         let (done, wait) = async_channel::bounded(1);
         self.panel.as_mut().unwrap().closing = Some(done);
@@ -594,6 +598,7 @@ impl BrowserView {
                         if tabs.creating.as_ref().is_some_and(|(asked, _)| *asked == id) && refused.is_some() {
                             tabs.creating = None;
                             self.initial_address = None;
+                            self.initial_preview = None;
                             self.refused = refused.clone();
                         }
                     }
@@ -844,11 +849,27 @@ impl BrowserView {
         if let Some(tabs) = &mut self.overview {
             tabs.visible = true;
         }
+        self.initial_preview = None;
         self.initial_address = Some(input);
         self.send_initial_address(cx);
     }
 
+    /// Opens a local HTML file in a fresh isolated browser context: a new preview tab created by
+    /// the box, then sent to `address` (its `file://` URL on that computer).
+    pub fn open_preview(&mut self, path: String, address: String, cx: &mut Context<Self>) {
+        if self.overview.is_none() {
+            return;
+        }
+        if let Some(tabs) = &mut self.overview {
+            tabs.visible = true;
+        }
+        self.initial_preview = Some(path);
+        self.initial_address = Some(address);
+        self.send_initial_address(cx);
+    }
+
     fn send_initial_address(&mut self, cx: &mut Context<Self>) {
+        let preview = self.initial_preview.clone();
         if self.initial_address.is_some()
             && self.state == BrowserState::Open
             && let Some(tabs) = &mut self.overview
@@ -860,10 +881,11 @@ impl BrowserView {
                 && let Some(connection) = &self.connection
             {
                 let tab = kuvo_box::ids::browser_tab();
-                if let Ok(id) = connection.ask(&Command::NewPanelTab {
-                    panel: String::new(),
-                    tab: tab.clone(),
-                }) {
+                let command = match preview {
+                    Some(path) => Command::NewPreviewTab { panel: String::new(), tab: tab.clone(), path },
+                    None => Command::NewPanelTab { panel: String::new(), tab: tab.clone() },
+                };
+                if let Ok(id) = connection.ask(&command) {
                     tabs.creating = Some((id, tab));
                 }
                 return;
@@ -877,6 +899,7 @@ impl BrowserView {
             && self.try_go(Go::Address(input), cx)
         {
             self.initial_address = None;
+            self.initial_preview = None;
         }
     }
 

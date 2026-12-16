@@ -1333,14 +1333,20 @@ fn a_machines_browser_opens_as_a_tab_named_after_its_page(cx: &mut TestAppContex
     assert!(bounds(cx, &format!("panel-tab-{tab}")).is_some());
 }
 
+fn blank_page(id: &str, panel_tab: Option<&str>) -> serde_json::Value {
+    let mut page = json!({ "targetId": id, "url": "about:blank", "title": "", "loading": false, "canGoBack": false, "canGoForward": false, "working": false });
+    if let Some(tab) = panel_tab {
+        page["panelTab"] = json!(tab);
+    }
+    page
+}
+
 #[gpui::test]
 fn an_html_file_from_a_conversation_opens_as_a_page_in_the_browser_and_text_stays_in_the_editor(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
-    stand_in.browser_pages(json!({
-        "active": "P",
-        "pages": [{ "targetId": "P", "url": "about:blank", "title": "", "loading": false, "canGoBack": false, "canGoForward": false, "working": false }]
-    }));
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({ "active": "A", "pages": [blank_page("A", None)] }));
     let root = website();
     let html = format!("{root}/index.html");
     let htm = format!("{root}/page.HTM");
@@ -1353,19 +1359,37 @@ fn an_html_file_from_a_conversation_opens_as_a_page_in_the_browser_and_text_stay
     cx.run_until_parked();
     assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
     assert!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).is_none());
+    let created = stand_in.browser_sent_of("Kuvo.newPreviewTab");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["path"], json!(html));
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty(), "a preview never opens in a normal profile tab");
+    let tab = created[0]["tab"].as_str().expect("preview tab id").to_owned();
+    stand_in.browser_pages(json!({ "active": "P", "pages": [blank_page("A", None), blank_page("P", Some(&tab))] }));
+    cx.run_until_parked();
     let browser = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).expect("the browser tab");
     assert_eq!(browser.read_with(cx, |view, _| view.state()), BrowserState::Open);
-    let address = kuvo_box::pictures::file_uri(&html);
-    assert_eq!(stand_in.browser_sent_of("Kuvo.go").last().map(|go| go["input"].clone()), Some(json!(address)));
+    assert_eq!(
+        stand_in.browser_sent_of("Kuvo.go").last().map(|go| (go["targetId"].clone(), go["input"].clone())),
+        Some((json!("P"), json!(kuvo_box::pictures::file_uri(&html))))
+    );
 
     workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&htm, window, cx));
     cx.run_until_parked();
     assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
-    assert_eq!(stand_in.browser_sent_of("Kuvo.go").last().map(|go| go["input"].clone()), Some(json!(kuvo_box::pictures::file_uri(&htm))));
+    let created = stand_in.browser_sent_of("Kuvo.newPreviewTab");
+    assert_eq!(created.len(), 2);
+    let tab = created[1]["tab"].as_str().expect("preview tab id").to_owned();
+    stand_in.browser_pages(json!({ "active": "Q", "pages": [blank_page("A", None), blank_page("P", Some("old")), blank_page("Q", Some(&tab))] }));
+    cx.run_until_parked();
+    assert_eq!(
+        stand_in.browser_sent_of("Kuvo.go").last().map(|go| (go["targetId"].clone(), go["input"].clone())),
+        Some((json!("Q"), json!(kuvo_box::pictures::file_uri(&htm))))
+    );
 
     workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&txt, window, cx));
     cx.run_until_parked();
     assert_eq!(showing(&workspace, cx), Some(Kind::File(txt.clone())));
+    assert_eq!(stand_in.browser_sent_of("Kuvo.newPreviewTab").len(), 2, "text stays out of the browser");
     let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).expect("the file tab");
     assert!(matches!(file.read_with(cx, |file, _| file.read().clone()), Load::Ready(Shown::Text { .. })));
 }
@@ -1382,6 +1406,40 @@ fn an_html_file_stays_in_the_file_viewer_where_the_computer_has_no_browser_view(
     assert_eq!(showing(&workspace, cx), Some(Kind::File(html.clone())));
     let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).expect("the file tab");
     assert!(matches!(file.read_with(cx, |file, _| file.read().clone()), Load::Ready(Shown::Text { .. })));
+    assert!(stand_in.browser_sent().is_empty());
+}
+
+#[gpui::test]
+fn an_html_path_the_box_does_not_confirm_as_a_regular_file_stays_in_the_file_viewer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({ "active": "A", "pages": [blank_page("A", None)] }));
+    let root = website();
+    let folder = format!("{root}/folder.html");
+    let missing = format!("{root}/missing.html");
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    for path in [folder.as_str(), missing.as_str()] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(path, window, cx));
+        cx.run_until_parked();
+        assert_eq!(showing(&workspace, cx), Some(Kind::File(path.to_owned())));
+        assert!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).is_none());
+    }
+    assert!(stand_in.browser_sent_of("Kuvo.newPreviewTab").is_empty());
+}
+
+#[gpui::test]
+fn a_unc_html_path_never_opens_as_a_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({ "active": "A", "pages": [blank_page("A", None)] }));
+    let path = r"\\server\share\page.html";
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(path, window, cx));
+    cx.run_until_parked();
+    assert_eq!(showing(&workspace, cx), Some(Kind::File(path.into())));
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).is_none());
     assert!(stand_in.browser_sent().is_empty());
 }
 

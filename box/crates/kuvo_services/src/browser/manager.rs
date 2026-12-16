@@ -63,6 +63,8 @@ struct Target {
     #[serde(rename = "type")]
     kind: String,
     opener_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser_context_id: Option<String>,
 }
 #[derive(Clone)]
 struct Page {
@@ -78,6 +80,11 @@ struct Claim {
 struct PanelTab {
     group: String,
     id: String,
+}
+#[derive(Clone)]
+struct PreviewTarget {
+    context: String,
+    folder: PathBuf,
 }
 #[derive(Default)]
 struct Tabs {
@@ -101,6 +108,10 @@ struct Tabs {
     // Personal panel pages, by target and conversation (empty for the landing panel).
     panel_tabs: HashMap<String, PanelTab>,
     closed_panel_tabs: HashSet<String>,
+    // Local HTML previews: each target, its isolated Chrome browser context, and the folder it
+    // may read files from.
+    preview_targets: HashMap<String, PreviewTarget>,
+    preview_contexts: HashMap<String, PathBuf>,
     snapshots: HashMap<String, String>,
     held: HashMap<String, String>,
     seen: HashSet<String>,
@@ -126,6 +137,16 @@ impl Tabs {
     fn open(&self, id: &str) -> bool {
         !self.closing.contains(id) && self.targets.iter().any(|t| t.target_id == id)
     }
+    fn preview_folder_for(&self, target: &str) -> Option<PathBuf> {
+        self.preview_targets.get(target).map(|preview| preview.folder.clone()).or_else(|| {
+            self.targets
+                .iter()
+                .find(|t| t.target_id == target)
+                .and_then(|t| t.browser_context_id.as_ref())
+                .and_then(|context| self.preview_contexts.get(context))
+                .cloned()
+        })
+    }
     /// Takes a closed tab out, and settles which page is in use without it.
     fn forget(&mut self, id: &str) {
         let closed = self
@@ -143,6 +164,7 @@ impl Tabs {
             self.closed_panel_tabs.insert(tab.id);
             tab.group
         });
+        self.preview_targets.remove(id);
         if self.active.as_deref() == Some(id) {
             self.active = self.after(closed.and_then(|t| t.opener_id), panel.as_deref());
         }
@@ -182,6 +204,8 @@ struct Living {
     changed: Notify,
     events: broadcast::Sender<Value>,
     file_rules: Mutex<HashMap<String, Access>>,
+    /// Isolated preview sessions, by CDP session: the only folder each may read files from.
+    preview_rules: Mutex<HashMap<String, PathBuf>>,
     /// Kuvo's own secret places, which this browser never opens (#5588).
     secret_places: kuvo_store::secret_places::SecretPlaces,
     download_folder: PathBuf,
@@ -368,6 +392,7 @@ impl Living {
             changed: Notify::new(),
             events,
             file_rules: Mutex::default(),
+            preview_rules: Mutex::default(),
             download_folder,
             started: std::time::SystemTime::now(),
             captures: Mutex::default(),
@@ -424,10 +449,21 @@ impl Living {
                             live.changed.notify_waiters();
                             // A file request held in what was missed would wait for good: let go
                             // of what's held, and hold what comes next again.
-                            let sessions: Vec<String> = live.tabs.lock().await.attached.values().cloned().collect();
-                            for session in sessions {
+                            let sessions: Vec<(String, Option<PathBuf>)> = {
+                                let tabs = live.tabs.lock().await;
+                                let pages = tabs
+                                    .attached
+                                    .iter()
+                                    .map(|(target, session)| (session.clone(), tabs.preview_folder_for(target)));
+                                let frames = tabs
+                                    .frame_sessions
+                                    .iter()
+                                    .map(|(session, target)| (session.clone(), tabs.preview_folder_for(target)));
+                                pages.chain(frames).collect()
+                            };
+                            for (session, preview) in sessions {
                                 let _ = live.pipe.call("Fetch.disable", json!({}), Some(&session)).await;
-                                let _ = live.hold_files(&session).await;
+                                let _ = live.hold_files(&session, preview.as_deref()).await;
                             }
                         } else {
                             break;
@@ -517,15 +553,33 @@ impl Living {
         }
         Ok(targets)
     }
-    /// Holds each `file://` request of page or frame `session` for a look (`Fetch.requestPaused`).
-    async fn hold_files(&self, session: &str) -> io::Result<()> {
-        self.pipe
-            .call("Fetch.enable", json!({"patterns":[{"urlPattern":"file://*"}]}), Some(session))
-            .await
-            .map(drop)
+    /// Holds each request of page or frame `session` for a look (`Fetch.requestPaused`). A preview
+    /// holds every request (to block loopback and files outside its folder); any other holds only
+    /// `file://` requests for Kuvo's own secret places.
+    async fn hold_files(&self, session: &str, preview: Option<&Path>) -> io::Result<()> {
+        if let Some(folder) = preview {
+            self.preview_rules
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session.to_owned(), folder.to_path_buf());
+            self.pipe
+                .call("Fetch.enable", json!({"patterns":[{"urlPattern":"*"}]}), Some(session))
+                .await
+                .map(drop)
+        } else {
+            self.preview_rules
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(session);
+            self.pipe
+                .call("Fetch.enable", json!({"patterns":[{"urlPattern":"file://*"}]}), Some(session))
+                .await
+                .map(drop)
+        }
     }
     async fn attach(&self, target: &str) -> io::Result<Page> {
         let mut tabs = self.tabs.lock().await;
+        let preview = tabs.preview_folder_for(target);
         let session = if let Some(id) = tabs.attached.get(target) {
             id.clone()
         } else {
@@ -558,7 +612,7 @@ impl Living {
             // files are never opened, by a link or a redirect either (#5588). A tab a page opened
             // (`target=_blank`) may have loaded a file, or what it frames, before it was attached:
             // loaded again, each is looked at like any other.
-            self.hold_files(&id).await?;
+            self.hold_files(&id, preview.as_deref()).await?;
             if let Ok(info) = self.pipe.call("Target.getTargetInfo", json!({"targetId":target}), None).await
                 && info["targetInfo"]["url"].as_str().and_then(|url| url::Url::parse(url).ok()).is_some_and(|url| url.scheme() == "file")
             {
@@ -626,6 +680,60 @@ impl Living {
         self.refresh_targets().await?;
         self.use_page(&id, session).await
     }
+    /// A tab in a fresh Chrome browser context of its own (no profile cookies or sign-ins), for a
+    /// local HTML preview whose page may read only `folder`.
+    async fn create_preview_target(&self, folder: &Path) -> io::Result<String> {
+        let created = self
+            .pipe
+            .call("Target.createBrowserContext", json!({}), None)
+            .await?;
+        let context = created["browserContextId"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Couldn't open a private browser context."))?
+            .to_owned();
+        self.tabs
+            .lock()
+            .await
+            .preview_contexts
+            .insert(context.clone(), folder.to_path_buf());
+        let created = self
+            .pipe
+            .call(
+                "Target.createTarget",
+                json!({"url":"about:blank","browserContextId":context,"newWindow":true}),
+                None,
+            )
+            .await;
+        let target = match created
+            .as_ref()
+            .ok()
+            .and_then(|created| created["targetId"].as_str())
+        {
+            Some(target) => target.to_owned(),
+            None => {
+                self.tabs.lock().await.preview_contexts.remove(&context);
+                let _ = self
+                    .pipe
+                    .call(
+                        "Target.disposeBrowserContext",
+                        json!({"browserContextId":context}),
+                        None,
+                    )
+                    .await;
+                return Err(created.err().unwrap_or_else(|| {
+                    io::Error::other("Couldn't open a private browser tab.")
+                }));
+            }
+        };
+        self.tabs.lock().await.preview_targets.insert(
+            target.clone(),
+            PreviewTarget {
+                context,
+                folder: folder.to_path_buf(),
+            },
+        );
+        Ok(target)
+    }
     async fn close_page(&self, id: &str) -> io::Result<()> {
         // Keep the browser alive when its last visible tab closes.
         let last = {
@@ -651,7 +759,27 @@ impl Living {
                 return Err(error);
             }
         }
-        self.tabs.lock().await.forget(id);
+        let dispose = {
+            let mut tabs = self.tabs.lock().await;
+            let context = tabs.preview_targets.get(id).map(|preview| preview.context.clone());
+            tabs.forget(id);
+            context.filter(|context| {
+                tabs.preview_targets
+                    .values()
+                    .all(|preview| preview.context != *context)
+                    && tabs.preview_contexts.remove(context).is_some()
+            })
+        };
+        if let Some(context) = dispose {
+            let _ = self
+                .pipe
+                .call(
+                    "Target.disposeBrowserContext",
+                    json!({"browserContextId":context}),
+                    None,
+                )
+                .await;
+        }
         self.publish().await;
         Ok(())
     }
@@ -807,18 +935,18 @@ impl Living {
                     && let Some(session) = event.params["sessionId"].as_str()
                 {
                     if event.params["targetInfo"]["type"] == "iframe" {
-                        self.tabs
-                            .lock()
-                            .await
-                            .frame_sessions
-                            .insert(session.into(), target);
+                        let preview = {
+                            let mut tabs = self.tabs.lock().await;
+                            tabs.frame_sessions.insert(session.into(), target.clone());
+                            tabs.preview_folder_for(&target)
+                        };
                         // A frame of another site is its own process: it isn't dressed with its page.
                         let _ = self.pipe.present_as_chrome(session).await;
                         let _ = self
                             .pipe
                             .call("Page.enable", json!({}), Some(session))
                             .await;
-                        let _ = self.hold_files(session).await;
+                        let _ = self.hold_files(session, preview.as_deref()).await;
                         let _ = self.install_passkeys(session).await;
                     }
                     if event.params["waitingForDebugger"] == true {
@@ -832,6 +960,10 @@ impl Living {
             "Target.detachedFromTarget" => {
                 if let Some(session) = event.params["sessionId"].as_str() {
                     self.tabs.lock().await.frame_sessions.remove(session);
+                    self.preview_rules
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(session);
                 }
             }
             "Runtime.bindingCalled" if event.params["name"] == passkeys::BINDING => {
@@ -908,7 +1040,28 @@ impl Living {
             "Target.targetDestroyed" => {
                 if let Some(id) = event.params["targetId"].as_str() {
                     let mut tabs = self.tabs.lock().await;
+                    let sessions: Vec<String> = tabs
+                        .attached
+                        .get(id)
+                        .cloned()
+                        .into_iter()
+                        .chain(
+                            tabs.frame_sessions
+                                .iter()
+                                .filter(|(_, page)| *page == id)
+                                .map(|(session, _)| session.clone()),
+                        )
+                        .collect();
+                    let context = tabs.preview_targets.get(id).map(|preview| preview.context.clone());
                     tabs.forget(id);
+                    let dispose = context.filter(|context| {
+                        tabs.preview_targets
+                            .values()
+                            .all(|preview| preview.context != *context)
+                    });
+                    if let Some(context) = &dispose {
+                        tabs.preview_contexts.remove(context);
+                    }
                     tabs.closing.remove(id);
                     tabs.loading.remove(id);
                     tabs.history.remove(id);
@@ -931,6 +1084,25 @@ impl Living {
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
                     drop(tabs);
+                    {
+                        let mut rules = self
+                            .preview_rules
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        for session in sessions {
+                            rules.remove(&session);
+                        }
+                    }
+                    if let Some(context) = dispose {
+                        let _ = self
+                            .pipe
+                            .call(
+                                "Target.disposeBrowserContext",
+                                json!({"browserContextId":context}),
+                                None,
+                            )
+                            .await;
+                    }
                     self.publish().await;
                     self.changed.notify_waiters();
                 }
@@ -1059,16 +1231,46 @@ impl Living {
                     return;
                 };
                 let address = event.params["request"]["url"].as_str().unwrap_or_default();
-                let file = url::Url::parse(address).ok().and_then(|url| access::file_path_of(&url));
                 // (A frame's request is noted on its page.)
                 let target = target.or(frame_page);
                 let request = event.params["requestId"].clone();
-                let outside = self
-                    .file_rules
+                let parsed = url::Url::parse(address).ok();
+                let file = match parsed.as_ref().map(access::local_file_path) {
+                    Some(Err(())) => {
+                        // Another host's file address (a Windows UNC path) is refused before any
+                        // path lookup or secret check can touch the network.
+                        let _ = self
+                            .pipe
+                            .call(
+                                "Fetch.failRequest",
+                                json!({"requestId":request,"errorReason":"BlockedByClient"}),
+                                Some(&session),
+                            )
+                            .await;
+                        return;
+                    }
+                    Some(Ok(path)) => path,
+                    None => None,
+                };
+                let preview = self
+                    .preview_rules
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(&session)
-                    .and_then(|rules| rules.outside(address));
+                    .cloned();
+                let blocked_by_preview = preview.as_ref().is_some_and(|folder| {
+                    let loopback = parsed.as_ref().is_some_and(access::is_loopback);
+                    loopback || file.as_ref().is_some_and(|file| !preview_allows(folder, file))
+                });
+                let outside = if blocked_by_preview {
+                    None
+                } else {
+                    self.file_rules
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&session)
+                        .and_then(|rules| rules.outside(address))
+                };
                 // One of Kuvo's own secret files: never opened, whoever asked (a person, an agent in
                 // any mode, a link or a redirect); the page says why in its place.
                 let (method, params) = if let Some(file) = file.as_ref().filter(|file| self.secret_places.holds(file)) {
@@ -1080,6 +1282,11 @@ impl Living {
                     (
                         "Fetch.fulfillRequest",
                         json!({"requestId":request,"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}],"body":base64::engine::general_purpose::STANDARD.encode(access::secret_page(&shown))}),
+                    )
+                } else if blocked_by_preview {
+                    (
+                        "Fetch.failRequest",
+                        json!({"requestId":request,"errorReason":"BlockedByClient"}),
                     )
                 } else if let Some(file) = outside {
                     if let Some(target) = target {
@@ -1819,6 +2026,73 @@ impl Browser {
             .map_err(|_| io::Error::other("The browser is closed."))?
     }
 }
+/// Whether a preview page may load `file`: only files in its own folder and below (links followed).
+fn preview_allows(folder: &Path, file: &Path) -> bool {
+    kuvo_store::secret_places::real_path(file).is_some_and(|real| real.starts_with(folder))
+}
+
+/// The real file and its folder for a local HTML preview: a regular `.html` or `.htm` file on this
+/// computer, never a network path or anything else.
+fn preview_target_folder(path: &str) -> io::Result<(PathBuf, PathBuf)> {
+    let refuse = |message: &str| io::Error::other(message.to_owned());
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err(refuse("Only a local file can be opened as a page."));
+    }
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(refuse("Only a local file can be opened as a page."));
+    }
+    let real = path
+        .canonicalize()
+        .map_err(|_| refuse("That file isn’t there anymore."))?;
+    if !real.is_file() {
+        return Err(refuse("Only a regular file can be opened as a page."));
+    }
+    let name = real
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let html = name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && (extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
+    });
+    if !html {
+        return Err(refuse("Only an HTML file can be opened as a page."));
+    }
+    let folder = real
+        .parent()
+        .ok_or_else(|| refuse("That file has no folder."))?
+        .to_path_buf();
+    Ok((real, folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_opens_only_a_regular_local_html_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let html = folder.path().join("index.html");
+        fs::write(&html, "<title>Page</title>").unwrap();
+        let (file, scope) = preview_target_folder(html.to_str().unwrap()).unwrap();
+        assert_eq!(file, html.canonicalize().unwrap());
+        assert_eq!(scope, folder.path().canonicalize().unwrap());
+        assert!(preview_target_folder(folder.path().to_str().unwrap()).is_err());
+        let text = folder.path().join("notes.txt");
+        fs::write(&text, "notes").unwrap();
+        assert!(preview_target_folder(text.to_str().unwrap()).is_err());
+        assert!(preview_target_folder(r"\\server\share\page.html").is_err());
+        let photo = folder.path().join("photo.png");
+        fs::write(&photo, "png").unwrap();
+        assert!(preview_allows(&scope, &photo));
+        let other = tempfile::tempdir().unwrap();
+        let outside = other.path().join("outside.txt");
+        fs::write(&outside, "outside").unwrap();
+        assert!(!preview_allows(&scope, &outside));
+    }
+}
+
 async fn manager(
     home: PathBuf,
     config: Arc<Config>,

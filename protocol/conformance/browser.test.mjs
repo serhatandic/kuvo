@@ -1165,6 +1165,43 @@ test("a link followed in a page offers Back, and the page loads until its last f
   }finally{await tabs.close();}
 });
 
+test("a local HTML preview opens in an isolated browser context and blocks loopback and files outside its folder",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const fs=await import("node:fs"),{write,until}=await import("./adapter.mjs"),{pathToFileURL}=await import("node:url");
+  const work=path.join(box.home,"work");
+  const html=path.join(work,"index.html"),asset=path.join(work,"asset.png"),outside=path.join(box.home,"outside.txt");
+  write(html,"<title>Preview</title>");
+  write(asset,"asset");
+  write(outside,"outside");
+  const tabs=await watchTabs(record);
+  try {
+    const {targetId}=await tabs.ask("Kuvo.newPreviewTab",{panel:"ses_preview",tab:"preview-one",path:html});
+    await tabs.told(f=>tabs.page(f,targetId)?.panelTab==="preview-one");
+    const listed=await chrome.step("tabs");
+    const preview=listed.find(tab=>tab.targetId===targetId);
+    assert.ok(preview.browserContextId,"the preview tab lives in a browser context of its own");
+    assert.ok(listed.some(tab=>!tab.browserContextId),"the default profile's tab has no browser context id");
+    assert.notEqual(preview.browserContextId,listed.find(tab=>!tab.browserContextId).browserContextId);
+    assert.equal((await chrome.step("calls"))["Target.createBrowserContext"],1);
+    const decided=async(requestId,address)=>{
+      await chrome.step("paused",{id:targetId,requestId,url:address});
+      return until(async()=>(await chrome.step("fetch")).find(outcome=>outcome.requestId===requestId),`request ${requestId} wasn't decided`);
+    };
+    for(const [requestId,address] of [
+      ["loopback-v4","http://127.0.0.1:9/"],
+      ["loopback-v6","http://[::1]:9/"],
+      ["loopback-name","http://localhost:9/"],
+      ["outside-folder",pathToFileURL(outside).href],
+      ["other-host","file://other.test/share/page.html"],
+    ]) {
+      assert.equal((await decided(requestId,address)).blocked,true,address);
+    }
+    assert.equal((await decided("inside-folder",pathToFileURL(asset).href)).blocked,false);
+    tabs.view.send({id:999,method:"Kuvo.newPreviewTab",params:{panel:"ses_preview",tab:"preview-folder",path:work}});
+    assert.ok((await tabs.view.until(m=>m.id===999)).error,"a folder is not a regular HTML file");
+  } finally {await tabs.close();}
+});
+
 test("closing a popup goes back to the page that opened it, and an older fact doesn't bring a closed tab back",tabCases,async t=>{
   const {record,chrome}=await tabsBench(t);
   const tabs=await watchTabs(record);
