@@ -167,6 +167,7 @@ impl crate::AgentModelSource for Agents {
                 signed_in: true,
                 complete: true,
                 removed: false,
+                state: None,
             };
             let model = |provider: &str, id: &str, name: &str, retiring: bool| crate::AgentModel {
                 provider: provider.into(),
