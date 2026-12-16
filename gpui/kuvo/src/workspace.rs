@@ -1534,10 +1534,9 @@ impl Workspace {
             .filter(|row| row.computer.fleet_update.is_some())
             .map(|row| (row.key().to_owned(), row.computer.clone()))
             .collect();
-        let now = self.now();
         page.update(cx, |page, cx| {
             page.set_offers(offers, lister, cx);
-            page.set_fleet(rows, now, cx);
+            page.set_fleet(rows, cx);
         });
     }
 

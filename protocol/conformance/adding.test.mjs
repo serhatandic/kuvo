@@ -124,6 +124,36 @@ test("an expired installer code is refused and leaves the computer out, and a fr
   assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Workshop"));
 });
 
+test("the main refuses a code whose stored invitation has expired even when the code still says it is valid", { timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio");
+  const applicant = await computer("Workshop");
+  const running = main.start();
+  const ask = main.connect(await running.ready());
+  const setup = (await ask("GET", "kuvo/setup")).json;
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const { token, expires } = JSON.parse(Buffer.from(invite.json.code.slice("kuvo-add-1.".length), "base64url"));
+  assert.ok(expires > Date.now(), "the applicant’s code still says it is valid");
+  // Expire only the main computer's stored invitation; the code the applicant presents still
+  // carries its future `expires`.
+  await running.stop();
+  const mainLink = path.join(main.home, "run", "link.json");
+  const link = readJSON(mainLink);
+  const id = createHash("sha256").update(token).digest("base64url");
+  assert.ok(link.installerInvites[id], "the main stored the invitation by its token’s hash");
+  link.installerInvites[id].expires = Date.now() - 1;
+  write(mainLink, JSON.stringify(link));
+  const restarted = main.start();
+  const askAgain = main.connect(await restarted.ready());
+  const refused = await applicant.join(invite.json.code);
+  assert.equal(refused.code, 1, refused.log);
+  assert.match(refused.log, /This installer code is no longer available/);
+  assert.equal(readJSON(path.join(applicant.home, "run", "link.json")).setup, undefined);
+  assert.equal((await askAgain("GET", "kuvo/setup")).json.computers.length, 1);
+});
+
 test("an unsupported installer code leaves the new computer’s home untouched", async t => {
   const implementation = boxBinary();
   const root = fs.realpathSync(scratch());

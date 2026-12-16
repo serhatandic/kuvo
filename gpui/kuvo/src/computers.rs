@@ -823,6 +823,7 @@ impl ComputersView {
             self.renaming = None;
             if self.shown == Shown::Add {
                 self.add_way = if self.host.read(cx).text().trim().is_empty() { AddWay::Code } else { AddWay::Ssh };
+                self.restart_finished_setup_code();
                 self.open_setup_code(cx);
             } else {
                 self.close_setup_code();
@@ -868,10 +869,9 @@ impl ComputersView {
         }
     }
 
-    pub fn set_fleet(&mut self, rows: HashMap<String, Computer>, now: f64, cx: &mut Context<Self>) {
-        if self.fleet_rows != rows || self.now != Some(now) {
+    pub fn set_fleet(&mut self, rows: HashMap<String, Computer>, cx: &mut Context<Self>) {
+        if self.fleet_rows != rows {
             self.fleet_rows = rows;
-            self.now = Some(now);
             self.rebuild(cx);
         }
     }

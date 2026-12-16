@@ -442,6 +442,42 @@ fn an_expired_setup_code_says_so_and_can_be_made_again(cx: &mut TestAppContext) 
     assert_ne!(stand_in.setup_code_now().unwrap().0, first);
 }
 
+/// A fleet update doesn't pin the setup-code clock: after one while the code is live, time
+/// passing still moves the countdown to Expired.
+#[gpui::test]
+fn the_setup_code_countdown_reaches_expired_after_a_fleet_update(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-expired"));
+    page.update(cx, |page, cx| page.set_fleet(std::collections::HashMap::new(), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "setup-code-ready"));
+    let later = NOW + 15.0 * 60_000.0 + 1000.0;
+    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(later, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "setup-code-expired") && !shown(cx, "setup-code-ready") && !shown(cx, "setup-code-value-copy"));
+}
+
+/// An Add update arriving while the joined screen shows keeps it, and doesn't make a new code.
+#[gpui::test]
+fn an_add_update_while_joined_keeps_the_joined_screen(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "setup-code-ready"));
+    stand_in.server_joined("lokum");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "setup-code-joined") && !shown(cx, "setup-code-ready"));
+    // Another add try changes what `kuvo/computers/add` and its events say.
+    stand_in.adding_at("nowhere.example", "asking");
+    page.update(cx, |page, cx| page.read_adding(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "setup-code-joined") && !shown(cx, "setup-code-ready"));
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add/code").len(), 1, "no new code is made while joined");
+}
+
 /// A setup code the main computer won't make is said in its words, and Try Again asks again.
 #[gpui::test]
 fn a_setup_code_that_cant_be_made_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {

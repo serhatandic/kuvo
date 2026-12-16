@@ -78,7 +78,11 @@ fn left(expires: f64, now: f64) -> Option<String> {
 
 impl ComputersView {
     fn now_ms(&self) -> f64 {
-        self.now.unwrap_or_else(crate::time::now_ms)
+        if self.live {
+            crate::time::now_ms()
+        } else {
+            self.now.unwrap_or_else(crate::time::now_ms)
+        }
     }
 
     fn listed_keys(&self) -> Option<HashSet<String>> {
@@ -96,7 +100,8 @@ impl ComputersView {
     }
 
     /// Add a Computer opened with the setup-code way: a code already live is kept; else the main
-    /// computer is asked for a new one.
+    /// computer is asked for a new one only when none was made yet. A finished code's screen
+    /// (joined, expired or refused) stays while the page shows, as Add updates arrive.
     pub(super) fn open_setup_code(&mut self, cx: &mut Context<Self>) {
         if self.add_way != AddWay::Code || !self.add_form_shown(cx) {
             return;
@@ -104,18 +109,36 @@ impl ComputersView {
         if !matches!(&self.adding, Reading::Ready(adding) if adding.can) {
             return;
         }
-        let live = match &self.setup_code.made {
-            Reading::Ready(made) => self.setup_code.joined.is_none() && left(made.expires, self.now_ms()).is_some(),
-            _ => false,
-        };
+        if self.setup_code.joined.is_some() {
+            return;
+        }
+        let live = matches!(&self.setup_code.made, Reading::Ready(made) if left(made.expires, self.now_ms()).is_some());
         if live {
             self.start_code_tick(cx);
             return;
         }
-        if self.setup_code.asking.is_some() {
-            return;
+        if matches!(&self.setup_code.made, Reading::NotYet) && self.setup_code.asking.is_none() {
+            self.mint_setup_code(cx);
         }
-        self.mint_setup_code(cx);
+    }
+
+    /// Opening Add afresh after a joined, expired or refused code starts over with a new code;
+    /// add/events updates while the page shows don't call this.
+    pub(super) fn restart_finished_setup_code(&mut self) {
+        let finished = self.setup_code.joined.is_some()
+            || match &self.setup_code.made {
+                Reading::Ready(made) => left(made.expires, self.now_ms()).is_none(),
+                Reading::Failed(_) => true,
+                Reading::NotYet => false,
+            };
+        if finished {
+            self.setup_code.asked += 1;
+            self.setup_code.made = Reading::NotYet;
+            self.setup_code.known = None;
+            self.setup_code.joined = None;
+            self.setup_code.asking = None;
+            self.setup_code.tick = None;
+        }
     }
 
     /// Asks the main computer for a fresh setup code.
