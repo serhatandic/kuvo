@@ -306,6 +306,18 @@ impl BoxClient {
         saved(self, &format!("{}/{}/edit", route(session), paths::segment(item)), edit_body(words, files, revision))
     }
 
+    /// Lets go of an open Edit (`queue.edit`): the original goes on as it waited.
+    pub fn cancel_queued(&self, session: &str, item: &str) -> std::result::Result<(), NotEdited> {
+        let path = format!("{}/{}/edit/cancel", route(session), paths::segment(item));
+        let response = self
+            .send(&Request::post(path, serde_json::json!({})))
+            .map_err(NotEdited::Failed)?;
+        if !response.is_success() {
+            return Err(NotEdited::read(response.status, &response.body));
+        }
+        Ok(())
+    }
+
     /// Release a durable removal receipt once the client has used its draft or discarded it.
     pub fn acknowledge_queued_removal(&self, session: &str, item: &str, receipt: &str) -> Result<()> {
         self.done(&Request::post(format!("{}/{}/ack", route(session), paths::segment(item)), serde_json::json!({ "receipt": receipt })))

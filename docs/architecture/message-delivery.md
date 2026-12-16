@@ -50,7 +50,7 @@ Answered by whichever process took the request: the resident serve, or the relay
 
 ## Queue behaviour
 
-- Edit changes a waiting message in place (`queue.edit`), keeping its id and place. The edit names the revision it opened, and where the message waits decides it between deliveries, so it goes once. A draft whose delivery answer was lost is never handed back from the outbox while its conversation's queue has it (that is how an edited message once went twice).
+- Edit changes a waiting message in place (`queue.edit`), keeping its id and place. The edit names the revision it opened, and where the message waits decides it between deliveries, so it goes once. While the edit is open the message is held: it doesn't go at its turn's end or by the next step; saving lets it go with the changed words (now if the turn has ended), and cancelling lets the original go on as queued. A draft whose delivery answer was lost is never handed back from the outbox while its conversation's queue has it (that is how an edited message once went twice).
 - A message sent while the agent works stays in the conversation with one quiet line until the agent has it; the queue over the composer holds what waits for the run. A queued message still on its way keeps Steer, Send Now, Edit and Remove.
 
 ## Merged lists (one setup, many computers)

@@ -1101,6 +1101,18 @@ impl SessionRuns {
         .await
     }
 
+    /// Keep a waiting message held while it's open for editing (`hold`), or let it go again as
+    /// it was: saved or cancelled, what waited goes on once the turn has ended.
+    pub async fn edit_hold(&self, session: String, id: String, hold: bool) -> io::Result<bool> {
+        self.line(|reply| line::Request::EditHold {
+            session,
+            id,
+            hold,
+            reply,
+        })
+        .await
+    }
+
     /// Whether the conversation has this message, waiting or sent, written
     /// to disk before answering.
     pub async fn confirm_prompt(&self, session: String, id: String) -> io::Result<bool> {

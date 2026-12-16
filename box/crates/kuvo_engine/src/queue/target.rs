@@ -112,6 +112,11 @@ impl Target<'_> {
         self.0.edit_waiting(session, id, edit).await.map_err(answered)
     }
 
+    /// Hold a waiting item while it's open for editing, or let it go again.
+    pub(crate) async fn edit_hold(self, session: &str, id: &str, hold: bool) -> Result<bool, api::Error> {
+        self.0.edit_hold(session, id, hold).await.map_err(answered)
+    }
+
     pub(crate) async fn interrupt(self, _engine: &Engine, session: &str, resume: bool) -> Result<(), api::Error> {
         self.0.interrupt(session, resume).await.map(|_| ()).map_err(answered)
     }

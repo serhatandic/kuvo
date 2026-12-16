@@ -609,7 +609,10 @@ every client, and with no client connected.
   Other agents' letters, notes and wake-ups never do.
 - **Edit in place** (`queue.edit`): a client changes a waiting message only through its `edit`
   route, naming the revision it opened (the outbox's for a draft still waiting at its box, else
-  its conversation's). It never takes a message out to send it again. A `404` with `delivered`
+  its conversation's). It never takes a message out to send it again. While the edit is open, the
+  message is held (not delivered at its turn's end or by the next step): saving puts the changed
+  words in its place, and sends them straight away if the turn has ended; cancelling
+  (`POST …/queue/:item/edit/cancel`, Esc) puts the original back as queued. A `404` with `delivered`
   means the agent took it first, and the change goes as a new message. A box without `queue.edit`
   is edited as before: taken out, and sent again.
 - A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)

@@ -29,6 +29,8 @@ const SESSION: &str = "ses_handoff";
 struct LostAnswers {
     line: Mutex<Vec<Value>>,
     took: AtomicUsize,
+    /// Messages it holds open for editing (`queue.edit`).
+    held: Mutex<Vec<String>>,
     /// Its line can't be read just now.
     unreadable: std::sync::atomic::AtomicBool,
 }
@@ -90,7 +92,22 @@ impl AgentSessionSource for LostAnswers {
             }
             row["payload"]["text"] = json!(edit.text);
             row["revision"] = json!(revision + 1);
+            self.held.lock().unwrap().retain(|held| held != item);
             Ok(AgentEdit::Changed(revision + 1))
+        })
+    }
+
+    fn edit_hold<'a>(&'a self, _: &'a str, item: &'a str, hold: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            let mut held = self.held.lock().unwrap();
+            if hold {
+                if !held.iter().any(|id| id == item) {
+                    held.push(item.to_owned());
+                }
+            } else {
+                held.retain(|id| id != item);
+            }
+            Ok(true)
         })
     }
 }
@@ -168,9 +185,11 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     let path = format!("kuvo/sessions/{SESSION}/queue/{id}/edit");
     let (status, opened) = request(&dispatcher, Method::GET, &path, json!({})).await;
     assert_eq!((status, &opened["words"], &opened["revision"]), (StatusCode::OK, &json!("Fix the failing test"), &json!(0)), "{opened}");
+    assert_eq!(agents.held.lock().unwrap().as_slice(), [id], "opening the edit holds the message");
     let (status, edited) = request(&dispatcher, Method::POST, &path, change.clone()).await;
     assert_eq!(status, StatusCode::OK, "{edited}");
     assert_eq!(edited["edited"], json!({ "id": id, "revision": 1 }));
+    assert!(agents.held.lock().unwrap().is_empty(), "saving lets it go");
     let line = agents.line.lock().unwrap().clone();
     assert_eq!(line.len(), 1);
     assert_eq!((&line[0]["id"], &line[0]["payload"]["text"]), (&json!(id), &json!("Fix the failing test, then run it twice")));
@@ -186,6 +205,53 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     let (status, unopened) = request(&dispatcher, Method::GET, &path, json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{unopened}");
     assert!(unopened["message"].is_string() && unopened["note"].is_null(), "{unopened}");
+}
+
+/// A message waiting in the box's paused queue: opening Edit holds it, cancelling restores it
+/// queued unchanged, and saving puts the changed words in its place.
+#[tokio::test]
+async fn an_open_edit_holds_a_waiting_box_message_until_saved_or_cancelled() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()));
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok(), "pause the queue");
+    let id = "msg_boxWait1";
+    let prompt = crate::queue::Prompt {
+        id: id.into(),
+        text: "original".into(),
+        delivery: crate::queue::Delivery::Queue,
+        send_now: false,
+        files: Vec::new(),
+        metadata: None,
+    };
+    assert!(engine.queues.keep(SESSION, &prompt, Some("original"), None, None).await.unwrap());
+    let waiting = |engine: &Engine| {
+        let engine = engine.clone();
+        async move {
+            let queue = engine.queues.get(SESSION).await.unwrap();
+            serde_json::to_value(&queue).unwrap()["waiting"][0].clone()
+        }
+    };
+    let path = format!("kuvo/sessions/{SESSION}/queue/{id}/edit");
+    let (status, opened) = request(&dispatcher, Method::GET, &path, json!({})).await;
+    assert_eq!((status, &opened["words"], &opened["revision"]), (StatusCode::OK, &json!("original"), &json!(0)), "{opened}");
+    assert_eq!(waiting(&engine).await["editHold"], true, "held open for editing");
+    let (status, let_go) = request(&dispatcher, Method::POST, &format!("{path}/cancel"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{let_go}");
+    let row = waiting(&engine).await;
+    assert_eq!((&row["text"], row.get("editHold"), row.get("revision")), (&json!("original"), None, None), "{row}");
+    let (status, _) = request(&dispatcher, Method::GET, &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(waiting(&engine).await["editHold"], true, "open again");
+    let (status, saved) = request(&dispatcher, Method::POST, &path, json!({ "words": "changed", "revision": 0 })).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["edited"], json!({ "id": id, "revision": 1 }));
+    let row = waiting(&engine).await;
+    assert_eq!((&row["text"], row.get("editHold"), &row["revision"]), (&json!("changed"), None, &json!(1)), "{row}");
 }
 
 /// The conversation's computer, as this one knows it from what it announced.

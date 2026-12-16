@@ -77,7 +77,10 @@ impl Composer {
         }
         let kept = match self.editing.take() {
             // (One open and unchanged: let go, what was written before still kept.)
-            Some(editing) => editing.kept,
+            Some(editing) => {
+                self.release_edit(editing.id, cx);
+                editing.kept
+            }
             None => {
                 let names = self.sent_names(&self.attached);
                 Kept { text: self.text(cx), attached: std::mem::take(&mut self.attached), quotes: std::mem::take(&mut self.quotes), names }
@@ -96,13 +99,32 @@ impl Composer {
         cx.notify();
     }
 
-    /// Esc: the edit let go, and what was written before back as it was.
+    /// Esc: the edit let go, and what was written before back as it was. Its message waits as it
+    /// was, queued again.
     pub(crate) fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.as_ref().is_some_and(|editing| editing.saving) {
             return;
         }
         self.next_edit = None;
+        if let Some(editing) = &self.editing {
+            self.release_edit(editing.id.clone(), cx);
+        }
         self.end_edit(cx);
+    }
+
+    /// Tells its box an edit is let go without saving: its message goes on as it waited.
+    fn release_edit(&mut self, id: String, cx: &mut Context<Self>) {
+        let super::Target::Session { id: session, .. } = self.target.clone() else { return };
+        let client = self.client.clone();
+        self.spawn(cx, move || client.cancel_queued(&session, &id), |this, result, cx| {
+            if let Err(kuvo_box::queue::NotEdited::Failed(error)) = result {
+                this.set_note(Note {
+                    text: format!("It couldn’t be let go: {}", kuvo_box::accounts::said(&error)).into(),
+                    warning: true,
+                }, cx);
+            }
+            cx.notify();
+        });
     }
 
     /// What was written before Edit, back in the composer in place of the edit.

@@ -70,6 +70,7 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/sessions/:id/queue/hold", Some(504)),
     ("GET kuvo/sessions/:id/queue/:item/edit", Some(504)),
     ("POST kuvo/sessions/:id/queue/:item/edit", Some(504)),
+    ("POST kuvo/sessions/:id/queue/:item/edit/cancel", None),
     ("DELETE kuvo/sessions/:id/queue/:item", Some(504)),
 ];
 

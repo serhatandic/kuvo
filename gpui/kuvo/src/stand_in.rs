@@ -242,6 +242,8 @@ struct State {
     queued_files: HashMap<String, Vec<Value>>,
     /// The conversations whose queue a Stop holds until Resume.
     paused: HashSet<String>,
+    /// Messages open for editing (`queue.edit`): held at turn end until saved or cancelled.
+    editing: HashSet<(String, String)>,
     /// Why each session's queue waits, as its box says it (an engine being updated).
     queue_lines: HashMap<String, String>,
     /// The usage limit each queue is held at, as a box says it.
@@ -2661,7 +2663,20 @@ impl StandIn {
 
     /// The agent took `item` from `session`'s queue: it's in the conversation now, as written.
     pub fn deliver_waiting(&self, session: &str, item: &str) {
+        self.deliver_waiting_at(session, item, false);
+    }
+
+    /// The agent took it, even while an edit is open here (a box that had already handed it on).
+    pub fn deliver_waiting_anyway(&self, session: &str, item: &str) {
+        self.deliver_waiting_at(session, item, true);
+    }
+
+    fn deliver_waiting_at(&self, session: &str, item: &str, anyway: bool) {
         let mut state = self.state();
+        if !anyway && state.editing.contains(&(session.to_owned(), item.to_owned())) {
+            return;
+        }
+        state.editing.remove(&(session.to_owned(), item.to_owned()));
         let Some(queue) = state.queues.get_mut(session) else { return };
         let Some(at) = queue.iter().position(|row| row["id"] == json!(item)) else { return };
         let gone = queue.remove(at);
@@ -5079,6 +5094,7 @@ impl StandIn {
                     let delivered = state.messages.get(*session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
                     return answer(404, json!({ "message": if delivered { "It already went to the agent." } else { "It isn’t waiting any more." }, "delivered": delivered }));
                 };
+                state.editing.insert(((*session).to_owned(), (*item).to_owned()));
                 let files: Vec<Value> = state.queued_files.get(*item).cloned().unwrap_or_default();
                 answer(200, json!({ "id": item, "words": row["words"], "draft": row.get("draft").unwrap_or(&row["words"]), "files": files, "attached": files, "revision": row["revision"].as_u64().unwrap_or(0) }))
             }
@@ -5101,8 +5117,38 @@ impl StandIn {
                 row["revision"] = json!(revision + 1);
                 state.queued_files.insert((*item).to_owned(), files);
                 state.queue_asked.push(format!("edit {item}"));
+                state.editing.remove(&(session.clone(), (*item).to_owned()));
                 state.told(&session, Followed::Queue);
+                // Saved: when nothing runs, it goes on now in its place.
+                if !state.running.contains(&session) && !state.paused.contains(&session) {
+                    let queued = state.queues.get_mut(&session).and_then(|queue| queue.iter().position(|row| row["id"] == json!(item)).map(|at| queue.remove(at)));
+                    if let Some(gone) = queued {
+                        let message = user(item, now_ms(), gone["words"].as_str().unwrap_or_default());
+                        state.messages.entry(session.clone()).or_default().push(message);
+                        state.emit("session.inbox.delivered", json!({ "sessionID": session, "inboxID": item }));
+                        state.told(&session, Followed::Queue);
+                    }
+                }
                 answer(200, json!({ "paused": state.paused.contains(&session), "held": [], "edited": { "id": item, "revision": revision + 1 } }))
+            }
+            ("POST", ["kuvo", "sessions", session, "queue", item, "edit", "cancel"]) => {
+                let session = (*session).to_owned();
+                state.editing.remove(&(session.clone(), (*item).to_owned()));
+                state.queue_asked.push(format!("cancel {item}"));
+                if !state.queues.get(&session).is_some_and(|queue| queue.iter().any(|row| row["id"] == json!(item))) {
+                    return answer(404, json!({ "message": "It isn’t waiting any more." }));
+                }
+                // Let go: its original waits as it was, and goes on now when nothing runs.
+                if !state.running.contains(&session) && !state.paused.contains(&session) {
+                    let queued = state.queues.get_mut(&session).and_then(|queue| queue.iter().position(|row| row["id"] == json!(item)).map(|at| queue.remove(at)));
+                    if let Some(gone) = queued {
+                        let message = user(item, now_ms(), gone["words"].as_str().unwrap_or_default());
+                        state.messages.entry(session.clone()).or_default().push(message);
+                        state.emit("session.inbox.delivered", json!({ "sessionID": session, "inboxID": item }));
+                        state.told(&session, Followed::Queue);
+                    }
+                }
+                answer(200, json!({ "paused": state.paused.contains(&session), "held": [] }))
             }
             ("DELETE", ["kuvo", "sessions", session, "queue", item]) => {
                 let gone = || answer(404, json!({ "message": "It isn’t waiting any more." }));

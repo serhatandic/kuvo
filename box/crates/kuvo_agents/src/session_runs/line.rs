@@ -84,6 +84,13 @@ pub(super) enum Request {
         edit: LineEdit,
         reply: Reply<Edited>,
     },
+    /// Open for editing (`queue.edit`) is held: not delivered until saved or let go.
+    EditHold {
+        session: String,
+        id: String,
+        hold: bool,
+        reply: Reply<bool>,
+    },
     Confirm {
         session: String,
         id: String,
@@ -138,6 +145,7 @@ impl Request {
             | Self::SetDelivery { session, .. }
             | Self::Cancel { session, .. }
             | Self::Edit { session, .. }
+            | Self::EditHold { session, .. }
             | Self::Confirm { session, .. }
             | Self::CancelHandoff { session, .. }
             | Self::Interrupt { session, .. }
@@ -162,6 +170,9 @@ impl Request {
                 let _ = reply.send(Err(busy()));
             }
             Self::Edit { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::EditHold { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
             Self::Confirm { reply, .. }
@@ -414,6 +425,14 @@ impl Service {
                 reply,
             } => {
                 let _ = reply.send(self.edit(state, &session, &id, edit).await);
+            }
+            Request::EditHold {
+                session,
+                id,
+                hold,
+                reply,
+            } => {
+                let _ = reply.send(self.edit_hold(state, &session, &id, hold).await);
             }
             Request::Confirm { session, id, reply } => {
                 let _ = reply.send(self.confirm(&session, &id).await);
@@ -1857,6 +1876,12 @@ impl Service {
                 "That message was sent already.",
             ));
         }
+        if self.store.line(session).await?.is_some_and(|line| {
+            line.iter().any(|input| input.id == id && input.edit_hold)
+        }) {
+            // Open for editing: it stays where it waits until saved or let go.
+            return Ok(());
+        }
         if into
             && delivery == Delivery::Steer
             && state.conversation(session).handing.contains_key(id)
@@ -2083,6 +2108,7 @@ impl Service {
                     input.text = edit.text;
                     input.files = edit.files;
                     input.metadata = edit.metadata;
+                    input.edit_hold = false;
                     input.revision += 1;
                     (Edited::Changed(input.revision), true)
                 }
@@ -2095,8 +2121,46 @@ impl Service {
                 id: id.to_owned(),
                 revision,
             });
+            if matches!(state.conversation(session).doing, Doing::Idle) {
+                let ended = self.last_succeeded(session).await;
+                self.advance(state, session, Some(ended)).await;
+            }
         }
         Ok(outcome)
+    }
+
+    /// Open a waiting message for editing (`queue.edit`), holding it; or let it go again
+    /// (Esc), when the original goes on as queued.
+    async fn edit_hold(
+        &self,
+        state: &mut State,
+        session: &str,
+        id: &str,
+        hold: bool,
+    ) -> io::Result<bool> {
+        let wanted = id.to_owned();
+        let (held, changed) = self
+            .store
+            .edit_line(session, move |line| {
+                let Some(input) = line.find_mut(&wanted) else {
+                    return ((false, false), false);
+                };
+                if input.edit_hold == hold {
+                    return ((true, false), false);
+                }
+                if hold && (input.steer_receipt.is_some() || input.start_state.is_some()) {
+                    return ((false, false), false);
+                }
+                input.edit_hold = hold;
+                ((true, true), true)
+            })
+            .await?
+            .unwrap_or((false, false));
+        if changed && !hold && matches!(state.conversation(session).doing, Doing::Idle) {
+            let ended = self.last_succeeded(session).await;
+            self.advance(state, session, Some(ended)).await;
+        }
+        Ok(held)
     }
 
     async fn confirm(&self, session: &str, id: &str) -> io::Result<bool> {
@@ -2158,6 +2222,7 @@ impl Service {
                 !held.contains(&input.id) && input.can_steer_now()
                     && input.delivery == Delivery::Steer
                     && !input.held
+                    && !input.edit_hold
                     && input.steer_receipt.is_none()
                     && input.start_state.is_none()
                     && !input.is_routine()
@@ -2482,6 +2547,7 @@ impl Service {
             && agent_letter(input) && input.start_state.is_none();
         let ready = conversation.routine_ready.max(kuvo_store::now_ms_u64());
         let routine_due = line.iter().enumerate().filter(|(_, input)| !handing(&input.id)
+            && !input.edit_hold
             && input.steer_receipt.is_none() && (!in_turn || input.delivery == Delivery::Steer)
             && input.routine_at().is_some_and(|at| at <= ready))
             .map(|(index, _)| index).next();
@@ -2502,7 +2568,7 @@ impl Service {
                 return;
             }
             conversation.continue_after_exit = false;
-            line.iter().position(|input| !input.is_routine() && !handing(&input.id) && !held_letter(input)).or(routine_due)
+            line.iter().position(|input| !input.is_routine() && !input.edit_hold && !handing(&input.id) && !held_letter(input)).or(routine_due)
         } else {
             // (Where the box hands what's queued over in its order, only what's steered goes.)
             next_in_line(&line, ended == Some(true), conversation.go, |id| handing(id)
@@ -2908,7 +2974,7 @@ impl Service {
                 self.check_steers_soon(state, &session);
             }
             if let Ok(Some((_, held, _))) = self.store.admitted_line(&session).await {
-                for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !held.contains(&input.id)) {
+                for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !input.edit_hold && !held.contains(&input.id)) {
                     // In a recovered active turn, use its normal step boundary rather
                     // than interrupting work merely because the resident restarted.
                     let now = matches!(state.conversation(&session).doing, Doing::Idle);

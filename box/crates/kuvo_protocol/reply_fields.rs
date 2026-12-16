@@ -230,6 +230,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             | "POST kuvo/sessions/:id/queue/hold"
             | "GET kuvo/sessions/:id/queue/:item/edit"
             | "POST kuvo/sessions/:id/queue/:item/edit"
+            | "POST kuvo/sessions/:id/queue/:item/edit/cancel"
             | "DELETE kuvo/sessions/:id/queue/:item" => {
                 for status in [503, 504] {
                     if !route.answers.contains_key(&status) {

@@ -187,6 +187,9 @@ struct Waiting {
     payload_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "sendNow")]
     send_now: bool,
+    /// Open for editing (`queue.edit`): not sent until saved or let go.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "editHold")]
+    edit_hold: bool,
     /// The box's news of the conversation's sessions: other messages go ahead of it (`order`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     news: bool,
@@ -229,6 +232,8 @@ pub(crate) struct Inbox {
     pub(crate) unconfirmed: bool,
     #[serde(rename = "sendNow", default)]
     send_now: bool,
+    #[serde(default, rename = "editHold")]
+    edit_hold: bool,
     #[serde(rename = "type")]
     kind: Option<String>,
     text: Option<String>,
@@ -661,6 +666,7 @@ impl QueueStore {
             revision: 0,
             payload_revision: None,
             send_now: false,
+            edit_hold: false,
             news: is_news(prompt.metadata.as_ref()),
         };
         self.put(session, |state| {
@@ -858,6 +864,7 @@ impl Queue {
                 let mut shown = row.clone();
                 shown.payload_revision = None;
                 shown.send_now = false;
+                shown.edit_hold = false;
                 shown.news = false;
                 shown
             }).collect::<Vec<_>>());
@@ -885,7 +892,11 @@ impl Queue {
     // While the agent gathers news, it mustn't block a later queued message
     // or a failure. Keep the person's order within each group.
     fn next<'a>(&'a self, inbox: &'a [Inbox]) -> Option<&'a str> {
-        self.order(inbox).into_iter().min_by_key(|id| {
+        let open_edit = |id: &str| {
+            self.waiting.iter().any(|row| row.id == id && row.edit_hold)
+                || inbox.iter().any(|row| row.id == id && row.edit_hold)
+        };
+        self.order(inbox).into_iter().filter(|id| !open_edit(id)).min_by_key(|id| {
             // The first timer wakes the whole batch. A known result has none.
             inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
                 item.metadata().and_then(|m| kuvo_store::message_origin::routine_deadline(&m["kuvo"]))
@@ -1559,6 +1570,9 @@ async fn advance_batch(
         .await
         .map_err(save_failed)?;
     if how == Advance::AfterTurn && current.paused { return Ok(false); }
+    if current.waiting.iter().any(|row| row.id == id && row.edit_hold) {
+        return Ok(false);
+    }
     // (Resumed as of before it's sent: its turn may end at once, at a limit, before the send
     // answers, and that end holds it again, #5749.)
     let sending = disk::now();
@@ -1587,6 +1601,9 @@ async fn advance_batch(
         return Ok(false);
     };
     if item.unconfirmed && how != Advance::RetryNow {
+        return Ok(false);
+    }
+    if item.edit_hold {
         return Ok(false);
     }
     // Releasing routine news lets the agent's timer or next prompt take it.
@@ -1767,6 +1784,7 @@ pub(crate) async fn pack_move(
                         revision: 0,
                         payload_revision: None,
                         send_now: false,
+                        edit_hold: false,
                         news: is_news(entry.metadata()),
                     },
                     message: Prompt {

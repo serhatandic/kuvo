@@ -6,14 +6,15 @@
 use http::StatusCode;
 use kuvo_protocol::routes::{
     get_kuvo_sessions_id_queue_item_edit as open, post_kuvo_sessions_id_queue_item_edit as save,
+    post_kuvo_sessions_id_queue_item_edit_cancel as cancel,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteCall, RouteReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Target, attached, command_target, file_names, inbox, queue_failed, queue_item, save_failed,
-    transcript_has,
+    Place, Target, attached, command_target, file_names, inbox, queue_failed, queue_item,
+    save_failed, transcript_has,
 };
 use crate::{AgentEdit, AgentLineEdit, Engine, send, sessions};
 
@@ -99,6 +100,16 @@ async fn open_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refus
         }
         let prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
         let metadata = prompt.metadata.as_ref();
+        // Open for editing: held here until saved or cancelled, so it doesn't go meanwhile.
+        engine
+            .queues
+            .put(&session, |queue| {
+                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
+                    row.edit_hold = true;
+                }
+            })
+            .await
+            .map_err(save_failed)?;
         return Ok(editing(engine, &id, &prompt.text, &waiting.text, &prompt.files, metadata, waiting.revision).await);
     }
     let lease = command_target(engine, &session).await?;
@@ -110,6 +121,7 @@ async fn open_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refus
     if from.is_some() {
         return Err(NotEdited::NotYours.into());
     }
+    let _ = lease.target().edit_hold(&session, &id, true).await.map_err(queue_failed)?;
     Ok(editing(engine, &id, item.text().unwrap_or_default(), &words, item.files(), item.metadata(), item.revision).await)
 }
 
@@ -168,6 +180,7 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
                     row.files = names;
                     row.revision = revision;
                     row.payload_revision = Some(revision);
+                    row.edit_hold = false;
                 }
             })
             .await
@@ -175,6 +188,14 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
         // Old residents still read the unversioned file. Only replace that projection
         // after the canonical revision points at the already durable payload.
         engine.queues.project_waiting(&prompt).await.map_err(save_failed)?;
+        // Saved: let it go on in its place if the turn has ended and the queue isn't paused.
+        let queue = engine.queues.get(&session).await.map_err(save_failed)?;
+        if let Some(place) = Place::passive(engine, &session).await {
+            let entries = inbox(engine, place.target(), &session).await.map_err(queue_failed)?;
+            super::drain(engine, place.target(), &session, &queue, &entries)
+                .await
+                .map_err(save_failed)?;
+        }
         revision
     } else {
         let lease = command_target(engine, &session).await?;
@@ -196,6 +217,43 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
     Ok(shown)
 }
 
+/// Esc: let an open edit go. The original waits as it was, queued in its place; if its turn has
+/// ended, it goes on now.
+async fn cancel_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refusal> {
+    let session = sessions::id(&call)?;
+    let id = queue_item(&call)?;
+    let _turn = engine.turn(&session).await;
+    let _admitted = crate::session_move::admit(engine, &session, None).await?;
+    let current = engine.queues.get(&session).await.map_err(save_failed)?;
+    if current.waiting.iter().any(|row| row.id == id) {
+        engine
+            .queues
+            .put(&session, |queue| {
+                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
+                    row.edit_hold = false;
+                }
+            })
+            .await
+            .map_err(save_failed)?;
+        let queue = engine.queues.get(&session).await.map_err(save_failed)?;
+        if let Some(place) = Place::passive(engine, &session).await {
+            let entries = inbox(engine, place.target(), &session).await.map_err(queue_failed)?;
+            super::drain(engine, place.target(), &session, &queue, &entries)
+                .await
+                .map_err(save_failed)?;
+        }
+    } else {
+        let lease = command_target(engine, &session).await?;
+        let _ = lease.target().edit_hold(&session, &id, false).await.map_err(queue_failed)?;
+    }
+    let shown = engine.queues.get(&session).await.map_err(save_failed)?.shown(&engine.home);
+    let mut answer = json!({ "paused": shown["paused"], "held": shown["held"] });
+    if let Some(line) = shown.get("line") {
+        answer["line"] = line.clone();
+    }
+    Ok(answer)
+}
+
 pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<open::Spec, _, _>(Access::Any, move |call| {
@@ -206,5 +264,10 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     routes.register::<save::Spec, _, _>(Access::Any, move |call| {
         let (engine, list) = (local.clone(), list.clone());
         async move { Ok(RouteReply::json::<200>(sessions::typed(save_reply(&engine, &list, call).await?)?)) }
+    });
+    let local = engine.clone();
+    routes.register::<cancel::Spec, _, _>(Access::Any, move |call| {
+        let engine = local.clone();
+        async move { Ok(RouteReply::json::<200>(sessions::typed(cancel_reply(&engine, call).await?)?)) }
     });
 }
