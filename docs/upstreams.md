@@ -26,7 +26,7 @@ Most agents are the computer's own programs, which Kuvo installs and updates wit
 
 Check the packages on npm (`https://registry.npmjs.org/<package>/latest`) and move the pins in every file that has them, reading their changes for new keys or settings. Check that the official URLs still answer, and whether a service now has its maker's own server (move it off the browser or an open-source package when it does).
 
-The Marketplace's remote servers are in `catalog/apps`; `catalog/CONTRIBUTING.md` says how to change them.
+The Marketplace's remote servers are in `catalog/apps`; `catalog/CONTRIBUTING.md` says how to change them and publish the list served at `https://api.kuvo.run/v1/marketplace`.
 
 ## The browser
 

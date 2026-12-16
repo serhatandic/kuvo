@@ -10,10 +10,14 @@ and skills. New Bot and Marketplace use the same bot list.
 - `skills/<id>/skill.json` describes a skill. The builder packages its `SKILL.md`.
 
 [build.ts](build.ts) combines these entries into [index.json](index.json).
-Kuvo embeds that snapshot in each release. The same file can be published
-separately at `https://api.kuvo.run/v1/marketplace` for updates between releases.
-Kuvo uses a downloaded snapshot only when its `revision` is higher than the
-bundled revision. A refresh must also be newer than the copy already saved.
+This directory is the source; the published file is not served from GitHub or
+the website. Every Kuvo reads the Marketplace list from
+`https://api.kuvo.run/v1/marketplace`, checking once a day and whenever
+Marketplace opens, so new entries appear without a Kuvo update. The snapshot
+built into each release is only a fallback used when the server cannot be
+reached. A downloaded list is used only when its `revision` is higher than the
+built-in one and higher than the saved copy; a broken or older answer changes
+nothing.
 
 See [Contributing to the catalog](CONTRIBUTING.md) to suggest an entry or
-prepare and check a new revision.
+prepare, check and publish a new revision.
