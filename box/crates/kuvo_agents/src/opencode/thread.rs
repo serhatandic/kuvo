@@ -245,7 +245,7 @@ impl Inner {
                 let note = note.clone();
                 return self.take_up(input, &note, sink).await;
             }
-            TurnKind::Prompt(_) | TurnKind::Compact => {}
+            TurnKind::Prompt(_) | TurnKind::Compact { .. } => {}
         }
         // (Its subagents as the project's settings have them: in the server's own settings.)
         let custom = sink.custom_subagents().await?;
@@ -294,14 +294,14 @@ impl Inner {
             gap_pending: false,
             pending_success: false,
             first: String::new(),
-            compact: matches!(input.kind, TurnKind::Compact),
+            compact: matches!(input.kind, TurnKind::Compact { .. }),
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: Some(self.commands.clone()),
             turn: turn.clone(),
         };
         let first = match &input.kind {
-            TurnKind::Compact => format!("msg_kuvo{}", uuid::Uuid::new_v4().simple()),
+            TurnKind::Compact { .. } => format!("msg_kuvo{}", uuid::Uuid::new_v4().simple()),
             TurnKind::Prompt(prompt) => prompt.id.clone(),
             TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
         };
@@ -313,7 +313,7 @@ impl Inner {
             directory: self.directory.to_string_lossy().into_owned(),
             first: first.clone(),
             sent: vec![first.clone()],
-            compact: matches!(input.kind, TurnKind::Compact),
+            compact: matches!(input.kind, TurnKind::Compact { .. }),
             children: vec![],
         });
         let sent = self
@@ -344,7 +344,7 @@ impl Inner {
         fresh: bool,
     ) -> io::Result<()> {
         match &input.kind {
-            TurnKind::Compact => {
+            TurnKind::Compact { .. } => {
                 let id = first;
                 listener.note_sent(id);
                 sink.event(envelope(TurnEvent::CompactionStarted)).await?;
@@ -2585,7 +2585,7 @@ mod tests {
         };
         let turn = TurnInput {
             id: "turn".into(),
-            kind: TurnKind::Compact,
+            kind: TurnKind::Compact { automatic: false },
             model: model.clone(),
             instructions: String::new(),
             permissions: crate::session::PermissionMode::AskFirst,

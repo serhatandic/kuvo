@@ -1065,7 +1065,7 @@ impl Actor {
             effort: input.model.variant.clone(),
             plan: input.plan,
             approve_all: input.permissions == PermissionMode::ApproveAll,
-            compact: matches!(input.kind, TurnKind::Compact),
+            compact: matches!(input.kind, TurnKind::Compact { .. }),
             bot: input.bot,
         };
         if let TurnKind::Recover { note } = input.kind {
@@ -1073,7 +1073,7 @@ impl Actor {
         }
         let prompt = match input.kind {
             TurnKind::Prompt(prompt) => Some(prompt),
-            TurnKind::Compact => None,
+            TurnKind::Compact { .. } => None,
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,

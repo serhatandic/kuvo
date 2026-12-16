@@ -1429,7 +1429,7 @@ impl Actor {
                 .state
                 .as_ref()
                 .is_some_and(|state| state["compact"] == true),
-            TurnKind::Compact => true,
+            TurnKind::Compact { .. } => true,
             _ => false,
         };
         let projection = Projection::new(explicit_compaction, self.program.uses_key().await);
@@ -1520,7 +1520,7 @@ impl Actor {
 
         let prompt = match input.kind {
             TurnKind::Prompt(prompt) => Some(prompt),
-            TurnKind::Compact => None,
+            TurnKind::Compact { .. } => None,
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -1667,6 +1667,7 @@ impl Actor {
             replay_gap: false,
             turn: Some(id.clone()),
             request: None,
+            earlier: Vec::new(),
             sent_at: None,
             state: Some({
                 let mut state = json!({"model":model});
@@ -1799,6 +1800,7 @@ impl Actor {
             replay_gap: false,
             turn: Some(input.id.clone()),
             request: None,
+            earlier: Vec::new(),
             sent_at: None,
             state: Some(if pending_notification {
                 json!({ "model": input.model, "taskNotifications": own.notifications, "completionIds": completion_ids })

@@ -337,6 +337,22 @@ impl Active {
     }
 }
 
+/// A recovered turn's prompt request and the earlier ones it had: each answered request's usage
+/// counted once, never twice.
+fn recovered_requests(note: &TurnNote) -> (Option<Value>, Vec<Value>) {
+    let request = note
+        .request
+        .as_ref()
+        .map(|request| serde_json::to_value(request).unwrap_or(Value::Null));
+    let mut earlier = Vec::new();
+    for id in &note.earlier {
+        if Some(id) != request.as_ref() && !earlier.contains(id) {
+            earlier.push(id.clone());
+        }
+    }
+    (request, earlier)
+}
+
 /// A turn that ends before its prompt is sent, failed with `error`'s words.
 async fn unsent(sink: &dyn TurnSink, error: io::Error) -> io::Result<()> {
     let outcome = Outcome::Failed(error.get_ref().and_then(|cause| cause.downcast_ref::<TurnError>())
@@ -879,7 +895,7 @@ impl Actor {
                     .await;
             }
             TurnKind::AgentStarted => return self.take_own(input, sink).await,
-            TurnKind::Prompt(_) | TurnKind::Compact => {}
+            TurnKind::Prompt(_) | TurnKind::Compact { .. } => {}
         }
         self.own = None;
         let mut mode = Self::mode(&input, &self.session);
@@ -927,7 +943,7 @@ impl Actor {
         {
             return unsent(sink.as_ref(), error).await;
         }
-        let compact = matches!(input.kind, TurnKind::Compact);
+        let compact = matches!(input.kind, TurnKind::Compact { .. });
         let (content, instructed) = match &input.kind {
             TurnKind::Prompt(prompt) => {
                 let images = process.capabilities().images;
@@ -1057,13 +1073,21 @@ impl Actor {
             .filter(|_| active.prompt > 1)
             .unwrap_or_else(|| process.rpc.seen());
         let (number, compact) = (active.prompt, active.compact);
-        let mut turn_note=(!compact).then(||json!({
-            "session":self.session,"from":from,"turn":active.id,
-            "state":{"model":crate::session::ModelRef{provider:active.provider.clone(),id:active.model.clone(),variant:active.variant.clone()}}
-        }));
-        if let Some(earlier) = active.request.take() {
+        if let Some(earlier) = active.request.take()
+            && !active.earlier.contains(&earlier)
+        {
             active.earlier.push(earlier);
         }
+        let mut turn_note=(!compact).then(||{
+            let mut note=json!({
+                "session":self.session,"from":from,"turn":active.id,
+                "state":{"model":crate::session::ModelRef{provider:active.provider.clone(),id:active.model.clone(),variant:active.variant.clone()}}
+            });
+            if !active.earlier.is_empty() {
+                note["earlier"] = json!(active.earlier);
+            }
+            note
+        });
         if let Some(note) = &turn_note {
             process.note_turn(&native, Some(note.clone())).await;
         }
@@ -1122,15 +1146,13 @@ impl Actor {
             model: Some(input.model.clone()),
         }))
         .await?;
-        let request = note
-            .request
-            .as_ref()
-            .map(|request| serde_json::to_value(request).unwrap_or(Value::Null));
+        let (request, earlier) = recovered_requests(&note);
         let projection = Projection::new(note.sent_at.unwrap_or_else(now), false);
         self.active = Some(Active {
             id,
             prompt: 1,
             request,
+            earlier,
             ..Active::new(input, &self.session, sink, process.clone(), projection)
         });
         if let (Some(active), Some(records), Some(sent)) =
@@ -2650,5 +2672,56 @@ fn question_field(question: &super::flavour::Question) -> Field {
                 format: None,
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recovered_turn_counts_each_answered_request_once() {
+        let note: TurnNote = serde_json::from_value(json!({
+            "session": "ses_recovered",
+            "from": 0,
+            "turn": "turn_recovered",
+            "request": 2,
+            "earlier": [1, 2, 1],
+            "sentAt": 1
+        }))
+        .unwrap();
+        let (request, earlier) = recovered_requests(&note);
+        assert_eq!(request, Some(json!(2)));
+        assert_eq!(earlier, vec![json!(1)]);
+
+        let answer = |id: u64| match id {
+            1 => json!({"usage": {
+                "inputTokens": 100, "outputTokens": 10,
+                "cachedReadTokens": 5, "thoughtTokens": 3
+            }}),
+            2 => json!({"usage": {
+                "inputTokens": 200, "outputTokens": 20,
+                "cachedReadTokens": 7, "thoughtTokens": 4
+            }}),
+            _ => panic!("unexpected request {id}"),
+        };
+        let mut projection = Projection::new(0, false);
+        for id in earlier
+            .iter()
+            .chain(request.iter())
+            .filter_map(Value::as_u64)
+        {
+            projection.answered(&answer(id));
+        }
+        let used = projection.prompt_usage().expect("usage from both answers");
+        assert_eq!(
+            (
+                used.input,
+                used.output,
+                used.reasoning,
+                used.cache_read
+            ),
+            (300, 30, 7, 12)
+        );
     }
 }

@@ -499,7 +499,7 @@ impl Service {
                 let _ = reply.send(self.stop_background(&session).await);
             }
             Request::Compact { session, reply } => {
-                let _ = reply.send(self.compact(state, &session).await);
+                let _ = reply.send(self.compact(state, &session, false).await);
             }
             Request::GoOn { session, goes, reply } => {
                 let _ = reply.send(Ok(self.answered(state, &session, goes).await));
@@ -703,7 +703,12 @@ impl Service {
 
     /// A summary of the conversation, first in line: it goes now, or once the
     /// turn under way ends. One asked for already is the same one.
-    async fn compact(&self, state: &mut State, session: &str) -> io::Result<Compacting> {
+    async fn compact(
+        &self,
+        state: &mut State,
+        session: &str,
+        automatic: bool,
+    ) -> io::Result<Compacting> {
         if state.conversation(session).retired {
             return Err(missing(session));
         }
@@ -745,6 +750,9 @@ impl Service {
                 Delivery::Steer,
             );
             input.other.insert("compact".into(), true.into());
+            if automatic {
+                input.other.insert("compactAutomatic".into(), true.into());
+            }
             let saved = input.clone();
             self.store
                 .edit_line(session, move |line| {
@@ -782,21 +790,31 @@ impl Service {
             return;
         };
         let fields = header.into_fields();
-        let kind = fields
+        let Some(provider) = fields
             .get("contextModel")
             .or_else(|| fields.get("model"))
             .and_then(|model| model["providerID"].as_str())
             .and_then(crate::accounts::Provider::of_model)
-            .map(|provider| provider.kind)
-            .filter(|kind| session_view::asked_at_limit(*kind));
-        let (Some(kind), Some(context)) = (kind, fields.get("context")) else {
+        else {
+            return;
+        };
+        let kind = provider.kind;
+        if !session_view::asked_at_limit(kind) {
+            return;
+        }
+        let summarizes = self
+            .agents
+            .roster()
+            .find(&provider)
+            .is_some_and(|entry| entry.agent.compacts());
+        let Some(context) = fields.get("context") else {
             return;
         };
         let bot = crate::bot_memory::bot_folder(&self.settings.home, session, &fields).is_some();
         let choice = session_view::Compaction::for_header(&self.settings.home, &fields, bot);
-        let at = session_view::summarize_at(kind, context["window"].as_u64(), choice);
+        let at = session_view::summarize_at(kind, context["window"].as_u64(), choice, summarizes);
         if at.is_some_and(|at| context["used"].as_u64().is_some_and(|used| used >= at))
-            && let Err(error) = self.compact(state, session).await
+            && let Err(error) = self.compact(state, session, true).await
         {
             eprintln!("Kuvo could not summarize {session} at its limit: {error}");
         }
@@ -2946,7 +2964,9 @@ impl Service {
             folder,
             &header,
             &input.id,
-            TurnKind::Compact,
+            TurnKind::Compact {
+                automatic: input.is_automatic_compaction(),
+            },
         );
         let (mut turn, policy) = match setup {
             Ok(setup) => setup,

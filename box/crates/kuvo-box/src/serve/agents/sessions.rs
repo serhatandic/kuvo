@@ -4,7 +4,7 @@ use http::StatusCode;
 use kuvo_agents::acp::opencode_history::OpenCodeHistory;
 use kuvo_agents::live_asks::{Ask, PendingAsk};
 use kuvo_agents::{
-    accounts::Provider,
+    accounts::{AgentKind, Provider},
     inbox::{Delivery, Input},
     live_asks::AskKey,
     resident::ResidentAgents,
@@ -143,6 +143,19 @@ impl Inventory {
     /// The agents' feed, where there are agents here.
     fn feed(&self) -> Option<&kuvo_agents::feed::Feed> {
         self.agents.as_ref().map(ResidentAgents::feed)
+    }
+
+    /// Whether the runtime of `kind` summarizes when asked; unknown runtimes keep what their
+    /// agent kind offers.
+    fn summarizes(&self, kind: AgentKind) -> bool {
+        self.agents.as_ref().is_none_or(|agents| {
+            agents
+                .roster()
+                .all()
+                .iter()
+                .filter(|entry| entry.account.kind == kind)
+                .all(|entry| entry.agent.compacts())
+        })
     }
 
     /// The window its agent lists for the conversation's model (not one it's still guessing).
@@ -532,7 +545,11 @@ impl AgentSessionSource for Inventory {
                     context.entry("window").or_insert(window.into());
                 }
             }
-            Ok(Some(session_view::for_clients(fields, &self.home)))
+            Ok(Some(session_view::for_clients(
+                fields,
+                &self.home,
+                |kind| self.summarizes(kind),
+            )))
         })
     }
 
@@ -567,7 +584,9 @@ impl AgentSessionSource for Inventory {
                 Some(runs) => runs.move_project(id.to_owned(), directory.to_owned(), folders).await?,
                 None => self.store.move_project(id, directory.to_owned(), folders).await?,
             };
-            Ok(info.map(|header| session_view::for_clients(header, &self.home)))
+            Ok(info.map(|header| {
+                session_view::for_clients(header, &self.home, |kind| self.summarizes(kind))
+            }))
         })
     }
 
@@ -1432,7 +1451,13 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
                     .read(&id)
                     .await
                     .map_err(super::refuse)?
-                    .map(|header| session_view::for_clients(header.into_fields(), &inventory.home))
+                    .map(|header| {
+                        session_view::for_clients(
+                            header.into_fields(),
+                            &inventory.home,
+                            |kind| inventory.summarizes(kind),
+                        )
+                    })
             } else {
                 AgentSessionSource::session(&inventory, &id)
                     .await
@@ -1467,7 +1492,11 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
             };
             let _admitted = engine.admit_agent_prompt(&id).await?;
             let header = inventory.store.read(&id).await.map_err(super::refuse)?.ok_or_else(|| missing(&id))?;
-            let view = session_view::for_clients(header.into_fields(), &inventory.home);
+            let view = session_view::for_clients(
+                header.into_fields(),
+                &inventory.home,
+                |kind| inventory.summarizes(kind),
+            );
             if view.get("summarize").is_none() {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "This coding agent decides when to summarize."));
             }

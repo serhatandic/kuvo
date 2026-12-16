@@ -581,7 +581,7 @@ fn unreported(error: io::Error) -> End {
 /// Keep the original request and attachments in case native resume fails.
 /// The sink's handover removes them if the native thread already saw them.
 fn continuation(mut input: TurnInput) -> io::Result<TurnInput> {
-    if matches!(input.kind, TurnKind::Compact) {
+    if matches!(input.kind, TurnKind::Compact { .. }) {
         return Ok(input);
     }
     let (text, files) = match input.kind {

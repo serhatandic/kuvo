@@ -113,12 +113,12 @@ fn script() -> Shared {
 struct Stand(Shared);
 
 impl Factory for Stand {
-    fn create(&self, _: &Account, _: Option<PathBuf>) -> std::io::Result<Arc<dyn Agent>> {
-        Ok(Arc::new(StandAgent(self.0.clone())))
+    fn create(&self, account: &Account, _: Option<PathBuf>) -> std::io::Result<Arc<dyn Agent>> {
+        Ok(Arc::new(StandAgent(self.0.clone(), account.kind)))
     }
 }
 
-struct StandAgent(Shared);
+struct StandAgent(Shared, AgentKind);
 
 impl Adoption for StandAgent {
     fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool {
@@ -155,6 +155,13 @@ impl Agent for StandAgent {
     }
 
     fn can_generate(&self) -> bool { self.0.lock().unwrap().judgment.is_some() }
+
+    fn compacts(&self) -> bool {
+        matches!(
+            self.1,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
+        )
+    }
 
     fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a kuvo_agents::session::ModelRef>) -> AdapterCall<'a, String> {
         let mut script = self.0.lock().unwrap();
@@ -3709,4 +3716,32 @@ async fn a_posted_answer_starts_after_an_unrelated_turn_fails() {
     let ids = case.with(|script| script.turns.iter().map(|t| t.0.clone()).collect::<Vec<_>>());
     assert_eq!(ids, [first, message]);
     assert!(case.inbox(&id).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_automatic_summary_started_at_the_limit_is_stored_as_automatic() {
+    let mut case = Case::new_on(AgentKind::Antigravity).await;
+    let id = case.create_on("ses_auto_summary", AgentKind::Antigravity.provider());
+    let file = case.root.join("agents/sessions").join(&id).join("session.json");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    header["context"] = json!({"used": 450_000, "window": 1_000_000});
+    std::fs::write(&file, header.to_string()).unwrap();
+    case.send(&id, "a long conversation", Delivery::Steer).await;
+    let summary = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(row) = case
+                .rows(&id)
+                .await
+                .into_iter()
+                .rev()
+                .find(|row| row["type"] == "compaction" && row["status"] == "completed")
+            {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the automatic summary never finished");
+    assert_eq!(summary["reason"], "auto");
 }

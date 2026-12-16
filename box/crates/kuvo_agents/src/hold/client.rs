@@ -469,6 +469,9 @@ pub struct TurnNote {
     pub turn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<RequestId>,
+    /// Its earlier prompts' requests: what their answers say they used is the turn's too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

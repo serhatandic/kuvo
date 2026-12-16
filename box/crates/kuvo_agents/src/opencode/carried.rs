@@ -73,6 +73,7 @@ impl Carried {
             replay_gap: false,
             turn: Some(under.turn.clone()),
             request: None,
+            earlier: Vec::new(),
             sent_at: None,
             state: Some(json!({
                 "native": under.native, "directory": under.directory, "first": under.first, "sent": under.sent, "compact": under.compact, "children": under.children,

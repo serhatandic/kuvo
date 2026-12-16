@@ -446,7 +446,7 @@ impl Actor {
         } = input;
         match kind {
             TurnKind::Recover { note } => self.recover_turn(note, model, sink).await,
-            TurnKind::Compact => Err(io::Error::new(
+            TurnKind::Compact { .. } => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Cursor can't summarize on request: it does so by itself when the conversation fills up.",
             )),
