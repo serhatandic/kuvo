@@ -1681,3 +1681,109 @@ fn integration_key_readable_in_commands_needs_a_fresh_paste(cx: &mut TestAppCont
     assert!(adds[0]["apiKey"]["item"].is_null());
     assert_eq!(adds[0]["apiKey"]["value"], "fixture-new-secret");
 }
+
+// MARK: Importing skills from the other agents on this Mac.
+
+#[gpui::test]
+fn importing_skills_reads_nothing_until_opened_lists_agents_reviews_clashes_and_copies_picked(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    // Nothing is read or listed until Import opens.
+    assert!(stand_in.seen_at("GET", "kuvo/marketplace/skill-import").is_empty());
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/skill-import").is_empty());
+    assert!(shown(cx, "market-import"));
+    click(cx, "market-import");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skill-import").len(), 1);
+    assert!(shown(cx, "import-skills") && shown(cx, "import-step-pick"));
+    for agent in ["claude", "codex", "cursor", "grok", "antigravity", "opencode"] {
+        assert!(shown(cx, &format!("source-{agent}")), "{agent} is listed");
+    }
+    // Nothing is picked yet; Claude's skills show, including the one whose name is taken.
+    assert!(shown(cx, "pick-claude-accessibility-audit") && shown(cx, "pick-claude-frontend-design"));
+    assert!(!shown(cx, "pick-codex-playwright"));
+    click(cx, "pick-claude-accessibility-audit");
+    click(cx, "pick-claude-frontend-design");
+    // Switching agents keeps the picks, and Codex's own skills show.
+    click(cx, "source-codex");
+    assert!(shown(cx, "import-step-pick") && shown(cx, "pick-codex-playwright") && shown(cx, "pick-codex-release"));
+    click(cx, "pick-codex-playwright");
+    click(cx, "pick-codex-release");
+    // Clashes are reviewed together: keep both for one, skip the other.
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/skill-import").is_empty());
+    click(cx, "import-next");
+    assert!(shown(cx, "import-step-review"));
+    assert!(shown(cx, "import-conflict-0") && shown(cx, "import-conflict-1"));
+    assert!(shown(cx, "resolve-claude-frontend-design-keep") && shown(cx, "resolve-codex-release-skip"));
+    click(cx, "resolve-claude-frontend-design-keep");
+    click(cx, "resolve-codex-release-skip");
+    click(cx, "import-next");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/skill-import");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0], json!({ "picks": [
+        { "agent": "claude", "skill": "accessibility-audit" },
+        { "agent": "claude", "skill": "frontend-design", "choice": "keepBoth" },
+        { "agent": "codex", "skill": "playwright" },
+        { "agent": "codex", "skill": "release", "choice": "skip" },
+    ] }));
+    // The receipt names the copies made and the one skipped; no overwrites.
+    assert!(shown(cx, "import-step-receipt"));
+    for copied in 0..3 {
+        assert!(shown(cx, &format!("import-copied-{copied}")), "copied {copied}");
+    }
+    assert!(!shown(cx, "import-copied-3"));
+    assert!(shown(cx, "import-skipped-0") && !shown(cx, "import-skipped-1"));
+    // Done closes it and the new copies are in the Skills list.
+    click(cx, "import-dismiss");
+    assert!(!shown(cx, "import-skills"));
+    assert!(shown(cx, "market-item-accessibility-audit") && shown(cx, "market-item-frontend-design-claude") && shown(cx, "market-item-playwright"));
+}
+
+#[gpui::test]
+fn importing_skills_shows_empty_and_failed_states_and_can_try_again(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    // Empty: no skills found in installed agents' folders.
+    stand_in.marketplace_import_empty(true);
+    click(cx, "market-import");
+    assert!(shown(cx, "import-step-empty") && shown(cx, "no-skills"));
+    click(cx, "import-dismiss");
+    assert!(!shown(cx, "import-skills"));
+    // Failed: the folder couldn't be read; Try Again reads again.
+    stand_in.marketplace_import_empty(false);
+    stand_in.marketplace_import_fails(true);
+    click(cx, "market-import");
+    assert!(shown(cx, "import-step-failed") && shown(cx, "import-failed"));
+    let before = stand_in.seen_at("GET", "kuvo/marketplace/skill-import").len();
+    stand_in.marketplace_import_fails(false);
+    click(cx, "import-failed-retry");
+    assert!(shown(cx, "import-step-pick"));
+    assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skill-import").len(), before + 1);
+    // Cancelling copies nothing.
+    click(cx, "pick-claude-accessibility-audit");
+    click(cx, "import-dismiss");
+    assert!(!shown(cx, "import-skills"));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/skill-import").is_empty());
+}
+
+#[gpui::test]
+fn importing_skills_shows_a_partial_failure_with_copies_and_refreshes(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    stand_in.marketplace_import_fail_on(Some("playwright"));
+    click(cx, "market-import");
+    click(cx, "pick-claude-accessibility-audit");
+    click(cx, "source-codex");
+    click(cx, "pick-codex-playwright");
+    click(cx, "import-next");
+    // The copy already made is shown beside the failure.
+    assert!(shown(cx, "import-step-receipt"));
+    assert!(shown(cx, "import-copied-0") && !shown(cx, "import-copied-1"));
+    assert!(shown(cx, "import-not-copied-0") && shown(cx, "import-partial-failure-0"));
+    click(cx, "import-dismiss");
+    assert!(!shown(cx, "import-skills"));
+    // The list refreshed: what was copied is in Kuvo, what failed is not.
+    assert!(shown(cx, "market-item-accessibility-audit") && !shown(cx, "market-item-playwright"));
+}

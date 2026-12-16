@@ -56,6 +56,8 @@ mod fleet_tests;
 
 #[path = "skill_editor.rs"]
 pub mod skill_editor;
+#[path = "skill_import.rs"]
+mod skill_import;
 #[path = "list_state.rs"]
 pub(super) mod list_state;
 
@@ -1465,6 +1467,8 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, get_kuvo_marketplace_skill_editor::Spec, |s, q, _b| s.editor_read(q.get("skill").map(String::as_str), q.get("after").map(String::as_str)).await);
     reg!(routes, svc, post_kuvo_marketplace_skill_editor::Spec, |s, _q, b| s.editor_action(&b).await);
     reg!(routes, svc, get_kuvo_marketplace_skill_name::Spec, |s, q, _b| s.check_skill_name(q.get("name").map(String::as_str).unwrap_or(""), q.get("skill").map(String::as_str)).await);
+    reg!(routes, svc, get_kuvo_marketplace_skill_import::Spec, |s, _q, _b| s.skill_import_scan().await);
+    reg!(routes, svc, post_kuvo_marketplace_skill_import::Spec, |s, _q, b| s.skill_import_apply(&b).await);
     reg!(routes, svc, get_kuvo_marketplace::Spec, |s, q, _b| s.catalog_view(&q).await);
     reg!(routes, svc, post_kuvo_marketplace_refresh::Spec, |s, _q, _b| match s.catalog.refresh().await {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),

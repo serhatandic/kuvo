@@ -1383,6 +1383,20 @@ impl StandIn {
         self.state().catalog_unavailable = !readable;
     }
 
+    /// Import skills: its scan of this computer's agents fails, or finds no skills.
+    pub fn marketplace_import_fails(&self, fails: bool) {
+        self.state().marketplace.import_fails = fails;
+    }
+
+    pub fn marketplace_import_empty(&self, empty: bool) {
+        self.state().marketplace.import_empty = empty;
+    }
+
+    /// Importing copies the picks before `skill` (in the box's order), then fails on `skill`.
+    pub fn marketplace_import_fail_on(&self, skill: Option<&str>) {
+        self.state().marketplace.import_fail_on = skill.map(str::to_owned);
+    }
+
     pub fn catalog_bots(&self, bots: Vec<Value>) {
         self.state().marketplace.catalog["agents"] = Value::Array(bots);
     }
@@ -4385,7 +4399,7 @@ impl StandIn {
                     "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", "projects.remove", kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::NEW_FOLDER, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
-                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR,
+                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
                 if state.marketplace.fleet_advertised() {

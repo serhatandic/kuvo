@@ -21,7 +21,7 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor", "marketplace.remote-sign-in", "marketplace.token-copies", "marketplace.tokens", "marketplace.vault-key"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor", "marketplace.skills.import", "marketplace.remote-sign-in", "marketplace.token-copies", "marketplace.tokens", "marketplace.vault-key"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,

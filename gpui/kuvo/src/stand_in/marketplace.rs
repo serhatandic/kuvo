@@ -13,6 +13,7 @@ use super::bots::Bots;
 
 mod editor;
 mod fleet;
+pub(crate) mod import;
 pub use editor::{DRAFT_BODY, DRAFT_NAME, DRAFT_WHEN, Held as SkillDraft};
 pub use fleet::{Layout, Script};
 
@@ -78,6 +79,11 @@ pub struct Market {
     fleet: Option<fleet::Fleet>,
     /// Skills held in their editor (a box with `marketplace.skills.editor`).
     editor: editor::Editor,
+    /// Import from other agents: whether the scan fails, or finds nothing.
+    pub import_fails: bool,
+    pub import_empty: bool,
+    /// The source skill whose copy fails partway through an import.
+    pub import_fail_on: Option<String>,
     next: usize,
 }
 
@@ -104,6 +110,9 @@ impl Default for Market {
             catalog_check: CatalogCheck::default(),
             fleet: None,
             editor: editor::Editor::default(),
+            import_fails: false,
+            import_empty: false,
+            import_fail_on: None,
             next: 1,
         }
     }
@@ -736,6 +745,90 @@ impl Market {
         (200, json!({ "preview": id, "skill": skill, "installed": false, "files": files, "action": { "id": "install", "title": "Install Skill" } }))
     }
 
+    fn import_scan(&self) -> Value {
+        let agents: Vec<Value> = if self.import_empty {
+            Vec::new()
+        } else {
+            import::SOURCES
+                .iter()
+                .map(|source| {
+                    let skills: Vec<Value> = source
+                        .skills
+                        .iter()
+                        .map(|skill| {
+                            let exists = self.skills.iter().any(|each| each["id"] == skill.name);
+                            let clash = skill.alternative.is_some() || exists;
+                            let alternative = skill.alternative.map(str::to_owned).or_else(|| {
+                                clash.then(|| format!("{}-{}", skill.name, source.service))
+                            });
+                            let mut value = json!({
+                                "id": skill.name,
+                                "name": skill.name,
+                                "description": "",
+                                "synced": skill.synced,
+                                "clash": clash,
+                            });
+                            if let Some(alternative) = alternative {
+                                value["alternative"] = json!(alternative);
+                            }
+                            value
+                        })
+                        .collect();
+                    json!({ "id": source.service, "title": source.title, "skills": skills })
+                })
+                .collect()
+        };
+        json!({ "agents": agents })
+    }
+
+    fn import_apply(&mut self, body: &Value) -> (u16, Value) {
+        let Some(picks) = body["picks"].as_array().filter(|picks| !picks.is_empty()) else {
+            return (400, json!({ "message": "Choose at least one skill to import." }));
+        };
+        let mut copied = Vec::new();
+        let mut skipped = Vec::new();
+        let mut failed = Vec::new();
+        let mut taken: HashSet<String> = self.skills.iter().filter_map(|skill| skill["id"].as_str().map(str::to_owned)).collect();
+        for pick in picks {
+            let (agent, skill_id) = (pick["agent"].as_str().unwrap_or_default(), pick["skill"].as_str().unwrap_or_default());
+            let choice = pick["choice"].as_str();
+            let Some(source) = import::SOURCES.iter().find(|source| source.service == agent) else {
+                return (404, json!({ "message": "That coding agent isn’t installed on this computer." }));
+            };
+            let Some(skill) = source.skills.iter().find(|skill| skill.name == skill_id) else {
+                return (409, json!({ "message": "A chosen skill is no longer in that agent’s folder. Open Import again." }));
+            };
+            if choice == Some("skip") {
+                skipped.push(json!({ "agent": source.service, "source": source.title, "name": skill.name }));
+                continue;
+            }
+            let exists = self.skills.iter().any(|each| each["id"] == skill.name);
+            let clash = skill.alternative.is_some() || exists;
+            let target = match (clash, choice) {
+                (true, Some("keepBoth")) => skill.alternative.map(str::to_owned).unwrap_or_else(|| format!("{}-{}", skill.name, source.service)),
+                (true, _) => {
+                    return (409, json!({ "message": format!("A skill named {} already exists in Kuvo. Choose Keep Both or Skip for it.", skill.name) }));
+                }
+                (false, Some("keepBoth")) => format!("{}-{}", skill.name, source.service),
+                (false, _) => skill.name.to_owned(),
+            };
+            if !taken.insert(target.clone()) {
+                return (409, json!({ "message": format!("A skill named {target} already exists in Kuvo.") }));
+            }
+            if self.import_fail_on.as_deref() == Some(skill.name) {
+                failed.push(json!({ "agent": source.service, "source": source.title, "name": target, "reason": "The skill couldn’t be copied." }));
+                break;
+            }
+            let text = skill_md(&target, &format!("Imported from {}.", source.title), "Instructions from the original.");
+            self.skills.push(json!({
+                "id": target, "title": target, "summary": format!("Imported from {}.", source.title),
+                "category": "Your skills", "origin": "folder", "files": [file("SKILL.md", &text)]
+            }));
+            copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "from": skill.name }));
+        }
+        (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "problems": [] }))
+    }
+
     /// Its answer to `method route` (a status, a type and the bytes), or none where it isn't the
     /// Marketplace's. `bots`: where Add makes a bot.
     pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, name: &str, bots: &mut Bots, now: f64) -> Option<(u16, &'static str, Vec<u8>)> {
@@ -926,6 +1019,17 @@ impl Market {
                 json_answer(status, value)
             }
             ("GET", ["skill-name"]) => json_answer(200, self.skill_name(&query("name").unwrap_or_default(), query("skill").as_deref(), name)),
+            ("GET", ["skill-import"]) => {
+                if self.import_fails {
+                    json_answer(500, json!({ "message": "Kuvo couldn’t read the skills folders on this computer. Try again." }))
+                } else {
+                    json_answer(200, self.import_scan())
+                }
+            }
+            ("POST", ["skill-import"]) => {
+                let (status, value) = self.import_apply(body);
+                json_answer(status, value)
+            }
             ("POST", ["skills", "preview"]) => {
                 let (status, value) = self.preview(body);
                 json_answer(status, value)

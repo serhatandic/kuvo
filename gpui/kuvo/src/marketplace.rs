@@ -33,6 +33,7 @@ use crate::areas::{Reachability, Reading};
 
 mod sign_ins;
 mod skill_editor;
+mod skill_import;
 pub use sign_ins::{RowWords, SheetWords};
 pub use skill_editor::{EditorEvent, SkillEditorView};
 
@@ -287,6 +288,10 @@ pub struct MarketplaceView {
     editor: Option<(Entity<SkillEditorView>, [gpui::Subscription; 2])>,
     /// Its title as the window last had it.
     editor_title: Option<(String, String)>,
+    /// Import from the other coding agents installed on this computer (`skill-import`).
+    import: Option<skill_import::ImportDialog>,
+    import_scan: Option<Task<()>>,
+    import_apply: Option<Task<()>>,
     /// The box's quiet line for each computer it knows is away, by key, for an integration's
     /// computers (#994); and the one Try Again is reaching again.
     stale: HashMap<String, crate::stale::Line>,
@@ -342,6 +347,9 @@ impl MarketplaceView {
             live,
             editor: None,
             editor_title: None,
+            import: None,
+            import_scan: None,
+            import_apply: None,
             stale: HashMap::new(),
             stale_retrying: None,
             sheet_scroll: gpui::ScrollHandle::new(),
@@ -1765,7 +1773,7 @@ impl MarketplaceView {
                     .into_any_element(),
             ];
         }
-        actions
+        let mut buttons: Vec<AnyElement> = actions
             .into_iter()
             .map(|action| {
                 let id = action.id.clone();
@@ -1784,7 +1792,18 @@ impl MarketplaceView {
                     }))
                     .into_any_element()
             })
-            .collect()
+            .collect();
+        if self.section == Section::Skills && self.client.advertises(kuvo_box::marketplace::SKILL_IMPORT) {
+            let at = buttons.len().saturating_sub(1);
+            buttons.insert(
+                at,
+                Button::new("market-import", "Import from…")
+                    .icon(IconName::Download)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_import(window, cx)))
+                    .into_any_element(),
+            );
+        }
+        buttons
     }
 
     /// Whether Search shows: once there's a list to narrow, and for Bots through every read after.
@@ -1810,8 +1829,10 @@ impl MarketplaceView {
         let stale = failed || self.unanswered();
         let area = self.area().cloned();
         let buttons = area.as_ref().map(|area| self.action_buttons(area.actions.clone(), cx)).unwrap_or_default();
+        let importing = self.section == Section::Skills && self.client.advertises(kuvo_box::marketplace::SKILL_IMPORT);
         let top = div()
             .flex()
+            .when(importing, |d| d.flex_wrap())
             .items_end()
             .justify_between()
             .gap(space::S4)
@@ -1826,7 +1847,7 @@ impl MarketplaceView {
                     // says so in the bar under it, with Try Again.)
                     .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
             )
-            .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons));
+            .child(div().flex().when(importing, |d| d.flex_wrap()).when(!importing, |d| d.flex_none()).items_center().gap(space::S2).children(buttons));
         let search = self.search_box(cx);
         let searchable = self.searchable();
         div()
@@ -3030,6 +3051,7 @@ impl Render for MarketplaceView {
         let problem = self.problem.clone();
         let catalog = self.catalog(cx);
         let sheet = self.sheet_view(cx);
+        let sheet = sheet.or_else(|| self.import_sheet(_window.viewport_size(), cx));
         let width = self.width.clone();
         let entity = cx.entity().downgrade();
         div()
