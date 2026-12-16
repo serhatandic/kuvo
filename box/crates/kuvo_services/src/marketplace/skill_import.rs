@@ -363,12 +363,11 @@ impl MarketplaceService {
         Some((accounts, roster))
     }
 
-    async fn scan_here(&self) -> Result<Vec<SourceAgent>, (u16, Value)> {
+    async fn scan_here(&self, env: Environment) -> Result<Vec<SourceAgent>, (u16, Value)> {
         let home = self.home.clone();
         let account_home = self.account_home.clone();
         let accounts = self.accounts_here().await;
         tokio::task::spawn_blocking(move || {
-            let env = kuvo_agents::login_path::environment();
             let installed = installed_agents(&account_home, &env);
             let pair = accounts.as_ref().map(|(accounts, roster)| (accounts, roster.as_slice()));
             scan_local(&home, &account_home, pair, &installed, &env)
@@ -380,6 +379,14 @@ impl MarketplaceService {
 
     async fn existing_skill_names(&self, state: &Installations) -> HashSet<String> {
         let mut names: HashSet<String> = state.skills.iter().map(|skill| skill.name.clone()).collect();
+        names.extend(
+            state
+                .removed_skills
+                .iter()
+                .flatten()
+                .filter(|removed| removed.restored != Some(true))
+                .map(|removed| removed.name.clone()),
+        );
         names.extend(self.catalog.catalog().skills.iter().map(|skill| skill.id.clone()));
         names.extend(stored_skills(&self.home, &self.skills.skills_dir, None).into_iter().map(|skill| skill.id));
         names.extend(
@@ -398,12 +405,17 @@ impl MarketplaceService {
     }
 
     pub(super) async fn skill_import_scan(&self) -> (u16, Value) {
+        let env = kuvo_agents::login_path::environment();
+        self.skill_import_scan_with_env(env).await
+    }
+
+    async fn skill_import_scan_with_env(&self, env: Environment) -> (u16, Value) {
         let state = match self.read_state() {
             Ok(state) => state,
             Err(error) => return error,
         };
         let existing = self.existing_skill_names(&state).await;
-        let scanned = match self.scan_here().await {
+        let scanned = match self.scan_here(env).await {
             Ok(agents) => agents,
             Err(error) => return error,
         };
@@ -436,6 +448,11 @@ impl MarketplaceService {
     }
 
     pub(super) async fn skill_import_apply(&self, body: &Value) -> (u16, Value) {
+        let env = kuvo_agents::login_path::environment();
+        self.skill_import_apply_with_env(body, env).await
+    }
+
+    async fn skill_import_apply_with_env(&self, body: &Value, env: Environment) -> (u16, Value) {
         if !plain_store_root(&self.home, &self.skills.skills_dir) {
             return refshape(409, "Kuvo’s skills folder points outside its own directory.");
         }
@@ -453,7 +470,7 @@ impl MarketplaceService {
             Err(error) => return error,
         };
         let mut existing = self.existing_skill_names(&state).await;
-        let scanned = match self.scan_here().await {
+        let scanned = match self.scan_here(env).await {
             Ok(agents) => agents,
             Err(error) => return error,
         };
@@ -543,6 +560,7 @@ impl MarketplaceService {
         }
 
         let mut copied = Vec::new();
+        let mut failed: Vec<Value> = Vec::new();
         let mut problems: Vec<Value> = Vec::new();
         for (kind, source, target, files) in planned {
             let skill = InstalledSkill {
@@ -556,7 +574,18 @@ impl MarketplaceService {
                 .save("save-skill", json!({ "skill": skill, "rejectTaken": true }), &[])
                 .await;
             if status != 200 {
-                return (status, out);
+                let reason = out
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("The skill couldn’t be copied.");
+                failed.push(json!({
+                    "agent": kind.name(),
+                    "source": kind.display_name(),
+                    "name": target,
+                    "reason": reason,
+                }));
+                break;
             }
             if let Some(list) = out.get("problems").and_then(Value::as_array) {
                 problems.extend(list.iter().cloned());
@@ -574,6 +603,7 @@ impl MarketplaceService {
             json!({
                 "copied": copied,
                 "skipped": skipped,
+                "failed": failed,
                 "problems": problems,
             }),
         )
@@ -707,9 +737,11 @@ mod tests {
         }
         let mut env = Environment::new();
         env.insert("PATH".into(), bin.into_os_string());
+        env.insert("KUVO_TEST_PATH_ONLY".into(), "1".into());
         let account = tmp.path().join("home");
         std::fs::create_dir_all(account.join(".cursor")).unwrap();
-        let installed = installed_agents(&account, &env);
+        let cursor = account.join(".cursor");
+        let installed = installed_agents_with(&account, &env, &|path: &Path| path == cursor);
         assert_eq!(installed, [AgentKind::Claude, AgentKind::Cursor, AgentKind::OpenCode]);
         assert_eq!(
             installed_agents_with(&account, &env, &|_| false),
@@ -728,19 +760,18 @@ mod tests {
         let before: BTreeMap<PathBuf, Vec<u8>> = walk_bytes(&source);
         let source_mtime = std::fs::metadata(source.join("SKILL.md")).unwrap().modified().unwrap();
 
-        let (status, scan) = svc.skill_import_scan().await;
+        let (status, scan) = scan(&svc).await;
         assert_eq!(status, 200, "{scan}");
         let agents = scan["agents"].as_array().unwrap();
         let cursor = agents.iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
         assert_eq!(cursor["skills"][0]["id"], "notes");
         assert_eq!(cursor["skills"][0]["clash"], false);
 
-        let (status, out) = svc
-            .skill_import_apply(&json!({ "picks": [{ "agent": "cursor", "skill": "notes" }] }))
-            .await;
+        let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "notes" }] })).await;
         assert_eq!(status, 200, "{out}");
         assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "notes", "from": "notes" }]));
         assert_eq!(out["skipped"], json!([]));
+        assert_eq!(out["failed"], json!([]));
         let destination = tmp.path().join("box/config/opencode/skills/notes");
         let mut copied = walk_bytes(&destination);
         copied.remove(Path::new(".kuvo-marketplace.json"));
@@ -770,24 +801,20 @@ mod tests {
         let source = tmp.path().join("home/.cursor/skills/frontend-design");
         write_skill(&source, "frontend-design", "Cursor's version", &[("theme.txt", b"blue")]);
         let source_before = walk_bytes(&source);
-        let (status, scan) = svc.skill_import_scan().await;
+        let (status, scan) = scan(&svc).await;
         assert_eq!(status, 200, "{scan}");
         let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
         let skill = &cursor["skills"][0];
         assert_eq!((skill["clash"].as_bool(), skill["alternative"].as_str()), (Some(true), Some("frontend-design-cursor")));
 
         // Without a choice, a clash is refused and nothing is overwritten.
-        let (status, refused) = svc
-            .skill_import_apply(&json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design" }] }))
-            .await;
+        let (status, refused) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design" }] })).await;
         assert_eq!(status, 409, "{refused}");
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
         assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
 
         // Skip copies nothing at all.
-        let (status, skipped) = svc
-            .skill_import_apply(&json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "skip" }] }))
-            .await;
+        let (status, skipped) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "skip" }] })).await;
         assert_eq!(status, 200, "{skipped}");
         assert_eq!(skipped["copied"], json!([]));
         assert_eq!(skipped["skipped"], json!([{ "agent": "cursor", "source": "Cursor", "name": "frontend-design" }]));
@@ -795,9 +822,7 @@ mod tests {
         assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
 
         // Keep Both adds the copy under the new name; the existing and original stay as they were.
-        let (status, kept) = svc
-            .skill_import_apply(&json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" }] }))
-            .await;
+        let (status, kept) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" }] })).await;
         assert_eq!(status, 200, "{kept}");
         assert_eq!(
             kept["copied"],
@@ -812,12 +837,204 @@ mod tests {
         assert_eq!(std::fs::read(renamed.join("theme.txt")).unwrap(), b"blue");
 
         // A second import never writes over the skill now living under either name.
-        let (status, again) = svc
-            .skill_import_apply(&json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "skip" }] }))
-            .await;
+        let (status, again) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "skip" }] })).await;
         assert_eq!(status, 200, "{again}");
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
         assert_eq!(std::fs::read(renamed.join("SKILL.md")).unwrap(), renamed_md.as_bytes());
+    }
+
+    async fn scan(svc: &MarketplaceService) -> (u16, Value) {
+        svc.skill_import_scan_with_env(clean_env()).await
+    }
+
+    async fn apply(svc: &MarketplaceService, body: Value) -> (u16, Value) {
+        svc.skill_import_apply_with_env(&body, clean_env()).await
+    }
+
+    fn saved_skill(name: &str, markdown: &[u8]) -> InstalledSkill {
+        InstalledSkill {
+            name: name.into(),
+            files: vec![pack_file("SKILL.md", markdown)],
+            origin: "created".into(),
+            source: None,
+            version: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn recently_deleted_skill_name_is_a_clash_and_survives_keep_both() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let existing = saved_skill(
+            "frontend-design",
+            b"---\nname: frontend-design\ndescription: Deleted yesterday\n---\n\nKeep this.\n",
+        );
+        let was = skill_revision(&existing);
+        assert_eq!(svc.save("save-skill", json!({ "skill": existing, "was": null }), &[]).await.0, 200);
+        let (status, removed) = svc
+            .save("remove-skill-everywhere", json!({ "id": "frontend-design", "was": was, "managed": true }), &[])
+            .await;
+        assert_eq!(status, 200, "{removed}");
+        assert!(svc.installations.read().unwrap().removed_skills.iter().flatten().any(|r| r.name == "frontend-design" && r.restored != Some(true)));
+
+        let source = tmp.path().join("home/.cursor/skills/frontend-design");
+        write_skill(&source, "frontend-design", "Cursor's version", &[]);
+        let (status, scanned) = scan(&svc).await;
+        assert_eq!(status, 200, "{scanned}");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let skill = &cursor["skills"][0];
+        assert_eq!((skill["clash"].as_bool(), skill["alternative"].as_str()), (Some(true), Some("frontend-design-cursor")), "a deleted name still needs a decision");
+
+        // Without a decision it is refused, and nothing is overwritten or un-deleted.
+        let (status, refused) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design" }] })).await;
+        assert_eq!(status, 409, "{refused}");
+        assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
+
+        // Keep Both copies under the new name and leaves the deletion record to restore later.
+        let (status, kept) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" }] })).await;
+        assert_eq!(status, 200, "{kept}");
+        assert_eq!(kept["copied"][0]["name"], "frontend-design-cursor");
+        let state = svc.installations.read().unwrap();
+        assert!(state.skills.iter().any(|s| s.name == "frontend-design-cursor"));
+        assert!(!state.skills.iter().any(|s| s.name == "frontend-design"));
+        let record = state.removed_skills.iter().flatten().find(|r| r.name == "frontend-design").expect("the deletion record stays");
+        assert_eq!(record.restored, None);
+    }
+
+    #[tokio::test]
+    async fn two_picks_with_the_same_name_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        assert_eq!(
+            svc.save("save-skill", json!({ "skill": saved_skill("frontend-design", b"---\nname: frontend-design\n---\n\nOld.\n"), "was": null }), &[])
+                .await
+                .0,
+            200
+        );
+        // Keep Both would rename the first to frontend-design-cursor; the second already has that name.
+        write_skill(&tmp.path().join("home/.cursor/skills/frontend-design"), "frontend-design", "First", &[]);
+        write_skill(&tmp.path().join("home/.cursor/skills/frontend-design-cursor"), "frontend-design-cursor", "Second", &[]);
+        let (status, refused) = apply(
+            &svc,
+            json!({ "picks": [
+                { "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" },
+                { "agent": "cursor", "skill": "frontend-design-cursor" },
+            ] }),
+        )
+        .await;
+        assert_eq!(status, 409, "{refused}");
+        assert_eq!(refused["message"], "Two chosen skills are named frontend-design-cursor. Rename or skip one of them.");
+        let state = svc.installations.read().unwrap();
+        assert_eq!(state.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["frontend-design"]);
+        assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
+    }
+
+    #[tokio::test]
+    async fn keep_both_when_the_suffix_is_taken_gets_the_next_free_suffix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        for name in ["frontend-design", "frontend-design-cursor"] {
+            let markdown = format!("---\nname: {name}\n---\n\nExisting {name}.\n");
+            assert_eq!(
+                svc.save("save-skill", json!({ "skill": saved_skill(name, markdown.as_bytes()), "was": null }), &[]).await.0,
+                200
+            );
+        }
+        write_skill(&tmp.path().join("home/.cursor/skills/frontend-design"), "frontend-design", "Cursor's version", &[]);
+        let (status, scanned) = scan(&svc).await;
+        assert_eq!(status, 200, "{scanned}");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        assert_eq!(cursor["skills"][0]["alternative"], "frontend-design-cursor-2");
+        let (status, kept) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" }] })).await;
+        assert_eq!(status, 200, "{kept}");
+        assert_eq!(kept["copied"][0]["name"], "frontend-design-cursor-2");
+        let renamed = tmp.path().join("box/config/opencode/skills/frontend-design-cursor-2/SKILL.md");
+        assert!(std::fs::read_to_string(renamed).unwrap().contains("name: frontend-design-cursor-2\n"));
+        assert!(tmp.path().join("box/config/opencode/skills/frontend-design-cursor/SKILL.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn partial_batch_answers_with_copied_skills_and_the_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let long = "A".repeat(1800);
+        let alpha_source = tmp.path().join("home/.cursor/skills/alpha");
+        let beta_source = tmp.path().join("home/.cursor/skills/beta");
+        write_skill(&alpha_source, "alpha", &long, &[]);
+        write_skill(&beta_source, "beta", &long, &[]);
+        let alpha_pkg = local_skill(&alpha_source).unwrap();
+        let beta_pkg = local_skill(&beta_source).unwrap();
+        let alpha = InstalledSkill { name: "alpha".into(), files: alpha_pkg.files, origin: "folder".into(), source: None, version: None };
+        let beta = InstalledSkill { name: "beta".into(), files: beta_pkg.files, origin: "folder".into(), source: None, version: None };
+        let max = crate::marketplace::installations::MAX_BYTES;
+        let filler = |index: usize, len: usize| saved_skill(&format!("filler-{index}"), &vec![b'x'; len]);
+        let encoded = |state: &Installations| serde_json::to_vec(&serde_json::to_value(state).unwrap()).unwrap().len();
+        let mut probe = Installations::default();
+        probe.skills.push(filler(0, 64 * 1024));
+        let base = encoded(&probe);
+        probe.skills.push(alpha.clone());
+        let alpha_delta = encoded(&probe) - base;
+        probe.skills.pop();
+        probe.skills.push(beta.clone());
+        let beta_delta = encoded(&probe) - base;
+        assert!(beta_delta > 0);
+
+        let target = max - (alpha_delta + 50);
+        let mut state = Installations::default();
+        let mut index = 0;
+        loop {
+            let mut next = state.clone();
+            next.skills.push(filler(index, 64 * 1024));
+            if encoded(&next) <= target {
+                state = next;
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        let mut low = 0usize;
+        let mut high = 64 * 1024;
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            let mut next = state.clone();
+            next.skills.push(filler(index, mid));
+            if encoded(&next) <= target {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        let mut with_partial = state.clone();
+        with_partial.skills.push(filler(index, low));
+        if encoded(&with_partial) <= target {
+            state = with_partial;
+        }
+        let marketplace = tmp.path().join("box/box/marketplace");
+        std::fs::create_dir_all(&marketplace).unwrap();
+        let bytes = serde_json::to_vec(&serde_json::to_value(&state).unwrap()).unwrap();
+        assert!(bytes.len() <= max);
+        std::fs::write(marketplace.join("standalone-v1.json"), bytes).unwrap();
+
+        let (status, out) = apply(
+            &svc,
+            json!({ "picks": [{ "agent": "cursor", "skill": "alpha" }, { "agent": "cursor", "skill": "beta" }] }),
+        )
+        .await;
+        assert_eq!(status, 200, "{out}");
+        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "alpha", "from": "alpha" }]));
+        assert_eq!(out["failed"].as_array().unwrap().len(), 1);
+        assert_eq!(out["failed"][0]["agent"], "cursor");
+        assert_eq!(out["failed"][0]["source"], "Cursor");
+        assert_eq!(out["failed"][0]["name"], "beta");
+        assert!(out["failed"][0]["reason"].as_str().is_some_and(|reason| !reason.is_empty()));
+        assert_eq!(out["skipped"], json!([]));
+        let saved = svc.installations.read().unwrap();
+        assert!(saved.skills.iter().any(|skill| skill.name == "alpha"));
+        assert!(!saved.skills.iter().any(|skill| skill.name == "beta"));
+        assert!(tmp.path().join("box/config/opencode/skills/alpha/SKILL.md").is_file());
+        assert!(!tmp.path().join("box/config/opencode/skills/beta").exists());
+        drop(saved);
+        assert!(encoded(&svc.installations.read().unwrap()) <= max);
     }
 
     fn walk_bytes(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

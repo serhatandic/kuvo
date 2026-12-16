@@ -1392,6 +1392,11 @@ impl StandIn {
         self.state().marketplace.import_empty = empty;
     }
 
+    /// Importing copies the picks before `skill` (in the box's order), then fails on `skill`.
+    pub fn marketplace_import_fail_on(&self, skill: Option<&str>) {
+        self.state().marketplace.import_fail_on = skill.map(str::to_owned);
+    }
+
     pub fn catalog_bots(&self, bots: Vec<Value>) {
         self.state().marketplace.catalog["agents"] = Value::Array(bots);
     }

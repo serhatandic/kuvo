@@ -86,6 +86,8 @@ pub struct ImportResult {
     #[serde(default)]
     pub skipped: Vec<ImportSkipped>,
     #[serde(default)]
+    pub failed: Vec<ImportFailed>,
+    #[serde(default)]
     pub problems: Vec<String>,
 }
 
@@ -103,6 +105,14 @@ pub struct ImportSkipped {
     pub agent: String,
     pub source: String,
     pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportFailed {
+    pub agent: String,
+    pub source: String,
+    pub name: String,
+    pub reason: String,
 }
 
 /// What the Marketplace shows now: its computers and its three areas (Apps, Agents, Skills).

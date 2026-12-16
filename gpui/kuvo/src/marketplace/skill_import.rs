@@ -3,7 +3,7 @@
 //! only shows what it found, what is picked, and where a name clash needs a choice.
 
 use super::*;
-use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportPick, ImportResult, ImportSkipped, ImportSkill, SkillImport};
+use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportFailed, ImportPick, ImportResult, ImportSkipped, ImportSkill, SkillImport};
 use kuvo_ui::{Modal, ModalWidth, Segment, Segmented, icon::Mark, small::Checkbox};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub(super) struct ImportDialog {
     failed: Option<String>,
     copied: Vec<ImportCopied>,
     skipped: Vec<ImportSkipped>,
+    not_copied: Vec<ImportFailed>,
 }
 
 impl ImportDialog {
@@ -47,6 +48,7 @@ impl ImportDialog {
             failed: None,
             copied: Vec::new(),
             skipped: Vec::new(),
+            not_copied: Vec::new(),
         }
     }
 
@@ -249,7 +251,7 @@ impl ImportDialog {
         list.into_any_element()
     }
 
-    fn picker(&self, modal: Modal, size: gpui::Size<gpui::Pixels>, cx: &Context<MarketplaceView>) -> Modal {
+    fn picker(&self, modal: Modal, size: gpui::Size<gpui::Pixels>, computer: &str, cx: &Context<MarketplaceView>) -> Modal {
         let review = self.step == Step::Review;
         let ask = !review && !self.conflicts().is_empty();
         let count = self.picked_count();
@@ -280,7 +282,11 @@ impl ImportDialog {
         let (title, description, body) = if review {
             (
                 "Review skill names".to_owned(),
-                "These names are already in Kuvo. Your existing skills won’t change.".to_owned(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child("These names are already in Kuvo. Your existing skills won’t change.")
+                    .into_any_element(),
                 div()
                     .debug_selector(|| "import-step-review".into())
                     .flex()
@@ -290,8 +296,13 @@ impl ImportDialog {
             )
         } else {
             (
-                "Import skills from this Mac".to_owned(),
-                "All agents can use the copies. The originals stay where they are.".to_owned(),
+                format!("Import skills from {computer}"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .child("All agents can use the copies. The originals stay where they are.")
+                    .child("The copies are shared with all your computers.")
+                    .into_any_element(),
                 div()
                     .debug_selector(|| "import-step-pick".into())
                     .flex()
@@ -312,7 +323,7 @@ impl ImportDialog {
         };
         modal
             .title(title)
-            .description(description)
+            .description_element(description)
             .when(!review, |m| m.w((ModalWidth::Wide.pixels() + space::S10 * 4.).min(size.width)))
             .child(body)
             .footer_start(caption(footer, cx))
@@ -344,7 +355,19 @@ fn close_button(label: &'static str, cx: &Context<MarketplaceView>) -> Button {
 
 fn receipt(dialog: &ImportDialog, cx: &App) -> AnyElement {
     let mut rows = div().flex().flex_none().flex_col();
-    let mut first = true;
+    if !dialog.not_copied.is_empty() {
+        rows = rows.child(
+            div().flex().flex_none().flex_col().gap(space::S2).children(dialog.not_copied.iter().enumerate().map(|(index, failed)| {
+                Notice::said(
+                    SharedString::from(format!("import-partial-failure-{index}")),
+                    Tone::Warning,
+                    format!("{} couldn’t be added: {}", failed.name, failed.reason),
+                )
+                .into_any_element()
+            })),
+        );
+    }
+    let mut first = dialog.not_copied.is_empty();
     for (index, entry) in dialog.copied.iter().enumerate() {
         if !first {
             rows = rows.child(Divider::horizontal());
@@ -370,10 +393,33 @@ fn receipt(dialog: &ImportDialog, cx: &App) -> AnyElement {
                 .end_slot(caption("Skipped", cx)),
         );
     }
+    for (index, entry) in dialog.not_copied.iter().enumerate() {
+        if !first {
+            rows = rows.child(Divider::horizontal());
+        }
+        first = false;
+        rows = rows.child(
+            ListRow::new(SharedString::from(format!("import-not-copied-{index}")), entry.name.clone())
+                .spacing(RowSpacing::Dense)
+                .muted(true)
+                .start_slot(mark(&entry.agent))
+                .end_slot(caption("Not added", cx)),
+        );
+    }
     rows.into_any_element()
 }
 
 impl MarketplaceView {
+    fn import_computer(&self) -> String {
+        self.area()
+            .and_then(|area| area.here.as_ref())
+            .map(|here| here.computer.clone())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.name))
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| if cfg!(target_os = "macos") { "this Mac".into() } else { "this computer".into() })
+    }
+
     pub(super) fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_sheet(cx);
         self.section = Section::Skills;
@@ -447,6 +493,7 @@ impl MarketplaceView {
                     dialog.step = Step::Receipt;
                     dialog.copied = done.copied;
                     dialog.skipped = done.skipped;
+                    dialog.not_copied = done.failed;
                     dialog.failed = None;
                     refresh = true;
                 }
@@ -474,6 +521,7 @@ impl MarketplaceView {
 
     pub(super) fn import_sheet(&self, viewport: gpui::Size<gpui::Pixels>, cx: &Context<Self>) -> Option<AnyElement> {
         let dialog = self.import.as_ref()?;
+        let computer = self.import_computer();
         let padding = space::S6 * 2.;
         let size = gpui::size(viewport.width - padding, viewport.height - padding);
         let busy = dialog.step == Step::Copying;
@@ -490,13 +538,13 @@ impl MarketplaceView {
                 }
             }));
         let modal = match dialog.step {
-            Step::Pick | Step::Review => dialog.picker(modal, size, cx),
+            Step::Pick | Step::Review => dialog.picker(modal, size, &computer, cx),
             Step::Checking => modal
                 .title("Import skills")
                 .child(
                     div()
                         .debug_selector(|| "import-step-checking".into())
-                        .child(kuvo_ui::Empty::new("import-reading", "Looking for skills on this Mac…").whole().busy(true)),
+                        .child(kuvo_ui::Empty::new("import-reading", format!("Looking for skills on {computer}…")).whole().busy(true)),
                 )
                 .button(close_button("Cancel", cx)),
             Step::Empty => modal
@@ -504,14 +552,14 @@ impl MarketplaceView {
                 .child(
                     div()
                         .debug_selector(|| "import-step-empty".into())
-                        .child(kuvo_ui::Empty::new("no-skills", "No skills found in the agent folders on this Mac.")),
+                        .child(kuvo_ui::Empty::new("no-skills", format!("No skills found in the agent folders on {computer}."))),
                 )
                 .button(close_button("Done", cx)),
             Step::Failed => {
                 let why = dialog
                     .failed
                     .clone()
-                    .unwrap_or_else(|| "Kuvo couldn’t read the skills folders on this Mac.".to_owned());
+                    .unwrap_or_else(|| format!("Kuvo couldn’t read the skills folders on {computer}."));
                 modal
                     .title("Import skills")
                     .child(
@@ -533,10 +581,22 @@ impl MarketplaceView {
             }
             Step::Receipt => {
                 let n = dialog.copied.len();
-                let title = if n == 1 { "1 skill added to Kuvo".to_owned() } else { format!("{n} skills added to Kuvo") };
+                let failed = !dialog.not_copied.is_empty();
+                let title = if failed && n == 0 {
+                    "No skills were added".to_owned()
+                } else if n == 1 {
+                    "1 skill added to Kuvo".to_owned()
+                } else {
+                    format!("{n} skills added to Kuvo")
+                };
+                let description = if failed {
+                    "The skills already added stay in Kuvo. The originals are unchanged."
+                } else {
+                    "All agents can use these copies. The originals are unchanged."
+                };
                 modal
                     .title(title)
-                    .description("All agents can use these copies. The originals are unchanged.")
+                    .description(description)
                     .child(
                         div()
                             .debug_selector(|| "import-step-receipt".into())

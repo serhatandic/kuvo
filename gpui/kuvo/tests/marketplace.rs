@@ -1766,3 +1766,24 @@ fn importing_skills_shows_empty_and_failed_states_and_can_try_again(cx: &mut Tes
     assert!(!shown(cx, "import-skills"));
     assert!(stand_in.seen_at("POST", "kuvo/marketplace/skill-import").is_empty());
 }
+
+#[gpui::test]
+fn importing_skills_shows_a_partial_failure_with_copies_and_refreshes(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    stand_in.marketplace_import_fail_on(Some("playwright"));
+    click(cx, "market-import");
+    click(cx, "pick-claude-accessibility-audit");
+    click(cx, "source-codex");
+    click(cx, "pick-codex-playwright");
+    click(cx, "import-next");
+    // The copy already made is shown beside the failure.
+    assert!(shown(cx, "import-step-receipt"));
+    assert!(shown(cx, "import-copied-0") && !shown(cx, "import-copied-1"));
+    assert!(shown(cx, "import-not-copied-0") && shown(cx, "import-partial-failure-0"));
+    click(cx, "import-dismiss");
+    assert!(!shown(cx, "import-skills"));
+    // The list refreshed: what was copied is in Kuvo, what failed is not.
+    assert!(shown(cx, "market-item-accessibility-audit") && !shown(cx, "market-item-playwright"));
+}

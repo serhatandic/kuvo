@@ -82,6 +82,8 @@ pub struct Market {
     /// Import from other agents: whether the scan fails, or finds nothing.
     pub import_fails: bool,
     pub import_empty: bool,
+    /// The source skill whose copy fails partway through an import.
+    pub import_fail_on: Option<String>,
     next: usize,
 }
 
@@ -110,6 +112,7 @@ impl Default for Market {
             editor: editor::Editor::default(),
             import_fails: false,
             import_empty: false,
+            import_fail_on: None,
             next: 1,
         }
     }
@@ -753,14 +756,19 @@ impl Market {
                         .skills
                         .iter()
                         .map(|skill| {
+                            let exists = self.skills.iter().any(|each| each["id"] == skill.name);
+                            let clash = skill.alternative.is_some() || exists;
+                            let alternative = skill.alternative.map(str::to_owned).or_else(|| {
+                                clash.then(|| format!("{}-{}", skill.name, source.service))
+                            });
                             let mut value = json!({
                                 "id": skill.name,
                                 "name": skill.name,
                                 "description": "",
                                 "synced": skill.synced,
-                                "clash": skill.alternative.is_some(),
+                                "clash": clash,
                             });
-                            if let Some(alternative) = skill.alternative {
+                            if let Some(alternative) = alternative {
                                 value["alternative"] = json!(alternative);
                             }
                             value
@@ -779,6 +787,7 @@ impl Market {
         };
         let mut copied = Vec::new();
         let mut skipped = Vec::new();
+        let mut failed = Vec::new();
         let mut taken: HashSet<String> = self.skills.iter().filter_map(|skill| skill["id"].as_str().map(str::to_owned)).collect();
         for pick in picks {
             let (agent, skill_id) = (pick["agent"].as_str().unwrap_or_default(), pick["skill"].as_str().unwrap_or_default());
@@ -793,9 +802,10 @@ impl Market {
                 skipped.push(json!({ "agent": source.service, "source": source.title, "name": skill.name }));
                 continue;
             }
-            let clash = skill.alternative.is_some();
+            let exists = self.skills.iter().any(|each| each["id"] == skill.name);
+            let clash = skill.alternative.is_some() || exists;
             let target = match (clash, choice) {
-                (true, Some("keepBoth")) => skill.alternative.unwrap_or(skill.name).to_owned(),
+                (true, Some("keepBoth")) => skill.alternative.map(str::to_owned).unwrap_or_else(|| format!("{}-{}", skill.name, source.service)),
                 (true, _) => {
                     return (409, json!({ "message": format!("A skill named {} already exists in Kuvo. Choose Keep Both or Skip for it.", skill.name) }));
                 }
@@ -805,6 +815,10 @@ impl Market {
             if !taken.insert(target.clone()) {
                 return (409, json!({ "message": format!("A skill named {target} already exists in Kuvo.") }));
             }
+            if self.import_fail_on.as_deref() == Some(skill.name) {
+                failed.push(json!({ "agent": source.service, "source": source.title, "name": target, "reason": "The skill couldn’t be copied." }));
+                break;
+            }
             let text = skill_md(&target, &format!("Imported from {}.", source.title), "Instructions from the original.");
             self.skills.push(json!({
                 "id": target, "title": target, "summary": format!("Imported from {}.", source.title),
@@ -812,7 +826,7 @@ impl Market {
             }));
             copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "from": skill.name }));
         }
-        (200, json!({ "copied": copied, "skipped": skipped, "problems": [] }))
+        (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "problems": [] }))
     }
 
     /// Its answer to `method route` (a status, a type and the bytes), or none where it isn't the
