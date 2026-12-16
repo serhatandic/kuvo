@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Claude Code plan usage is read when a window has no percentage yet, instead of showing “Plan not checked”.
 - A usage ring keeps showing a current limit's share when another window has started over, and long limit names such as Fable · Weekly are no longer cut to initials.
 - The side panel's tab bar has one + tab at the end of its tabs that opens a new browser tab (the New tab page with its search and address field).
 - Settings › Kuvo Account's See Plans buttons look like the in-app pages they open, without an external-link arrow, and Plans keeps each size's price, button and hardware level across the columns even when a description wraps.

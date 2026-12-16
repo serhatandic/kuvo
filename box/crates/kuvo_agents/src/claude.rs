@@ -232,6 +232,228 @@ fn plan_name(kind: &Value, tier: &Value) -> Option<String> {
     Some(title)
 }
 
+struct PlanUsage {
+    windows: Vec<crate::session::LimitWindow>,
+    extra_usage: Option<crate::session::PlanSpend>,
+    no_plan: bool,
+}
+
+fn usage_number(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+}
+
+fn usage_timestamp(value: &Value) -> Option<u64> {
+    value
+        .as_str()
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+        .and_then(|at| at.as_millisecond().try_into().ok())
+        .or_else(|| {
+            let n = value
+                .as_f64()
+                .or_else(|| value.as_str()?.trim().parse().ok())?;
+            (n.is_finite() && n > 0.).then_some(if n < 1e10 {
+                (n * 1000.).round() as u64
+            } else {
+                n.round() as u64
+            })
+        })
+}
+
+fn scope_model(scope: &Value) -> Option<&str> {
+    scope["scope"]["model"]["display_name"]
+        .as_str()
+        .or_else(|| scope["display_name"].as_str())
+        .or_else(|| scope["scope"]["display_name"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+fn add_scoped_usage(add: &mut impl FnMut(&str, &Value, u32, Option<String>), scope: &Value) {
+    let Some(model) = scope_model(scope) else {
+        return;
+    };
+    let id = format!(
+        "seven_day_{}",
+        model
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+    );
+    add(&id, scope, 10080, Some(model.into()));
+}
+
+/// Reads Claude Code's `get_usage` reply. A window object may be present with a null meter
+/// (`utilization` is nullable, and newer versions add `utilization_precise`); that window is
+/// unknown, not a malformed answer. The unified `limits` rows and a flat usage body are read
+/// too. None means the reply could not be read at all.
+fn parse_plan_usage(answer: &Value) -> Option<PlanUsage> {
+    use crate::session::{LimitWindow, PlanSpend};
+    let available = answer["rate_limits_available"] != false;
+    let has_usage_fields = |value: &Value| {
+        [
+            "five_hour",
+            "seven_day",
+            "seven_day_sonnet",
+            "seven_day_opus",
+            "seven_day_oauth_apps",
+            "seven_day_cowork",
+            "seven_day_omelette",
+            "limits",
+            "model_scoped",
+            "extra_usage",
+        ]
+        .iter()
+        .any(|name| value.get(*name).is_some())
+    };
+    let nested = &answer["rate_limits"];
+    let rate = if nested.is_object() {
+        nested
+    } else if nested.is_null() && has_usage_fields(answer) {
+        answer
+    } else {
+        nested
+    };
+    if !rate.is_object() && available {
+        return None;
+    }
+    let mut windows = Vec::new();
+    let mut malformed = false;
+    let mut add = |id: &str, v: &Value, minutes: u32, model: Option<String>| {
+        if v.is_null() {
+            return;
+        }
+        if !v.is_object() {
+            malformed = true;
+            return;
+        }
+        let mut known = false;
+        let mut used = None;
+        for key in [
+            "utilization",
+            "utilization_precise",
+            "percent",
+            "used_percentage",
+        ] {
+            let Some(value) = v.get(key) else {
+                continue;
+            };
+            known = true;
+            if value.is_null() {
+                continue;
+            }
+            match usage_number(value) {
+                Some(value) => {
+                    if used.is_none() {
+                        used = Some(value);
+                    }
+                }
+                None => {
+                    malformed = true;
+                    return;
+                }
+            }
+        }
+        if !known {
+            malformed = true;
+            return;
+        }
+        let Some(used) = used else {
+            return;
+        };
+        if windows.iter().any(|w: &LimitWindow| w.id == id) {
+            return;
+        }
+        let reset = if v["resets_at"].is_null() {
+            &v["resetsAt"]
+        } else {
+            &v["resets_at"]
+        };
+        let resets_at = usage_timestamp(reset);
+        if !reset.is_null() && resets_at.is_none() {
+            malformed = true;
+            return;
+        }
+        windows.push(LimitWindow {
+            id: id.into(),
+            used: used / 100.0,
+            minutes: Some(minutes),
+            resets_at,
+            model,
+        });
+    };
+    add("five_hour", &rate["five_hour"], 300, None);
+    add("seven_day", &rate["seven_day"], 10080, None);
+    if let Some(rows) = rate["limits"].as_array() {
+        for row in rows {
+            match row["kind"].as_str() {
+                Some("session") => add("five_hour", row, 300, None),
+                Some("weekly_all") => add("seven_day", row, 10080, None),
+                Some("weekly_scoped") => add_scoped_usage(&mut add, row),
+                _ => {}
+            }
+        }
+    }
+    if let Some(rows) = rate["model_scoped"].as_array() {
+        for row in rows {
+            add_scoped_usage(&mut add, row);
+        }
+    }
+    add(
+        "seven_day_sonnet",
+        &rate["seven_day_sonnet"],
+        10080,
+        Some("Sonnet".into()),
+    );
+    add(
+        "seven_day_opus",
+        &rate["seven_day_opus"],
+        10080,
+        Some("Opus".into()),
+    );
+    let invalid_scopes = ["limits", "model_scoped"]
+        .into_iter()
+        .any(|name| !rate[name].is_null() && !rate[name].is_array());
+    let extra = [&rate["extra_usage"], &answer["extra_usage"]]
+        .into_iter()
+        .find(|value| value.is_object())
+        .unwrap_or(&rate["extra_usage"]);
+    let mut extra_usage = None;
+    if extra["is_enabled"] == true
+        && extra["currency"].as_str().is_none_or(|code| code == "USD")
+    {
+        let divisor = 10f64.powf(
+            usage_number(&extra["decimal_places"])
+                .unwrap_or(2.0)
+                .clamp(0., 8.),
+        );
+        extra_usage = Some(PlanSpend {
+            amount: usage_number(&extra["used_credits"])
+                .unwrap_or(0.)
+                .max(0.0)
+                .round()
+                / divisor,
+            limit: usage_number(&extra["monthly_limit"])
+                .filter(|n| *n > 0.0)
+                .map(|n| n.round() / divisor),
+            resets_at: usage_timestamp(&extra["resets_at"]),
+        });
+    }
+    if available
+        && (malformed || invalid_scopes || windows.is_empty() && extra["is_enabled"] != true)
+    {
+        return None;
+    }
+    Some(PlanUsage {
+        windows,
+        extra_usage,
+        no_plan: !available,
+    })
+}
+
 impl Agent for Claude {
     fn conversation_files(
         &self,
@@ -351,9 +573,7 @@ impl Agent for Claude {
             if identity != current {
                 return Ok(None);
             }
-            use crate::session::{
-                DirectPlanReading, DirectPlanStatus, LimitWindow, PlanLimitReading, PlanSpend,
-            };
+            use crate::session::{DirectPlanReading, DirectPlanStatus, PlanLimitReading};
             // A failed read is still an observation of this confirmed account.
             // The previous windows and extras remain useful until a fresh answer.
             let answer = match result {
@@ -368,131 +588,19 @@ impl Agent for Claude {
                     return Ok(Some(DirectPlanReading::failed(mark, status)));
                 }
             };
-            let rate = &answer["rate_limits"];
-            if !rate.is_object() && answer["rate_limits_available"] != false {
-                return Ok(Some(DirectPlanReading::failed(
-                    mark,
-                    DirectPlanStatus::Changed,
-                )));
-            }
-            if answer["rate_limits_available"] != false
-                && ![
-                    "five_hour",
-                    "seven_day",
-                    "seven_day_sonnet",
-                    "seven_day_opus",
-                    "limits",
-                    "model_scoped",
-                    "extra_usage",
-                ]
-                .iter()
-                .any(|name| rate.get(*name).is_some())
-            {
-                return Ok(Some(DirectPlanReading::failed(
-                    mark,
-                    DirectPlanStatus::Changed,
-                )));
-            }
-            let mut windows = vec![];
-            let timestamp = |value: &Value| {
-                value
-                    .as_str()
-                    .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-                    .and_then(|at| at.as_millisecond().try_into().ok())
-                    .or_else(|| {
-                        let n = value
-                            .as_f64()
-                            .or_else(|| value.as_str()?.trim().parse().ok())?;
-                        (n.is_finite() && n > 0.).then_some(if n < 1e10 {
-                            (n * 1000.).round() as u64
-                        } else {
-                            n.round() as u64
-                        })
-                    })
-            };
-            let number = |value: &Value| {
-                value
-                    .as_f64()
-                    .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
-                    .filter(|v| v.is_finite())
-            };
-            let mut malformed = false;
-            let mut add = |id: &str, v: &Value, minutes: u32, model: Option<String>| {
-                if v.is_null() {
-                    return;
-                }
-                if let Some(used) = number(&v["utilization"]).or_else(|| number(&v["percent"])) {
-                    if windows.iter().any(|w: &LimitWindow| w.id == id) {
-                        return;
-                    }
-                    let resets_at = timestamp(&v["resets_at"]);
-                    if !v["resets_at"].is_null() && resets_at.is_none() {
-                        malformed = true;
-                        return;
-                    }
-                    windows.push(LimitWindow {
-                        id: id.into(),
-                        used: used / 100.0,
-                        minutes: Some(minutes),
-                        resets_at,
-                        model,
-                    });
-                } else {
-                    malformed = true;
-                }
-            };
-            add("five_hour", &rate["five_hour"], 300, None);
-            add("seven_day", &rate["seven_day"], 10080, None);
-            // The raw OAuth usage endpoint reports model weekly meters in
-            // limits[]. Native get_usage may instead flatten them to model_scoped[].
-            // Prefer the current scoped shape if both are present.
-            let scoped = rate["limits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|scope| scope["kind"] == "weekly_scoped");
-            for scope in scoped.chain(rate["model_scoped"].as_array().into_iter().flatten()) {
-                if let Some(model) = scope["scope"]["model"]["display_name"]
-                    .as_str()
-                    .or_else(|| scope["display_name"].as_str())
-                    .filter(|name| !name.is_empty())
-                {
-                    let id = format!(
-                        "seven_day_{}",
-                        model
-                            .to_ascii_lowercase()
-                            .chars()
-                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                            .collect::<String>()
-                    );
-                    add(&id, scope, 10080, Some(model.into()));
-                }
-            }
-            add(
-                "seven_day_sonnet",
-                &rate["seven_day_sonnet"],
-                10080,
-                Some("Sonnet".into()),
-            );
-            add(
-                "seven_day_opus",
-                &rate["seven_day_opus"],
-                10080,
-                Some("Opus".into()),
-            );
-            let invalid_scopes = ["limits", "model_scoped"].into_iter().any(|name| {
-                !rate[name].is_null() && !rate[name].is_array()
-            });
-            if answer["rate_limits_available"] != false
-                && (malformed || invalid_scopes || windows.is_empty() && rate["extra_usage"]["is_enabled"] != true)
-            {
+            let Some(PlanUsage {
+                windows,
+                extra_usage,
+                no_plan,
+            }) = parse_plan_usage(&answer)
+            else {
                 return Ok(Some(DirectPlanReading::failed(mark, DirectPlanStatus::Changed)));
-            }
+            };
             let mut direct = DirectPlanReading::windows(PlanLimitReading {
                 windows,
                 sign_in: Some(mark.clone()),
             });
-            if answer["rate_limits_available"] == false {
+            if no_plan {
                 direct.status = DirectPlanStatus::NoPlan;
             }
             let live_plan = match self.grants.profile_plan(&self.program, &current).await {
@@ -510,27 +618,7 @@ impl Agent for Claude {
                     .profile_plan(&current, &answer["rate_limit_tier"])
                     .await)
                 .or_else(|| plan_name(&answer["subscription_type"], &answer["rate_limit_tier"]));
-            let extra = &rate["extra_usage"];
-            if extra["is_enabled"] == true
-                && extra["currency"].as_str().is_none_or(|code| code == "USD")
-            {
-                let divisor = 10f64.powf(
-                    number(&extra["decimal_places"])
-                        .unwrap_or(2.0)
-                        .clamp(0., 8.),
-                );
-                direct.extra_usage = Some(PlanSpend {
-                    amount: number(&extra["used_credits"])
-                        .unwrap_or(0.)
-                        .max(0.0)
-                        .round()
-                        / divisor,
-                    limit: number(&extra["monthly_limit"])
-                        .filter(|n| *n > 0.0)
-                        .map(|n| n.round() / divisor),
-                    resets_at: timestamp(&extra["resets_at"]),
-                });
-            }
+            direct.extra_usage = extra_usage;
             direct.resets = self.grants.limits(&self.program).await;
             if direct.resets.is_none() && cfg!(target_os = "macos") {
                 direct.reset_unreadable=Some("Claude Code keeps this Mac's sign-in in the Keychain, so its resets show only from a Linux computer of yours signed in to Claude Code with the same account.".into());
@@ -929,4 +1017,94 @@ fn holder_session(record: &Record) -> Option<&str> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
     .then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const RECORDED_USAGE_2_1_348: &str =
+        include_str!("../tests/fixtures/claude-usage-2.1.348.jsonl");
+
+    fn millis(at: &str) -> u64 {
+        at.parse::<jiff::Timestamp>()
+            .expect("fixture timestamp")
+            .as_millisecond()
+            .try_into()
+            .expect("positive timestamp")
+    }
+
+    #[test]
+    fn claude_usage_2_1_348_with_null_meters_and_precise_percentages_is_read() {
+        let frame: Value =
+            serde_json::from_str(RECORDED_USAGE_2_1_348.trim()).expect("fixture is one reply");
+        assert_eq!(frame["type"], "control_response");
+        let answer = &frame["response"]["response"];
+        let usage = parse_plan_usage(answer).expect("the recorded 2.1.348 reply is readable");
+        assert!(!usage.no_plan);
+        let windows: Vec<_> = usage
+            .windows
+            .iter()
+            .map(|window| (window.id.as_str(), window.used, window.minutes, window.model.as_deref()))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                ("five_hour", 0.34, Some(300), None),
+                ("seven_day_opus", 0.11, Some(10080), Some("Opus")),
+            ]
+        );
+        assert_eq!(
+            usage.windows[0].resets_at,
+            Some(millis("2026-12-16T18:00:00Z"))
+        );
+        assert_eq!(
+            usage.windows[1].resets_at,
+            Some(millis("2026-12-21T00:00:00Z"))
+        );
+        assert!(usage.extra_usage.is_none());
+    }
+
+    #[test]
+    fn claude_usage_reads_unified_limit_rows_and_precise_percentage() {
+        let answer = json!({
+            "rate_limits_available": true,
+            "rate_limits": {
+                "limits": [
+                    {"kind":"session","utilization":null,"utilization_precise":33.5,"resets_at":1_700_000_000u64},
+                    {"kind":"weekly_all","percent":12,"resets_at":"2026-12-20T00:00:00Z"},
+                    {"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":7,"resets_at":1_700_003_600u64}
+                ],
+                "extra_usage": {"is_enabled": false}
+            }
+        });
+        let usage = parse_plan_usage(&answer).expect("unified limit rows are readable");
+        let windows: Vec<_> = usage
+            .windows
+            .iter()
+            .map(|window| (window.id.as_str(), window.used, window.resets_at))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                ("five_hour", 0.335, Some(1_700_000_000_000)),
+                ("seven_day", 0.12, Some(millis("2026-12-20T00:00:00Z"))),
+                ("seven_day_fable", 0.07, Some(1_700_003_600_000)),
+            ]
+        );
+        assert_eq!(usage.windows[2].model.as_deref(), Some("Fable"));
+    }
+
+    #[test]
+    fn claude_usage_rejects_a_truly_unreadable_answer() {
+        let answer = json!({
+            "rate_limits_available": true,
+            "rate_limits": {
+                "five_hour": {"utilization": 34, "resets_at": "2026-12-16T18:00:00Z"},
+                "seven_day": {"utilization": "malformed", "resets_at": "2026-12-21T00:00:00Z"}
+            }
+        });
+        assert!(parse_plan_usage(&answer).is_none());
+    }
 }
