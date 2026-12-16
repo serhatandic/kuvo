@@ -66,6 +66,8 @@ pub struct Checkpoint {
     pub skills_version: u8,
     #[serde(default)]
     pub token_version: u8,
+    #[serde(default)]
+    account_version: u8,
 }
 impl Checkpoint {
     pub(super) fn current_format(&self) -> bool {
@@ -73,6 +75,7 @@ impl Checkpoint {
             && self.lineage_version == 1
             && self.skills_version == 1
             && self.token_version == 1
+            && self.account_version == 1
     }
 }
 fn side(path: &Path, suffix: &str) -> PathBuf {
@@ -184,6 +187,7 @@ pub struct Session {
     pub title: Option<String>,
     pub node: super::insights::lineage::Node,
     pub seat: bool,
+    pub provider: Option<String>,
 }
 #[derive(Debug)]
 pub struct Record {
@@ -248,9 +252,10 @@ pub fn read(
         let col = |field: &'static str| if names.contains(field) { field } else { "NULL" };
         let metadata = col("metadata");
         let sql = format!(
-            "SELECT id,{},{},{metadata} FROM {table} WHERE id=?",
+            "SELECT id,{},{},{metadata},{} FROM {table} WHERE id=?",
             col("parent_id"),
-            col("title")
+            col("title"),
+            col("model")
         );
         headers.push(sql);
     }
@@ -264,6 +269,7 @@ pub fn read(
         lineage_version: 1,
         skills_version: 1,
         token_version: 1,
+        account_version: 1,
     };
     collect_headers(
         &read,
@@ -319,6 +325,7 @@ pub fn read(
                     }) && previous.history_version == 2
                         && previous.skills_version == 1
                         && previous.token_version == 1
+                        && previous.account_version == 1
                         && last.is_some_and(|last| last >= *before)
                         && previous.sign_in == sign_in
                 });
@@ -449,10 +456,15 @@ fn collect_headers(
                         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                         .unwrap_or_default();
                     let parent = row.get(1)?;
+                    let model: Option<String> = row.get(4)?;
+                    let provider = model
+                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                        .and_then(|model| model["providerID"].as_str().map(str::to_owned));
                     Ok(Session {
                         title: row.get(2)?,
                         node: super::insights::lineage::Node::from_metadata(parent, &meta),
                         seat: kuvo_engine::old_seat::note(&meta).is_some(),
+                        provider,
                     })
                 })
                 .optional()?;

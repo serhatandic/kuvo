@@ -985,3 +985,98 @@ async fn rail_orders_account_ids_by_recent_turns_across_computers() {
     insights.refresh_rail(now).unwrap();
     assert_eq!(order()[0], "codex#abcdefabcdefabcd");
 }
+
+#[tokio::test]
+async fn rail_counts_bot_started_opencode_go_turns_from_another_computer() {
+    use crate::usage::{insight_mail::Scope, limits, readings::{Source, Window}, settings};
+    let now = Timestamp::now().as_millisecond();
+    let mini_home = tempfile::tempdir().unwrap();
+    let mini = Service::new(mini_home.path().into(), "Mini".into(), "mini".into(), "fixture");
+    let folder = mini.home.join("data/opencode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let maker = folder.join("opencode.db");
+    let engine = Connection::open(&maker).unwrap();
+    engine.execute_batch(
+        "CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,parent_id TEXT,metadata TEXT,model TEXT);
+         CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,time_updated INTEGER,type TEXT,data TEXT);"
+    ).unwrap();
+    for n in 0..5 {
+        let session = format!("ses_bot_go_{n}");
+        let at = now - 60_000 + n * 1_000;
+        let model = json!({"id":"deepseek-v4.1-flash","providerID":"opencode-go"}).to_string();
+        let metadata = json!({"kuvo":{"startedBy":"ses_lead","by":{"bot":"bot_lead","name":"Lead"}}}).to_string();
+        engine.execute("INSERT INTO session_v2 VALUES(?,?,NULL,?,?)",
+            params![session,"Work",metadata,model]).unwrap();
+        engine.execute("INSERT INTO session_message VALUES(?,?,?,?,?,?)",
+            params![format!("m_user_{n}"),session,at,at,"user",
+                json!({"role":"user","time":{"created":at}}).to_string()]).unwrap();
+        engine.execute("INSERT INTO session_message VALUES(?,?,?,?,?,?)",
+            params![format!("m_assistant_{n}"),session,at+1000,at+1000,"assistant",
+                json!({"role":"assistant","model":{"providerID":"opencode-go","id":"deepseek-v4.1-flash"},
+                    "time":{"completed":at+1000},"tokens":{"input":10,"output":5,"cache":{"read":0,"write":0}}}).to_string()]).unwrap();
+    }
+    drop(engine);
+    let maker = maker.canonicalize().unwrap();
+    mini.peer_roster(Scope {
+        setup: Some("setup".into()), own: Some("mini".into()),
+        peers: BTreeMap::from([("studio".into(), "Studio".into())]),
+        ..Default::default()
+    }).unwrap();
+    mini.fold_engine(vec![maker], false).unwrap();
+    let mini_db = mini.open().unwrap();
+    let (provider, bot): (String, String) = mini_db.query_row(
+        "SELECT provider,bot FROM event WHERE human=1 AND session='ses_bot_go_0'", [],
+        |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!(provider, "opencode-go");
+    assert_eq!(bot, "bot_lead");
+    drop(mini_db);
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let settings = settings::Service::new(home.path().into(), setup.handle());
+    let limits = limits::Service::new(home.path().into(), settings.clone(), Default::default(),
+        "Studio".into(), "studio".into());
+    let insights = Service::new(home.path().into(), "Studio".into(), "studio".into(), "fixture")
+        .with_history(settings, limits.clone());
+    insights.peer_roster(Scope {
+        setup: Some("setup".into()), own: Some("studio".into()),
+        peers: BTreeMap::from([("mini".into(), "Mini".into())]),
+        ..Default::default()
+    }).unwrap();
+    for provider in ["claude-code", "codex-cli", "opencode-go"] {
+        let service = kuvo_agents::accounts::Provider::model_kind(provider).unwrap();
+        let account = limits::Account {
+            provider: provider.into(), service: serde_json::from_value(json!(service)).unwrap(),
+            account: (provider != "opencode-go").then(|| "default".into()),
+            identity: Some("abcdefabcdefabcd".into()), sign_in: provider.into(),
+            label: None, login: None, notice_card: None,
+        };
+        limits.observe(account, vec![Window {
+            id: "weekly".into(), used: 0.2, minutes: Some(10080),
+            resets_at: Some((now + 7 * DAY) as u64), read: now as u64, source: Source::Usage,
+            model: None, name: None, amount: None,
+        }], now as u64).unwrap();
+    }
+    let peer = limits.peer_snapshot(None, now as u64);
+    limits.peer_roster(&BTreeMap::from([("mini".into(), "Mini".into())]), None, now as u64);
+    limits.take_peer("mini", "Mini", peer, now as u64);
+    let db = insights.open().unwrap();
+    let mut seq = 0;
+    let mut add = |provider: &str, ago: i64| {
+        let key = format!("event-{seq}");
+        save_event(&db, &mut seq, now, json!({
+            "key":key,"session":"ses_fixture","computer":"studio","provider":provider,
+            "account":format!("studio/{provider}"),"at":now-ago,"human":true
+        }), None, None, None, None, None, None, None).unwrap();
+    };
+    add("claude-code", 10);
+    add("claude-code", 20);
+    add("codex-cli", 30);
+    drop(db);
+    let mail = mini.peer_page("studio", Default::default(), false).unwrap().unwrap();
+    assert!(insights.take_page("mini", mail).unwrap().is_some());
+    insights.refresh_rail(now).unwrap();
+    let order = limits.answer(now as u64)["data"]["rail"].as_array().unwrap().iter()
+        .map(|item| item["ring"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(order, ["opencode#abcdefabcdefabcd", "claude#abcdefabcdefabcd", "codex#abcdefabcdefabcd"]);
+}
