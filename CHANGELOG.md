@@ -26,6 +26,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Plans puts sandbox sizes side by side so you can compare prices and hardware. Each size shows the monthly or yearly total beside the quantity, above its buy button.
 - Click a usage circle to keep its card open. Drag the mark on either bar to pause that account at a usage limit, or drag to the end to turn pausing off.
+- A usage circle shows the same card on hover as on click, all usage numbers are percent used, and resting on a pause slider explains it.
 - Drag the mark on the Activity context bar to choose when a conversation is summarized. Activity groups subagents in one row and clears the red failure count when you open the session.
 
 - Plan limits show actual usage and reset times. Kuvo no longer predicts when a plan will run out or sends notices based on those predictions.

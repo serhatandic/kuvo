@@ -96,6 +96,8 @@ pub struct LimitSlider {
     pub position: f32,
     pub dragging: bool,
     pub ink: Hsla,
+    /// Named for tests on its meter, where the caller has a name for it.
+    pub selector: Option<gpui::SharedString>,
 }
 
 impl LimitSlider {
@@ -128,6 +130,11 @@ impl LimitSlider {
         } else {
             thumb
         };
+        let meter = Meter::new(self.reading).thin().color(self.fill);
+        let meter = match self.selector {
+            Some(selector) => meter.selector(selector),
+            None => meter,
+        };
         div()
             .relative()
             .w_full()
@@ -136,7 +143,7 @@ impl LimitSlider {
             .flex()
             .flex_col()
             .justify_center()
-            .child(Meter::new(self.reading).thin().color(self.fill))
+            .child(meter)
             .child(thumb)
     }
 }
@@ -173,6 +180,10 @@ pub struct UsageTrack {
     pub usage: gpui::SharedString,
     pub preview: gpui::SharedString,
     pub slider: LimitSlider,
+    /// Named for tests: the line's percentage and its reset words.
+    pub percent_selector: Option<gpui::SharedString>,
+    pub reset_selector: Option<gpui::SharedString>,
+    pub reset_words_selector: Option<gpui::SharedString>,
 }
 
 impl UsageTrack {
@@ -180,6 +191,28 @@ impl UsageTrack {
         let c = &cx.theme().colors;
         let dragging = self.slider.dragging;
         let show_reset = !self.reset.is_empty();
+        let reset_words = self.reset.clone();
+        let reset = show_reset.then(|| {
+            let words = match self.reset_words_selector.clone() {
+                Some(selector) => div().debug_selector(move || selector.to_string()).child(reset_words.clone()),
+                None => div().child(reset_words.clone()),
+            };
+            let reset = div().flex_none().text_ui(TypeSize::Caption).child(words);
+            match self.reset_selector.clone() {
+                Some(selector) => reset.debug_selector(move || selector.to_string()).into_any_element(),
+                None => reset.into_any_element(),
+            }
+        });
+        let usage_text = if dragging { self.preview.clone() } else { self.usage.clone() };
+        let percent = div().flex_none().medium().text_color(if dragging { c.accent_text } else { c.text });
+        let percent = match self.percent_selector.clone() {
+            Some(selector) => {
+                let outer = selector.clone();
+                let inner = format!("{selector}-{usage_text}");
+                percent.debug_selector(move || outer.to_string()).child(div().debug_selector(move || inner.clone()).child(usage_text))
+            }
+            None => percent.child(usage_text),
+        };
         let head = div()
             .flex()
             .items_center()
@@ -187,13 +220,9 @@ impl UsageTrack {
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(div().min_w_0().flex_1().truncate().child(self.name))
-            .children(show_reset.then(|| div().flex_none().text_ui(TypeSize::Caption).child(self.reset)))
+            .children(reset)
             .children(show_reset.then_some("·"))
-            .child(div().flex_none().medium().text_color(if dragging { c.accent_text } else { c.text }).child(if dragging {
-                self.preview
-            } else {
-                self.usage
-            }));
+            .child(percent);
         div()
             .px(space::S3)
             .pt(space::S3)

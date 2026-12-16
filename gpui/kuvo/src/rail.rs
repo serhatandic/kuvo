@@ -879,6 +879,7 @@ impl Rings {
                     self.grey_on_time(cx);
                     self.forget_selection();
                     self.read_pin_receipt(cx);
+                    self.read_caps(cx);
                 }
                 self.opening = None;
             } else {
@@ -890,6 +891,7 @@ impl Rings {
                             this.grey_on_time(cx);
                             this.forget_selection();
                             this.read_pin_receipt(cx);
+                            this.read_caps(cx);
                             cx.notify();
                         }
                     })
@@ -1014,6 +1016,7 @@ impl Rings {
         self.grey_on_time(cx);
         self.more = ix >= self.drawn;
         self.select_account(row.to_owned(), cx);
+        self.read_caps(cx);
         true
     }
 
@@ -1023,6 +1026,7 @@ impl Rings {
         self.card = Some(ix);
         self.forget_selection();
         self.read_pin_receipt(cx);
+        self.read_caps(cx);
         cx.notify();
     }
 
@@ -1250,7 +1254,7 @@ pub fn level_color(level: Level, cx: &App) -> Hsla {
     }
 }
 
-/// The colour of a level's words ("12% left"): the level's own, with the amber for words.
+/// The colour of a level's words ("12% used"): the level's own, with the amber for words.
 pub(crate) fn level_words_color(level: Level, cx: &App) -> Hsla {
     match level {
         Level::Near => cx.theme().colors.warning_text,
@@ -1263,13 +1267,13 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
     let c = cx.theme().colors.clone();
     let hover = c.hover;
     // The box's rings (`rows[].rings`): its short window outside and its long one inside, one
-    // where it says one; each filled with what's left of it (a full ring, all of it), coloured by
-    // the box's level. A plan with no window has an empty track. Each ring whose reading the box
-    // says is old (its own `state`, or past its `freshUntil` even with no word since; from a box
-    // before that, its card's `stale`) is drawn muted, never in a level's colour.
+    // where it says one; each filled with what's used of it, coloured by the box's level. A plan
+    // with no window has an empty track. Each ring whose reading the box says is old (its own
+    // `state`, or past its `freshUntil` even with no word since; from a box before that, its
+    // card's `stale`) is drawn muted, never in a level's colour.
     let rings: Vec<_> = account.each_ring().collect();
-    // The box's arc (`meter`): what's left of the window that stops the account, in its tone,
-    // while it's current; else unknown, a bare track. (A box before it: the account's rings.)
+    // The box's arc (`meter`): how much of the window that stops the account is used, in its
+    // tone, while it's current; else unknown, a bare track. (A box before it: the account's rings.)
     let meter = shown.item.meter.as_ref();
     let drawn_arcs = if meter.is_some() { 1 } else { rings.len() };
     let arcs_drawn: Vec<AnyElement> = if let Some(meter) = meter {
@@ -1279,6 +1283,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
             (Some(_), Some(color)) => (color, "level", c.border),
             _ => (c.text_muted, "muted", c.border),
         };
+        let used = left.map_or(0., |left| 1. - left);
         let selector = format!("ring-{}-arc-0", account_key(account));
         let drawn = format!("ring-{}-arc-0-{how}", account_key(account));
         vec![
@@ -1288,7 +1293,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                 .top_0()
                 .left_0()
                 .size(RING)
-                .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(RING).child(arcs(RING, STROKE, left.unwrap_or(0.), color, track)))
+                .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(RING).child(arcs(RING, STROKE, used, color, track)))
                 .into_any_element(),
         ]
     } else if rings.is_empty() {
@@ -1311,7 +1316,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                     .top(inset)
                     .left(inset)
                     .size(size)
-                    .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(size).child(arcs(size, STROKE, 1. - *used, color, c.border)))
+                    .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(size).child(arcs(size, STROKE, *used, color, c.border)))
                     .into_any_element()
             })
             .collect()
@@ -1700,7 +1705,7 @@ fn ledger_row() -> gpui::Div {
 /// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
 /// the box says it ("Updated 3m ago" or "1 of 4 limits current"), and its ↻, which reads
 /// them again (turning while it does).
-fn ledger_head(selected: Option<&Account>, pin: Option<AnyElement>, service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
+fn ledger_head(selected: Option<&Account>, service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
         Some(mark) => mark.in_tile(px(14.)).into_any_element(),
@@ -1712,9 +1717,9 @@ fn ledger_head(selected: Option<&Account>, pin: Option<AnyElement>, service: &st
     } else {
         Icon::new(IconName::Refresh).size(IconSize::XSmall).color(c.text_faint).into_any_element()
     };
-    let tip = match (&updated, refreshing, selected.is_some()) {
-        (_, true, _) => "Refreshing limits…".to_owned(),
-        (Some(time), false, true) => format!("Refresh usage · {time}"),
+    let tip = match (&updated, refreshing) {
+        (_, true) => "Refreshing limits…".to_owned(),
+        (Some(time), false) if selected.is_some() => format!("Refresh usage · {time}"),
         _ => "Refresh limits".to_owned(),
     };
     let insights = selected.map(|account| {
@@ -1751,7 +1756,6 @@ fn ledger_head(selected: Option<&Account>, pin: Option<AnyElement>, service: &st
         .child(mark)
         .child(div().id("usage-title").debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text)
             .child(title).when_some(full_title, |d, title| d.tooltip(move |_, cx| Tooltip::new(title.clone()).build(cx))))
-        .children(pin)
         .children(old.map(|old| div().debug_selector(|| "ring-card-aside".into()).flex_none().text_color(c.text_faint).child(old)))
         .children(said.clone().map(|(words, tip, refused)| {
             div().id("pin-notice").debug_selector(|| "ring-card-pin-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption)
@@ -1759,7 +1763,7 @@ fn ledger_head(selected: Option<&Account>, pin: Option<AnyElement>, service: &st
                 .child(div().debug_selector(move || format!("pin-notice-{words}")).child(words))
                 .tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx))
         }))
-        .children(updated.filter(|_| selected.is_none() && said.is_none()).map(|updated| {
+        .children(updated.filter(|_| said.is_none()).map(|updated| {
             // (Named for tests with its words too: "ring-card-updated-Updated 2m ago".)
             let selector = format!("ring-card-updated-{updated}");
             div().debug_selector(|| "ring-card-updated".into()).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(div().debug_selector(move || selector).child(updated))
@@ -1799,7 +1803,7 @@ fn line_stale(account: &Account, line: &CardLine, now: f64) -> bool {
 }
 
 /// A window's bar, % and reset columns, coloured as the box says it stands; an old reading muted.
-/// Named for tests from `prefix`: its bar "…-muted" or "…-toned", its % "…-percent-<how>".
+/// Named for tests from `prefix`: its bar "…-muted" or "…-toned", its % "…-percent-<how>-<used>%".
 fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx: &App) -> Vec<AnyElement> {
     let c = cx.theme().colors.clone();
     let stale = line_stale(account, line, now);
@@ -1810,6 +1814,7 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
     }
     let used_up = line.tone == CardTone::Danger && !stale;
     let left = line.left.clamp(0., 1.);
+    let used = (1. - left).clamp(0., 1.);
     let fill = if stale { c.text_faint } else { tone_color(line.tone, cx).unwrap_or(c.text_faint) };
     let (percent_color, how) = match line.tone {
         _ if stale => (c.text_faint, "muted"),
@@ -1818,8 +1823,10 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
         _ => (c.text, "calm"),
     };
     let percent_selector = format!("{prefix}-percent-{how}");
-    let bar = kuvo_ui::Meter::new(left).selector(bar_selector).width(sized(BAR_WIDTH)).thin().used_up(used_up).color(fill);
-    let percent = kuvo_ui::column(PERCENT_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || percent_selector).text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
+    let percent_words = format!("{}%", (used * 100.).round() as u32);
+    let percent_value = format!("{percent_selector}-{percent_words}");
+    let bar = kuvo_ui::Meter::new(used).selector(bar_selector).width(sized(BAR_WIDTH)).thin().used_up(used_up).color(fill);
+    let percent = kuvo_ui::column(PERCENT_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || percent_selector).text_color(percent_color).child(div().debug_selector(move || percent_value.clone()).child(percent_words));
     let when_selector = format!("{prefix}-when");
     // (Named for tests with its words too: "…-when-2h 10m".)
     let when = kuvo_ui::column(WHEN_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || when_selector).text_color(if stale { c.text_faint } else { c.text_muted }).children(resets_of(line, now).map(|words| {
@@ -2050,19 +2057,13 @@ fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating:
         }
     });
     let rest = account_rest(account, card, now, state, cx);
-    let pin = (state.controls.pinned && !item.pin_options.is_empty()).then(|| {
-        pin_slot(pin_of(item, account, card, state), &account_key(account), "usage-head".into(), cx)
-    });
-    let title = if state.controls.pinned && !card.name.is_empty() && !card.title.contains(&card.name) {
-        format!("{} · {}", card.title, card.name)
-    } else { card.title.clone() };
-    let choice = (!state.controls.pinned && !item.pin_options.is_empty()).then(|| {
+    let choice = (!item.pin_options.is_empty()).then(|| {
         account_row(account, card, true, Some(pin_of(item, account, card, state)), now, cx)
     });
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(state.controls.pinned.then_some(account), pin, &account.service, title, old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .child(ledger_head(Some(account), &account.service, card.title.clone(), old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         .children(choice)
         .children(rows)
         .children(rest)
@@ -2115,7 +2116,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         .min_h_0()
         .flex()
         .flex_col()
-        .child(ledger_head(marked.get(selected).filter(|_| state.controls.pinned).map(|(a, _)| *a), None, &service, item.title.clone(), None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .child(ledger_head(marked.get(selected).map(|(account, _)| *account), &service, item.title.clone(), None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         // (Past six, or past the window's room, the list scrolls: its height is the same whichever
         // is selected, as all the rest's is.)
         .child(

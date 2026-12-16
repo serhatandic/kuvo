@@ -262,8 +262,9 @@ fn meters(cx: &App) -> impl IntoElement {
                 usage: "42%".into(),
                 preview: "Pause at 80% used".into(),
                 slider: kuvo_ui::limits::LimitSlider {
-                    reading: 0.42, position: 0.8, fill: c.success, ink: c.text, dragging: false,
+                    reading: 0.42, position: 0.8, fill: c.success, ink: c.text, dragging: false, selector: None,
                 },
+                percent_selector: None, reset_selector: None, reset_words_selector: None,
             }.row(cx, |strip| strip.into_any_element())))
             .child(kuvo_ui::limits::provider_stack(["claude", "codex", "grok"].map(|s| (s.into(), kuvo_ui::icon::Mark::of_service(s))), cx))
             .into_any_element(),

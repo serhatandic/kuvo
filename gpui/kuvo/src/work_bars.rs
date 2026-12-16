@@ -1673,6 +1673,7 @@ impl ActivityCard {
                 reading: size.used as f32 / window as f32, position, dragging,
                 fill: if near { c.warning } else { c.text_muted },
                 ink: if dragging { c.accent } else if near { c.warning } else { c.text },
+                selector: None,
             }.strip(cx);
             if bars.saving_summary { return Some(strip.into_any_element()); }
             let activity = self.activity.clone();
