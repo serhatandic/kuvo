@@ -106,6 +106,7 @@ impl Agent for Fixture {
                     provisional: false,
                     context: None,
                 }],
+                ..Default::default()
             })
         })
     }
