@@ -37,8 +37,8 @@ HEADER
     section "Model Context Protocol OAuth client" 1.32.2 https://github.com/modelcontextprotocol/typescript-sdk \
         "Bundled only in the TypeScript bridge pack’s bin/kuvo-link.js with the runtime dependencies listed below." \
         Licenses/marketplace-oauth.txt
-    section models.dev "(logos, 2026-11-01)" https://models.dev \
-        "Providers' logos in gpui/assets/marks/providers, unchanged. Each logo is its owner's trademark, shown only to name its provider." \
+    section models.dev "(logos)" https://models.dev \
+        "Providers' logos in gpui/assets/marks/providers and gpui/assets/marks/opencode. Each logo is its owner's trademark, shown only to name its provider." \
         Licenses/models.dev.txt
     section GPUI "(Zed, rev dc93abce)" https://github.com/zed-industries/zed/tree/main/crates/gpui \
         "The UI framework of the GPUI client in gpui/. Parts of gpui/kuvo_ui/src/text_field are adapted from its examples/input.rs. Every Rust crate the client builds on, and its license, is listed in gpui/LICENSES-DEPS.md." \

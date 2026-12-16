@@ -435,9 +435,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-models.dev (logos, 2026-11-01)
+models.dev (logos)
 https://models.dev
-Providers' logos in gpui/assets/marks/providers, unchanged. Each logo is its owner's trademark, shown only to name its provider.
+Providers' logos in gpui/assets/marks/providers and gpui/assets/marks/opencode. Each logo is its owner's trademark, shown only to name its provider.
 
 MIT License
 
