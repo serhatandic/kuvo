@@ -966,6 +966,20 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn edit_hold<'a>(&'a self, id: &'a str, item: &'a str, hold: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            self.runs()?.edit_hold(id.to_owned(), item.to_owned(), hold).await
+        })
+    }
+
+    fn renew_edit<'a>(&'a self, id: &'a str, item: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            self.runs()?.renew_edit(id.to_owned(), item.to_owned()).await
+        })
+    }
+
     fn interrupt<'a>(&'a self, id: &'a str, resume: bool) -> AgentCall<'a, bool> {
         Box::pin(async move { self.runs()?.interrupt_and(id.to_owned(), resume).await })
     }

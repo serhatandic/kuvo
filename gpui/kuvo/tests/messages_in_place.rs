@@ -6,6 +6,7 @@
 //! send as new. Keys and clicks go through the window.
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use std::time::Duration;
 use kuvo::composer::Composer;
 use kuvo::conversation::{ConversationView, read_now};
 use kuvo_box::follow::ConversationUpdate;
@@ -162,7 +163,48 @@ fn a_queued_message_is_edited_in_its_place_and_what_was_written_comes_back(cx: &
     cx.run_until_parked();
     assert!(bounds(cx, "editing-strip").is_none());
     assert_eq!(text(&composer, cx), "Half a thought");
-    assert_eq!(stand_in.queue_asked(), vec!["edit msg_q1"], "nothing saved");
+    assert_eq!(stand_in.queue_asked(), vec!["edit msg_q1", "cancel msg_q1"], "nothing saved, the edit let go");
+    assert_eq!(stand_in.queue_of(SESSION)[0]["id"], "msg_q1", "the original still queued");
+    assert_eq!(stand_in.queue_of(SESSION)[0]["words"], "Then do the same for the password field, and the username", "its saved words");
+}
+
+#[gpui::test]
+fn an_open_edit_renews_its_hold_at_once_and_again_when_typing_after_a_pause(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx, view, _) = in_place(cx);
+    follow(&view, &workspace, cx);
+    click(cx, "queue-more-msg_q1");
+    click(cx, "menu-item-Edit");
+    cx.run_until_parked();
+    assert_eq!(stand_in.queue_renewed(), vec!["renew msg_q1"], "renewed straight away on opening");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.simulate_input(" and more");
+    cx.run_until_parked();
+    assert_eq!(stand_in.queue_renewed(), vec!["renew msg_q1", "renew msg_q1"], "renewed straight away after the typing pause");
+}
+
+#[gpui::test]
+fn a_queued_message_open_for_editing_is_held_at_turn_end_and_saves_its_change_once(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx, view, composer) = in_place(cx);
+    follow(&view, &workspace, cx);
+    click(cx, "queue-more-msg_q1");
+    click(cx, "menu-item-Edit");
+    // The turn ends while it's open: the box keeps it queued, not handed over.
+    stand_in.deliver_waiting(SESSION, "msg_q1");
+    assert_eq!(stand_in.queue_of(SESSION).iter().filter(|row| row["id"] == "msg_q1").count(), 1, "still queued while edited");
+    assert!(stand_in.messages_of(SESSION).iter().all(|row| row["id"] != "msg_q1"), "not delivered meanwhile");
+    // Saved with the turn ended: the changed words go in its place, once.
+    stand_in.set_running(SESSION, false);
+    set_text(&composer, "Then do the same for the password field, now", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(stand_in.queue_asked(), vec!["edit msg_q1"], "saved in place");
+    assert!(stand_in.queue_of(SESSION).iter().all(|row| row["id"] != "msg_q1"), "left the queue once");
+    let rows: Vec<_> = stand_in.messages_of(SESSION).into_iter().filter(|row| row["id"] == "msg_q1").collect();
+    assert_eq!(rows.len(), 1, "delivered once");
+    assert_eq!(rows[0]["text"], "Then do the same for the password field, now");
+    follow(&view, &workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.entries().iter().filter(|entry| entry.key() == "msg_q1").count()), 1, "once in the conversation");
+    assert!(bounds(cx, "editing-strip").is_none());
 }
 
 #[gpui::test]
@@ -173,8 +215,8 @@ fn an_edit_the_agent_beat_says_it_already_went_and_keeps_the_change_to_send_as_n
     cx.run_until_parked();
     click(cx, "queue-more-msg_q1");
     click(cx, "menu-item-Edit");
-    // The run ends and its box hands it to the agent while it's being edited.
-    stand_in.deliver_waiting(SESSION, "msg_q1");
+    // The run ends and its box hands it to the agent while it's being edited (already out).
+    stand_in.deliver_waiting_anyway(SESSION, "msg_q1");
     set_text(&composer, "Then do the same for the username", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -228,6 +270,6 @@ fn editing_another_message_while_one_is_open_asks_to_save_or_discard_it_first(cx
     assert!(bounds(cx, "editing-ask").is_some(), "asks first");
     click(cx, "editing-ask-discard");
     assert_eq!(text(&composer, cx), "Then write the changelog line", "the other one open");
-    assert!(stand_in.queue_asked().is_empty(), "the first let go unsaved");
+    assert_eq!(stand_in.queue_asked(), vec!["cancel msg_q1"], "the first let go unsaved");
     assert!(bounds(cx, &format!("editing-{second}")).is_some());
 }

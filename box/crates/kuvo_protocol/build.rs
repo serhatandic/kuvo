@@ -20,6 +20,7 @@ mod project_removal;
 mod project_remote;
 mod remove_kuvo;
 mod rehome_import;
+mod queue_edit;
 mod queue_preferences;
 mod queue_words;
 mod rental_export;
@@ -305,6 +306,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     project_place::extend(&mut answers)?;
     remove_kuvo::extend(&mut answers)?;
     installed_app::extend(&mut answers)?;
+    queue_edit::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
     queue_words::extend(&mut answers)?;
     rental_export::extend(&mut answers)?;

@@ -131,6 +131,12 @@ pub struct Input {
     /// Kept for a resident that takes this one's place: it goes first there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// Open for editing (`queue.edit`): held until it's saved or let go.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit_hold: bool,
+    /// When the open edit's lease runs out (ms since epoch); 0 while not held.
+    #[serde(default, rename = "editLease", skip_serializing_if = "is_zero_lease")]
+    pub edit_lease: u64,
     /// How many times it was edited while it waited: an edit names the one it changes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub revision: u32,
@@ -140,6 +146,10 @@ pub struct Input {
 
 fn is_zero(revision: &u32) -> bool {
     *revision == 0
+}
+
+fn is_zero_lease(lease: &u64) -> bool {
+    *lease == 0
 }
 
 impl Input {
@@ -173,6 +183,8 @@ impl Input {
             synthetic: None,
             card_answer: None,
             held: false,
+            edit_hold: false,
+            edit_lease: 0,
             revision: 0,
             other: Map::new(),
         }
@@ -257,6 +269,9 @@ impl Input {
         }
         if self.send_now {
             listed["sendNow"] = true.into();
+        }
+        if self.edit_hold {
+            listed["editHold"] = true.into();
         }
         // keep_for_next changes delivery to steer for recovery. While preparing
         // a new turn this is still a queued start, not a steer into a running turn.
@@ -538,7 +553,7 @@ pub fn next_in_line(
     handing: impl Fn(&str) -> bool,
 ) -> Option<usize> {
     let free = |input: &Input| input.steer_receipt.is_none()
-        && input.start_state != Some(StartState::Handing) && !handing(&input.id);
+        && input.start_state != Some(StartState::Handing) && !input.edit_hold && !handing(&input.id);
     // An answer can arrive while the failing turn is still listed as running.
     // Its durable Send Now applies only to that answer. Stop clears it.
     let mut next = line.iter().position(|input| {

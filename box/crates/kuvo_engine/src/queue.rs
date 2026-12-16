@@ -187,6 +187,12 @@ struct Waiting {
     payload_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "sendNow")]
     send_now: bool,
+    /// Open for editing (`queue.edit`): not sent until saved or let go.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "editHold")]
+    edit_hold: bool,
+    /// When the open edit's lease runs out (ms since epoch); 0 while not held.
+    #[serde(default, skip_serializing_if = "is_zero_ms", rename = "editLease")]
+    edit_lease: u64,
     /// The box's news of the conversation's sessions: other messages go ahead of it (`order`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     news: bool,
@@ -194,6 +200,10 @@ struct Waiting {
 
 fn is_zero(revision: &u32) -> bool {
     *revision == 0
+}
+
+fn is_zero_ms(ms: &u64) -> bool {
+    *ms == 0
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -229,6 +239,8 @@ pub(crate) struct Inbox {
     pub(crate) unconfirmed: bool,
     #[serde(rename = "sendNow", default)]
     send_now: bool,
+    #[serde(default, rename = "editHold")]
+    edit_hold: bool,
     #[serde(rename = "type")]
     kind: Option<String>,
     text: Option<String>,
@@ -661,6 +673,8 @@ impl QueueStore {
             revision: 0,
             payload_revision: None,
             send_now: false,
+            edit_hold: false,
+            edit_lease: 0,
             news: is_news(prompt.metadata.as_ref()),
         };
         self.put(session, |state| {
@@ -858,6 +872,8 @@ impl Queue {
                 let mut shown = row.clone();
                 shown.payload_revision = None;
                 shown.send_now = false;
+                shown.edit_hold = false;
+                shown.edit_lease = 0;
                 shown.news = false;
                 shown
             }).collect::<Vec<_>>());
@@ -885,7 +901,11 @@ impl Queue {
     // While the agent gathers news, it mustn't block a later queued message
     // or a failure. Keep the person's order within each group.
     fn next<'a>(&'a self, inbox: &'a [Inbox]) -> Option<&'a str> {
-        self.order(inbox).into_iter().min_by_key(|id| {
+        let open_edit = |id: &str| {
+            self.waiting.iter().any(|row| row.id == id && row.edit_hold)
+                || inbox.iter().any(|row| row.id == id && row.edit_hold)
+        };
+        self.order(inbox).into_iter().filter(|id| !open_edit(id)).min_by_key(|id| {
             // The first timer wakes the whole batch. A known result has none.
             inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
                 item.metadata().and_then(|m| kuvo_store::message_origin::routine_deadline(&m["kuvo"]))
@@ -1559,6 +1579,9 @@ async fn advance_batch(
         .await
         .map_err(save_failed)?;
     if how == Advance::AfterTurn && current.paused { return Ok(false); }
+    if current.waiting.iter().any(|row| row.id == id && row.edit_hold) {
+        return Ok(false);
+    }
     // (Resumed as of before it's sent: its turn may end at once, at a limit, before the send
     // answers, and that end holds it again, #5749.)
     let sending = disk::now();
@@ -1587,6 +1610,9 @@ async fn advance_batch(
         return Ok(false);
     };
     if item.unconfirmed && how != Advance::RetryNow {
+        return Ok(false);
+    }
+    if item.edit_hold {
         return Ok(false);
     }
     // Releasing routine news lets the agent's timer or next prompt take it.
@@ -1740,6 +1766,8 @@ pub(crate) async fn pack_move(
                 let mut shown = shown.clone();
                 shown.payload_revision = None;
                 shown.send_now = false;
+                shown.edit_hold = false;
+                shown.edit_lease = 0;
                 message.send_now = false;
                 shown.files = file_names(&message.files);
                 CarriedWaiting { shown, message }
@@ -1767,6 +1795,8 @@ pub(crate) async fn pack_move(
                         revision: 0,
                         payload_revision: None,
                         send_now: false,
+                        edit_hold: false,
+                        edit_lease: 0,
                         news: is_news(entry.metadata()),
                     },
                     message: Prompt {
@@ -3026,7 +3056,28 @@ async fn scan_agents(engine: &Engine) {
     let Ok(index) = engine.queues.index().await else {
         return;
     };
-    for (session, state) in index {
+    for (session, mut state) in index {
+        // A persisted open-edit hold has no editor after a restart: let it go before deciding
+        // what the queue does now (it goes on as if Esc had been pressed).
+        if state.waiting.iter().any(|row| row.edit_hold || row.edit_lease != 0) {
+            let _turn = engine.turn(&session).await;
+            let _admitted = crate::session_move::admit(engine, &session, None).await;
+            match engine
+                .queues
+                .put(&session, |queue| {
+                    for row in &mut queue.waiting {
+                        row.edit_hold = false;
+                        row.edit_lease = 0;
+                    }
+                })
+                .await
+            {
+                Ok(cleared) => state = cleared,
+                Err(error) => {
+                    eprintln!("Kuvo could not release the edited waiting message in {session}: {error}");
+                }
+            }
+        }
         if state.waiting.iter().any(|row| row.payload_revision.is_some()) {
             let _turn = engine.turn(&session).await;
             if let Ok(current) = engine.queues.get(&session).await {

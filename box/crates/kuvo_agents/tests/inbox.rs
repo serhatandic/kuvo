@@ -2196,6 +2196,173 @@ async fn an_edit_while_its_handed_over_waits_and_never_sends_it_twice() {
     assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == handed.as_str()).count(), 1);
 }
 
+// While a queued message is open for editing, the turn's end doesn't deliver it: Save sends the
+// changed words in its place, once, as soon as it's let go with nothing running.
+#[tokio::test]
+async fn a_queued_message_open_for_editing_waits_at_turn_end_and_saves_once_as_changed() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_hold_save");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"], "held open for editing at the turn's end");
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| (input.id.as_str(), input.text.as_str(), input.edit_hold, input.delivery)).collect::<Vec<_>>(), [(queued.as_str(), "original", true, Delivery::Queue)]);
+    let edited = case.runs.edit_input(id.clone(), queued.clone(), edit("changed", 0)).await.unwrap();
+    assert_eq!(edited, Edited::Changed(1));
+    until("the saved message", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "changed"], "the changed words delivered once");
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "changed");
+    assert!(case.inbox(&id).await.is_empty());
+}
+
+// Esc lets an open edit go without saving: the original is queued again in its place, not
+// delivered by a next-step handoff while open, and goes once after the turn ends.
+#[tokio::test]
+async fn a_queued_message_open_for_editing_is_put_back_as_queued_unchanged_by_esc() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_hold_esc");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.runs.advance_line(id.clone(), queued.clone(), true).await.unwrap();
+    assert_eq!(case.runs(), ["first"], "held against a next-step handoff");
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| (input.id.as_str(), input.text.as_str(), input.edit_hold, input.delivery, input.send_now)).collect::<Vec<_>>(), [(queued.as_str(), "original", true, Delivery::Queue, false)]);
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), false).await.unwrap());
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| (input.id.as_str(), input.text.as_str(), input.edit_hold, input.delivery)).collect::<Vec<_>>(), [(queued.as_str(), "original", false, Delivery::Queue)], "the original is queued again");
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    until("the original message", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+}
+
+// Esc after the turn ended lets the original go on right away, queued, once.
+#[tokio::test]
+async fn esc_after_the_turn_ended_sends_the_original_queued_once() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_hold_esc_end");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"]);
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), false).await.unwrap());
+    until("the original message", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+}
+
+// When the editor stops renewing its lease, the queued message is released as Esc would let it
+// go: the original goes on once, at the turn's end.
+#[tokio::test]
+async fn a_queued_message_open_for_editing_is_released_when_its_lease_lapses() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_lease_lapse");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"], "held while the edit is open");
+    let line = case.inbox(&id).await;
+    assert!(line[0].edit_hold && line[0].edit_lease > 0, "held on a lease");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    until("the original after the lease lapsed", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+}
+
+// Renewed on every slow relay heartbeat (10 s plus delay) for minutes, the edit is never released
+// early; once renewals stop, the original goes after the lease.
+#[tokio::test]
+async fn an_edit_renewed_on_slow_heartbeats_stays_held_for_minutes_and_goes_after_the_lease() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_long");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    let before = kuvo_store::now_ms_u64();
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    let line = case.inbox(&id).await;
+    assert!(line[0].edit_lease >= before.saturating_add(kuvo_store::EDIT_HOLD_LEASE_MS), "held on a lease longer than any heartbeat");
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    tokio::time::pause();
+    for _ in 0..15 {
+        tokio::time::advance(Duration::from_secs(12)).await;
+        assert!(case.runs.renew_edit(id.clone(), queued.clone()).await.unwrap(), "still held when renewing");
+    }
+    assert_eq!(case.runs(), ["first"], "never released during three minutes of slow heartbeats");
+    assert!(case.inbox(&id).await.iter().any(|input| input.id == queued && input.edit_hold));
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    until("the original after the lease", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+}
+
+// A stored edit hold with no live editor is let go when the resident starts again, and its
+// original queued message goes on once.
+#[tokio::test]
+async fn a_restart_releases_a_stored_edit_hold_and_delivers_the_original_once() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_restart");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"]);
+    let stored = case.store.line(&id).await.unwrap().unwrap();
+    assert!(stored.iter().any(|input| input.id == queued && input.edit_hold), "the hold is persisted");
+    case.restart().await;
+    until("the original after the restart", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+    assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+    assert!(case.inbox(&id).await.is_empty());
+}
+
 /// The next message said delivered in `events`: its id.
 async fn said_delivered(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) -> String {
     loop {

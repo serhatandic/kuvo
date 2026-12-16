@@ -44,6 +44,10 @@ pub fn now_ms_u64() -> u64 {
     u64::try_from(since_epoch().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// How long an open edit holds its queued message without the editor renewing it: longer than
+/// the slowest heartbeat on any path (10 s through the relay, 5 s locally, plus network jitter).
+pub const EDIT_HOLD_LEASE_MS: u64 = 60_000;
+
 /// Seconds since 1970 on this computer's clock.
 pub fn now_secs() -> i64 {
     i64::try_from(since_epoch().as_secs()).unwrap_or(i64::MAX)

@@ -1511,6 +1511,14 @@
       "area": "sessions",
       "description": "Save a waiting message's words in its place, from the revision it was opened at. One still being handed to the agent from this box's paused queue is waited for (a bounded while) before the box says it's busy. Refused because it went, was taken back or was changed meanwhile, `note` is what to say beside the change still held."
     },
+    "POST kuvo/sessions/:id/queue/:item/edit/cancel": {
+      "area": "sessions",
+      "description": "Let an open edit go without saving: the original goes on as it waited, queued in its place."
+    },
+    "POST kuvo/sessions/:id/queue/:item/edit/renew": {
+      "area": "sessions",
+      "description": "Renew the lease of an open edit, so its message stays held while the editor is still there (`held: false` once it isn't held any more)."
+    },
     "POST kuvo/sessions/:id/queue/:item/ack": {
       "area": "sessions",
       "description": "Clear a removal's recovery copy (`receipt`) once the client has used it."
