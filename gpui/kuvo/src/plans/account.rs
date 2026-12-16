@@ -147,7 +147,7 @@ impl AccountView {
                     .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign up for Kuvo", cx))))
                 .child(Button::new("account-sign-in", "Sign In").size(ButtonSize::Row).outlined()
                     .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign in to Kuvo", cx))))
-                .child(Button::new("account-see-plans", "See Plans").size(ButtonSize::Row).outlined().away()
+                .child(Button::new("account-see-plans", "See Plans").size(ButtonSize::Row).outlined()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
             let row = Self::row("account-signed-out", "Not signed in", "Kuvo is free for personal use. No plan required.", true, true)
                 .end_slot(actions);
@@ -183,7 +183,7 @@ impl AccountView {
         let count = sandboxes.len();
         let sandbox_rows: Vec<AnyElement> = if sandboxes.is_empty() {
             vec![Self::row("account-no-sandboxes", "No sandboxes", "Rent one to keep agents working while your computers sleep.", true, true)
-                .end_slot(Button::new("account-sandboxes-plans", "See Plans").size(ButtonSize::Row).outlined().away().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
+                .end_slot(Button::new("account-sandboxes-plans", "See Plans").size(ButtonSize::Row).outlined().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
                 .into_any_element()]
         } else {
             sandboxes
@@ -242,12 +242,12 @@ impl AccountView {
                 .into_any_element()
             }
             Held::None => Self::row("account-licence", "Not active", "Kuvo is free for personal use. For your job or for clients, you need a work licence.", true, true)
-                .end_slot(Button::new("account-licence-plans", "See Plans").size(ButtonSize::Row).outlined().away().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
+                .end_slot(Button::new("account-licence-plans", "See Plans").size(ButtonSize::Row).outlined().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
                 .into_any_element(),
         };
         let billing = Self::row("account-billing", "Invoices and payment method", "Kept by Creem, who takes the payments.", true, true)
             .end_slot(Button::new("account-billing-open", "Open in Browser").size(ButtonSize::Row).outlined().away().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx))));
-        let add = (count > 0).then(|| Button::new("account-add-sandbox", "Add a Sandbox").size(ButtonSize::Row).outlined().away().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
+        let add = (count > 0).then(|| Button::new("account-add-sandbox", "Add a Sandbox").size(ButtonSize::Row).outlined().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
         let problem = self.problem.clone().map(|problem| div().pt(space::S3).child(Notice::said("account-problem", Tone::Error, problem)));
         let sandboxes = Self::group("account-sandboxes", "Sandboxes");
         let sandboxes = match add {
