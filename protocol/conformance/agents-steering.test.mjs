@@ -24,7 +24,7 @@ const seed = (fixture, seedOne) => {
 };
 const acpWords = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
-for (const [name, provider] of Object.entries(providers)) {
+for (const [name, provider] of Object.entries({ agy: providers.agy })) {
   async function fixture(t) {
     const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" });
     t.after(() => acp.close());
@@ -118,6 +118,66 @@ for (const [name, provider] of Object.entries(providers)) {
     assert.equal(acp.sent("session/cancel").length, 0);
   });
 }
+
+test("Grok: letters and messages for the next step reach the same running turn", { timeout: 90000 }, async t => {
+  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
+  t.after(() => acp.close());
+  seed(acp, (id, options) => acp.seed(id, providers.grok, options));
+  acp.script("First task", [
+    acpWords("Working"),
+    { update: { sessionUpdate: "tool_call", toolCallId: "tool1", kind: "execute", title: "Run make", status: "in_progress", rawInput: { command: "make" } } },
+    { until: "tool-ended" },
+    { update: { sessionUpdate: "tool_call_update", toolCallId: "tool1", status: "completed", rawOutput: { stdout: "done", exit_code: 0 } } },
+    acpWords("Continuing after tool"), { until: "turn-ended" }, acpWords("Task completed."),
+  ]);
+  acp.script("Now letter", [acpWords("Heard now letter")]);
+  acp.script("Next step message", [acpWords("Heard next step")]);
+  await acp.start();
+  await acp.prompt(target, "First task");
+  await until(async () => texts(await acp.rows(target)).join("").includes("Working"), "Turn didn't start");
+  const answer = await sendLetter(acp, "Now letter");
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(answer.json.delivery, "steered", answer.text);
+  const next = await send(acp, "msg_nextStep", "Next step message", "steer");
+  assert.equal(next.status, 200, next.text);
+  const interjections = await until(() => {
+    const sent = acp.sent("_x.ai/interject");
+    return sent.length === 2 && sent;
+  }, () => "Grok never got both interjections: " + JSON.stringify(acp.heard().slice(-8)));
+  const promptSession = acp.sent("session/prompt")[0].params.sessionId;
+  assert.ok(interjections.every(message => message.params.sessionId === promptSession));
+  assert.ok(JSON.stringify(interjections[0].params).includes("Now letter"));
+  assert.equal(interjections[1].params.interjectionId, "msg_nextStep");
+  assert.match(interjections[1].params.text, /Next step message/);
+  assert.ok(interjections[0].params.interjectionId && interjections[0].params.interjectionId !== "msg_nextStep");
+  assert.equal(acp.sent("session/prompt").length, 1);
+  assert.equal(acp.sent("session/cancel").length, 0);
+  // Taken into the running turn: both rows land before the turn ends, each with the ID it was sent as.
+  const beforeTool = await until(async () => {
+    const rows = await acp.rows(target);
+    const users = rows.filter(row => row.type === "user");
+    return users.some(row => row.id === interjections[0].params.interjectionId && row.text?.includes("Now letter"))
+      && users.some(row => row.id === "msg_nextStep" && row.text?.includes("Next step message")) && rows;
+  }, () => "The steered messages never showed in the running conversation: " + JSON.stringify(acp.heard().slice(-8)), 8000);
+  assert.equal(beforeTool.filter(row => row.type === "idle").length, 0, "The turn ended before the steered messages arrived");
+  const queue = await request(acp.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
+  assert.equal(queue.status, 200, queue.text);
+  assert.deepEqual(queue.json.items ?? [], [], queue.text);
+  acp.go("tool-ended");
+  const heard = await until(async () => {
+    const rows = await acp.rows(target);
+    const said = texts(rows).join("");
+    return said.includes("Heard now letter") && said.includes("Heard next step") && said.includes("Continuing after tool") && rows;
+  }, () => "Grok didn't hear both messages at its next step: " + JSON.stringify(acp.heard().slice(-8)), 10000);
+  assert.equal(heard.filter(row => row.type === "idle").length, 0, "The turn ended before the steered messages were heard");
+  assert.equal(acp.sent("session/cancel").length, 0);
+  acp.go("turn-ended");
+  const rows = await acp.idles(target, 1);
+  assert.equal(rows.filter(row => row.type === "idle").length, 1);
+  assert.ok(texts(rows).join("").includes("Task completed."));
+  assert.equal(acp.sent("session/prompt").length, 1);
+  assert.equal(acp.sent("session/cancel").length, 0);
+});
 
 test("Claude Code: letters and messages for the next step reach the same running turn", { timeout: 90000 }, async t => {
   const claude = await scriptedClaude();
@@ -232,6 +292,62 @@ test("Antigravity: completing a hidden tool does not interrupt the prompt", { ti
   await acp.idles(target, 2);
 });
 
+test("Antigravity: a message sent while it waits on a subagent steers into the turn", { timeout: 90000 }, async t => {
+  const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
+  t.after(() => acp.close());
+  seed(acp, (id, options) => acp.seed(id, providers.agy, options));
+  const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
+  const record = (native, steps) => write(path.join(brain, native, ".system_generated", "logs", "transcript.jsonl"), steps.map((step, index) => JSON.stringify({ step_index: index, status: "DONE", ...step })).join("\n") + "\n");
+  acp.script("Wait for reviewer", [
+    acpWords("Working"),
+    { update: { sessionUpdate: "tool_call", toolCallId: "sub", kind: "other", title: "invoke_subagent", status: "in_progress", rawInput: { name: "invoke_subagent" } } },
+    acpWords("Waiting for the reviewer."),
+    { left: "reviewer-done" },
+    acpWords("The reviewer found nothing."),
+  ]);
+  acp.script("Next step message", [acpWords("Heard next step")]);
+  await acp.start();
+  await acp.prompt(target, "Wait for reviewer");
+  const native = await until(() => acp.sent("session/prompt").find(message => message.params.prompt.some(part => part.text?.includes("Wait for reviewer")))?.params.sessionId, "agy never had the prompt");
+  await until(async () => texts(await acp.rows(target)).join("").includes("Waiting for the reviewer."), "It never said it waits");
+  const at = new Date().toISOString();
+  const child = "0b9e5c2e-1d2a-4f6b-9c3e-7a1b2c3d4e5f";
+  const steps = [
+    { type: "USER_INPUT", created_at: at, content: "Wait for reviewer" },
+    { type: "PLANNER_RESPONSE", tool_calls: [{ name: "invoke_subagent", args: { Role: '"Reviewer"' } }] },
+    { type: "GENERIC", content: `Created At: ${at}\nCreated the following subagent: {\n  "conversationId":  "${child}",\n  "role":  "Reviewer"\n}` },
+    { type: "PLANNER_RESPONSE", content: "Waiting for the reviewer." },
+  ];
+  record(native, steps);
+  const next = await send(acp, "msg_subagentSteer", "Next step message", "steer");
+  assert.equal(next.status, 200, next.text);
+  await until(() => acp.sent("session/prompt").some(message => JSON.stringify(message.params.prompt).includes("Next step message")), () => "The message didn't reach agy: " + JSON.stringify(acp.heard().slice(-8)), 8000);
+  assert.ok(acp.heard().some(line => line.answeredEarly !== undefined), "agy wasn't asked mid-wait");
+  const waiting = await until(async () => {
+    const rows = await acp.rows(target);
+    return texts(rows).join("").includes("Heard next step") && rows;
+  }, "Its answer never showed.", 8000);
+  assert.equal(waiting.filter(row => row.type === "idle").length, 0, "The turn ended before the steered message was answered");
+  assert.ok(waiting.some(row => row.type === "user" && row.id === "msg_subagentSteer"), JSON.stringify(waiting.filter(row => row.type === "user")));
+  assert.equal(acp.sent("session/prompt").length, 2);
+  assert.equal(acp.sent("session/cancel").length, 0);
+  const withSteer = [...steps,
+    { type: "USER_INPUT", created_at: new Date().toISOString(), content: "Next step message" },
+    { type: "PLANNER_RESPONSE", content: "Heard next step" },
+  ];
+  record(native, withSteer);
+  acp.go("reviewer-done");
+  record(native, [...withSteer,
+    { type: "SYSTEM_MESSAGE", content: `[Message] sender=${child} priority=MESSAGE_PRIORITY_HIGH content=Nothing found.` },
+    { type: "PLANNER_RESPONSE", content: "The reviewer found nothing." },
+  ]);
+  const rows = await acp.idles(target, 1);
+  assert.equal(rows.filter(row => row.type === "idle").length, 1, JSON.stringify(rows.slice(-4)));
+  assert.match(texts(rows).join(""), /Waiting for the reviewer\..*Heard next step.*The reviewer found nothing\./s);
+  assert.equal(acp.sent("session/prompt").length, 2);
+  assert.equal(acp.sent("session/cancel").length, 0);
+});
+
 test("Antigravity: closing a failed turn isn't a next-step boundary", { timeout: 90000 }, async t => {
   const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
   t.after(() => acp.close());
@@ -265,23 +381,35 @@ test("Cursor: messages for Send Now, next-step and after-turn do not cut off a r
   seed(cur, (id, options) => cur.seed(id, options));
   await cur.start();
 
-  // 1. Send Now on a local Cursor run waits for the turn to finish.
+  // 1. Send Now on a local Cursor run steers into the running turn (Run.steer).
   cur.script("Cursor first", { steps: [{ type: "text-delta", text: "Working first" }, { until: "cursor-first-ended" }, { type: "text-delta", text: "Finished first." }] });
   cur.script("Cursor now letter", { steps: [{ type: "text-delta", text: "Heard now letter" }] });
   await cur.prompt(target, "Cursor first");
   await until(async () => texts(await cur.rows(target)).join("").includes("Working first"), "Cursor first turn didn't start");
   const nowAns = await sendLetter(cur, "Cursor now letter");
   assert.equal(nowAns.status, 200, nowAns.text);
-  assert.equal(nowAns.json.delivery, "queued", nowAns.text);
-  assert.equal(cur.sent().filter(e => e.text.includes("Cursor now letter")).length, 0);
+  assert.equal(nowAns.json.delivery, "steered", nowAns.text);
+  const firstSteer = await until(() => {
+    const sent = cur.steers();
+    return sent.length === 1 && sent[0];
+  }, () => "Now letter didn't reach the running Cursor turn: " + cur.log());
+  assert.ok(firstSteer.text.includes("Cursor now letter"));
+  assert.equal(firstSteer.agentId, cur.sent().at(-1).agentId, "Steered into another Cursor agent");
+  assert.equal(cur.sent().filter(e => e.text.includes("Cursor now letter")).length, 0, "Steered message started a turn of its own");
   assert.equal(cur.cancels().length, 0);
+  const nowRows = await until(async () => {
+    const rows = await cur.rows(target);
+    return texts(rows).join("").includes("Heard now letter")
+      && rows.some(row => row.type === "user" && row.text?.includes("Cursor now letter")) && rows;
+  }, "Cursor didn't hear the now letter before the turn ended", 8000);
+  assert.equal(nowRows.filter(row => row.type === "idle").length, 0, "The turn ended before the now letter arrived");
   cur.go("cursor-first-ended");
-  await until(() => cur.sent().some((e) => e.text.includes("Cursor now letter")), () => "Now letter didn't reach Cursor: " + cur.log());
-  assert.equal(cur.cancels().length, 0);
-  const firstRows = await cur.idles(target, 2);
+  const firstRows = await cur.idles(target, 1);
   assert.ok(texts(firstRows).join("").includes("Finished first."));
+  assert.ok(texts(firstRows).join("").indexOf("Heard now letter") < texts(firstRows).join("").indexOf("Finished first."));
+  assert.equal(cur.cancels().length, 0);
 
-  // 2. Explicit next-step on local Cursor also waits for natural completion.
+  // 2. Explicit next-step on local Cursor steers mid-turn too, without cutting off the tool.
   cur.script("Cursor second", {
     steps: [
       { type: "text-delta", text: "Working second" },
@@ -296,19 +424,31 @@ test("Cursor: messages for Send Now, next-step and after-turn do not cut off a r
   cur.script("Cursor next step", { steps: [{ type: "text-delta", text: "Heard next step" }] });
   await cur.prompt(target, "Cursor second");
   await until(async () => texts(await cur.rows(target)).join("").includes("Working second"), "Cursor second turn didn't start");
+  const toolAgent = cur.sent().at(-1).agentId;
   const next = await send(cur, "msg_cursorNextStep", "Cursor next step", "steer");
   assert.equal(next.status, 200, next.text);
-  assert.equal(cur.sent().filter((e) => e.text.includes("Cursor next step")).length, 0, "Sent before tool completed");
+  const secondSteer = await until(() => {
+    const sent = cur.steers();
+    return sent.length === 2 && sent[1];
+  }, () => "Next-step didn't reach the running Cursor turn: " + cur.log(), 8000);
+  assert.ok(secondSteer.text.includes("Cursor next step"));
+  assert.equal(secondSteer.agentId, toolAgent, "Steered into another Cursor agent");
+  assert.equal(cur.sent().filter(e => e.text.includes("Cursor next step")).length, 0, "Steered message started a turn of its own");
   assert.equal(cur.cancels().length, 0);
+  const nextRows = await until(async () => {
+    const rows = await cur.rows(target);
+    return texts(rows).join("").includes("Heard next step")
+      && rows.some(row => row.type === "user" && row.id === "msg_cursorNextStep") && rows;
+  }, "Cursor didn't hear the next-step message before the turn ended", 8000);
+  assert.equal(nextRows.filter(row => row.type === "idle").length, 1, "The turn ended before the next-step message arrived");
   cur.go("cursor-tool-ended");
   await until(async () => texts(await cur.rows(target)).join("").includes("Still working second"), "The tool never completed");
-  assert.equal(cur.sent().filter(e => e.text.includes("Cursor next step")).length, 0);
   assert.equal(cur.cancels().length, 0);
   cur.go("cursor-second-ended");
-  await until(() => cur.sent().some((e) => e.text.includes("Cursor next step")), () => "Next-step didn't go after the turn: " + cur.log(), 15000);
-  assert.equal(cur.cancels().length, 0);
-  const secondRows = await cur.idles(target, 4);
+  const secondRows = await cur.idles(target, 2);
   assert.ok(texts(secondRows).join("").includes("Finished second."));
+  assert.ok(texts(secondRows).join("").indexOf("Heard next step") < texts(secondRows).join("").indexOf("Finished second."));
+  assert.equal(cur.cancels().length, 0);
 
   // 3. Explicit after-turn (delivery: "queue") does NOT cancel at tool boundary and waits for turn end.
   cur.script("Cursor third", {
@@ -334,6 +474,6 @@ test("Cursor: messages for Send Now, next-step and after-turn do not cut off a r
   assert.equal(cur.cancels().length, 0);
   cur.go("cursor-turn3-ended");
   await until(() => cur.sent().some((e) => e.text.includes("Cursor after turn")), "Queued letter didn't reach next Cursor turn");
-  await cur.idles(target, 6);
+  await cur.idles(target, 4);
   assert.equal(cur.cancels().length, 0);
 });

@@ -23,8 +23,8 @@ use crate::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, PermissionMode, Position, Prompt,
-        SessionContext, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
-        TurnSink, VendorState,
+        SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
+        TurnResult, TurnSink, VendorState,
     },
     tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME, ToolRelay, Wiring},
 };
@@ -36,6 +36,8 @@ use super::{
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+/// `Run.steer` settles within the SDK's own short wait; leave it room to answer.
+const STEER_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo Code's
 /// tools come over HTTP too.
@@ -116,6 +118,7 @@ enum Command {
         Arc<dyn TurnSink>,
         oneshot::Sender<io::Result<Arc<dyn ActiveTurn>>>,
     ),
+    Steer(u64, Prompt, oneshot::Sender<io::Result<Steer>>),
     Interrupt(u64, oneshot::Sender<io::Result<()>>),
     Prepare(oneshot::Sender<io::Result<()>>),
     LetGo(TurnNote, oneshot::Sender<io::Result<()>>),
@@ -155,7 +158,7 @@ impl Conversation {
 
 impl Thread for Conversation {
     fn takes_steers(&self) -> bool {
-        false
+        true
     }
     fn start(
         &self,
@@ -172,6 +175,17 @@ struct TurnHandle {
 }
 
 impl ActiveTurn for TurnHandle {
+    fn steer(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
+        let (run, commands) = (self.run, self.commands.clone());
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            if commands.send(Command::Steer(run, prompt, tx)).await.is_err() {
+                return Ok(Steer::Declined);
+            }
+            rx.await.unwrap_or(Ok(Steer::Declined))
+        })
+    }
+
     fn interrupt(&self) -> AdapterCall<'_, ()> {
         let (run, commands) = (self.run, self.commands.clone());
         Box::pin(async move {
@@ -386,6 +400,7 @@ impl Actor {
                     let Some(cmd) = cmd else { break };
                     match cmd {
                         Command::Start(i, s, r) => { let _ = r.send(self.start_turn(i, s).await); }
+                        Command::Steer(run, prompt, r) => { self.steer(run, prompt, r); }
                         Command::Interrupt(run, r) => { let _ = r.send(self.interrupt(run).await); }
                         Command::Prepare(r) => { let _ = r.send(self.prepare_replacement().await); }
                         Command::LetGo(n, r) => { let _ = r.send(self.let_go(n).await); }
@@ -920,6 +935,43 @@ impl Actor {
         )
     }
 
+    /// A message for the turn under way, at its next step (`Run.steer`). An older worker or
+    /// SDK without it declines, so the message waits for the next turn as before.
+    fn steer(&mut self, run: u64, prompt: Prompt, reply: oneshot::Sender<io::Result<Steer>>) {
+        let Some(text) = steer_text(&prompt) else {
+            let _ = reply.send(Ok(Steer::Declined));
+            return;
+        };
+        let live = self.live.as_ref().is_some_and(|live| {
+            live.run == run && !live.aborted.load(Ordering::SeqCst)
+        });
+        let rpc = self
+            .worker
+            .as_ref()
+            .filter(|worker| !worker.rpc.is_closed())
+            .map(|worker| worker.rpc.clone());
+        let (true, Some(rpc)) = (live, rpc) else {
+            let _ = reply.send(Ok(Steer::Declined));
+            return;
+        };
+        tokio::spawn(async move {
+            let answer = rpc
+                .request(
+                    "steer",
+                    Some(json!({ "run": run, "text": text })),
+                    Some(STEER_TIMEOUT),
+                )
+                .await;
+            let steer = match answer {
+                Ok(answer) if answer["outcome"].as_str() == Some("complete_delivered") => {
+                    Steer::Accepted
+                }
+                _ => Steer::Declined,
+            };
+            let _ = reply.send(Ok(steer));
+        });
+    }
+
     async fn interrupt(&mut self, run: u64) -> io::Result<()> {
         if let Some(live) = self.live.as_mut().filter(|l| l.run == run) {
             live.aborted.store(true, Ordering::SeqCst);
@@ -1170,6 +1222,31 @@ impl Actor {
             let _ = w.rpc.ended(Duration::from_secs(5)).await;
         }
     }
+}
+
+/// An SDK steer takes text only. Images wait for the next turn, where the full send carries them.
+fn steer_text(prompt: &Prompt) -> Option<String> {
+    if prompt.files.iter().any(|file| file.mime.starts_with("image/")) {
+        return None;
+    }
+    let mut text = prompt.text.clone();
+    let paths: Vec<_> = prompt
+        .files
+        .iter()
+        .filter_map(|file| file.path.as_ref())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    if !paths.is_empty() {
+        text.push_str("\n\nAttached files:\n");
+        text.push_str(
+            &paths
+                .iter()
+                .map(|path| format!("- {path}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    Some(text)
 }
 
 fn unresolved_connection(events: &mut [TurnEvent]) {

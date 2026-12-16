@@ -270,9 +270,14 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn compacts(&self) -> bool {
         false
     }
-    /// Takes another prompt while one only waits on a command it left running (its record says
-    /// so): it answers that one at once and goes on with the command.
+    /// Takes another prompt while one only waits on a command or subagent it left running (its
+    /// record says so): it answers that one at once and goes on with that work.
     fn prompts_while_left_running(&self) -> bool {
+        false
+    }
+    /// Takes a message into the turn under way at its next step through its own extension
+    /// (Grok's `_x.ai/interject`).
+    fn steers_mid_turn(&self) -> bool {
         false
     }
     /// How much the model holds, as it said.
