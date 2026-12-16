@@ -531,7 +531,7 @@ impl SessionStore {
                     .map_err(io::Error::other)?;
                 return db
                     .query_row(
-                        "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN 1 ELSE EXISTS(
+                        "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1 AND COALESCE(json_extract(body, '$.metadata.kuvo.steerPending'), 0) <> 1) THEN 1 ELSE EXISTS(
                             SELECT 1 FROM message, json_each(message.body, '$.metadata.kuvo.routineAliases') alias
                             WHERE alias.value = ?1) END",
                         [&message],
@@ -543,8 +543,10 @@ impl SessionStore {
                 return Ok(false);
             };
             let rows: Vec<Value> = serde_json::from_slice(&raw)?;
-            Ok(rows.iter().any(|row| row["id"] == message || row.pointer("/metadata/kuvo/routineAliases")
-                .and_then(Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias == &message))))
+            Ok(rows.iter().any(|row| (row["id"] == message
+                && row.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true))
+                || row.pointer("/metadata/kuvo/routineAliases")
+                    .and_then(Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias == &message))))
         })
         .await?
     }
