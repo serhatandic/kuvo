@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Add a Computer's card for a computer from Kuvo sits on a lighter raised surface without a blue outline, beside the plain card for your own computer.
 - Settings › Kuvo Account's See Plans buttons look like the in-app pages they open, without an external-link arrow, and Plans keeps each size's price, button and hardware level across the columns even when a description wraps.
 - The cloud button beside Help in the rail still offers Plans while sales are paused, so you can join a size's waitlist.
 - On a bot's page, change its avatar from the header; Name, Description and Job sit together in one card in Settings, and the extra model picker and Edit Profile button are gone.
