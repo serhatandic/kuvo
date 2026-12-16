@@ -644,6 +644,23 @@ fn row(words: &kuvo::marketplace::SheetWords, computer: &str) -> kuvo::marketpla
     words.rows.iter().find(|row| row.computer == computer).cloned().unwrap_or_else(|| panic!("a row for {computer}"))
 }
 
+/// All the words an integration's sheet shows (its head, introduction, summary and rows).
+fn sheet_text(workspace: &Entity<Workspace>, cx: &mut Cx) -> String {
+    let said = words(workspace, cx);
+    let intro = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_intro()).unwrap_or_default();
+    let mut all = format!("{} {} {} {}", intro, said.name, said.line, said.signed_in.clone().unwrap_or_default());
+    for row in &said.rows {
+        all.push_str(&format!(" {} {} {}", row.name, row.words, row.line.clone().unwrap_or_default()));
+        for action in &row.actions {
+            all.push_str(action);
+        }
+    }
+    if let Some(all_button) = &said.sign_in_all {
+        all.push_str(all_button);
+    }
+    all
+}
+
 fn open_integration(cx: &mut Cx, id: &str) {
     click(cx, "rail-marketplace");
     click(cx, &format!("market-item-{id}"));
@@ -942,6 +959,77 @@ fn a_link_that_names_itself_is_added_under_that_name_with_a_sheet_of_its_compute
     assert!(shown(cx, "market-logo-cloudflare"), "its own icon");
     assert!(shown(cx, "market-rename"), "a name of yours can be changed");
     assert_eq!(said.sign_in_all.as_deref(), Some("Sign In on 3 Computers"));
+}
+
+/// An integration that uses an API key from the Vault: its sheet says the key goes to each
+/// computer's Vault rather than talking about browser sign-ins, and a computer still receiving
+/// it turns connected on its own when it has the integration and key.
+#[gpui::test]
+fn a_key_integrations_sheet_says_the_key_reaches_each_computer_and_a_late_computer_turns_connected(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Four);
+    stand_in.marketplace_waiting_for_integration("stats-example-com", "mini-key", true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    assert!(shown(cx, "market-key-use"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-key-needed"));
+    cx.simulate_input("fake-secret");
+    assert!(shown(cx, "market-key-name"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-app-sheet") && shown(cx, "market-signins-intro"));
+    assert!(cx.opened_url().is_none(), "nothing opens in a browser for a key");
+    let said = words(&workspace, cx);
+    assert_eq!((said.name.as_str(), said.signed_in.as_deref()), ("stats.example.com", Some("Connected on 3 of 4 computers")));
+    assert_eq!(row(&said, "mini-key").words, "Waiting for integration");
+    assert_eq!(row(&said, "here-key").words, "Connected");
+    assert!(said.rows.iter().all(|row| row.actions.is_empty()));
+    assert!(said.sign_in_all.is_none());
+    let intro = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_intro()).expect("the sheet's introduction");
+    assert!(intro.to_lowercase().contains("vault") && intro.to_lowercase().contains("key"), "{intro}");
+    let shown_text = sheet_text(&workspace, cx).to_lowercase();
+    assert!(!shown_text.contains("sign") && !shown_text.contains("browser"), "{shown_text}");
+    // The computer receives the integration and its key: the row turns connected without reopening.
+    stand_in.marketplace_waiting_for_integration("stats-example-com", "mini-key", false);
+    later(cx, 1100);
+    let said = words(&workspace, cx);
+    assert_eq!(said.signed_in.as_deref(), Some("Connected"));
+    assert_eq!(row(&said, "mini-key").words, "Connected");
+    assert!(said.rows.iter().all(|row| row.words == "Connected"), "{said:?}");
+    let shown_text = sheet_text(&workspace, cx).to_lowercase();
+    assert!(!shown_text.contains("sign") && !shown_text.contains("browser"), "{shown_text}");
+}
+
+/// A computer still waiting for its key is read again with backoff, not every second while the
+/// sheet stays open.
+#[gpui::test]
+fn a_computer_stuck_waiting_for_the_key_is_not_asked_every_second(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Four);
+    stand_in.marketplace_waiting_for_key("stats-example-com", "mini-key", true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    assert!(shown(cx, "market-key-use"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-key-needed"));
+    cx.simulate_input("fake-secret");
+    assert!(shown(cx, "market-key-name"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-app-sheet") && shown(cx, "market-signins-intro"));
+    let said = words(&workspace, cx);
+    assert_eq!(row(&said, "mini-key").words, "Waiting for the key");
+    let reads = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/marketplace/apps/stats-example-com").len();
+    let opened = reads(&stand_in);
+    assert_eq!(opened, 1, "one read when the sheet opens");
+    later(cx, 1100);
+    assert_eq!(reads(&stand_in), opened + 1, "reads again after one second");
+    later(cx, 1100);
+    assert_eq!(reads(&stand_in), opened + 1, "doesn't ask again the next second");
+    later(cx, 900);
+    assert_eq!(reads(&stand_in), opened + 2, "the next read waits two seconds");
+    assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Waiting for the key");
 }
 
 #[gpui::test]
