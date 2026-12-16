@@ -1101,3 +1101,32 @@ fn peer_session_delete_must_not_appear_under_another_title(cx: &mut TestAppConte
     assert!(workspace.read_with(cx, |w, _| w.opened() == Some("ses_dark")));
     assert!(bounds(cx, "confirm-delete-popover").is_none());
 }
+
+#[gpui::test]
+fn peer_session_hover_archive_then_delete_from_archived_search(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let (workspace, cx) = open(cx, here);
+    cx.simulate_resize(size(px(1280.), px(2000.)));
+    cx.run_until_parked();
+    let row = bounds(cx, "session-project-ses_invoices").unwrap();
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "archive-session-project:ses_invoices");
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().is_archived()));
+    workspace.update_in(cx, |w, window, cx| w.set_archived_filter(true, window, cx));
+    cx.run_until_parked();
+    click(cx, "sidebar-search");
+    cx.simulate_input("invoices");
+    cx.run_until_parked();
+    let archived = bounds(cx, "session-found-ses_invoices").unwrap();
+    cx.simulate_mouse_move(archived.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "delete-session-found:ses_invoices");
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").is_some()));
+    click(cx, "delete-go");
+    workspace.read_with(cx, |w, _| {
+        assert!(w.listing().facts("ses_invoices").is_none());
+        assert!(w.listing().facts("ses_releases").is_some());
+    });
+}
