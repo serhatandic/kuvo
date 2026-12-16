@@ -80,9 +80,28 @@ pub struct Bots {
     pub groups: Vec<Group>,
     /// Why the group chats couldn't be read just now (those last read are kept meanwhile).
     pub groups_failed: Option<String>,
+    /// The setup's main bot, Chief, where the box names one.
+    pub primary: Option<kuvo_box::bots::Primary>,
 }
 
 impl Bots {
+    /// Whether `id` is Chief's, the setup's main bot, as the box names it.
+    pub fn is_chief(&self, id: &str) -> bool {
+        self.primary.as_ref().is_some_and(|primary| primary.bot == id)
+    }
+
+    /// The bots here, Chief pinned first.
+    pub fn chief_first(&self) -> impl Iterator<Item = &Bot> {
+        let (first, rest): (Vec<&Bot>, Vec<&Bot>) = self.bots.iter().partition(|bot| self.is_chief(&bot.id));
+        first.into_iter().chain(rest)
+    }
+
+    /// The bots on your other computers, Chief pinned first.
+    pub fn elsewhere_chief_first(&self) -> impl Iterator<Item = &Elsewhere> {
+        let (first, rest): (Vec<&Elsewhere>, Vec<&Elsewhere>) = self.elsewhere.iter().partition(|bot| self.is_chief(&bot.id));
+        first.into_iter().chain(rest)
+    }
+
     /// The bots that live on your other computers, as the box lists them, in its order.
     pub fn there(&self) -> Vec<There> {
         self.elsewhere.iter().map(There::of).collect()
@@ -429,7 +448,7 @@ impl AreaView {
                 let before = ready(&self.bots);
                 let groups = before.map(|bots| bots.groups.clone()).unwrap_or_default();
                 let groups_failed = before.and_then(|bots| bots.groups_failed.clone());
-                let bots = Bots { pending_computers: said.pending_computers, bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused, held_unsaid: said.held_unsaid, groups, groups_failed };
+                let bots = Bots { pending_computers: said.pending_computers, bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused, held_unsaid: said.held_unsaid, groups, groups_failed, primary: said.primary };
                 if self.has_fresh_bots() && matches!(&self.bots, Reading::Ready(before) if before == &bots) {
                     return;
                 }
@@ -756,6 +775,9 @@ impl AreaView {
                         bots.held = before.held.clone();
                         bots.refused = before.refused.clone();
                         bots.elsewhere = before.elsewhere.clone();
+                        if bots.primary.is_none() {
+                            bots.primary = before.primary.clone();
+                        }
                     }
                     bots
                 });
@@ -764,12 +786,13 @@ impl AreaView {
                 if let Some(FollowedDuringRead { said, .. }) = followed {
                     self.reachability = Reachability::Reached;
                     let before = ready(&self.bots);
-                    let kept = before.map(|bots| BotsSaid { pending_computers: bots.pending_computers.clone(), bots: Vec::new(), elsewhere: bots.elsewhere.clone(), held: bots.held.clone(), refused: bots.refused.clone(), held_unsaid: false });
+                    let kept = before.map(|bots| BotsSaid { pending_computers: bots.pending_computers.clone(), bots: Vec::new(), elsewhere: bots.elsewhere.clone(), held: bots.held.clone(), refused: bots.refused.clone(), held_unsaid: false, primary: bots.primary.clone() });
                     let said = said.keeping(kept.as_ref());
                     self.bots = Reading::Ready(Bots {
                         pending_computers: said.pending_computers,
                         bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused,
                         held_unsaid: said.held_unsaid,
+                        primary: said.primary,
                         groups: before.map(|bots| bots.groups.clone()).unwrap_or_default(),
                         groups_failed: before.and_then(|bots| bots.groups_failed.clone()),
                     });
@@ -790,7 +813,7 @@ impl AreaView {
                 let said = match &self.bots {
                     Reading::NotYet => Reading::NotYet,
                     Reading::Failed(why) => Reading::Failed(why.clone()),
-                    Reading::Ready(bots) => Reading::Ready(BotsSaid { pending_computers: bots.pending_computers.clone(), bots: bots.bots.clone(), elsewhere: bots.elsewhere.clone(), held: bots.held.clone(), refused: bots.refused.clone(), held_unsaid: bots.held_unsaid }),
+                    Reading::Ready(bots) => Reading::Ready(BotsSaid { pending_computers: bots.pending_computers.clone(), bots: bots.bots.clone(), elsewhere: bots.elsewhere.clone(), held: bots.held.clone(), refused: bots.refused.clone(), held_unsaid: bots.held_unsaid, primary: bots.primary.clone() }),
                 };
                 if let Some(page) = &self.page {
                     page.update(cx, |page, cx| page.set_said(said, cx));
@@ -1007,7 +1030,7 @@ fn read(area: Area, client: &BoxClient) -> Read {
                 Ok(groups) => (groups, None),
                 Err(error) => (Vec::new(), Some(kuvo_box::accounts::said(&error))),
             };
-            Bots { pending_computers: said.pending_computers, bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused, held_unsaid: said.held_unsaid, groups, groups_failed }
+            Bots { pending_computers: said.pending_computers, bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused, held_unsaid: said.held_unsaid, groups, groups_failed, primary: said.primary }
         })),
         Area::Queue => Read::Queue(Box::new(client.work_queue_view())),
         _ => Read::Nothing,
@@ -1094,7 +1117,7 @@ impl AreaView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::SearchBotsAndSessions)));
         let mut rows = vec![search.into_any_element()];
         let Some(bots) = ready(&self.bots) else { return rows };
-        for bot in &bots.bots {
+        for bot in bots.chief_first() {
             let state = self.bot_state(bot);
             let mark = SidebarMark::of(bot, self.has_fresh_bots());
             let tooltip = mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name));
@@ -1102,7 +1125,7 @@ impl AreaView {
             let face = crate::bot_face::still_avatar(&bot.id, &bot.look, state, COMPACT_FACE);
             rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
         }
-        for listed in &bots.elsewhere {
+        for listed in bots.elsewhere_chief_first() {
             let there = There::of(listed);
             let state = self.elsewhere_state(listed);
             let face = there.look.as_ref().map_or_else(
@@ -1210,7 +1233,8 @@ impl AreaView {
         if bots.bots.is_empty() {
             rows.push(Empty::new("bots-none", "No bots on this computer yet.").dense().into_any_element());
         }
-        for bot in &bots.bots {
+        for bot in bots.chief_first() {
+            let main = bots.is_chief(&bot.id);
             let key = format!("bot:{}", bot.id);
             let selected = self.is_selected(&key);
             let row_bg = selected.then(|| c.sidebar.blend(c.selected));
@@ -1228,7 +1252,13 @@ impl AreaView {
             } else {
                 // What it's doing as the box last said, while the box can't be heard (restarting,
                 // reconnecting): kept, faint as last received, never swapped for its job and back.
-                let (words, waiting) = line.map_or_else(|| (bot.job.clone(), None), line_parts);
+                let (words, waiting) = match line.map(line_parts) {
+                    // (Chief, your main bot: "Main" says what it is, its long job left to its page.)
+                    Some(parts) if main => main_words(parts),
+                    None if main => main_words((String::new(), None)),
+                    Some(parts) => parts,
+                    None => (bot.job.clone(), None),
+                };
                 let (waiting, detail_color) = if fresh {
                     (waiting, row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED)))
                 } else {
@@ -1273,7 +1303,7 @@ impl AreaView {
         // The bots that live on your other computers, as the box says each last told it.
         if !bots.elsewhere.is_empty() {
             rows.push(SectionHeader::new("elsewhere", "On Other Computers").into_any_element());
-            for listed in &bots.elsewhere {
+            for listed in bots.elsewhere_chief_first() {
                 let there = There::of(listed);
                 let key = format!("elsewhere:{}", there.id);
                 let selected = self.is_selected(&key);
@@ -1282,6 +1312,7 @@ impl AreaView {
                 // What waits for it or was refused; else what it's doing, as its computer last
                 // said, with where it lives after it ("1 at work · lab").
                 let (line, waiting) = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(line_parts).unwrap_or_default();
+                let (line, waiting) = if bots.is_chief(&there.id) { main_words((line, waiting)) } else { (line, waiting) };
                 // Its computer away: the box's word on its name, muted, never a pill.
                 let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
                 let target = MoveTarget::new(MoveKind::Bot, &there.id);
@@ -1515,6 +1546,15 @@ fn said_line(said: Option<&Line>, row: bot_words::Row<'_>, fresh: bool, at: f64)
     }
     let last = row.line(at).0?;
     if last.waking { last.kept.map(|words| Line { words, ..Line::default() }) } else { Some(last) }
+}
+
+/// Chief's row's line: "Main", before what it's doing where there's anything to say.
+fn main_words((words, waiting): (String, Option<std::ops::Range<usize>>)) -> (String, Option<std::ops::Range<usize>>) {
+    if words.is_empty() {
+        return ("Main".to_owned(), None);
+    }
+    let lead = "Main · ";
+    (format!("{lead}{words}"), waiting.map(|range| range.start + lead.len()..range.end + lead.len()))
 }
 
 /// A line's words, with where in them what waits on you is: the only part drawn in the attention

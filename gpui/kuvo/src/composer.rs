@@ -1623,7 +1623,8 @@ impl Composer {
     /// Sends what's written as `how` says: with nothing to wait for (no run, no queue), what's for
     /// after the run goes now, as 0.7's did.
     pub fn send_as(&mut self, how: SendAs, cx: &mut Context<Self>) {
-        if self.client.gate().is_held() { return; }
+        // (A conversation that takes no messages sends nothing, Return included.)
+        if self.client.gate().is_held() || self.read_only { return; }
         // (Editing a waiting message, any way to send saves it in its place.)
         if self.editing.is_some() {
             return self.save_edit(cx);

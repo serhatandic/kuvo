@@ -169,6 +169,9 @@ pub struct ConversationView {
     /// A subagent that takes no messages, as its box says: why, and the conversation that started
     /// it (its id and title), in the composer's place.
     refuses: Option<Refuses>,
+    /// Chief's greeting, checklist, sign-in and starters, as its box says them; none for any
+    /// other conversation.
+    chief: Option<crate::chief::Shown>,
     follow: Option<Rc<Follow<ConversationUpdate>>>,
     _follow_task: Option<Task<()>>,
     _asks_follow: Option<Follow<Followed<Asks>>>,
@@ -344,6 +347,7 @@ impl ConversationView {
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,
+            chief: None,
             follow: None,
             _follow_task: None,
             _asks_follow: None,
@@ -629,12 +633,36 @@ impl ConversationView {
     /// A subagent that takes no messages (its box's `messages`): its note in the composer's place,
     /// with the way to the conversation that started it; none for any other.
     pub fn set_refuses(&mut self, refuses: Option<Refuses>, cx: &mut Context<Self>) {
-        let read_only = refuses.is_some();
+        let read_only = refuses.is_some() || self.chief.as_ref().is_some_and(|chief| chief.signing_in());
         self.composer.update(cx, |composer, cx| composer.set_read_only(read_only, cx));
         if self.refuses != refuses {
             self.refuses = refuses;
             cx.notify();
         }
+    }
+
+    /// Chief's guide (its greeting, checklist, sign-in and starters), as its box says it; none
+    /// for any other conversation. While no agent is signed in, the sign-in takes the composer's
+    /// place and nothing is sent.
+    pub fn set_chief(&mut self, chief: Option<crate::chief::Shown>, cx: &mut Context<Self>) {
+        let read_only = self.refuses.is_some() || chief.as_ref().is_some_and(|chief| chief.signing_in());
+        self.composer.update(cx, |composer, cx| composer.set_read_only(read_only, cx));
+        self.chief = chief;
+        // (Its greeting's row, its checklist under it, drawn again.)
+        if !self.entries.is_empty() {
+            self.list.changed(0);
+        }
+        cx.notify();
+    }
+
+    pub fn chief(&self) -> Option<&crate::chief::Shown> {
+        self.chief.as_ref()
+    }
+
+    /// Whether you've written here: anything of yours in it, sent or on its way.
+    fn has_written(&self, cx: &App) -> bool {
+        self.entries.iter().any(|entry| matches!(entry, Entry::Outgoing { .. }) || matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if !user.is_box_note())))
+            || !self.composer.read(cx).outgoing().is_empty()
     }
 
     pub fn refuses(&self) -> Option<&Refuses> {
@@ -2720,7 +2748,16 @@ impl Render for ConversationView {
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });
-                let row = entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx);
+                // Chief's greeting, its first words: as a message of its own, its face and name
+                // over it and its checklist right under it.
+                let greeting = this.chief.as_ref().filter(|_| ix == 0).and_then(|chief| Some((chief, entries::agent_words(entry, &this.selection, &looks)?)));
+                let row = match greeting {
+                    Some((chief, words)) => {
+                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
+                        entries::frame_with(ix, entry.key(), crate::chief::greeting(chief, words, cx), false, actions)
+                    }
+                    None => entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx),
+                };
                 match reply {
                     Some(_) => {
                         let (hover_view, key) = (list_view.clone(), entry.key().to_owned());
@@ -2892,10 +2929,16 @@ impl ConversationView {
             }
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
+            // Chief, before any coding agent is signed in: what to sign in to, in the composer's
+            // place; once one is, a few starters over it until you've written.
+            let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
+            if chief_sign_in.is_none() && let Some(chief) = &self.chief && !chief.guide.starters.is_empty() && !self.has_written(cx) {
+                over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
+            }
             let in_place = if asking && !beside {
                 Some(self.asks.clone().into_any_element())
             } else {
-                self.refuses.clone().map(|refuses| self.refused_bar(&refuses))
+                self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in)
             };
             match in_place {
                 Some(in_place) => {

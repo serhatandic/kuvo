@@ -274,6 +274,9 @@ pub struct SettingsView {
     sign_in: Option<Entity<SignIn>>,
     added_sign_in: Option<String>,
     sign_in_closed: Option<Subscription>,
+    /// A sign-in asked for from elsewhere (Chief's conversation): opened once Accounts is read,
+    /// while it's still the page on screen.
+    sign_in_when_read: Option<String>,
     /// A form the box asked to be filled in, as a sheet, and what it says as it ends.
     form: Option<Entity<FormSheet>>,
     form_events: Option<Subscription>,
@@ -532,6 +535,7 @@ impl SettingsView {
             sign_in: None,
             added_sign_in: None,
             sign_in_closed: None,
+            sign_in_when_read: None,
             form: None,
             form_events: None,
             vault_sheet: None,
@@ -2323,7 +2327,27 @@ impl SettingsView {
             self.form = None;
             self.form_events = None;
         }
+        let accounts = section == "accounts" && matches!(page, Reading::Ready(_));
         self.pages.insert(section, page);
+        if accounts && let Some(account) = self.sign_in_when_read.take() {
+            self.sign_in_to(&account, cx);
+        }
+    }
+
+    /// The agent `account`'s sign-in, as its row on Accounts opens it, once Accounts is read; none
+    /// where its row offers none (an agent to install first: its row says so), or while Accounts
+    /// is no longer the page on screen.
+    pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
+        if self.sign_in.is_some() || !self.place().ends_with("/accounts") {
+            return;
+        }
+        let Some(Reading::Ready(page)) = self.pages.get("accounts") else {
+            self.sign_in_when_read = Some(account.to_owned());
+            return;
+        };
+        if let Some(act @ Act::SignIn { .. }) = ["signIn", "signInAgain"].into_iter().find_map(|id| self.account_act_on(page, account, id)) {
+            self.act(act, cx);
+        }
     }
 
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {

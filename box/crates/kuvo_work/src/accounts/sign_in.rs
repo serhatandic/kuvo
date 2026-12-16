@@ -28,6 +28,8 @@ pub struct SignIn {
     /// An explicit Accounts read can take longer than a client's request: shared by every request,
     /// with the list last confirmed, in memory only, never a provider catalogue on disk.
     provider_reads: ProviderReads,
+    /// The sign-ins under way here, for Chief's getting-started checklist.
+    signing_in: super::SigningIn,
 }
 
 impl SignIn {
@@ -125,6 +127,9 @@ impl SignIn {
                     let side = service.side(&call.request, call.dispatcher())?;
                     let asker = service.asker(&call.request);
                     let started = providers::start(&side, &integration, &body, &asker, &service.returns).await?;
+                    if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
+                        service.signing_in.started(&integration, attempt, kuvo_store::now_ms_u64());
+                    }
                     if !side.agents() {
                         service.provider_reads.changed(Some(&integration));
                     }
@@ -151,7 +156,15 @@ impl SignIn {
                     let asker = service.asker(&call.request);
                     let wait = Duration::from_secs(wait);
                     let said = providers::status(&side, &integration, attempt.trim(), wait, &asker, &service.returns, &call.cancel);
-                    let progress = said.await?;
+                    let progress = said.await.inspect_err(|refusal| {
+                        // (One its agent no longer knows is over.)
+                        if refusal.status() == StatusCode::NOT_FOUND {
+                            service.signing_in.ended(&integration, attempt.trim());
+                        }
+                    })?;
+                    if progress["status"] != "pending" {
+                        service.signing_in.ended(&integration, attempt.trim());
+                    }
                     if !side.agents() && progress["status"] == "complete" {
                         kuvo_store::plan_refusal::set(&service.run, &integration, false);
                         service.provider_reads.changed(Some(&integration));
@@ -198,6 +211,9 @@ impl SignIn {
                             why
                         }
                     })?;
+                    if let Some(attempt) = &cancelled {
+                        service.signing_in.ended(&provider, attempt);
+                    }
                     if let Some(attempt) = cancelled
                         && let Some(owner) = owner(&call.request.caller, &call.request.headers)
                     {
@@ -254,7 +270,14 @@ impl SignIn {
             run: run.to_owned(),
             github,
             provider_reads: ProviderReads::default(),
+            signing_in: super::SigningIn::default(),
         }
+    }
+
+    /// The sign-ins under way are kept in `signing_in` (shared with the bots).
+    pub fn with_signing_in(mut self, signing_in: super::SigningIn) -> Self {
+        self.signing_in = signing_in;
+        self
     }
 
     /// OpenCode's providers' sign-ins go through `engine` (OpenCode's server).

@@ -87,6 +87,8 @@ struct Inner {
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
     /// This computer's bell: told once when an import finishes while the user is elsewhere.
     notices: std::sync::OnceLock<crate::notices::Notices>,
+    /// The sign-ins under way here, for Chief's getting-started checklist.
+    signing_in: std::sync::OnceLock<crate::accounts::SigningIn>,
 }
 
 /// Where the bots live and how this computer is named.
@@ -149,6 +151,7 @@ impl Bots {
                 group_cleanup: std::sync::OnceLock::new(),
                 vault: std::sync::OnceLock::new(),
                 notices: std::sync::OnceLock::new(),
+                signing_in: std::sync::OnceLock::new(),
                 home,
             }),
         }
@@ -376,8 +379,14 @@ impl Bots {
                     .is_some_and(|bot| bot.field("primarySetup") == Some(setup.as_str())))
                 .map(str::to_owned)
         });
-        let mut onboarding_done = primary_id.as_deref().and_then(|id|
-            here::BotHere::read(&self.inner.bots, id)).map(|bot| !primary::onboarding_active(&bot));
+        let primary_here = primary_id.as_deref().and_then(|id| here::BotHere::read(&self.inner.bots, id));
+        let mut onboarding_done = primary_here.as_ref().map(|bot| !primary::onboarding_active(bot));
+        // Its checklist stays (its words softened) once the steps the setup needs are done, until
+        // it's put away; Chief elsewhere: while its computer says it's getting started.
+        let mut checklist = primary_here.as_ref().is_some_and(|bot|
+            bot.described.get("onboardingDismissed") != Some(&Value::Bool(true)));
+        // Where Chief lives (none: here) and what it's called, for its guide.
+        let mut primary_there: Option<(String, String)> = None;
         // What's held for your other computers and what they refused, and their bots with both
         // marked: not while this box can't tell its own from what's planted (no secret of its
         // own), and a client keeps what it last heard.
@@ -394,7 +403,16 @@ impl Bots {
                 {
                     primary_id = Some(bot.id.clone());
                     onboarding_done = bot.primary_onboarding_done;
+                    checklist = onboarding_done == Some(false);
+                    primary_there = Some((bot.key.clone(), bot.name.clone()));
                 }
+            }
+            // Put away while Chief's computer is away, held for it: put away here too.
+            if let Some(id) = primary_id.as_deref()
+                && held.iter().any(|each| each["bot"] == id && each["change"]["onboardingDismissed"] == true)
+            {
+                onboarding_done = Some(true);
+                checklist = false;
             }
             let listed = elsewhere.iter().map(elsewhere::Elsewhere::said).collect();
             let here = |id: &str| here::BotHere::read(&self.inner.bots, id).is_some();
@@ -402,7 +420,18 @@ impl Bots {
             said["held"] = json!(held);
             said["refused"] = json!(refused);
         }
+        let mut turns = turns;
         if let Some(id) = primary_id {
+            let name = match &primary_there {
+                Some((_, name)) => name.clone(),
+                None => said["bots"].as_array().into_iter().flatten()
+                    .find(|row| row["id"] == id.as_str())
+                    .and_then(|row| row["name"].as_str()).unwrap_or("Chief").to_owned(),
+            };
+            let key = primary_there.as_ref().map(|(key, _)| key.as_str());
+            let (guide, turn) = self.primary_guide(&id, &name, key, onboarding_done == Some(false), checklist);
+            said["primaryGuide"] = guide;
+            turns = [turns, turn].into_iter().flatten().min();
             said["primaryBot"] = json!(id);
             if let Some(done) = onboarding_done {
                 said["primaryOnboardingDone"] = json!(done);
@@ -470,6 +499,20 @@ impl Bots {
 
     pub(crate) fn notices(&self) -> Option<&crate::notices::Notices> {
         self.inner.notices.get()
+    }
+
+    /// The sign-ins under way here (shared with the sign-in routes): Chief's checklist turns while
+    /// one is, and those following the bots hear when one starts or ends.
+    pub fn set_signing_in(&self, signing_in: crate::accounts::SigningIn) {
+        let mut changes = signing_in.changes();
+        if self.inner.signing_in.set(signing_in).is_ok() {
+            let bots = self.clone();
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    bots.changed();
+                }
+            });
+        }
     }
 
     pub fn bots_folder(&self) -> &Path {

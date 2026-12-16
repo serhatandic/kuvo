@@ -142,6 +142,33 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
 });
 
+test("Chief made before any sign-in gets the computer's usual model once one is signed in, and answers", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  fs.unlinkSync(path.join(a.agents.root, ".grok", "auth.json"));
+  installKit(a, true);
+  let process = a.start();
+  let ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  assert.equal(bot.model, undefined);
+  // An effort can't be set on no model.
+  const refused = await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: null }, headers);
+  assert.equal(refused.status, 400, refused.text);
+  await process.stop();
+  seedGrokAuth(path.join(a.agents.root, ".grok"));
+  process = a.start();
+  ask = a.connect(await process.ready());
+  // Nothing picked: it's given the usual one, its settings show it, and its effort can be set.
+  const given = await until(async () => (await primary(ask)).model, "Chief was never given a model.", 30000, 150);
+  assert.equal(given.providerID, "grok-cli");
+  const effort = await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: null }, headers);
+  assert.equal(effort.status, 200, effort.text);
+  const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_firstword", words: "How do I start?", delivery: "steer" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  await until(async () => (await transcript(ask, bot.session)).some(row => row.type === "idle" && row.outcome === "succeeded"),
+    "Chief could not answer with the model it was given.");
+});
+
 test("joining a second computer shares the existing welcome bot and advances its checklist", { timeout: 180000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const a = await computer("Studio");

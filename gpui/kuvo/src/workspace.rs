@@ -30,7 +30,7 @@ use kuvo_ui::{
     theme::radius,
 };
 
-use crate::area::{Area, Back, Forward, OpenHelp, ShowAccounts, ShowBots, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
+use crate::area::{Area, Back, Forward, OpenHelp, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
 use crate::areas::{AreaView, Go, Picked, Reachability, Reading};
 use crate::composer::{Composer, ComposerEvent, Target};
 use crate::first_run::{Finished, FirstRun};
@@ -455,6 +455,13 @@ pub struct Workspace {
     /// what Bots shows now.
     bot_chat: Option<BotChat>,
     in_bot_chat: bool,
+    /// Chiefs whose checklist × put away here: gone at once, the box told once.
+    chief_dismissed: HashSet<String>,
+    /// The first run just finished: Chief's conversation opens once the box's bots name it,
+    /// while you're still where the first run left you.
+    chief_after_first_run: bool,
+    /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
+    chief_when_listed: bool,
     /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
     /// followed and marked read only while it is).
     groups_on_screen: bool,
@@ -811,6 +818,9 @@ impl Workspace {
             focus_whats_new: false,
             bot_chat: None,
             in_bot_chat: false,
+            chief_dismissed: HashSet::new(),
+            chief_after_first_run: false,
+            chief_when_listed: false,
             groups_on_screen: false,
             import_on_screen: false,
             chat_open: None,
@@ -1281,6 +1291,14 @@ impl Workspace {
             self.rings.update(cx, |rings, cx| rings.read_again(cx));
         }
         self.focus_landing = true;
+        // (Then Chief's conversation, where the box has one: see `render`. Its bots are read now
+        // where they weren't yet.)
+        self.chief_after_first_run = true;
+        if let Some(bots) = self.area_view(Area::Bots).cloned()
+            && !matches!(bots.read(cx).bots(), Reading::Ready(_))
+        {
+            bots.update(cx, |view, cx| view.read_list(cx));
+        }
         cx.notify();
     }
 
@@ -2467,6 +2485,7 @@ impl Workspace {
         {
             composer.update(cx, |composer, cx| composer.restore(draft, &[], cx));
         }
+        self.show_chief_guide(cx);
         self.show_composer_on_screen(cx);
         self.refresh_bot_chat_reminder(cx);
         self.place_panel(cx);
@@ -2689,9 +2708,170 @@ impl Workspace {
         }
     }
 
+    // MARK: Chief
+
+    /// Chief, your main bot, as the box names it (`primaryBot`).
+    pub fn primary_bot(&self, cx: &App) -> Option<kuvo_box::bots::Primary> {
+        match self.area_view(Area::Bots)?.read(cx).bots() {
+            Reading::Ready(bots) => bots.primary.clone(),
+            _ => None,
+        }
+    }
+
+    /// Opens Chief's conversation (the Bots rail's own, and ⇧⌘C); false where the box names none
+    /// (yet), or it has no conversation to open.
+    pub fn open_chief(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(primary) = self.primary_bot(cx) else { return false };
+        let Some(session) = self.bot_session(&primary.bot, cx) else { return false };
+        self.session_with_bot_strip = false;
+        self.open_bot_chat(&primary.bot, &session, None, window, cx);
+        true
+    }
+
+    /// The bot conversation kept for Bots, where it's Chief's: what its box says to draw around
+    /// it (a checklist × put away here gone at once).
+    fn show_chief_guide(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = &self.bot_chat else { return };
+        let (view, bot) = (chat.view.clone(), chat.bot.clone());
+        let said = self.area_view(Area::Bots).and_then(|area| {
+            let Reading::Ready(bots) = area.read(cx).bots() else { return None };
+            let primary = bots.primary.clone().filter(|primary| primary.bot == bot)?;
+            let (name, look) = match bots.bots.iter().find(|each| each.id == bot) {
+                Some(here) => (here.name.clone(), Some(here.look.clone())),
+                None => bots.elsewhere.iter().find(|each| each.id == bot).map_or_else(|| ("Chief".to_owned(), None), |there| (there.name.clone().unwrap_or_else(|| "Chief".to_owned()), there.look.clone())),
+            };
+            Some((primary.guide, name, look))
+        });
+        let shown = said.map(|(mut guide, name, look)| {
+            if self.chief_dismissed.contains(&bot) {
+                guide.checklist = None;
+            }
+            let this = cx.entity().downgrade();
+            crate::chief::Shown {
+                bot: bot.clone(),
+                name,
+                look,
+                guide,
+                on_act: std::rc::Rc::new(move |act, window, cx| {
+                    this.update(cx, |this, cx| this.chief_act(act, window, cx)).ok();
+                }),
+            }
+        });
+        view.update(cx, |view, cx| view.set_chief(shown, cx));
+    }
+
+    /// What's asked from around Chief's conversation.
+    pub fn chief_act(&mut self, act: crate::chief::Act, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::chief::Act;
+        // (A sign-in is for Chief's own computer: its Accounts, where it lives elsewhere.)
+        let chiefs = self.primary_bot(cx).and_then(|primary| primary.guide.sign_in.and_then(|said| said.computer));
+        let chiefs_accounts = crate::settings::box_key(chiefs.as_deref().unwrap_or(""), "accounts");
+        match act {
+            Act::SignIn { account, .. } => {
+                self.show_setting(&chiefs_accounts, window, cx);
+                if let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned()) {
+                    settings.update(cx, |settings, cx| settings.sign_in_to(&account, cx));
+                }
+            }
+            Act::MoreAgents => self.show_setting(&chiefs_accounts, window, cx),
+            Act::Starter(words) => {
+                let Some(composer) = self.bot_chat().map(|(_, view)| view.read(cx).composer().clone()) else { return };
+                composer.update(cx, |composer, cx| {
+                    composer.restore(&words, &[], cx);
+                    composer.send(cx);
+                });
+            }
+            Act::Open(opens) => match opens.as_str() {
+                "accounts" => self.show_setting(&crate::settings::box_key("", "accounts"), window, cx),
+                "session" => self.new_session(None, window, cx),
+                "computer" => self.show_in_computers("add", window, cx),
+                "bot" => {
+                    self.restoring.bot = None;
+                    self.in_bot_chat = false;
+                    if let Some(view) = self.area_view(Area::Bots).cloned() {
+                        view.update(cx, |view, cx| view.select(Some("new".into()), cx));
+                    }
+                    self.show_area(Area::Bots, window, cx);
+                }
+                // (One a newer box names: nowhere this app knows.)
+                _ => {}
+            },
+            Act::Dismiss => self.dismiss_chief_checklist(cx),
+        }
+    }
+
+    /// × on Chief's checklist: gone at once, and the box told once to put it away for good. Should
+    /// the box not take it, it comes back.
+    fn dismiss_chief_checklist(&mut self, cx: &mut Context<Self>) {
+        let Some(primary) = self.primary_bot(cx) else { return };
+        let bot = primary.bot;
+        if !self.chief_dismissed.insert(bot.clone()) {
+            return;
+        }
+        self.show_chief_guide(cx);
+        let client = self.client.clone();
+        let taken = |this: &mut Workspace, bot: &str, taken: bool, cx: &mut Context<Workspace>| {
+            if !taken {
+                this.chief_dismissed.remove(bot);
+                this.show_chief_guide(cx);
+            }
+        };
+        if !self.live {
+            let done = client.dismiss_onboarding(&bot).is_ok();
+            taken(self, &bot, done, cx);
+            return;
+        }
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let asked = bot.clone();
+            let done = cx.background_executor().spawn(async move { client.dismiss_onboarding(&asked).is_ok() }).await;
+            this.update(cx, |this, cx| taken(this, &bot, done, cx)).ok();
+        }));
+    }
+
+    /// The Bots rail and ⌃1: Bots opens on Chief's conversation, unless you were last at another
+    /// of its places (a bot, a group chat, New Bot), which opens again. (Back, Forward and a move
+    /// go to Bots as they say, never to Chief.)
+    pub fn show_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unpicked = !self.in_bot_chat && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected().is_none());
+        if unpicked && self.open_chief(window, cx) {
+            return;
+        }
+        self.show_area(Area::Bots, window, cx);
+        // (Read as it came on screen, Chief opens now; still on its way, once it's read.)
+        if unpicked && !self.open_chief(window, cx) {
+            self.chief_when_listed = !self.bots_read(cx);
+        }
+    }
+
+    /// ⇧⌘C: Chief's conversation, from anywhere.
+    pub fn show_chief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_chief(window, cx) {
+            return;
+        }
+        self.show_area(Area::Bots, window, cx);
+        if !self.open_chief(window, cx) {
+            self.chief_when_listed = !self.bots_read(cx);
+        }
+    }
+
+    /// Whether the box's bots have been read.
+    fn bots_read(&self, cx: &App) -> bool {
+        self.area_view(Area::Bots).is_some_and(|view| matches!(view.read(cx).bots(), Reading::Ready(_)))
+    }
+
     /// The box's bots were read again: follow a bot's new session or newly reported owner.
     fn bots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_conversation_wakes(cx);
+        self.show_chief_guide(cx);
+        if self.chief_when_listed && self.bots_read(cx) {
+            // (Read: Chief named or not, the wait is over.)
+            self.chief_when_listed = false;
+            let still = self.area == Area::Bots && self.bot_chat().is_none()
+                && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected().is_none());
+            if still && self.open_chief(window, cx) {
+                return;
+            }
+        }
         self.restore_bot(window, cx);
         self.name_computers_again(cx);
         let Some(chat) = &self.bot_chat else { return };
@@ -4062,6 +4242,9 @@ impl Workspace {
             return;
         }
         if area != self.area {
+            if area == Area::Bots {
+                return self.show_bots(window, cx);
+            }
             self.show_area(area, window, cx);
             return;
         }
@@ -4734,7 +4917,9 @@ impl Workspace {
                 _ => None,
             });
             let (name, job) = listed.unzip();
-            let job = job.filter(|job| !job.trim().is_empty()).map(SharedString::from);
+            // (Chief's is just its name: what it's for is said on its page.)
+            let chief = self.primary_bot(cx).is_some_and(|primary| primary.bot == bot);
+            let job = job.filter(|job| !chief && !job.trim().is_empty()).map(SharedString::from);
             return (Some(name.map_or_else(|| SharedString::from(Area::Bots.name()), SharedString::from)), moving.or(job));
         }
         if self.area != Area::Sessions {
@@ -5820,6 +6005,13 @@ impl Render for Workspace {
         if std::mem::take(&mut self.focus_landing) {
             window.focus(&self.landing.focus_handle(cx), cx);
         }
+        // The first run done: you land in Chief's conversation, once the box names it (a box from
+        // before names none: its landing view stays), unless you've gone elsewhere meanwhile.
+        if self.chief_after_first_run {
+            if self.area != Area::Sessions || !matches!(self.open, Open::Landing) || self.open_chief(window, cx) || self.bots_read(cx) {
+                self.chief_after_first_run = false;
+            }
+        }
 
         // Bots' main view on screen or not, whichever way the window got there.
         let groups_on_screen = self.area == Area::Bots && self.bot_chat().is_none() && !self.client.gate().is_held();
@@ -6017,7 +6209,8 @@ impl Render for Workspace {
                 this.show_panel(Kind::Files, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowSessions, window, cx| this.show_area(Area::Sessions, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_area(Area::Bots, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_bots(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowChief, window, cx| this.show_chief(window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
             .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_in_computers("this", window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))

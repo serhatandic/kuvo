@@ -1697,6 +1697,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "mode-full-access", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(full_access_question) },
     Screen { slug: "landing-worktree", width: 1280., height: 820., session: None, typed: Some("Make the footer links work on mobile"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(landing_worktree) },
     Screen { slug: "landing-worktree-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(landing_worktree) },
+    // Chief, the setup's main bot: a new user's first run with no coding agent signed in (the
+    // sign-in in the composer's place); its checklist partly done, its first session under way;
+    // the steps the setup needs done ("Ready to go"); and pinned first in Bots, as Main.
+    Screen { slug: "chief-first-run-no-agent", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
+    Screen { slug: "chief-checklist-partly", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
+    Screen { slug: "chief-ready-to-go", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
+    Screen { slug: "chief-bots-list", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
     // Bot sidebar status marks (trailing column & compact under-face gutter) and the Outputs popover media strip.
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sessions-unreachable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
@@ -2131,6 +2138,25 @@ fn composer_bot_no_context(w: &mut Workspace, window: &mut Window, cx: &mut Cont
 fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+}
+
+/// Chief's conversation, as the Bots rail opens it.
+fn chief_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_chief(window, cx);
+}
+
+/// How Chief stands for each of its screens, as a box would say it.
+fn chief_setup(stand_in: &StandIn, slug: &str) {
+    stand_in.with_chief(slug != "chief-first-run-no-agent");
+    match slug {
+        "chief-checklist-partly" => stand_in.set_chief(|chief| {
+            chief.session_running = true;
+            chief.bot_made = true;
+        }),
+        "chief-ready-to-go" | "chief-bots-list" => stand_in.set_chief(|chief| chief.session_run = true),
+        _ => {}
+    }
 }
 /// New Bot: ready-made bots are in the Marketplace.
 fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5652,6 +5678,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.hold_settings_tabs(screen.slug.ends_with("-reading"));
             },
             "thinking-replies" => thinking_replies(&stand_in),
+            _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
             _ if screen.slug.starts_with("queue-sub-items-") => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None),

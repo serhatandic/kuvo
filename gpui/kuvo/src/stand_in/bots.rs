@@ -52,7 +52,75 @@ pub struct Bots {
     /// (`bots.make.job`); without, it makes a bot as a box from before did.
     pub keeps_job: bool,
     pub started_job: Option<(String, String)>,
+    /// Chief, the setup's main bot, where it names one (`bots.primary`).
+    pub primary: Option<Primary>,
 }
+
+/// Chief, as a box keeps it: its id, and how far the setup has got with what it shows around.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Primary {
+    pub bot: String,
+    /// Chief's computer has a coding agent signed in.
+    pub signed_in: bool,
+    /// A sign-in started from here is under way (its window open).
+    pub signing_in: bool,
+    /// The first session is running, not yet finished.
+    pub session_running: bool,
+    pub session_run: bool,
+    pub computer_added: bool,
+    pub bot_made: bool,
+    /// × was taken (`onboardingDismissed`).
+    pub dismissed: bool,
+    /// How many times × was sent.
+    pub dismissals: u32,
+    /// A box from before the guide (`bots.primary` alone): it names Chief, nothing more.
+    pub older: bool,
+}
+
+impl Primary {
+    /// Its getting-started part is over: put away, or the steps the setup needs done.
+    pub fn onboarding_done(&self) -> bool {
+        self.dismissed || (self.signed_in && self.session_run)
+    }
+
+    /// What a box says to draw around its conversation (`primaryGuide`), in a box's words.
+    fn guide(&self, name: &str) -> Value {
+        let mut guide = json!({});
+        if !self.signed_in {
+            guide["signIn"] = json!({
+                "words": format!("Sign in to a coding agent to start talking to {name}"),
+                "agents": [{ "account": "claude-code", "name": "Claude Code" }, { "account": "codex-cli", "name": "Codex" }],
+                "more": "More agents…",
+            });
+        }
+        if !self.onboarding_done() {
+            guide["starters"] = json!(["Open a project", "What can Kuvo do?", "Make a bot that runs on a schedule"]);
+        }
+        if !self.dismissed {
+            let state = |done: bool, going: bool| if done { "done" } else if going { "underWay" } else { "toDo" };
+            let step = |id: &str, title: &str, state: &str, optional: bool, opens: &str| json!({ "id": id, "title": title, "state": state, "optional": optional, "opens": opens });
+            let needed = self.signed_in && self.session_run;
+            let all = needed && self.computer_added && self.bot_made;
+            let mut checklist = json!({ "title": if all { "Setup complete" } else if needed { "Ready to go" } else { "Get started with Kuvo" }, "items": [
+                step("agentSignedIn", "Connect a coding agent", state(self.signed_in, self.signing_in), false, "accounts"),
+                step("firstSessionRun", "Run your first session", state(self.session_run, self.session_running), false, "session"),
+                step("computerAdded", "Add another computer", state(self.computer_added, false), true, "computer"),
+                step("firstBotMade", "Make another bot", state(self.bot_made, false), true, "bot"),
+            ] });
+            if needed {
+                checklist["ready"] = json!(true);
+            }
+            if all {
+                checklist["complete"] = json!(true);
+            }
+            guide["checklist"] = checklist;
+        }
+        guide
+    }
+}
+
+/// Chief's greeting, as a fresh setup's box writes it.
+pub const CHIEF_GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 
 impl Bots {
     /// The sample bots, as they'd be at `now`.
@@ -116,7 +184,26 @@ impl Bots {
             stopped: false,
             keeps_job: true,
             started_job: None,
+            primary: None,
         }
+    }
+
+    /// Chief, made as a fresh setup makes it (its greeting there), first in its list.
+    pub fn add_chief(&mut self, now: f64, signed_in: bool) {
+        self.bots.retain(|bot| bot["id"] != json!("bot_chief"));
+        self.bots.insert(0, json!({
+            "id": "bot_chief", "session": "ses_chief", "name": "Chief",
+            "look": { "color": "indigo", "shape": "round", "face": "bright" },
+            "job": "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around",
+            "jobDetails": "", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
+            "folder": format!("{HOME}/.kuvo-code/bots/chief"), "created": made_at(now - 60_000.0),
+            "now": { "working": 0, "asking": 0, "finished": now - 60_000.0, "state": "done", "since": now - 60_000.0 },
+        }));
+        // (Made before any sign-in, it has no model yet: the box gives it one once there is one.)
+        if signed_in {
+            self.bots[0]["model"] = json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" });
+        }
+        self.primary = Some(Primary { bot: "bot_chief".into(), signed_in, ..Primary::default() });
     }
 
     /// One more bot, idle (the cost's measure fills a sidebar with them).
@@ -223,6 +310,14 @@ impl Bots {
             ("GET", ["kuvo", "bots"]) => {
                 // The lists, empty too; none of the three while it can't check its seals (as a box does).
                 let mut said = if self.unsealed { json!({ "bots": self.listed() }) } else { json!({ "bots": self.listed(), "held": self.held, "refused": self.refused, "elsewhere": self.elsewhere_said() }) };
+                if let Some(primary) = &self.primary {
+                    let name = self.bots.iter().chain(&self.elsewhere).find(|bot| bot["id"] == json!(primary.bot)).and_then(|bot| bot["name"].as_str()).unwrap_or("Chief").to_owned();
+                    said["primaryBot"] = json!(primary.bot);
+                    if !primary.older {
+                        said["primaryOnboardingDone"] = json!(primary.onboarding_done());
+                        said["primaryGuide"] = primary.guide(&name);
+                    }
+                }
                 if !self.pending.is_empty() {
                     if let Some(elsewhere) = said["elsewhere"].as_array_mut() {
                         elsewhere.retain(|bot| !self.pending.iter().any(|computer| bot["computer"] == json!(computer)));
@@ -435,6 +530,18 @@ impl Bots {
         };
         if body.get("name").is_some_and(|name| name.as_str().is_none_or(|name| name.trim().is_empty())) {
             return (400, explained(bot_words::NEEDS_NAME));
+        }
+        // Chief's checklist put away for good (`bots.primary.dismiss`), as a box takes it.
+        if body.get("onboardingDismissed").is_some() {
+            return match self.primary.as_mut().filter(|primary| primary.bot == id) {
+                Some(primary) if body["onboardingDismissed"] == json!(true) && change.len() == 1 => {
+                    primary.dismissed = true;
+                    primary.dismissals += 1;
+                    let bot = self.bots.iter().find(|bot| bot["id"] == json!(id)).map(said);
+                    (200, json!({ "bot": bot }))
+                }
+                _ => (400, json!({ "message": "This bot has no getting-started checklist to dismiss." })),
+            };
         }
         if let Some(refusal) = unknown(body, &[]) {
             return refusal;
@@ -669,6 +776,11 @@ fn work(bot: &str, now: f64) -> Vec<Value> {
 pub fn conversation(session: &str, now: f64) -> Option<Vec<Value>> {
     let t = now - 26.0 * HOUR;
     match session {
+        "ses_chief" => Some(vec![
+            json!({ "type": "assistant", "id": "msg_chief", "time": { "created": now - 60_000.0, "completed": now - 60_000.0 }, "agent": "build", "finish": "stop", "content": [
+                { "type": "text", "text": CHIEF_GREETING }
+            ] }),
+        ]),
         "ses_mira" => Some(vec![
             super::user("msg_m1", t, "Morning. Anything on the site I should know about?"),
             json!({ "type": "assistant", "id": "msg_m2", "time": { "created": t + 1000.0, "completed": t + 12_000.0 }, "agent": "build", "finish": "stop", "content": [

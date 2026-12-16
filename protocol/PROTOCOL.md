@@ -1348,6 +1348,13 @@ What a client must know that the routes don't say.
   With `bots.primary.dismiss`, `primaryOnboardingDone` is optional: true stays true, false means
   still getting started, absence means unknown or no primary. Dismiss with
   `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
+  `primaryGuide` (optional; absent from an older box: draw nothing extra) says what to draw
+  around Chief's conversation. `signIn` while Chief's computer has no coding agent signed in:
+  draw it in the composer's place; each agent opens that Settings › Accounts row's sign-in, `more`
+  the Accounts page, on the computer `computer` names where Chief lives elsewhere. `starters`
+  while getting started. `checklist` until it's dismissed: each item `toDo`, `underWay` or
+  `done`, its `opens` one of `accounts`, `session`, `computer` or `bot` (draw nothing for another);
+  `ready` once the required items are done, `complete` once all are.
 - **Bringing bots over** (`bots.import`, [contract](../docs/architecture/bot-import.md)). Ask the
   computer holding the source, never another. A client draws the box's groups, chips, notes, faces
   and states as they come and sends only the person's choices; on `reason: "previewExpired"` it

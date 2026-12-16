@@ -1687,6 +1687,29 @@ impl StandIn {
         self.state().bots.unsealed = !sayable;
     }
 
+    /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
+    /// (`signed_in`) or without a coding agent signed in.
+    pub fn with_chief(&self, signed_in: bool) {
+        let mut state = self.state();
+        let now = state.made.unwrap_or_else(now_ms);
+        state.bots.add_chief(now, signed_in);
+        state.sync_bots();
+    }
+
+    /// Chief as the box keeps it, changed (a sign-in, a step done); those following hear it.
+    pub fn set_chief(&self, change: impl FnOnce(&mut bots::Primary)) {
+        let mut state = self.state();
+        if let Some(primary) = state.bots.primary.as_mut() {
+            change(primary);
+        }
+        state.sync_bots();
+    }
+
+    /// Chief as the box keeps it now.
+    pub fn chief(&self) -> Option<bots::Primary> {
+        self.state().bots.primary.clone()
+    }
+
     /// Whether a bot can be made or changed (`503` while not, as with its engine stopped).
     pub fn bots_changeable(&self, changeable: bool) {
         self.state().bots.stopped = !changeable;

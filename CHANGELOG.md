@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A new setup opens on Chief, your main bot: its greeting comes first, with a getting-started checklist under it that ticks itself as you go and shows a step under way while it happens. Each step is one click away, × puts the list away for good, and it softens to "Ready to go" once you can work. Before any coding agent is signed in, Chief offers sign-in buttons where the message box goes, then a few starters. Chief is pinned first in Bots as Main, ⇧⌘C opens it from anywhere, and a Chief made on a new computer is given the computer's usual model the first time it works.
 - Antigravity shows each model's real context window before the first message, a summary Kuvo starts at the limit is automatic, and usage from a steered prompt still counts after a handover.
 - When a coding agent's turn ends before it reads a message you steered into it, the next message hands it those words under a heading about its own conversation, not as another agent's.
 - An older setup moves a saved old relay address to link.kuvo.run when its box starts; a relay you chose stays as it is.

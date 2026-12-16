@@ -472,6 +472,14 @@ pub fn render(
     frame_with(ix, entry.key(), body, matches!(entry, Entry::Working { .. }), actions)
 }
 
+/// The agent's words of row `entry`, without its frame, for a view that draws more around them
+/// (Chief's greeting, with its face and name over them); none for any other row.
+pub fn agent_words(entry: &Entry, selection: &SelectionState, looks: &Looks) -> Option<AnyElement> {
+    let Entry::Words { key, step, parts, error, .. } = entry else { return None };
+    let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
+    Some(words(step, parts, *error, &sel, looks))
+}
+
 /// A message as a conversation draws it, its text selectable in `selection` under row `key` (as
 /// [`units`] says): what you wrote in your bubble, the agent's steps and words, a note's line.
 pub fn message_body(
@@ -647,7 +655,7 @@ pub fn files_only(entry: &Entry) -> Option<f64> {
 /// A message's actions: its time (the day too, in its tooltip, when it isn't today), then Copy and
 /// Quote (and Edit, on one of yours it's offered on), at the row's end under yours and at its start
 /// under the agent's.
-fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElement {
+pub(crate) fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let clock = crate::time::clock(actions.time);
     let when = crate::time::when(actions.time, actions.now);

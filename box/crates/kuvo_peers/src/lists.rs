@@ -843,16 +843,32 @@ impl View {
     /// The confirmed sign-in fact from every accepted computer. Older peers may only
     /// have a model catalog; a free model alone is not a sign-in.
     pub fn agent_signed_in(&self, now: Millis) -> bool {
-        self.all_origins(now, &self.local_lists).any(|(lists, _)| {
-            lists.agent_signed_in.unwrap_or_else(|| {
-                let offered = &lists.catalog.offered;
-                offered.listing.as_ref().is_some_and(|listing| !listing.is_empty()) ||
-                    offered.models.iter().any(|model| {
-                        model.provider_id != "auto" && model.free != Some(true)
-                            && model.retiring != Some(true) && model.hidden != Some(true)
-                    })
+        self.all_origins(now, &self.local_lists).any(|(lists, _)| signed_in(lists))
+    }
+
+    /// The same fact for one computer, by its key (`None`: this one): whether a bot that lives
+    /// there has a coding agent to answer with.
+    pub fn agent_signed_in_on(&self, computer: Option<&str>, now: Millis) -> bool {
+        self.all_origins(now, &self.local_lists)
+            .filter(|(_, origin)| match computer {
+                None => origin.here,
+                Some(key) => origin.computer.id == key,
             })
-        })
+            .any(|(lists, _)| signed_in(lists))
+    }
+
+    /// The first normal session as it stands now on the accepted computers: whether one is running,
+    /// and whether one has finished a run (its reply there to read, or run and idle now).
+    pub fn first_session_now(&self, now: Millis) -> (bool, bool) {
+        let (mut running, mut finished) = (false, false);
+        for (lists, _) in self.all_origins(now, &self.local_lists) {
+            for row in lists.sessions.iter().filter(|row| matches!(row.facts.kind, Kind::Chat | Kind::Project)) {
+                let going = row.facts.running == Some(true);
+                running |= going;
+                finished |= row.facts.unread.is_some() || (row.has_run == Some(true) && !going);
+            }
+        }
+        (running, finished)
     }
 
     /// Has a normal session run on an accepted computer? Older peers still provide the
@@ -1310,6 +1326,19 @@ impl View {
             pending_computers: Some(pending),
         })
     }
+}
+
+/// A computer's confirmed sign-in fact. An older peer may only have a model catalog; a free model
+/// alone is not a sign-in.
+fn signed_in(lists: &Lists) -> bool {
+    lists.agent_signed_in.unwrap_or_else(|| {
+        let offered = &lists.catalog.offered;
+        offered.listing.as_ref().is_some_and(|listing| !listing.is_empty()) ||
+            offered.models.iter().any(|model| {
+                model.provider_id != "auto" && model.free != Some(true)
+                    && model.retiring != Some(true) && model.hidden != Some(true)
+            })
+    })
 }
 
 fn number(value: &Number) -> f64 {

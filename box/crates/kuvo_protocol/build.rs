@@ -112,6 +112,15 @@ fn extend_primary_bot(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         fields.0.to_mut().push(shape::Field {
             name: "primaryOnboardingDone".into(), optional: true, shape: serde_json::from_str(r#""bool""#)?,
         });
+        // What a client draws around Chief's conversation: the sign-in in its composer's place
+        // (before any coding agent is), its starter words and getting-started checklist.
+        fields.0.to_mut().push(shape::Field {
+            name: "primaryGuide".into(), optional: true, shape: serde_json::from_str(r#"{"object":{
+                "signIn?":{"object":{"words":"string","agents":{"list":{"object":{"account":"string","name":"string"}}},"more":"string","computer?":"string"}},
+                "starters?":{"list":"string"},
+                "checklist?":{"object":{"title":"string","ready?":{"literal":true},"complete?":{"literal":true},"items":{"list":{"object":{"id":"string","title":"string","state":{"oneOf":[{"literal":"toDo"},{"literal":"underWay"},{"literal":"done"}]},"optional":"bool","opens":"string"}}}}}
+            }}"#)?,
+        });
     }
     Ok(())
 }

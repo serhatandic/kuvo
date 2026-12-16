@@ -269,7 +269,7 @@ pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Ar
                 files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json")],
                     vec![(bots.inner.run.join("bots-held"), false), (bots.inner.run.join("moves"), false)]);
                 let mut bot_files = kuvo_os::watch::FileSet::new(hub);
-                bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "paused", "wakes", "watches", "summaries"]);
+                bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "paused", "wakes", "watches", "summaries", "setup-state.json"]);
                 let mut previous: Option<Value> = None;
                 loop {
                     let (value, turns) = said(&bots).await.map_err(|_| std::io::Error::other("The bots couldn't be read."))?;
