@@ -159,6 +159,7 @@ pub(super) fn models(
                 ..Model::default()
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -174,6 +175,7 @@ pub(crate) fn provisional(name: &str) -> Models {
             provisional: true,
             ..Model::default()
         }],
+        ..Default::default()
     }
 }
 

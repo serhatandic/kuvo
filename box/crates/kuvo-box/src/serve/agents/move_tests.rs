@@ -131,6 +131,7 @@ impl Agent for ExternalAgent {
                     name: "Fixture model".into(),
                     ..Default::default()
                 }],
+                ..Default::default()
             })
         })
     }

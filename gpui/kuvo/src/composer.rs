@@ -1389,6 +1389,12 @@ impl Composer {
         self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()).map(|picker| picker.read(cx).models_listed()).unwrap_or_default()
     }
 
+    /// The state code the open picker says in the shown agent's section, where its models are
+    /// only its usual aliases yet (tests).
+    pub fn open_picker_catalog_state(&self, cx: &App) -> Option<String> {
+        self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()).and_then(|picker| picker.read(cx).catalog_state_shown().map(str::to_owned))
+    }
+
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// What the picker says under its list: the box's note, else (a box before conversation-scoped
     /// offerings) that other sides' models need a new session.
@@ -1411,8 +1417,12 @@ impl Composer {
             _ => None,
         };
         let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
+        let states = self.models.offered.as_ref().map(Offered::catalog_states).unwrap_or_default();
         let current = self.model();
-        picker.update(cx, |picker, cx| picker.set_side(side, catalog, current, note, cx));
+        picker.update(cx, |picker, cx| {
+            picker.set_catalog_states(states, cx);
+            picker.set_side(side, catalog, current, note, cx);
+        });
         self.tell_picker(cx);
     }
 
@@ -2847,6 +2857,7 @@ impl Composer {
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
         let note = self.picker_note();
+        let catalog_states = self.models.offered.as_ref().map(Offered::catalog_states).unwrap_or_default();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
         self.read_models_with(true, cx);
@@ -2897,6 +2908,7 @@ impl Composer {
             .notice(notice)
             .unavailable(unavailable)
             .signed_out(signed_out)
+            .catalog_states(catalog_states)
             .note(note)
             .on_starred(Rc::new(move |starred: Vec<Starred>, cx| {
                 kept.update(cx, |this, _| {

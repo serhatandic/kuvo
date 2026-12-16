@@ -1467,6 +1467,7 @@ impl MarketplaceView {
         let (offered, current, client) = (options.offered.clone(), sheet.model.clone(), self.client.clone());
         let (view, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let catalog = Arc::new(crate::model_picker::Catalog::new(&offered, |_| true));
+        let catalog_states = offered.catalog_states();
         Some(cx.new(|cx| {
             crate::model_picker::ModelPicker::new(
                 catalog,
@@ -1496,6 +1497,7 @@ impl MarketplaceView {
                 })
                 .ok();
             }))
+            .catalog_states(catalog_states)
         }))
     }
 

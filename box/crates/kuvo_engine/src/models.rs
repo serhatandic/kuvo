@@ -1054,7 +1054,13 @@ async fn offer(
                 agents
                     .unavailable
                     .iter()
-                    .map(|id| json!({"id": id}))
+                    .map(|id| {
+                        let mut row = json!({"id": id});
+                        if let Some(state) = agents.state_of(id) {
+                            row["state"] = json!(state);
+                        }
+                        row
+                    })
                     .collect::<Vec<_>>()
             );
         }

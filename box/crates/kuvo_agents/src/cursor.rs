@@ -808,6 +808,7 @@ fn to_models(cat: &CachedCatalog) -> Models {
                 ..Model::default()
             })
             .collect(),
+        ..Default::default()
     }
 }
 

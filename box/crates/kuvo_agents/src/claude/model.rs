@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::{Model, Models};
+use crate::catalog::{Model, Models, ModelsState};
 
 use super::{program::Program, wire};
 
@@ -50,6 +50,10 @@ struct Cache {
     initialized: bool,
     loading: Option<Discovery>,
     models: Option<Models>,
+    /// Claude Code updated: keep the last known list and ask again on the next turn.
+    stale: bool,
+    /// Why the last probe didn't list Claude's models, while no list is known.
+    failure: Option<ModelsState>,
     /// How much each model holds, as Claude Code said: by its value (`default`, `opus`, or an id).
     heard: HashMap<String, u64>,
 }
@@ -151,6 +155,38 @@ impl Catalog {
         }
     }
 
+    /// Claude Code updated: keep the last known list for this account, and ask Claude Code again
+    /// on the next turn. A pending probe from the previous version is stopped first.
+    pub async fn invalidate(&self) {
+        let _lifecycle = self.lifecycle.lock().await;
+        let mut cache = self.cache.lock().await;
+        let loading = cache.loading.take();
+        if let Some(loading) = &loading {
+            loading.cancel.cancel();
+        }
+        cache.generation += 1;
+        let generation = cache.generation;
+        cache.failure = None;
+        cache.stale = false;
+        let kept = cache
+            .models
+            .take()
+            .filter(|models| models.models.iter().any(|model| !model.provisional));
+        match kept {
+            Some(models) => {
+                cache.models = Some(self.stamp(models, generation));
+                cache.stale = true;
+            }
+            None => {
+                cache.models = None;
+            }
+        }
+        drop(cache);
+        if let Some(loading) = loading {
+            loading.stop().await;
+        }
+    }
+
     async fn save(&self, cache: &Cache) {
         let Some(models) = cache.models.clone() else {
             return;
@@ -200,11 +236,18 @@ impl Catalog {
         let _lifecycle = self.lifecycle.lock().await;
         self.prepare(&program).await;
         let cache = self.cache.lock().await;
-        Ok(cache
-            .models
-            .clone()
-            .or_else(|| cache.loading.as_ref()?.listed.clone())
-            .unwrap_or_else(|| self.stamp(fallback(), cache.generation)))
+        if let Some(listed) = cache.loading.as_ref().and_then(|loading| loading.listed.clone()) {
+            return Ok(listed);
+        }
+        if let Some(models) = &cache.models {
+            return Ok(models.clone());
+        }
+        let state = if cache.loading.is_some() {
+            ModelsState::Reading
+        } else {
+            cache.failure.unwrap_or(ModelsState::NotRead)
+        };
+        Ok(self.stamp(fallback(state), cache.generation))
     }
 
     /// Start catalog discovery under the current sign-in generation, without waiting for Claude's
@@ -247,7 +290,9 @@ impl Catalog {
         self.prepare(&program).await;
         let mut cache = self.cache.lock().await;
         let generation = cache.generation;
-        if let Some(models) = &cache.models {
+        if let Some(models) = &cache.models
+            && !cache.stale
+        {
             return (generation, futures_util::future::ready(Ok(models.clone())).boxed().shared());
         }
         let loading = cache.loading.get_or_insert_with(|| {
@@ -259,12 +304,29 @@ impl Catalog {
                 let mut cache = catalog.cache.lock().await;
                 if generation == cache.generation {
                     cache.loading = None;
-                    if let Ok((models, heard)) = &result {
-                        cache.models = Some(catalog.stamp(models.clone(), generation));
-                        cache.heard.extend(heard.iter().map(|(k, v)| (k.clone(), *v)));
-                        catalog.save(&cache).await;
-                        if let Some(feed) = &catalog.feed {
-                            feed.emit("model.updated", json!({"program":"claude"}));
+                    cache.failure = None;
+                    match &result {
+                        Ok((models, heard)) => {
+                            cache.stale = false;
+                            cache.models = Some(catalog.stamp(models.clone(), generation));
+                            cache.heard.extend(heard.iter().map(|(k, v)| (k.clone(), *v)));
+                            catalog.save(&cache).await;
+                            if let Some(feed) = &catalog.feed {
+                                feed.emit("model.updated", json!({"program":"claude"}));
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => {
+                            eprintln!("Could not read Claude Code's models: {error}");
+                            if cache.models.is_none() {
+                                cache.failure = Some(match error.kind() {
+                                    io::ErrorKind::TimedOut => ModelsState::TimedOut,
+                                    _ => ModelsState::Unreadable,
+                                });
+                            }
+                            if let Some(feed) = &catalog.feed {
+                                feed.emit("model.updated", json!({"program":"claude"}));
+                            }
                         }
                     }
                 }
@@ -482,12 +544,7 @@ impl Asking {
         else {
             return Err(io::Error::other("Claude Code refused to list its models."));
         };
-        let list: Vec<Info> =
-            serde_json::from_value(response.get("models").cloned().unwrap_or(Value::Null))
-                .map_err(|_| io::Error::other("Claude Code didn’t list its models."))?;
-        if list.is_empty() {
-            return Err(io::Error::other("Claude Code didn’t list its models."));
-        }
+        let list = parse_models(&response)?;
         Ok(list)
     }
 
@@ -552,15 +609,34 @@ fn read_replies(stdout: impl BufRead, send: &mpsc::SyncSender<ProbeEvent>) {
     }
 }
 
+/// Claude Code's models from its catalog answer, as this version's fields name them. Unknown
+/// fields are ignored and optional ones (a model without effort levels, or with them omitted or
+/// null) don't discard the whole list.
+fn parse_models(response: &Value) -> io::Result<Vec<Info>> {
+    let list: Vec<Info> =
+        serde_json::from_value(response.get("models").cloned().unwrap_or(Value::Null))
+            .map_err(|_| io::Error::other("Claude Code didn’t list its models."))?;
+    if list.is_empty() {
+        return Err(io::Error::other("Claude Code didn’t list its models."));
+    }
+    Ok(list)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Info {
     value: String,
+    #[serde(default)]
     display_name: String,
     resolved_model: Option<String>,
     description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "effort_levels")]
     supported_effort_levels: Vec<String>,
+}
+
+/// Its effort levels: a list, or none when this Claude Code omits the field or sends null.
+fn effort_levels<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Info {
@@ -573,7 +649,13 @@ impl Info {
     }
 
     fn name(&self) -> &str {
-        self.described_name().unwrap_or(&self.display_name)
+        self.described_name().unwrap_or_else(|| {
+            if self.display_name.is_empty() {
+                &self.value
+            } else {
+                &self.display_name
+            }
+        })
     }
 
     /// How much it holds: as Claude Code said, or as its list says (a million where it says 1M).
@@ -719,7 +801,9 @@ impl Holding for Model {
     }
 }
 
-fn fallback() -> Models {
+/// Claude Code's usual aliases before it has listed this account's models (and when its answer
+/// can't be read). Not a finished list: the state says why, and each name is the plain model.
+fn fallback(state: ModelsState) -> Models {
     let models = [
         (
             "opus",
@@ -733,7 +817,7 @@ fn fallback() -> Models {
     .map(|(id, name, efforts)| {
         model(
             id.into(),
-            format!("{name} (fallback)"),
+            name.into(),
             efforts.iter().map(|effort| (*effort).into()).collect(),
             id == "opus",
             true,
@@ -742,6 +826,103 @@ fn fallback() -> Models {
     .collect();
     Models {
         models,
+        state: Some(state),
         ..Models::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// Claude Code 2.1.348's real `initialize` catalog answer (models kept exact; account and
+    /// inline command list redacted). It includes a model without `supportedEffortLevels`.
+    const RECORDED_2_1_348: &str =
+        include_str!("../../tests/fixtures/claude-models-2.1.348.jsonl");
+
+    #[test]
+    fn claude_models_from_recorded_output_are_listed_without_fallback() {
+        let (send, replies) = mpsc::sync_channel(4);
+        read_replies(Cursor::new(RECORDED_2_1_348), &send);
+        let event = replies
+            .try_recv()
+            .expect("the recorded control response is read");
+        let ProbeEvent::Reply(id, body) = event else {
+            panic!("expected a reply");
+        };
+        assert_eq!(id, "catalog");
+        let wire::ReplyBody::Success { response, .. } = body else {
+            panic!("expected a successful catalog answer");
+        };
+        let list = parse_models(&response).expect("Claude Code's recorded list parses");
+        assert_eq!(list.len(), 14);
+        let haiku_45 = list
+            .iter()
+            .find(|info| info.value == "claude-haiku-4-5-20251001")
+            .expect("the model without effort levels is listed");
+        assert!(haiku_45.supported_effort_levels.is_empty());
+
+        let models = named_models(&list, None);
+        assert!(models.complete && models.state.is_none());
+        let ids: Vec<&str> = models.models.iter().map(|model| model.id.as_str()).collect();
+        assert!(ids.contains(&"opus") && ids.contains(&"fable") && ids.contains(&"sonnet") && ids.contains(&"haiku"));
+        assert!(ids.contains(&"claude-haiku-4-5-20251001"));
+        let default = models.models.iter().find(|model| model.id == "opus").unwrap();
+        assert_eq!(default.aliases, ["default"]);
+        assert!(models.models.iter().all(|model| !model.name.contains("fallback")));
+    }
+
+    #[test]
+    fn claude_model_effort_levels_may_be_null_or_missing() {
+        let list: Vec<Info> = serde_json::from_value(json!([
+            {"value":"opus","displayName":"Opus","supportedEffortLevels":null},
+            {"value":"haiku","displayName":"Haiku"}
+        ]))
+        .expect("null and missing effort levels don't discard Claude's list");
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|info| info.supported_effort_levels.is_empty()));
+    }
+
+    #[test]
+    fn claude_fallback_models_have_plain_names_and_a_state() {
+        let models = fallback(ModelsState::Unreadable);
+        assert_eq!(models.state, Some(ModelsState::Unreadable));
+        assert!(!models.complete);
+        let ids: Vec<&str> = models.models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["opus", "sonnet", "haiku"]);
+        let names: Vec<&str> = models.models.iter().map(|model| model.name.as_str()).collect();
+        assert_eq!(names, ["Opus", "Sonnet", "Haiku"]);
+        assert!(models.models.iter().all(|model| model.provisional && !model.name.contains("fallback")));
+        assert_eq!(models.models[0].aliases, ["default"]);
+    }
+
+    #[tokio::test]
+    async fn claude_model_update_keeps_the_last_known_list_and_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(dir.path().join("catalog.json"), None).unwrap();
+        {
+            let mut cache = catalog.cache.lock().await;
+            cache.initialized = true;
+            cache.identity = Some("account".into());
+            cache.generation = 2;
+            cache.models = Some(catalog.stamp(
+                Models {
+                    complete: true,
+                    models: vec![model("opus".into(), "Opus 5.5".into(), vec!["high".into()], true, false)],
+                    ..Models::default()
+                },
+                2,
+            ));
+        }
+        catalog.invalidate().await;
+        let cache = catalog.cache.lock().await;
+        assert!(cache.stale, "the next turn asks Claude Code again");
+        assert_eq!(cache.generation, 3);
+        let kept = cache.models.as_ref().expect("the last known list is kept");
+        assert_eq!(kept.models.len(), 1);
+        assert_eq!(kept.models[0].id, "opus");
+        assert_eq!(kept.models[0].name, "Opus 5.5");
+        assert!(kept.state.is_none());
     }
 }

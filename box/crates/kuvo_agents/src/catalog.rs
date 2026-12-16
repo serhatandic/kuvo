@@ -14,6 +14,35 @@ pub struct Models {
     pub generation: Option<String>,
     pub complete: bool,
     pub models: Vec<Model>,
+    /// Why these are only the agent's usual aliases rather than its own list: a state code
+    /// clients word. None once the agent has listed its models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ModelsState>,
+}
+
+/// A coding agent's model list that isn't known yet, as a state code clients word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelsState {
+    /// Its agent hasn't listed them here yet.
+    NotRead,
+    /// The box is asking its agent now.
+    Reading,
+    /// Its agent didn't answer in time.
+    TimedOut,
+    /// Its agent didn't list its models (a refusal, or an answer the box couldn't read).
+    Unreadable,
+}
+
+impl ModelsState {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotRead => "notRead",
+            Self::Reading => "reading",
+            Self::TimedOut => "timedOut",
+            Self::Unreadable => "unreadable",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]

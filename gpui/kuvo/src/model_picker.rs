@@ -193,7 +193,7 @@ pub struct SignedOut {
 impl SignedOut {
     /// Its rail's id: its mark's group, as `Catalog::new` groups a provider's models.
     fn rail_id(&self) -> SharedString {
-        kuvo_ui::icon::provider_mark(&self.provider).map_or_else(|| self.provider.clone(), |(group, _)| SharedString::from(group.to_owned()))
+        rail_id_for(self.provider.as_ref()).into()
     }
 
     /// `catalog` without its models, and its rail kept (added where none of its was listed).
@@ -220,6 +220,23 @@ impl SignedOut {
             }
         }
         catalog
+    }
+}
+
+/// The rail a provider is listed under, as `Catalog::new` groups a provider's models.
+fn rail_id_for(provider: &str) -> String {
+    kuvo_ui::icon::provider_mark(provider).map_or_else(|| provider.to_owned(), |(group, _)| group.to_owned())
+}
+
+/// What the picker says in an agent's section while only its usual aliases are listed, worded
+/// from the box's state code.
+fn catalog_state_words(agent: &str, state: &str) -> SharedString {
+    match state {
+        "reading" => format!("Reading {agent}’s models…").into(),
+        "notRead" => format!("{agent} hasn’t listed its models here yet.").into(),
+        "timedOut" => format!("{agent} didn’t answer about its models in time. Try again, or update it.").into(),
+        "unreadable" => format!("{agent} didn’t list its models. Update {agent}, or sign in again.").into(),
+        _ => format!("{agent} didn’t list its models.").into(),
     }
 }
 
@@ -527,6 +544,9 @@ pub struct ModelPicker {
     /// The conversation's agent not signed in on its computer: its models left out, and one line
     /// with Sign In where they'd be.
     signed_out: Option<SignedOut>,
+    /// Coding agents whose models are only their usual aliases yet, by provider, with the box's
+    /// state code for why.
+    catalog_states: Vec<(SharedString, SharedString)>,
     height: f32,
     /// The account each rail with an account switch shows, by rail id (none chosen: the current
     /// model's, else the first).
@@ -627,6 +647,7 @@ impl ModelPicker {
             problem: None,
             unavailable: None,
             signed_out: None,
+            catalog_states: Vec::new(),
             on_pick,
             reasoning: None,
             on_starred: None,
@@ -707,6 +728,7 @@ impl ModelPicker {
     pub fn refresh_when_opened(mut self, before: Option<Offered>, scope: RefreshModels, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Some(client) = self.client.clone() else { return self };
         self.side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
+        self.catalog_states = before.as_ref().map(Offered::catalog_states).unwrap_or_default().into_iter().map(|(provider, state)| (provider.into(), state.into())).collect();
         self.catalog_note = before.as_ref().and_then(|offered| offered.note.clone()).map(Into::into);
         let wanted = self.current.clone();
         let follow = client.streams().then(|| client.follow_model_changes());
@@ -766,6 +788,7 @@ impl ModelPicker {
 
     fn take_offered(&mut self, offered: Offered, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.side;
+        self.catalog_states = offered.catalog_states().into_iter().map(|(provider, state)| (provider.into(), state.into())).collect();
         self.catalog_note = offered.note.clone().map(Into::into);
         let mut catalog = Catalog::new(&offered, |model| offered.scoped || side.is_none_or(|side| model.side == side));
         catalog.unset = self.catalog.unset.clone();
@@ -831,6 +854,26 @@ impl ModelPicker {
         self
     }
 
+    /// Why an agent's models are only its usual aliases yet, by provider (`state` codes from
+    /// the box). Older boxes omit it.
+    pub fn catalog_states(mut self, states: Vec<(String, String)>) -> Self {
+        self.catalog_states = states.into_iter().map(|(provider, state)| (provider.into(), state.into())).collect();
+        self
+    }
+
+    pub fn set_catalog_states(&mut self, states: Vec<(String, String)>, cx: &mut Context<Self>) {
+        let states: Vec<(SharedString, SharedString)> = states.into_iter().map(|(provider, state)| (provider.into(), state.into())).collect();
+        if self.catalog_states != states {
+            self.catalog_states = states;
+            cx.notify();
+        }
+    }
+
+    /// The state code shown in the current rail's section (tests).
+    pub fn catalog_state_shown(&self) -> Option<&str> {
+        self.shown_catalog_state().map(|(_, state)| state)
+    }
+
     /// `catalog` as this picker lists it: without a signed-out agent's models.
     fn leave_out(&self, catalog: Catalog) -> Catalog {
         match &self.signed_out {
@@ -844,6 +887,38 @@ impl ModelPicker {
         let signed_out = self.signed_out.as_ref()?;
         let Shown::Rail(at) = self.shown else { return None };
         (self.query.trim().is_empty() && self.notice.is_none() && self.catalog.rails.get(at).is_some_and(|rail| rail.id == signed_out.rail_id())).then_some(&signed_out.line)
+    }
+
+    /// Why the shown rail's agent has only its usual aliases yet, where its rail is on screen.
+    fn shown_catalog_state(&self) -> Option<(&RailEntry, &str)> {
+        if !self.query.trim().is_empty() || self.notice.is_some() {
+            return None;
+        }
+        let Shown::Rail(at) = self.shown else { return None };
+        let rail = self.catalog.rails.get(at)?;
+        let chosen = self.account_shown(at).map(|account| account.provider.as_ref());
+        let (_, state) = self
+            .catalog_states
+            .iter()
+            .find(|(provider, _)| {
+                rail_id_for(provider.as_ref()) == rail.id.as_ref()
+                    && chosen.is_none_or(|chosen| chosen == provider.as_ref())
+            })?;
+        Some((rail, state))
+    }
+
+    /// The notice in that agent's section: why its list is only its usual aliases yet.
+    fn catalog_state_notice(&self) -> Option<AnyElement> {
+        let (rail, state) = self.shown_catalog_state()?;
+        let state = state.to_string();
+        let words = catalog_state_words(rail.name.as_ref(), &state);
+        Some(
+            div()
+                .px(space::S3)
+                .pt(space::S2)
+                .child(kuvo_ui::Notice::said("model-catalog-state", kuvo_ui::Tone::Warning, words))
+                .into_any_element(),
+        )
     }
 
     /// Why the conversation's model can't run here, as the open picker says it over its list
@@ -2002,6 +2077,7 @@ impl Render for ModelPicker {
                 };
                 div().px(space::S3).pt(space::S2).child(notice)
             }))
+            .children(self.catalog_state_notice())
             .children(heading)
             .children(self.account_switch(cx))
             .children(signed_out)

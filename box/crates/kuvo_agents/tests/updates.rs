@@ -117,6 +117,7 @@ impl Agent for StandAgent {
                         name: "Default Model".into(),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 }
             } else {
                 Models::default()

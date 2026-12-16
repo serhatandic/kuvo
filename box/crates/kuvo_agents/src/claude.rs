@@ -562,7 +562,7 @@ impl Agent for Claude {
                         _ => CheckFailure::Failed(error.to_string()),
                     })?;
             if replaced {
-                self.models.clear().await;
+                self.models.invalidate().await;
             }
             Ok(status)
         })
@@ -663,7 +663,7 @@ impl Agent for Claude {
     fn program_updated(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             self.program.updated();
-            self.models.clear().await;
+            self.models.invalidate().await;
             let (open, idle_held) = {
                 let mut threads = self.threads.lock().await;
                 let open: Vec<_> = threads.open.values().cloned().collect();

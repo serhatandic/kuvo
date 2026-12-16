@@ -122,6 +122,7 @@ fn agent_lists_keep_speeds_together_and_specialties_last_without_release_dates()
         signed_in: true,
         complete: true,
         removed: false,
+        state: None,
     };
     let models = ["GPT-6 Cyber", "GPT-5", "GPT-6 Fast", "GPT-6"].map(|name| crate::AgentModel {
         provider: account.provider.clone(),

@@ -930,8 +930,10 @@ its older reading.
   refuses it nor asks for a pick.
 - `starting` is the model named, if it runs and isn't retiring; else the engine's default; else the
   first that runs. `known` says whether each side could answer. `listing` names accounts still
-  listing their models, whose models a client doesn't refuse. The same rule decides `list_models`
-  and starts from other computers.
+  listing their models, whose models a client doesn't refuse. `unavailable` entries may carry
+  `state` (`notRead`, `reading`, `timedOut`, `unreadable`), why a coding agent is still showing
+  only its usual aliases; the client words it and never parses a model name for it. The same rule
+  decides `list_models` and starts from other computers.
 - Starred models (`models.starred`) are setup-wide: the main keeps them, and a member passes a change
   on to it (`503`, or `409`, with a message while the main can't save it).
 - A model's `speeds` and its provider's picked `speed` (`models.speed`; Codex's Fast today) are each

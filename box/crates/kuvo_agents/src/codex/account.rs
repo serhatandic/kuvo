@@ -559,6 +559,7 @@ impl Account {
             generation: None,
             complete: true,
             models: defaults,
+            ..Default::default()
         })
     }
 

@@ -193,7 +193,10 @@ pub struct Known {
 #[serde(rename_all = "camelCase")]
 pub struct Unavailable {
     pub id: String,
-
+    /// Why its models are only its usual aliases (none from a box before this state): a state
+    /// code the app words.
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 /// A group on the provider strip and this provider's heading within it.
@@ -311,6 +314,15 @@ impl Offered {
     /// Whether both sides could say their models.
     pub fn is_whole(&self) -> bool {
         self.known.engine && self.known.agents && self.unavailable.is_empty()
+    }
+
+    /// Coding-agent accounts whose models are only their usual aliases yet, with why (a state
+    /// code the app words).
+    pub fn catalog_states(&self) -> Vec<(String, String)> {
+        self.unavailable
+            .iter()
+            .filter_map(|row| Some((row.id.clone(), row.state.clone()?)))
+            .collect()
     }
 }
 

@@ -219,7 +219,9 @@ filesystem polling fallback is not an application timer.
   last catalog (or its own model cache; an incomplete catalog never makes an unlisted model look gone)
   and refreshes when its app-server starts for work or a sign-in completes; with nothing cached, the first
   ask for a signed-in account starts it once. Claude reads sign-in metadata and a saved catalog (or
-  provisional models) until its first turn or sign-in. Catalogs are kept per account under `run/agents`.
+  provisional models with its state while unread) until its first turn or sign-in. After Claude
+  Code updates it keeps the last known list and asks again on the next turn. Catalogs are kept per
+  account under `run/agents`.
 - **Program checks:** none at startup. Agents settings checks on first use or refresh, otherwise daily; a
   local executable's path, modification time and length identify the last version read, so an unchanged
   executable is never run again.
