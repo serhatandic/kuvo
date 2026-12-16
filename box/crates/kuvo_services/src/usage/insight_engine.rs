@@ -384,7 +384,12 @@ impl Service {
         if computer != self.alias() && computer != self.own_key() {
             return Ok(());
         }
-        let provider = record.provider.as_deref().unwrap_or("opencode");
+        // A user message carries no model; the session's model names its account.
+        let provider = record
+            .provider
+            .as_deref()
+            .or_else(|| saved.and_then(|session| session.provider.as_deref()))
+            .unwrap_or("opencode");
         let account = record
             .observed_account
             .clone()
