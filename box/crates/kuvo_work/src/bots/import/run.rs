@@ -197,8 +197,10 @@ impl RunManager {
                 r.state == RunState::Done && !r.first_run && !r.notified && !r.seen
             })
         };
-        if let Some(record) = record {
-            self.deliver_notice(&record).await;
+        if let Some(record) = record
+            && self.notice_told(&record).await
+        {
+            self.mark_notified(&record.id).await;
         }
     }
 
@@ -473,8 +475,8 @@ impl RunManager {
     }
 
     async fn finish_run(&self, run_id: &str) {
+        let mut inner = self.state.lock().await;
         let finished = {
-            let mut inner = self.state.lock().await;
             let Some(record) = inner.record.as_mut().filter(|r| r.id == run_id) else {
                 return;
             };
@@ -490,27 +492,33 @@ impl RunManager {
             save_record(&self.bots, Some(record));
             (record.clone(), should_notify)
         };
-        self.bump();
-
         let (record, should_notify) = finished;
-        if should_notify {
-            self.deliver_notice(&record).await;
+        // Keep the state lock through telling the bell and recording that it kept the notice,
+        // so a client seeing Done (or stopping and replacing run.json) never races a stale save.
+        if should_notify
+            && self.notice_told(&record).await
+            && let Some(rec) = inner
+                .record
+                .as_mut()
+                .filter(|r| r.id == run_id && r.state == RunState::Done && !r.notified)
+        {
+            rec.notified = true;
+            save_record(&self.bots, Some(rec));
         }
+        drop(inner);
+        self.bump();
     }
 
-    /// Tells the bell about a finished run that nobody was watching, and records it told only
-    /// after the bell has kept it. If the box stops in between, the next start tells it again
-    /// unless the bell already has this run's notice.
-    async fn deliver_notice(&self, record: &RunRecord) -> bool {
+    /// Tells the bell about a finished run that nobody was watching. True once the bell has kept
+    /// it (or already had this run's notice); records notified separately.
+    async fn notice_told(&self, record: &RunRecord) -> bool {
         let Some(notices) = self.bots.notices() else {
             return false;
         };
-        let already_told = notices.read().iter().any(|entry| {
+        if notices.read().iter().any(|entry| {
             entry.notice.category == "bot-import"
                 && entry.notice.data.get("run").and_then(Value::as_str) == Some(record.id.as_str())
-        });
-        if already_told {
-            self.mark_notified(&record.id).await;
+        }) {
             return true;
         }
         let snap = self.snapshot(record).await;
@@ -519,17 +527,13 @@ impl RunManager {
         let mut data = Map::new();
         data.insert("open".into(), json!("bot-import"));
         data.insert("run".into(), json!(record.id));
-        let told = notices.tell(crate::notices::Notice {
+        notices.tell(crate::notices::Notice {
             title,
             body,
             category: "bot-import".into(),
             data,
             ..Default::default()
-        });
-        if told {
-            self.mark_notified(&record.id).await;
-        }
-        told
+        })
     }
 
     async fn mark_notified(&self, run_id: &str) {
