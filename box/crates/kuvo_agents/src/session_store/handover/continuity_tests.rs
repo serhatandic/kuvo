@@ -437,3 +437,105 @@ async fn continuity_resumes_a_legacy_conversation_of_one_agent() {
     assert!(!store.prefer_fresh(ID, "codex-cli", "next", Some(258400), later).await.unwrap());
     assert_still_legacy(home.path(), &transcript);
 }
+
+#[tokio::test]
+async fn a_missed_steer_from_the_same_agent_is_not_called_another_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store
+        .write_messages(
+            ID,
+            vec![
+                json!({"type":"user","id":"task","text":"Start the server."}),
+                json!({"type":"assistant","id":"work","model":{"providerID":"codex-cli","id":"test"},
+                    "content":[{"type":"text","text":"Starting it."}]}),
+            ],
+        )
+        .await
+        .unwrap();
+    store
+        .save_imported_state(ID, "codex-cli", json!({}).as_object().unwrap().clone())
+        .await
+        .unwrap();
+    store
+        .write_messages(
+            ID,
+            vec![
+                json!({"type":"user","id":"missed","text":"Use port 8080 instead."}),
+                json!({"type":"idle","id":"stopped","outcome":"interrupted"}),
+                json!({"type":"user","id":"next","text":"What now?"}),
+            ],
+        )
+        .await
+        .unwrap();
+    let history = store
+        .handover(ID, "codex-cli", "next", false, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(!history.contains("another agent"), "{history}");
+    assert_eq!(history.matches("Use port 8080 instead.").count(), 1, "{history}");
+    assert_eq!(history.matches("You stopped it.").count(), 1, "{history}");
+}
+
+#[tokio::test]
+async fn a_real_agent_change_keeps_the_other_agent_heading() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store
+        .save_imported_state(ID, "codex-cli", json!({}).as_object().unwrap().clone())
+        .await
+        .unwrap();
+    store
+        .write_messages(
+            ID,
+            vec![
+                json!({"type":"user","id":"task","text":"Fix the parser."}),
+                json!({"type":"assistant","id":"other","model":{"providerID":"claude-code","id":"opus"},
+                    "content":[{"type":"text","text":"Parser fixed by the other agent."}]}),
+                json!({"type":"idle","id":"done2","outcome":"succeeded"}),
+                json!({"type":"user","id":"next","text":"Go on."}),
+            ],
+        )
+        .await
+        .unwrap();
+    let history = store
+        .handover(ID, "codex-cli", "next", false, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains("another agent"), "{history}");
+    assert_eq!(history.matches("Parser fixed by the other agent.").count(), 1, "{history}");
+}
+
+#[tokio::test]
+async fn commands_the_user_ran_keep_their_own_heading() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store
+        .save_imported_state(ID, "codex-cli", json!({}).as_object().unwrap().clone())
+        .await
+        .unwrap();
+    store
+        .write_messages(
+            ID,
+            vec![
+                json!({"type":"shell","id":"cmd1","command":"git status","output":{"output":"nothing to commit"}}),
+                json!({"type":"shell","id":"cmd2","command":"pwd","output":{"output":"/work"}}),
+                json!({"type":"user","id":"next","text":"What now?"}),
+            ],
+        )
+        .await
+        .unwrap();
+    let history = store
+        .handover(ID, "codex-cli", "next", false, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains("user ran these commands themselves"), "{history}");
+    assert!(!history.contains("another agent"), "{history}");
+    assert_eq!(history.matches("nothing to commit").count(), 1, "{history}");
+}
