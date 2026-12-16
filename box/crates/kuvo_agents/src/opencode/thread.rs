@@ -37,6 +37,7 @@ use super::{
     rewind::{self, LEGACY_SESSION, SESSION},
     server::{self, Event, Kind, Server, ThreadUse, Use},
     shell_output::{Followers, Printed},
+    shells::Shells,
 };
 
 const INSTRUCTIONS: &str = "opencodeInstructions";
@@ -60,6 +61,8 @@ struct Inner {
     after: AfterTurn,
     carried: Arc<Carried>,
     own: Arc<OwnRuns>,
+    /// Commands it left running, with what became of them.
+    commands: Arc<Shells>,
     /// Cold recovery may need one native read. Don't repeatedly start an idle server
     /// for a message whose outcome remains unknown.
     read_receipt_attempts: AtomicU8,
@@ -71,7 +74,12 @@ pub(super) type AfterTurn =
 
 impl Conversation {
     pub async fn release(&self) {
+        self.0.commands.close();
         drop(self.0.held.lock().await.take());
+    }
+
+    pub fn keeps_working(&self) -> bool {
+        self.0.commands.keeps_working()
     }
 
     pub fn new(
@@ -81,6 +89,14 @@ impl Conversation {
         carried: Arc<Carried>,
         own: Arc<OwnRuns>,
     ) -> Self {
+        let commands = Shells::new(
+            server.clone(),
+            &context.session_id,
+            context.directory.clone(),
+            context.background,
+            context.completion_inbox,
+            own.clone(),
+        );
         Self(Arc::new(Inner {
             server,
             session: context.session_id,
@@ -91,6 +107,7 @@ impl Conversation {
             after,
             carried,
             own,
+            commands,
             read_receipt_attempts: AtomicU8::new(0),
         }))
     }
@@ -280,6 +297,7 @@ impl Inner {
             compact: matches!(input.kind, TurnKind::Compact),
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: Some(self.commands.clone()),
             turn: turn.clone(),
         };
         let first = match &input.kind {
@@ -448,6 +466,7 @@ impl Inner {
             compact: false,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: Some(self.commands.clone()),
             turn: turn.clone(),
         };
         tokio::spawn(listener.run(run.events, controls));
@@ -531,6 +550,7 @@ impl Inner {
             compact: under.compact,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: Some(self.commands.clone()),
             turn: turn.clone(),
         };
         self.carried.begun(&under);
@@ -1105,6 +1125,8 @@ struct Listener {
     asks: tokio::task::JoinSet<()>,
     /// Its running commands, followed for what they print.
     shells: Followers,
+    /// Commands it left running when a turn ends, to wake it once.
+    commands: Option<Arc<Shells>>,
     turn: Arc<Live>,
 }
 
@@ -1396,6 +1418,21 @@ impl Listener {
             && let Some(native) = data["metadata"]["sessionID"].as_str()
         {
             self.background_started(native);
+        }
+        if ours
+            && event.kind == Kind::ToolSucceeded
+            && data["metadata"]["status"] == "running"
+            && let Some(shell) = data["metadata"]["shellID"].as_str()
+            && let Some(commands) = &self.commands
+        {
+            let call = data["id"].as_str().unwrap_or("");
+            let command = self
+                .projection
+                .input(call)
+                .and_then(|input| input["command"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            commands.started(&self.turn.caller, call, shell, &command);
         }
         if event.kind == Kind::ExecutionStarted || event.kind == Kind::StepStarted {
             if self.delivered.contains(&self.first) {
@@ -1712,6 +1749,7 @@ impl Listener {
     /// Reconstruct background work at a resident switch from OpenCode's own
     /// transcript and admitted inbox, not from a version-specific assumption.
     async fn restore_background(&mut self, rows: &[Value]) -> io::Result<()> {
+        let all_rows = rows;
         // Only the latest call of each child is current. A previous completed
         // round may have used the same native session ID.
         let start = rows.iter().position(|row| row["id"] == self.first);
@@ -1764,6 +1802,9 @@ impl Listener {
                     }
                 }
             }
+        }
+        if let Some(commands) = &self.commands {
+            commands.restore(&self.turn.caller, all_rows, &self.first).await;
         }
         Ok(())
     }
@@ -1939,6 +1980,9 @@ impl Listener {
 
     async fn finish(mut self, outcome: Outcome) {
         self.shells.stop_all();
+        if let Some(commands) = &self.commands {
+            commands.turn_ended(self.stopping || matches!(outcome, Outcome::Interrupted));
+        }
         self.carried.ended(&self.session);
         let ended = match &outcome {
             Outcome::Succeeded => Ended::Succeeded,
@@ -2363,6 +2407,7 @@ mod tests {
             compact: false,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: None,
             turn: turn.clone(),
         };
         let turn_input = TurnInput {
@@ -2710,6 +2755,7 @@ mod tests {
             compact: false,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: None,
             turn: turn.clone(),
         };
         let (events, feed) = broadcast::channel(64);

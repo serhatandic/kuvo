@@ -84,6 +84,10 @@ struct Heard {
     sessions: HashMap<String, Native>,
     following: Vec<Following>,
     reported: VecDeque<String>,
+    /// Each shell report's command shell ID, until its run is followed.
+    report_shells: HashMap<String, String>,
+    /// Shell commands whose own run OpenCode began and was followed.
+    started_shells: VecDeque<String>,
 }
 
 impl Heard {
@@ -135,6 +139,9 @@ impl Heard {
                     && let Some(id) = id
                     && !self.reported.iter().any(|each| each == id)
                 {
+                    if let Some(shell) = item["payload"]["metadata"]["shellID"].as_str() {
+                        self.report_shells.insert(id.to_owned(), shell.to_owned());
+                    }
                     session.reports.insert(id.to_owned());
                 }
             }
@@ -198,6 +205,12 @@ impl Heard {
                     session.run = Run::Other;
                     return None;
                 };
+                if let Some(shell) = self.report_shells.remove(&report) {
+                    self.started_shells.push_back(shell);
+                    if self.started_shells.len() > REPORTS {
+                        self.started_shells.pop_front();
+                    }
+                }
                 heard.push(event.clone());
                 let (sender, events) = broadcast::channel(BUFFER);
                 for event in heard {
@@ -348,6 +361,15 @@ impl OwnRuns {
             self.stop(native, "the resident discarded the pending follow-up").await;
         }
         some
+    }
+
+    /// Whether OpenCode began its own run for the command `shell` (its report was followed as a
+    /// turn of its own), so Kuvo must not start a second one.
+    pub fn native_started(&self, shell: &str) -> bool {
+        self.heard()
+            .started_shells
+            .iter()
+            .any(|started| started == shell)
     }
 
     fn heard(&self) -> MutexGuard<'_, Heard> {
@@ -512,7 +534,7 @@ mod tests {
         }
 
         fn report(&mut self, native: &str, id: &str, source: &str) {
-            let item = json!({"type": "synthetic", "payload": {"metadata": {"source": source}}});
+            let item = json!({"type": "synthetic", "payload": {"metadata": {"source": source, "shellID": "sh_1"}}});
             let data = json!({"inboxID": id, "item": item});
             assert_eq!(self.say("session.inbox.enqueued", native, data), None);
         }
@@ -555,6 +577,7 @@ mod tests {
                 feed.delivered("ses_a", "msg_shell");
             }
             assert_eq!(feed.step("ses_a").as_deref(), Some("ses_a"));
+            assert!(feed.0.started_shells.contains(&"sh_1".to_owned()), "its shell wasn't noted as started");
             feed.say("permission.asked", "ses_a", json!({"id": "per_1"}));
             feed.say("session.execution.succeeded", "ses_a", json!({}));
             let mut run = feed.take("ses_a");
