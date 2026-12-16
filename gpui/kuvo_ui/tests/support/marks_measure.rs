@@ -62,7 +62,7 @@ pub fn measure(svg: &str, px: u32) -> Ink {
     let view = view_box(svg);
     let [vx, vy, vw, vh] = view;
     let wide = [vx - vw, vy - vh, vw * 3., vh * 3.];
-    let tree = usvg::Tree::from_data(with_frame(svg, "1", wide).replace("width=\"1\" height=\"1\"", &format!("width=\"{}\" height=\"{}\"", wide[2], wide[3])).as_bytes(), &usvg::Options::default()).expect("a mark is an SVG");
+    let tree = usvg::Tree::from_data(with_frame(svg, "1", wide).replacen("width=\"1\" height=\"1\"", &format!("width=\"{}\" height=\"{}\"", wide[2], wide[3]), 1).as_bytes(), &usvg::Options::default()).expect("a mark is an SVG");
     let scale = px as f32 / vw.max(vh);
     let (width, height) = ((wide[2] * scale).ceil() as u32, (wide[3] * scale).ceil() as u32);
     let mut pixmap = tiny_skia::Pixmap::new(width, height).unwrap();

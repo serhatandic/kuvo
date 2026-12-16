@@ -883,12 +883,11 @@ fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut Te
     for left_out in ["row-account-engine-tavily", "row-account-engine-linear", "row-account-engine-claude-agent"] {
         assert!(!shown(cx, left_out), "{left_out}");
     }
-    for marked in ["row-program-claude-code", "row-program-codex-cli", "row-program-opencode-agent"] {
+    for marked in ["row-program-claude-code", "row-program-codex-cli", "row-program-opencode-agent",
+        "row-account-engine-github-copilot", "row-account-engine-openrouter", "row-account-engine-gitlab"] {
         assert!(shown(cx, &format!("{marked}-mark")), "{marked}");
     }
-    for bare in ["row-account-agents-claude-code", "row-account-engine-github-copilot", "row-account-engine-gitlab"] {
-        assert!(!shown(cx, &format!("{bare}-mark")) && !shown(cx, &format!("{bare}-initial")));
-    }
+    assert!(!shown(cx, "row-account-agents-claude-code-mark") && !shown(cx, "row-account-agents-claude-code-initial"));
     // Signed in, ended, never: each says so, with the box's ways.
     assert!(shown(cx, "row-account-agents-antigravity-sign-in-again"), "an agent whose sign-in ended");
     assert!(shown(cx, "row-account-engine-gitlab-sign-in-again") && shown(cx, "row-account-engine-gitlab-menu"), "an engine plan the box says ended");
@@ -968,6 +967,7 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     cx.simulate_input("deep");
     park(cx);
     assert_eq!(found(cx), ["DeepSeek"]);
+    assert!(shown(cx, "sign-in-choice-0-mark"));
     cx.simulate_keystrokes("enter");
     park(cx);
     assert!(matches!(step(&view, cx), Some(Step::Key(_))), "its only way is a key");

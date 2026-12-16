@@ -818,10 +818,14 @@ impl SignIn {
             .enumerate()
             .map(|(ix, choice)| {
                 let chosen = choice.clone();
-                let mark = choice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map_or_else(
-                    || kuvo_ui::Avatar::new(choice.name.clone()).size(kuvo_ui::AvatarSize::Tiny.pixels()).into_any_element(),
-                    |mark| mark.size(px(16.)).into_any_element(),
-                );
+                let mark = if choice.side == Side::Engine && self.account == "opencode-agent" {
+                    super::page::opencode_provider_mark(&choice.id, format!("sign-in-choice-{ix}-mark"))
+                } else {
+                    choice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map_or_else(
+                        || kuvo_ui::Avatar::new(choice.name.clone()).size(kuvo_ui::AvatarSize::Tiny.pixels()).into_any_element(),
+                        |mark| mark.size(px(16.)).into_any_element(),
+                    )
+                };
                 kuvo_ui::PickerItem::new(SharedString::from(format!("sign-in-choice-{ix}")), choice.name.clone())
                     .leading(mark)
                     .line(choice.line.clone())

@@ -456,7 +456,12 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         _ => None,
     };
     if matches!(drawn.account_layout, Some(AccountLayout::SignIn | AccountLayout::Banner)) {
-        // The card head already carries the mark.
+        // The card head identifies the agent. Only OpenCode's sign-ins have their own marks.
+        if matches!(drawn.account_layout, Some(AccountLayout::SignIn))
+            && let Some(provider) = account.filter(|v| v["side"] == "engine").and_then(|v| v["id"].as_str())
+        {
+            drawn = drawn.leading(Leading::OpenCodeProvider(provider.to_owned()));
+        }
     } else if let Some(mark) = &described.mark {
         drawn = drawn.leading(Leading::Mark(mark.clone()));
     } else if let Some(route) = &described.logo {

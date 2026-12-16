@@ -2214,6 +2214,41 @@ mod tests {
         assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), ["", "", "", "OpenCode Zen · Free", "OpenCode Go", ""]);
         // A model named by another id it's known by is that one.
         assert_eq!(catalog.position(&ModelRef { provider_id: "claude-code".into(), id: "default".into(), variant: None }), Some(5));
+        assert_eq!(
+            catalog.rails.iter().map(|rail| rail.mark).collect::<Vec<_>>(),
+            [Some("marks/providers/anthropic.svg"), Some("marks/providers/openai.svg"), Some("marks/opencode.svg"), Some("marks/claude.svg")]
+        );
+    }
+
+    /// The picker's rails draw the shared provider folder's logos, including the kept AI21 mark;
+    /// a provider newer than the catalogue keeps its initial instead of borrowing another's.
+    #[test]
+    fn provider_rails_use_the_shared_provider_logos() {
+        let offered: Offered = serde_json::from_value(json!({
+            "models": [
+                { "providerID": "google", "id": "gemini-3-pro", "name": "Gemini 3 Pro", "side": "engine", "efforts": [], "aliases": [] },
+                { "providerID": "wafer.ai", "id": "qwen-3", "name": "Qwen 3", "side": "engine", "efforts": [], "aliases": [] },
+                { "providerID": "ai21", "id": "jamba", "name": "Jamba", "side": "engine", "efforts": [], "aliases": [] },
+                { "providerID": "new-provider", "id": "m", "name": "M", "side": "engine", "efforts": [], "aliases": [] }
+            ],
+            "providers": [
+                { "id": "google", "name": "Google" },
+                { "id": "wafer.ai", "name": "Wafer" },
+                { "id": "ai21", "name": "AI21" },
+                { "id": "new-provider", "name": "New" }
+            ],
+            "known": { "engine": true, "agents": true }
+        })).unwrap();
+        let catalog = Catalog::new(&offered, |_| true);
+        assert_eq!(
+            catalog.rails.iter().map(|rail| (rail.id.to_string(), rail.mark)).collect::<Vec<_>>(),
+            [
+                ("google".to_owned(), Some("marks/providers/google.svg")),
+                ("wafer.ai".to_owned(), Some("marks/providers/wafer.ai.svg")),
+                ("ai21".to_owned(), Some("marks/providers/ai21.svg")),
+                ("new-provider".to_owned(), None),
+            ]
+        );
     }
 
     /// Two accounts of one agent, each named whole by the box (its plan as read now, and whose):

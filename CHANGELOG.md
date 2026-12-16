@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - You can now pin, rename, archive or delete chats on your other computers from the sidebar, using the same menus and shortcuts.
 
+- OpenCode shows provider logos in Settings and in the Add Provider picker, and the model picker shows every provider's logo.
 - Mac updates are smaller and need less disk space.
 - Agents keep working after asking a question. You can keep typing, expand a stack of questions above the message field, and answer or dismiss each one when you’re ready.
 
