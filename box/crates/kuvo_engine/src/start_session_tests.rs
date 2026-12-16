@@ -337,6 +337,7 @@ impl crate::AgentModelSource for ClaudeModels {
                     signed_in: true,
                     complete: true,
                     removed: false,
+                    state: None,
                 }],
                 models: vec![crate::AgentModel {
                     provider: "claude-code".into(),
