@@ -407,3 +407,77 @@ describe("migrations", () => {
     }
   });
 });
+
+describe("migration order", () => {
+  const files = () => readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
+  /** The one migration named `NNNN_<name>.sql`, whatever its number. */
+  const named = (name: string) => {
+    const found = files().filter((f) => f.slice(5) === `${name}.sql`);
+    assert.equal(found.length, 1, `one migration named ${name}`);
+    return found[0]!;
+  };
+  const columns = (db: Db, table: string) => db.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
+  const schema = (db: Db) => db.all<{ sql: string }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").map((r) => ({ ...r }));
+
+  /** A database file with `applied` run in order and user_version at their count. */
+  function built(scratch: string, applied: string[]): string {
+    const path = join(scratch, "account.sqlite");
+    const old = new DatabaseSync(path);
+    old.exec("PRAGMA foreign_keys = ON");
+    for (const file of applied) old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+    old.exec(`PRAGMA user_version = ${applied.length};
+      INSERT INTO accounts (id, email, created_at) VALUES ('acc_1', 'owner@example.com', 1);`);
+    old.close();
+    return path;
+  }
+
+  it("every migration has its own number, since its position is what user_version counts", () => {
+    const numbers = files().map((f) => f.slice(0, 4));
+    assert.deepEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], "no number used twice");
+    assert.deepEqual(numbers, numbers.map((_, i) => String(i + 1).padStart(4, "0")), "numbered 0001 on with no gaps");
+  });
+
+  it("the live database, at 15 with session_holder applied, takes main_handover_wake and the licence migrations", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, [...files().slice(0, 14), "0015_session_holder.sql"]);
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, 18);
+        assert.ok(columns(db, "rentals").includes("handover_until"));
+        assert.ok(columns(db, "rentals").includes("handover_asked_at"));
+        assert.ok(columns(db, "sessions").includes("setup_id"));
+        assert.ok(columns(db, "subscriptions").includes("licence_reactivated"));
+        assert.deepEqual(columns(db, "pending_licence_cancellations"), ["subscription_id"]);
+        assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "owner@example.com");
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("a database that took main_handover_wake before session_holder, at 18, opens with nothing run again", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const oldOrder = [...files().slice(0, 14), named("main_handover_wake"), named("session_holder"), named("licence_renewals"), named("licence_reactivation")];
+      const path = built(scratch, oldOrder);
+      const before = new DatabaseSync(path);
+      const schemaBefore = before.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all().map((r) => ({ ...r }));
+      before.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, 18);
+        assert.deepEqual(schema(db), schemaBefore);
+        assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "owner@example.com");
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});
