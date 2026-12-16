@@ -70,6 +70,8 @@ pub struct Market {
     pub filtered_words: Option<String>,
     /// Add Integration advertised in words of its own: the button, the sheet, its field, its button.
     pub add_words: Option<[String; 4]>,
+    /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
+    pub key_refused: bool,
     /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
@@ -106,6 +108,7 @@ impl Default for Market {
             locals: Vec::new(),
             filtered_words: None,
             add_words: None,
+            key_refused: false,
             list_state: None,
             catalog_check: CatalogCheck::default(),
             fleet: None,
@@ -268,6 +271,15 @@ impl Market {
             }
             if host == "stats.example.com" && body["apiKey"].is_null() {
                 return (409,json!({"needsKey":true,"host":host}));
+            }
+            if self.key_refused && !body["apiKey"].is_null() {
+                let header = body["apiKey"]["header"].as_str().unwrap_or_default().trim();
+                if header.is_empty() {
+                    return (422, json!({
+                        "message": "The key was refused as Authorization: Bearer and as X-API-Key. Check the key, or enter the name your service’s setup gives.",
+                        "reason": "headerNeeded",
+                    }));
+                }
             }
             if taken {
                 return (409, json!({ "message": "An app already uses that name." }));

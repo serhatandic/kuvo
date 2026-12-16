@@ -1434,7 +1434,11 @@ fn parse_body(bytes: &[u8]) -> Value { serde_json::from_slice::<Value>(bytes).ok
 fn reply<R: kuvo_protocol::JsonStatus<200> + kuvo_protocol::RouteSpec>(pair: (u16, Value)) -> Result<RouteReply<R>, Refusal> {
     if pair.0 == 200 { Ok(RouteReply::json_as_kept::<200>(pair.1)) } else { Err(pair_refusal(pair)) }
 }
-fn conn_pair(e: ConnectionError) -> (u16, Value) { no(e.status, &e.message) }
+fn conn_pair(e: ConnectionError) -> (u16, Value) {
+    let mut value = json!({ "message": e.message });
+    if let Some(reason) = e.reason { value["reason"] = json!(reason); }
+    (e.status, value)
+}
 fn decode_id(raw: Option<&str>, folder: bool) -> Result<String, (u16, Value)> {
     let id = decode_uri_component(raw.unwrap_or("")).ok_or_else(|| no(400, "That item name isn’t valid."))?;
     if if folder { is_skill_folder(&id) } else { is_item_id(&id) } { Ok(id) } else { Err((404, json!({}))) }

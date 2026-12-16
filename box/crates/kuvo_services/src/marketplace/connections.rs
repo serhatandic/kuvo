@@ -14,6 +14,7 @@ use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{body::{Frame, Incoming}, service::service_fn};
 use hyper_util::rt::TokioIo;
+use kuvo_setup::marketplace_data::VaultHeader;
 use kuvo_store::locks::OwnedLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -248,14 +249,17 @@ impl Drop for Finishing<'_> {
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
-pub struct ConnectionError { pub status: u16, pub message: String, pub(super) needs_key: bool }
+pub struct ConnectionError { pub status: u16, pub message: String, pub(super) needs_key: bool, pub(super) reason: Option<&'static str> }
 impl ConnectionError {
     fn needs_key() -> Self {
-        Self { status:409, message:"This service needs a key.".into(), needs_key:true }
+        Self { status:409, message:"This service needs a key.".into(), needs_key:true, reason:None }
     }
 
-    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), needs_key:false } }
-    fn transport(message: impl Into<String>) -> Self { Self { status: 502, message: message.into(), needs_key:false } }
+    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), needs_key:false, reason:None } }
+    fn transport(message: impl Into<String>) -> Self { Self { status: 502, message: message.into(), needs_key:false, reason:None } }
+    fn header_needed(message: impl Into<String>) -> Self {
+        Self { status: 422, message: message.into(), needs_key: false, reason: Some("headerNeeded") }
+    }
 }
 
 /// Keep the OS's address order when IPv6 has a route. On an IPv4-only
@@ -529,20 +533,63 @@ impl Connections {
     /// forwards it). Refused (401 or 403) answers 422 with the service's refusal; a service that
     /// can't be reached, or answers otherwise, 502: it can't be told, so it isn't kept.
     pub async fn check_token(&self, app: &InstalledApp, token: &str) -> Result<(), ConnectionError> {
-        if !(4..=8192).contains(&token.len()) || token.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
-            return Err(ConnectionError::new(400, "Enter the personal access token issued by the service."));
-        }
+        check_token_shape(token)?;
         let digest: [u8; 32] = Sha256::new().chain_update(app.id.as_bytes()).chain_update([0]).chain_update(app.url.as_bytes())
             .chain_update([0]).chain_update(token.as_bytes()).finalize().into();
         if app.vault_header.is_none() && let Ok(mut checked) = self.checked.lock() {
             checked.retain(|(_, at)| at.elapsed() < CHECKED_FOR);
             if checked.iter().any(|(kept, _)| kept == &digest) { return Ok(()); }
         }
+        let (header, bearer) = key_header(app);
+        self.check_token_with(app, token, header, bearer).await?;
+        if app.vault_header.is_none() && let Ok(mut checked) = self.checked.lock() { checked.push((digest, Instant::now())); }
+        Ok(())
+    }
+
+    /// A Vault key being bound to an integration: try the header on the integration's
+    /// `vault_header` first. When that is the default `Authorization: Bearer`, a refusal (401 or
+    /// 403 on `initialize` or `tools/list`) retries once with `X-API-Key` and the raw key, to the
+    /// same address and without following redirects. A working fallback updates `vault_header`,
+    /// so the integration keeps exactly the header that worked. Both refused leaves the
+    /// integration untouched and asks for a header name.
+    pub async fn check_vault_key(&self, app: &mut InstalledApp, token: &str) -> Result<(), ConnectionError> {
+        check_token_shape(token)?;
+        let (header, bearer) = key_header(app);
+        let fallback = header.eq_ignore_ascii_case(VaultHeader::DEFAULT_HEADER) && bearer;
+        let first = self.check_token_with(app, token, header, bearer).await;
+        match first {
+            Ok(()) => Ok(()),
+            Err(error) if error.status == 422 && fallback => {
+                match self.check_token_with(app, token, VaultHeader::FALLBACK_HEADER, false).await {
+                    Ok(()) => {
+                        if let Some(key) = app.vault_header.as_mut() {
+                            key.header = VaultHeader::FALLBACK_HEADER.into();
+                            key.bearer = false;
+                        }
+                        Ok(())
+                    }
+                    Err(second) if second.status == 422 => Err(ConnectionError::header_needed(
+                        "The key was refused as Authorization: Bearer and as X-API-Key. Check the key, or enter the name your service’s setup gives.",
+                    )),
+                    Err(second) => Err(second),
+                }
+            }
+            Err(error) if error.status == 422 => {
+                let how = if bearer { format!("{header}: Bearer") } else { header.to_owned() };
+                Err(ConnectionError::header_needed(format!(
+                    "The key was refused as {how}. Check the key, or enter another header name."
+                )))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn check_token_with(&self, app: &InstalledApp, token: &str, header: &str, bearer: bool) -> Result<(), ConnectionError> {
         let refused = || if app.vault_header.is_some() {
             ConnectionError::new(422, format!("{} refused this key. Check it or choose another.",app.title))
         } else { ConnectionError::new(422, format!("{} refused this token.", app.title)) };
         let unreached = || ConnectionError::new(502, format!("Couldn’t reach {} to check the token. Try again.", app.title));
-        let (key_name, bearer) = credential_header(app, token).ok_or_else(refused)?;
+        let (key_name, bearer) = credential_header_for(header, bearer, token).ok_or_else(refused)?;
         let send = |message: Value, session: Option<&HeaderValue>| -> Result<reqwest::RequestBuilder, ConnectionError> {
             let mut headers = app_headers(app, &self.config.home)?;
             headers.insert(key_name.clone(), bearer.clone());
@@ -572,7 +619,6 @@ impl Connections {
         };
         // (Within the time another computer waits for this one's answer.)
         tokio::time::timeout(Duration::from_secs(15), check).await.unwrap_or_else(|_| Err(unreached()))?;
-        if app.vault_header.is_none() && let Ok(mut checked) = self.checked.lock() { checked.push((digest, Instant::now())); }
         Ok(())
     }
 
@@ -1533,11 +1579,13 @@ fn parse_www_auth(h: &str) -> (Option<String>, Option<String>) {
     (get("resource_metadata"), get("scope"))
 }
 
-fn credential_header(app: &InstalledApp, key: &str) -> Option<(http::HeaderName, HeaderValue)> {
-    let (name, bearer) = app
-        .vault_header
+fn key_header(app: &InstalledApp) -> (&str, bool) {
+    app.vault_header
         .as_ref()
-        .map_or(("authorization", true), |h| (h.header.as_str(), h.bearer));
+        .map_or((VaultHeader::DEFAULT_HEADER, true), |h| (h.header.as_str(), h.bearer))
+}
+
+fn credential_header_for(name: &str, bearer: bool, key: &str) -> Option<(http::HeaderName, HeaderValue)> {
     let key = if bearer {
         key.strip_prefix("Bearer ").unwrap_or(key)
     } else {
@@ -1554,6 +1602,18 @@ fn credential_header(app: &InstalledApp, key: &str) -> Option<(http::HeaderName,
     .ok()?;
     value.set_sensitive(true);
     Some((http::HeaderName::from_bytes(name.as_bytes()).ok()?, value))
+}
+
+fn credential_header(app: &InstalledApp, key: &str) -> Option<(http::HeaderName, HeaderValue)> {
+    let (name, bearer) = key_header(app);
+    credential_header_for(name, bearer, key)
+}
+
+fn check_token_shape(token: &str) -> Result<(), ConnectionError> {
+    if !(4..=8192).contains(&token.len()) || token.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
+        return Err(ConnectionError::new(400, "Enter the personal access token issued by the service."));
+    }
+    Ok(())
 }
 
 fn contains(bytes: &[u8], secret: &[u8]) -> bool {
