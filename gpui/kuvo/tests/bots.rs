@@ -1889,6 +1889,7 @@ fn flow_edit_bot_picks_model_and_thinking_together(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand.clone());
     bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
