@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a bot's page, a busy or slow computer keeps the page normal, while a computer that's offline shows its last page read-only with one quiet line saying when it went offline and that changes wait.
 - A message you send to a Cursor or Grok bot mid-turn reaches it at its next step, and an Antigravity bot hears one while it waits on a command or subagent, instead of waiting for the turn to end.
 - Claude Code plan usage is read when a window has no percentage yet, instead of showing “Plan not checked”.
 - A usage ring keeps showing a current limit's share when another window has started over, and long limit names such as Fable · Weekly are no longer cut to initials.

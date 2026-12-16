@@ -96,11 +96,11 @@ pub fn page(bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now
     {
         incomplete(&mut work_section, "Couldn’t check all sessions.");
     } else {
-        for (field, verb) in [("status", ""), ("oldStatus", " previously")] {
+        for field in ["status", "oldStatus"] {
             let words = [(counts[1], "waiting on you"), (counts[0], "working")]
                 .into_iter()
                 .filter(|(n, _)| *n > 0)
-                .map(|(n, what)| format!("{n}{verb} {what}"))
+                .map(|(n, what)| format!("{n} {what}"))
                 .collect::<Vec<_>>();
             if !words.is_empty() {
                 page[field] = json!(words.join(" · "));

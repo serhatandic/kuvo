@@ -17,9 +17,7 @@ pub(super) enum Tab {
 pub(super) struct Overview {
     pub tab: Tab,
     pub cache: HashMap<(String, String), (BotPage, f64)>,
-    pub fresh: bool,
     pub failed: bool,
-    pub stale: Option<crate::stale::Line>,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
     pub memory: bool,
@@ -51,9 +49,21 @@ impl BotsView {
 
     pub(super) fn read_only(&self) -> bool {
         matches!(self.shown, Shown::Elsewhere(_))
-            && self
-                .owner()
-                .is_none_or(|o| o.away || o.updating || !o.unfinished && !self.overview.fresh)
+            && self.owner().is_none_or(|o| o.away || o.updating || (!o.unfinished && self.snapshot().is_none()))
+    }
+
+    /// The one quiet line while its computer is away or updating. A slow or failed read while
+    /// connected says nothing here: only the box's own word that the computer is away counts.
+    pub(super) fn offline_line(&self) -> Option<String> {
+        let owner = self.owner().filter(|o| o.away || o.updating)?;
+        let name = computer_name(&owner.computer);
+        Some(if owner.updating {
+            format!("{name} is updating · changes wait until it’s back")
+        } else if let Some(seen) = owner.last_seen {
+            format!("{name} is offline since {} · changes wait until it’s back", crate::time::clock(seen))
+        } else {
+            format!("{name} is offline · changes wait until it’s back")
+        })
     }
 
     pub(super) fn computer(&self, bot: &Bot) -> String {
@@ -74,40 +84,18 @@ impl BotsView {
 
     pub(super) fn read_overview(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.page_key() else { return };
-        let away = self.owner().is_some_and(|o| o.away || o.updating);
-        let since = self.overview.cache.get(&key).map(|(_, at)| *at);
-        let local = self.client.clone();
-        let requested = key.clone();
-        if away {
-            self.overview.fresh = false;
+        if self.offline_line().is_some() {
             self.editor = None;
         }
+        let requested = key.clone();
         self.run_on(
             self.owner_client(),
             "read-page",
-            move |client| {
-                let page = client.bot_page(&requested.1);
-                let stale = if (page.is_err() || away) && !requested.0.is_empty() {
-                    let seen = if since.is_some() {
-                        crate::stale::Seen::Failed
-                    } else {
-                        crate::stale::Seen::Never
-                    };
-                    local
-                        .stale_line(&requested.0, seen, since, false, &crate::stale::zone())
-                        .ok()
-                        .flatten()
-                } else {
-                    None
-                };
-                (page, stale)
-            },
-            move |this, (answer, stale), cx| {
+            move |client| client.bot_page(&requested.1),
+            move |this, answer, cx| {
                 if this.page_key().as_ref() != Some(&key) {
                     return;
                 }
-                this.overview.stale = stale;
-                this.overview.fresh = answer.is_ok() && !away;
                 this.overview.failed = answer.is_err();
                 match answer {
                     Ok(page) => {
@@ -204,31 +192,14 @@ impl BotsView {
 
     pub(super) fn overview_items(&self, bot: &Bot) -> Vec<Item> {
         let mut items = vec![];
-        if let Some(line) = &self.overview.stale {
-            items.push(Item::Stale(line.clone()));
-        } else if self.read_only() {
-            items.push(
-                if self.overview.failed || self.owner().is_some_and(|o| o.away || o.updating) {
-                    Item::Failed {
-                        key: "bot-offline".into(),
-                        words: format!("Couldn’t reach {}. Editing is off.", self.computer(bot)),
-                    }
-                } else {
-                    Item::Note {
-                        key: "bot-refresh".into(),
-                        words: "Updating…".into(),
-                        busy: true,
-                    }
-                },
-            );
+        if let Some(line) = self.offline_line() {
+            items.push(Item::Away(line));
         }
         items.push(Item::Head(Box::new(bot.clone())));
         items.extend(self.notices(&bot.id));
         match self.overview.tab {
             Tab::Settings => {
-                if !self.read_only() {
-                    items.push(Item::Profile)
-                }
+                items.push(Item::Profile);
                 if matches!(self.templates, Reading::Failed(_)) || matches!(self.offered, Reading::Failed(_)) {
                     items.push(Item::Failed {
                         key: "offers-failed".into(),

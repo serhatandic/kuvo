@@ -164,7 +164,8 @@ pub(crate) fn session_line(project: &str, state: WorkState) -> (String, Option<s
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Profile,
-    Stale(crate::stale::Line),
+    /// One quiet clock line near the top while its computer is away, with the last copy shown.
+    Away(String),
     Heading(String, String, Option<String>),
     Prose { memory: bool, text: String },
     WorkRow(kuvo_box::bots::PageRow, bool, bool),
@@ -538,14 +539,6 @@ impl BotsView {
             let before = self.owner().cloned();
             self.said = said;
             if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref() != self.owner() {
-                // A new name or status on the same live conversation doesn't
-                // invalidate the page behind an edit. An offline read still does.
-                if before.as_ref().zip(self.owner()).is_none_or(|(old, new)| {
-                    old.computer_key != new.computer_key || old.session != new.session
-                        || old.away || old.updating || new.away || new.updating
-                }) {
-                    self.overview.fresh = false;
-                }
                 self.read(cx);
             }
             // A bot that disappeared from the list can no longer be edited.
@@ -901,7 +894,7 @@ impl BotsView {
     /// What's held for `bot` on another computer, and what one refused of it, as the box says them.
     fn notices(&self, bot: &str) -> Vec<Item> {
         let mut items = Vec::new();
-        let offline = self.overview.failed || self.owner().is_some_and(|owner| owner.away || owner.updating);
+        let offline = self.offline_line().is_some();
         if offline && self.profiles.get(bot).is_some_and(|fields| fields.iter().any(|field| {
             field.generation != field.clean_generation
                 && field.pending.as_ref().is_none_or(|save| save.generation != field.generation)
@@ -1024,21 +1017,22 @@ impl BotsView {
         if there.unfinished && there.listed {
             return self.unfinished_items(id, &there.name, there.look.clone(), &computer);
         }
-        let mut items = vec![Item::ElsewhereHead {
+        let offline = self.offline_line();
+        let mut items = Vec::new();
+        if let Some(words) = &offline {
+            items.push(Item::Away(words.clone()));
+        }
+        items.push(Item::ElsewhereHead {
             key: id.to_owned(),
             name: there.name.clone(),
             look: there.look.clone(),
             editable: false,
             line: if there.job.is_empty() { format!("Lives on {computer}") } else { format!("{} · Lives on {computer}", there.job) },
-        }];
+        });
         items.extend(self.notices(id));
         if there.listed {
-            if let Some(line)=&self.overview.stale {
-                items.insert(0,Item::Stale(line.clone()));
-            } else if self.overview.failed {
-                items.push(Item::Failed{key:"elsewhere-note".into(),words:format!("Couldn’t read this bot on {computer}.")});
-            } else {
-                items.push(Item::Note{key:"elsewhere-loading".into(),words:format!("Reading from {computer}…"),busy:true});
+            if offline.is_none() {
+                items.push(Item::Note { key: "elsewhere-loading".into(), words: format!("Reading from {computer}…"), busy: true });
             }
         } else {
             items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{computer} hasn’t told {} about this bot.", self.this_box), busy: false });
@@ -1422,10 +1416,14 @@ impl BotsView {
 
     fn draw_profile_fields(&self, cx: &mut Context<Self>) {
         let Some(draft) = self.profile_shown.as_ref().and_then(|id| self.profiles.get(id)) else { return };
+        let read_only = self.read_only();
         for (field, state) in ProfileField::ALL.into_iter().zip(draft) {
             let input = self.profile_field(field);
             if input.read(cx).text() != state.text {
                 input.update(cx, |input, cx| input.set_text(state.text.clone(), cx));
+            }
+            if input.read(cx).is_read_only() != read_only {
+                input.update(cx, |input, cx| input.set_read_only(read_only, cx));
             }
         }
     }
@@ -1513,11 +1511,12 @@ impl BotsView {
         if matches!(self.said, Reading::NotYet) {
             return;
         }
+        let offline_line = self.offline_line();
         for (id, fields) in &mut self.profiles {
             for (field, state) in ProfileField::ALL.into_iter().zip(fields) {
                 let Some(owner) = state.queued.as_ref().and_then(|save| save.owner.as_ref()) else { continue };
-                let failed = self.profile_shown.as_ref() == Some(id) && self.overview.failed;
-                if !failed && matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
+                let offline = self.profile_shown.as_ref() == Some(id) && offline_line.is_some();
+                if !offline && matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
                     &bot.id == id && &bot.computer_key == owner && !bot.unlisted && !bot.away && !bot.updating))
                 {
                     continue;

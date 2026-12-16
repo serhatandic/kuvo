@@ -7,9 +7,13 @@ impl BotsView {
     pub(super) fn head(&mut self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let offline = self.read_only();
-        let status = self
-            .snapshot()
-            .and_then(|p| if offline { p.old_status.clone() } else { p.status.clone() });
+        let status = self.snapshot().and_then(|p| {
+            if offline {
+                p.old_status.as_deref().map(|status| format!("Last seen: {}", status.replace(" previously", "")))
+            } else {
+                p.status.clone()
+            }
+        });
         let tabs = kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(
             [
                 (Tab::Work, "bot-tab-work", "Work"),
@@ -81,6 +85,7 @@ impl BotsView {
                             )
                             .children(status.map(|s| {
                                 div()
+                                    .debug_selector(|| if offline { "bot-header-last-seen".into() } else { "bot-header-status".into() })
                                     .flex()
                                     .items_center()
                                     .flex_wrap()
