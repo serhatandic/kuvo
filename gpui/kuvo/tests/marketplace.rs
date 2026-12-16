@@ -1770,6 +1770,67 @@ fn integration_key_readable_in_commands_needs_a_fresh_paste(cx: &mut TestAppCont
     assert_eq!(adds[0]["apiKey"]["value"], "fixture-new-secret");
 }
 
+/// The Add Integration form for a link that takes an API key: four fields, no header settings,
+/// Code Mode still under Advanced, and the key goes with the default header.
+#[gpui::test]
+fn a_keyed_link_has_four_fields_and_no_header_settings(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-api-key");
+    cx.simulate_input("fake-secret");
+    assert!(shown(cx, "market-add-input") && shown(cx, "market-add-name"));
+    assert!(shown(cx, "market-api-key") && shown(cx, "market-key-name"));
+    assert!(!shown(cx, "market-key-header") && !shown(cx, "market-bearer"));
+    click(cx, "market-add-advanced");
+    assert!(shown(cx, "market-add-codemode"), "Code Mode stays under Advanced");
+    assert!(!shown(cx, "market-add-pair-add"), "no Header settings on the keyed form");
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!(added["apiKey"]["value"], "fake-secret");
+    assert_eq!(added["apiKey"]["name"], "stats.example.com");
+    assert!(added["apiKey"].get("header").is_none() && added["apiKey"].get("bearer").is_none());
+    assert!(shown(cx, "market-item-stats-example-com"));
+}
+
+/// Both usual headers refused: the form asks for Header name and another header, adds nothing
+/// until a header works, then sends that header and the extra fixed header.
+#[gpui::test]
+fn a_refused_key_shows_header_name_and_saves_nothing_until_a_header_works(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_key_refused(true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-api-key");
+    cx.simulate_input("fake-secret");
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-add-sheet"));
+    assert!(shown(cx, "market-key-header-needed") && shown(cx, "market-key-refused"));
+    assert!(shown(cx, "market-key-header") && shown(cx, "market-key-add-header"));
+    assert!(!shown(cx, "market-item-stats-example-com"), "nothing added while the key is refused");
+    click(cx, "market-key-add-header");
+    click(cx, "market-add-pair-key-0");
+    cx.simulate_input("X-Tenant");
+    click(cx, "market-add-pair-value-0");
+    cx.simulate_input("acme");
+    click(cx, "market-key-header");
+    cx.simulate_input("X-Custom-Key");
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!(added["apiKey"]["value"], "fake-secret");
+    assert_eq!(added["apiKey"]["header"], "X-Custom-Key");
+    assert_eq!(added["apiKey"]["bearer"], false);
+    assert_eq!(added["headers"], json!({ "X-Tenant": "acme" }));
+    assert_eq!(added["check"], false);
+    assert!(!shown(cx, "market-add-sheet") && shown(cx, "market-item-stats-example-com"));
+}
+
 // MARK: Importing skills from the other agents on this Mac.
 
 #[gpui::test]

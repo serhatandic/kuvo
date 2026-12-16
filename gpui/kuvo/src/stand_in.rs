@@ -1531,6 +1531,11 @@ impl StandIn {
         self.state().marketplace.filtered_words = Some(words.to_owned());
     }
 
+    /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
+    pub fn marketplace_key_refused(&self, refused: bool) {
+        self.state().marketplace.key_refused = refused;
+    }
+
     /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
     pub fn marketplace_skill_draft(&self, held: marketplace::SkillDraft) {
         self.state().marketplace.hold_skill_draft(held);
