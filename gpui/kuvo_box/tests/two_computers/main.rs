@@ -366,6 +366,45 @@ fn a_bot_on_b_at_work_on_a_shows_working_in_the_app_on_a_and_idle_after() {
     });
 }
 
+// MARK: @ lists bots on every computer (#943)
+
+/// A conversation on A offers B's bot in its @ list beside its own sessions, with B's name, the
+/// same bot A's sidebar lists; the suggestion names B's bot session so sending resolves there.
+#[test]
+fn at_in_a_conversation_on_a_lists_a_bot_on_b() {
+    let two = TwoComputers::start();
+    let (id, session) = ("bot_vpsmanager3", "ses_botvpsmanager3");
+    a_bot_on_b(&two, id, session);
+    let app = two.app();
+    until("A's bots to list B's bot", Duration::from_secs(60), || {
+        app.bots_said().ok()?.elsewhere.into_iter().any(|bot| bot.id == id).then_some(())
+    });
+    let here = "ses_hereOnA";
+    let mut local = vec![here.to_owned()];
+    for n in 0..8 {
+        local.push(format!("ses_local{n}"));
+    }
+    for (n, one) in local.iter().enumerate() {
+        two.agents("A", "agents.seed", json!([one, { "title": format!("Conversation {n}"), "directory": two.a.home }]));
+    }
+    until("A to list its conversations", Duration::from_secs(30), || {
+        local.iter().all(|one| app.where_is(one).is_ok()).then_some(())
+    });
+    let mentions = app.mentions(Some(here), "").expect("A's @ list");
+    let listed: Vec<_> = mentions.iter().map(|m| (m.session.as_deref(), m.bot.as_ref().map(|b| b.id.as_str()))).collect();
+    let bot = mentions.iter().find(|m| m.session.as_deref() == Some(session)).unwrap_or_else(|| {
+        panic!("A's @ list doesn't include B's bot {session} ({id}): {listed:?}")
+    });
+    assert_eq!(bot.bot.as_ref().map(|b| b.id.as_str()), Some(id));
+    let link: serde_json::Value = serde_json::from_slice(&std::fs::read(two.b.home.join("run/link.json")).unwrap()).unwrap();
+    let computer = link["name"].as_str().expect("B's name");
+    assert!(bot.detail.as_deref().is_some_and(|detail| detail.ends_with(&format!("on {computer}"))), "{:?}", bot.detail);
+    let sessions: Vec<_> = mentions.iter().filter(|m| m.kind == "session").filter_map(|m| m.session.as_deref()).collect();
+    assert_eq!(mentions.len(), 8, "{listed:?}");
+    assert_eq!(sessions.len(), 7, "{listed:?}");
+    assert!(sessions.iter().all(|one| local.iter().any(|seeded| seeded == one)), "only A's sessions: {sessions:?}");
+}
+
 // MARK: A bot's row says only what's true (#5749, #5751)
 
 /// Every state B's bot `id` was said to be in, as the app on A follows its bots (`a`) and as an app
