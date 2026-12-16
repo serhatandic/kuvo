@@ -1120,6 +1120,136 @@ async fn a_long_letter_between_computers_arrives_whole_and_once() {
     }).await.unwrap();
 }
 
+/// A long message accepted while its destination took parts, then cut by a move to an older
+/// computer or by a rollback of its own sender, tells the agent that sent it it went only in
+/// part — once, on either computer's code.
+#[tokio::test]
+async fn a_cut_long_letter_tells_its_sender_it_went_only_in_part() {
+    use kuvo_engine::{AgentCall, AgentLinePrompt, AgentPrompt, AgentSessionRead, AgentSessionSource, Engine};
+    use kuvo_peers::{
+        devices::Devices,
+        directory::{Member, Roster},
+        lists::Local,
+        ownership::{Handle, SetupState},
+        setup_lists::ResidentPeers,
+    };
+    use kuvo_store::files;
+    use serde_json::{Map, Value};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    };
+
+    #[derive(Default)]
+    struct Agents(Mutex<Vec<(String, String)>>);
+    impl AgentSessionSource for Agents {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+            Box::pin(async move {
+                Ok(json!({"id":id,"title":"A conversation","directory":"/scratch","time":{"created":1,"updated":1},"model":{"providerID":"stand-in","id":"one"}}).as_object().cloned())
+            })
+        }
+        fn prompt<'a>(&'a self, _id: &'a str, prompt: AgentPrompt) -> AgentCall<'a, ()> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push((prompt.id, prompt.text));
+                Ok(())
+            })
+        }
+        fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push((prompt.id, prompt.text));
+                Ok(())
+            })
+        }
+        fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+            Box::pin(async move { Ok(self.0.lock().unwrap().iter().any(|(each, _)| each == id)) })
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let here = public(RUST_KEY);
+        let peer = public(PEER_KEY);
+        let clock = Arc::new(AtomicI64::new(1_000_000));
+        let row = |title: &str| {
+            json!({"facts":{"kind":"chat","directory":"/scratch","title":title,"created":1,"updated":1},"place":"bridge"})
+        };
+        let list = {
+            let sender = row("Sender");
+            let target = row("Local target");
+            json!({
+                "epoch":"e","seq":2,
+                "sessions":{"ses_sender":sender,"ses_localTarget":target},
+                "projects":{},"gone":{},"needsYou":[]
+            })
+        };
+        files::write_atomic(&run.join("lists/sessions.json"), &serde_json::to_vec(&list).unwrap()).unwrap();
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let mut resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(here), main: Some(here), name: "B".into(),
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, { let clock = clock.clone(); Arc::new(move || clock.load(Ordering::Relaxed)) }).await.unwrap();
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list).unwrap()))).await;
+        let devices = Devices::load(home.path(), "B".into(), ComputerKind::Machine).await.unwrap().devices;
+        let ownership = Handle::new(resident.reader(), resident.relay_handle(), devices, SetupState::default);
+        let agents = Arc::new(Agents::default());
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        resident.attach_moves(engine, ownership).await.unwrap();
+        let from_a = |fields: Value| {
+            let bytes = Envelope(fields.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+            frames::relay_send(&PEER_ADDRESS, &bytes)
+        };
+        // A no longer advertises letters.parts: the conversation moved to an older computer.
+        wire.send(from_a(json!({"at":1_000_000,"agents":{"at":1_000_000,"list":[],"features":[]}}))).await;
+
+        let text = "word ".repeat(7_000);
+        files::write_atomic(
+            &run.join("outbox/sending/ltr_cutAtMove.json"),
+            &serde_json::to_vec(&json!({"to":"ses_remoteTarget","from":"ses_sender","peer":keys::encode(&peer),"text":text,"wait":false,"at":1_000_000})).unwrap(),
+        ).unwrap();
+        let cut = tokio::time::timeout(Duration::from_secs(10), wire.mailed("letter")).await.unwrap();
+        assert_eq!(cut["id"], "ltr_cutAtMove");
+        assert!(cut["text"].as_str().unwrap().contains("[Cut short here: "), "{cut}");
+        let notice = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(found) = agents.0.lock().unwrap().iter()
+                    .find(|(_, text)| text.contains("[Sent in part]") && text.contains("Your message to"))
+                    .cloned()
+                {
+                    break found;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("the sender was not told its message was cut");
+        assert!(notice.1.contains("on A was sent only in part"), "{}", notice.1);
+        // Reading the notice doesn't make it look like a delivery receipt to anyone.
+        assert_ne!(notice.0, "ltr_cutAtMove");
+
+        // A sender still on an older release cuts before sending: this computer sees the marker
+        // in the text it received and tells that sender too.
+        let cut_text = format!(
+            "{}\n\n[Cut short here: 10 more characters didn't fit in a message to this computer. Ask its sender for the rest.]",
+            "word ".repeat(100)
+        );
+        wire.send(from_a(json!({"at":1_000_000,"letter":{"id":"ltr_rollbackCut","to":"ses_localTarget","from":"ses_onA","text":cut_text,"wait":false,"at":1_000_000}}))).await;
+        let returned = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let value = wire.mailed("letter").await;
+                if value["to"] == "ses_onA" && value["text"].as_str().is_some_and(|text| text.contains("[Sent in part]")) {
+                    break value;
+                }
+            }
+        }).await.expect("the older sender was not told its message was cut");
+        assert!(returned["text"].as_str().unwrap().contains("on B was sent only in part"), "{returned}");
+    }).await.unwrap();
+}
+
 /// The sender sees a starting computer, not an authoritative list missing a new conversation.
 #[tokio::test]
 async fn a_starting_computer_does_not_announce_its_kept_conversations() {

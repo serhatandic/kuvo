@@ -3094,6 +3094,61 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
 }
 
 
+/// A gathered native result admitted while the queue is paused waits in the durable line across
+/// a resident restart and starts when Resume releases the queue.
+#[tokio::test]
+async fn a_paused_native_result_waits_through_restart_and_appears_on_resume() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_paused_native");
+    let mut input = Input::new(
+        "msg_pausedNative".into(),
+        "Background command result".into(),
+        vec![],
+        Delivery::Steer,
+    );
+    input.metadata = json!({
+        "kuvo": {
+            "routineAt": kuvo_store::now_ms_u64(),
+            "nativeCompletion": true,
+        }
+    })
+    .as_object()
+    .cloned();
+    let saved = input.clone();
+    case.store
+        .edit_line(&id, move |line| {
+            line.inputs.push(saved);
+            ((), true)
+        })
+        .await
+        .unwrap();
+    std::fs::create_dir_all(case.root.join("run")).unwrap();
+    std::fs::write(
+        case.root.join("run/queues.json"),
+        json!({ (id.clone()): { "paused": true } }).to_string(),
+    )
+    .unwrap();
+    tokio::time::pause();
+    case.restart().await;
+    tokio::time::advance(Duration::from_millis(100)).await;
+    for _ in 0..100 {
+        if !case.runs().is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(10)).await;
+    }
+    tokio::time::resume();
+    assert!(case.runs().is_empty(), "the paused result started after restart");
+    assert_eq!(case.inbox(&id).await.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), vec![input.id.clone()]);
+
+    std::fs::write(case.root.join("run/queues.json"), "{}").unwrap();
+    case.runs.advance_line(id.clone(), input.id.clone(), false).await.unwrap();
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["Background command result"]);
+    assert!(case.inbox(&id).await.is_empty());
+}
+
 /// A batch's constituent IDs stay acknowledged after its one turn.
 #[tokio::test]
 async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wait() {
