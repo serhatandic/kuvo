@@ -102,7 +102,7 @@ pub async fn models(ctx: &Context) -> Value {
         if !choices.iter().any(|choice| choice["id"] == current) {
             choices.push(json!({"id":current,"title":current}));
         }
-        let can = if !offered.as_ref().is_ok_and(|answer| answer["known"]["engine"] == true) { json!({"why":"The models offered couldn’t be read."}) } else if !raw.is_null() && !raw.is_string() { json!({"why":"This model is set in the settings file."}) } else { json!(true) };
+        let can = if !offered.as_ref().is_ok_and(|answer| answer["known"]["engine"] == true || answer["known"]["agents"] == true) { json!({"why":"The models offered couldn’t be read."}) } else if !raw.is_null() && !raw.is_string() { json!({"why":"This model is set in the settings file."}) } else { json!(true) };
         let mut words = choices.iter().find(|choice| choice["id"] == current).and_then(|choice| choice["title"].as_str()).unwrap_or(current).to_owned();
         if *id == "new-model" && current != "automatic" {
             let chosen = kuvo_store::new_sessions::read(&ctx.settings.home);

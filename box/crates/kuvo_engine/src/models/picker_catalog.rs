@@ -225,3 +225,29 @@ async fn defaults_offer_every_agents_models_and_leave_out_retiring_ones() {
     assert!(offered.contains(&("codex-cli".into(), "gpt-6".into())), "{offered:?}");
     assert!(!offered.iter().any(|(_, id)| id == "old"), "{offered:?}");
 }
+
+#[tokio::test]
+async fn a_configured_agent_default_starts_new_sessions_and_bots_on_that_agent_model() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("box")).unwrap();
+    std::fs::write(
+        home.path().join("box/kuvo-settings-v1.json"),
+        r#"{"model":"claude-code/opus"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("box/new-sessions.json"),
+        r#"{"agent":"codex-cli"}"#,
+    )
+    .unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_model_source(std::sync::Arc::new(Agents));
+    let list = LocalSessions::start(engine.clone());
+    let answer = engine.offered_here(&list, None, false).await.expect("offered without OpenCode");
+    assert_eq!(answer["starting"], json!({"providerID":"claude-code","id":"opus"}));
+    assert_eq!(
+        crate::models::starting_here(&engine, None, "").await,
+        Some(Some(json!({"providerID":"claude-code","id":"opus"})))
+    );
+}

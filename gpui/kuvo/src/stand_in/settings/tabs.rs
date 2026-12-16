@@ -270,7 +270,7 @@ impl StandIn {
         let rows: Vec<Value> = settings.iter().map(|(id, path, title, line, none)| {
             let raw = path.iter().fold(&config, |at, key| &at[*key]);
             let current = raw.as_str().unwrap_or("automatic").to_owned();
-            let can = if offered["known"]["engine"] != true { json!({ "why": "The models offered couldn’t be read." }) } else if !raw.is_null() && !raw.is_string() { json!({ "why": "This model is set in the settings file." }) } else { json!(true) };
+            let can = if offered["known"]["engine"] != true && offered["known"]["agents"] != true { json!({ "why": "The models offered couldn’t be read." }) } else if !raw.is_null() && !raw.is_string() { json!({ "why": "This model is set in the settings file." }) } else { json!(true) };
             let mut all = vec![json!({ "id": "automatic", "title": none })];
             all.extend(choices.iter().cloned());
             if !all.iter().any(|choice| choice["id"] == current.as_str()) {
