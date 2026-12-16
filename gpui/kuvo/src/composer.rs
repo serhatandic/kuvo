@@ -674,6 +674,7 @@ impl Composer {
                     this.send_when_back = None;
                     this.list_at = 0;
                     this.read_mentions(cx);
+                    this.edit_typed(cx);
                     // (A note said once goes as what's written changes; its computer not answering is
                     // its own line, said until it does, whatever's written.)
                     if this.note.is_some() && this.text(cx) != this.noted {

@@ -2293,7 +2293,7 @@ async fn a_queued_message_open_for_editing_is_released_when_its_lease_lapses() {
     let line = case.inbox(&id).await;
     assert!(line[0].edit_hold && line[0].edit_lease > 0, "held on a lease");
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::advance(Duration::from_secs(61)).await;
     tokio::time::resume();
     until("the original after the lease lapsed", || case.runs().len() == 2).await;
     case.settled(&id, 2).await;
@@ -2301,6 +2301,39 @@ async fn a_queued_message_open_for_editing_is_released_when_its_lease_lapses() {
     let rows = case.rows(&id).await;
     assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
     assert_eq!(rows.iter().find(|row| row["id"] == queued.as_str()).unwrap()["text"], "original");
+}
+
+// Renewed on every slow relay heartbeat (10 s plus delay) for minutes, the edit is never released
+// early; once renewals stop, the original goes after the lease.
+#[tokio::test]
+async fn an_edit_renewed_on_slow_heartbeats_stays_held_for_minutes_and_goes_after_the_lease() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit_long");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "original", Delivery::Queue).await;
+    let before = kuvo_store::now_ms_u64();
+    assert!(case.runs.edit_hold(id.clone(), queued.clone(), true).await.unwrap());
+    let line = case.inbox(&id).await;
+    assert!(line[0].edit_lease >= before.saturating_add(kuvo_store::EDIT_HOLD_LEASE_MS), "held on a lease longer than any heartbeat");
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    tokio::time::pause();
+    for _ in 0..15 {
+        tokio::time::advance(Duration::from_secs(12)).await;
+        assert!(case.runs.renew_edit(id.clone(), queued.clone()).await.unwrap(), "still held when renewing");
+    }
+    assert_eq!(case.runs(), ["first"], "never released during three minutes of slow heartbeats");
+    assert!(case.inbox(&id).await.iter().any(|input| input.id == queued && input.edit_hold));
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    until("the original after the lease", || case.runs().len() == 2).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "original"]);
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
 }
 
 // A stored edit hold with no live editor is let go when the resident starts again, and its

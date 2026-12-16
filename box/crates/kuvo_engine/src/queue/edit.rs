@@ -21,13 +21,10 @@ use super::{
 };
 use crate::{AgentEdit, AgentLineEdit, Engine, send, sessions};
 
-/// How long an open edit holds its message without the editor renewing it.
-const EDIT_LEASE_MS: u64 = 10_000;
-
 /// The next lease deadline, always later than the one it replaces so an old timer never ends
 /// a renewed edit.
 fn next_edit_lease(previous: u64) -> u64 {
-    let wanted = kuvo_store::now_ms_u64().saturating_add(EDIT_LEASE_MS);
+    let wanted = kuvo_store::now_ms_u64().saturating_add(kuvo_store::EDIT_HOLD_LEASE_MS);
     if wanted <= previous { previous.saturating_add(1) } else { wanted }
 }
 

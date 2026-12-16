@@ -297,7 +297,7 @@ async fn a_waiting_box_edits_hold_lapses_without_renewal() {
     };
     assert_eq!(waiting().await["editHold"], true);
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::advance(Duration::from_secs(61)).await;
     tokio::time::resume();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {

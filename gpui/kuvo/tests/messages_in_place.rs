@@ -6,6 +6,7 @@
 //! send as new. Keys and clicks go through the window.
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use std::time::Duration;
 use kuvo::composer::Composer;
 use kuvo::conversation::{ConversationView, read_now};
 use kuvo_box::follow::ConversationUpdate;
@@ -165,6 +166,20 @@ fn a_queued_message_is_edited_in_its_place_and_what_was_written_comes_back(cx: &
     assert_eq!(stand_in.queue_asked(), vec!["edit msg_q1", "cancel msg_q1"], "nothing saved, the edit let go");
     assert_eq!(stand_in.queue_of(SESSION)[0]["id"], "msg_q1", "the original still queued");
     assert_eq!(stand_in.queue_of(SESSION)[0]["words"], "Then do the same for the password field, and the username", "its saved words");
+}
+
+#[gpui::test]
+fn an_open_edit_renews_its_hold_at_once_and_again_when_typing_after_a_pause(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx, view, _) = in_place(cx);
+    follow(&view, &workspace, cx);
+    click(cx, "queue-more-msg_q1");
+    click(cx, "menu-item-Edit");
+    cx.run_until_parked();
+    assert_eq!(stand_in.queue_renewed(), vec!["renew msg_q1"], "renewed straight away on opening");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.simulate_input(" and more");
+    cx.run_until_parked();
+    assert_eq!(stand_in.queue_renewed(), vec!["renew msg_q1", "renew msg_q1"], "renewed straight away after the typing pause");
 }
 
 #[gpui::test]

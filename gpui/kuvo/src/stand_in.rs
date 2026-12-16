@@ -254,6 +254,8 @@ struct State {
     queue_bars: HashMap<String, Value>,
     /// Steer and Send Now as each was asked (`steer <id>`, `now <id>`), in order.
     queue_asked: Vec<String>,
+    /// Hold renewals as each was asked (`renew <id>`), in order.
+    queue_renewed: Vec<String>,
     /// Its repositories and folders.
     git: Option<git::Git>,
     /// Those following a folder's changed files (`kuvo/git/files/events`): the folder, and where its
@@ -2654,6 +2656,11 @@ impl StandIn {
     /// Steer and Send Now as they were asked of its queue (`steer <id>`, `now <id>`), in order.
     pub fn queue_asked(&self) -> Vec<String> {
         self.state().queue_asked.clone()
+    }
+
+    /// Hold renewals as they were asked of its queue (`renew <id>`), in order.
+    pub fn queue_renewed(&self) -> Vec<String> {
+        self.state().queue_renewed.clone()
     }
 
     /// `session`'s queue as its box shows it now.
@@ -5133,6 +5140,7 @@ impl StandIn {
             }
             ("POST", ["kuvo", "sessions", session, "queue", item, "edit", "renew"]) => {
                 let held = state.editing.contains(&((*session).to_owned(), (*item).to_owned()));
+                state.queue_renewed.push(format!("renew {item}"));
                 answer(200, json!({ "held": held }))
             }
             ("POST", ["kuvo", "sessions", session, "queue", item, "edit", "cancel"]) => {
