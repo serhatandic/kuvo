@@ -1541,6 +1541,14 @@ closes the socket.
   personal tabs. Disconnecting does not close them. Opening the same socket route with
   `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
   without launching an unused browser. Personal tabs stay personal and survive the task.
+- With `browser.preview-tabs`, `Kuvo.newPreviewTab {panel, tab, path}` opens a local HTML file in a
+  fresh isolated browser context (`Target.createBrowserContext` with an unreachable proxy and no
+  loopback bypass), never in the default profile. The box confirms `path` is a regular `.html` or
+  `.htm` file on its computer (a local path, not a network path), records the tab as a panel tab,
+  and navigates that tab to the file itself (no separate `Kuvo.go`). Its page may read `file://` only
+  from that file's folder and below; its popups are closed, its workers are held with the same file
+  rules before they run, and its http(s)/ws(s) requests all fail. Preview tabs are not saved for
+  restoration.
 - Viewer input, uploads and dialog answers apply only to that socket’s current view.
 - A panel showing a personal page sends its conversation ID as `session` in `Kuvo.view`.
   Only that conversation can use the personal page through this view. Switching pages,

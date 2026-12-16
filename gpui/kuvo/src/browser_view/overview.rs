@@ -4,11 +4,19 @@ use gpui::{Image, ImageFormat, ObjectFit, StyledImage as _};
 use kuvo_box::browser_view::overview as words;
 use kuvo_ui::{Button, ButtonSize, CouldntLoad, LoadingLabel, menu::ContextMenuArea};
 
+#[derive(Clone)]
+pub(super) struct Creating {
+    pub request: u64,
+    pub tab: String,
+    /// A local preview's path: it retries as `NewPreviewTab`, never `NewPanelTab`.
+    pub preview: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Overview {
     pub session: Option<String>,
     pub visible: bool,
-    pub creating: Option<(u64, String)>,
+    pub creating: Option<Creating>,
     pub waiting: Option<(u64, String, String)>,
     pub previews: HashMap<String, (String, Option<Arc<Image>>)>,
 }

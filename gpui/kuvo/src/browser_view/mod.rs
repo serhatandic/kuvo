@@ -70,6 +70,8 @@ pub enum BrowserEvent {
     Changed,
     SelectPanelTab(String),
     SelectAgentTab(String),
+    /// A local file preview couldn't be opened as a page: show it in the file viewer instead.
+    PreviewFailed(String),
 }
 
 /// A page's picture, ready to draw.
@@ -148,6 +150,8 @@ pub struct BrowserView {
     refused: Option<String>,
     /// A New tab search waits for this tab’s own target, not the browser’s active page.
     initial_address: Option<String>,
+    /// The local file a fresh preview tab is for, until the box creates it.
+    initial_preview: Option<String>,
     address: Entity<TextField>,
     /// What the address field was last set to: other text in it is yours, kept as pages change.
     address_set: String,
@@ -246,6 +250,7 @@ impl BrowserView {
             going: None,
             refused: None,
             initial_address: None,
+            initial_preview: None,
             address,
             address_set: String::new(),
             address_disabled: false,
@@ -326,6 +331,12 @@ impl BrowserView {
     /// Keep the view alive until creation and close have been answered.
     pub fn close_tab(&mut self, cx: &mut Context<Self>) {
         self.initial_address = None;
+        self.initial_preview = None;
+        if let Some(tabs) = &mut self.overview
+            && tabs.creating.as_ref().is_some_and(|creating| creating.preview.is_some())
+        {
+            tabs.creating = None;
+        }
         if self.panel.is_none() { return; }
         let (done, wait) = async_channel::bounded(1);
         self.panel.as_mut().unwrap().closing = Some(done);
@@ -443,18 +454,34 @@ impl BrowserView {
             }
             return;
         }
+        let mut failed_preview = None;
         match opened {
             Ok(connection) => {
                 self.connection = Some(connection.clone());
-                // Only creation is idempotent. Never retry a navigation or input.
-                if let Some(tabs) = &mut self.overview
-                    && let Some((request, tab)) = &mut tabs.creating
-                    && let Ok(id) = connection.ask(&Command::NewPanelTab {
-                        panel: String::new(),
-                        tab: tab.clone(),
-                    })
+                // Only creation is idempotent. Never retry a navigation or input. A preview
+                // creation retries as a preview, never as a normal tab.
+                let resend_preview = if let Some(tabs) = &mut self.overview
+                    && let Some(creating) = &mut tabs.creating
                 {
-                    *request = id;
+                    let command = match &creating.preview {
+                        Some(path) => Command::NewPreviewTab { panel: String::new(), tab: creating.tab.clone(), path: path.clone() },
+                        None => Command::NewPanelTab { panel: String::new(), tab: creating.tab.clone() },
+                    };
+                    match connection.ask(&command) {
+                        Ok(id) => {
+                            creating.request = id;
+                            None
+                        }
+                        Err(_) => creating.preview.clone(),
+                    }
+                } else {
+                    None
+                };
+                if let Some(path) = resend_preview {
+                    if let Some(tabs) = &mut self.overview {
+                        tabs.creating = None;
+                    }
+                    failed_preview = Some(path);
                 }
                 if let Some(panel) = &mut self.panel {
                     if panel.needs_creation && panel.closing.is_none() {
@@ -471,12 +498,25 @@ impl BrowserView {
                 if !self.close_target(cx) { return; }
                 self.read(connection, cx);
             }
-            Err(error) => self.state = fallback.unwrap_or_else(|| match error {
-                BrowserViewError::NoBrowser(_) | BrowserViewError::NotThisWay(_) => BrowserState::Unavailable,
-                BrowserViewError::NotRunning(_) => BrowserState::NotRunning,
-                BrowserViewError::Refused(_) => BrowserState::Failed(self.cant_be_shown()),
-                BrowserViewError::Failed(why) => BrowserState::Failed(why),
-            }),
+            Err(error) => {
+                self.state = fallback.unwrap_or_else(|| match error {
+                    BrowserViewError::NoBrowser(_) | BrowserViewError::NotThisWay(_) => BrowserState::Unavailable,
+                    BrowserViewError::NotRunning(_) => BrowserState::NotRunning,
+                    BrowserViewError::Refused(_) => BrowserState::Failed(self.cant_be_shown()),
+                    BrowserViewError::Failed(why) => BrowserState::Failed(why),
+                });
+                let from_creating = self.overview.as_mut().and_then(|tabs| {
+                    if tabs.creating.as_ref().is_some_and(|creating| creating.preview.is_some()) {
+                        tabs.creating.take().and_then(|creating| creating.preview)
+                    } else {
+                        None
+                    }
+                });
+                failed_preview = self.initial_preview.take().or(from_creating);
+            }
+        }
+        if let Some(path) = failed_preview {
+            cx.emit(BrowserEvent::PreviewFailed(path));
         }
         if self.connection.is_none() { self.finish_close(); }
         cx.emit(BrowserEvent::Changed);
@@ -560,6 +600,7 @@ impl BrowserView {
 
     fn take(&mut self, said: Vec<ViewMessage>, cx: &mut Context<Self>) {
         let before = (self.title(), self.loading(), self.state.clone());
+        let mut preview_failed = None;
         for message in said {
             match message {
                 ViewMessage::Pages(pages) => self.took_pages(pages, cx),
@@ -591,10 +632,15 @@ impl BrowserView {
                             let (_, target, url) = tabs.waiting.take().unwrap();
                             tabs.previews.insert(target, (url, None));
                         }
-                        if tabs.creating.as_ref().is_some_and(|(asked, _)| *asked == id) && refused.is_some() {
-                            tabs.creating = None;
-                            self.initial_address = None;
-                            self.refused = refused.clone();
+                        if tabs.creating.as_ref().is_some_and(|creating| creating.request == id) && refused.is_some() {
+                            let creating = tabs.creating.take().expect("a creating tab");
+                            if let Some(path) = creating.preview {
+                                preview_failed = Some(path);
+                            } else {
+                                self.initial_address = None;
+                                self.initial_preview = None;
+                                self.refused = refused.clone();
+                            }
                         }
                     }
                     self.prompt_answered(id, refused.clone());
@@ -609,6 +655,9 @@ impl BrowserView {
             }
         }
         self.send_initial_address(cx);
+        if let Some(path) = preview_failed {
+            cx.emit(BrowserEvent::PreviewFailed(path));
+        }
         self.tell_view();
         self.request_preview();
         self.send_move();
@@ -629,8 +678,8 @@ impl BrowserView {
                     .page(target)
                     .is_some_and(|page| page.url == *url && !page.loading)
             });
-            if let Some((_, id)) = &tabs.creating
-                && let Some(page) = self.pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(id))
+            if let Some(creating) = &tabs.creating
+                && let Some(page) = self.pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(&creating.tab))
             {
                 self.picked = Some(page.target_id.clone());
                 tabs.creating = None;
@@ -844,11 +893,59 @@ impl BrowserView {
         if let Some(tabs) = &mut self.overview {
             tabs.visible = true;
         }
+        self.initial_preview = None;
         self.initial_address = Some(input);
         self.send_initial_address(cx);
     }
 
+    /// Opens a local HTML file in a fresh isolated browser context: the box's preview tab loads
+    /// the file itself, so there is no separate navigation command.
+    pub fn open_preview(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.overview.is_none()
+            || !matches!(self.state, BrowserState::Connecting | BrowserState::Open)
+        {
+            cx.emit(BrowserEvent::PreviewFailed(path));
+            return;
+        }
+        if let Some(tabs) = &mut self.overview {
+            tabs.visible = true;
+        }
+        self.initial_address = None;
+        self.initial_preview = Some(path);
+        self.send_initial_address(cx);
+    }
+
     fn send_initial_address(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.initial_preview.clone() {
+            if self.state == BrowserState::Connecting {
+                return;
+            }
+            if self.state != BrowserState::Open || self.overview.is_none() {
+                self.initial_preview = None;
+                cx.emit(BrowserEvent::PreviewFailed(path));
+                return;
+            }
+            if self.overview.as_ref().is_some_and(|tabs| tabs.creating.is_some()) {
+                return;
+            }
+            self.initial_preview = None;
+            let tab = kuvo_box::ids::browser_tab();
+            let requested = self.connection.as_ref().map(|connection| {
+                connection.ask(&Command::NewPreviewTab { panel: String::new(), tab: tab.clone(), path: path.clone() })
+            });
+            match requested {
+                Some(Ok(id)) => {
+                    if let Some(tabs) = &mut self.overview {
+                        tabs.creating = Some(overview::Creating { request: id, tab, preview: Some(path) });
+                    }
+                    return;
+                }
+                _ => {
+                    cx.emit(BrowserEvent::PreviewFailed(path));
+                    return;
+                }
+            }
+        }
         if self.initial_address.is_some()
             && self.state == BrowserState::Open
             && let Some(tabs) = &mut self.overview
@@ -864,7 +961,7 @@ impl BrowserView {
                     panel: String::new(),
                     tab: tab.clone(),
                 }) {
-                    tabs.creating = Some((id, tab));
+                    tabs.creating = Some(overview::Creating { request: id, tab, preview: None });
                 }
                 return;
             }

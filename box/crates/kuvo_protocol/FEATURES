@@ -70,6 +70,7 @@ browser
 browser.data
 browser.data.never
 browser.panel-tabs
+browser.preview-tabs
 browser.tab-overview
 browser.view
 claude-code

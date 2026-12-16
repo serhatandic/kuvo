@@ -134,7 +134,7 @@ pub fn guess_type(path: &str) -> (FileKind, &'static str) {
         Some("md") => (Text, "text/markdown"),
         Some("csv") => (Text, "text/csv"),
         Some("json") => (Text, "application/json"),
-        Some("html") => (Text, "text/html"),
+        Some("html" | "htm") => (Text, "text/html"),
         Some("css") => (Text, "text/css"),
         Some("js") => (Text, "text/javascript"),
         Some("xml") => (Text, "application/xml"),

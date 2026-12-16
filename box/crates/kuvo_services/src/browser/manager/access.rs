@@ -88,6 +88,11 @@ impl Access {
         if url.scheme() != "file" {
             return None;
         }
+        // A file address on another host is never this computer's file: refuse it before any
+        // path lookup (a Windows UNC path can touch the network).
+        if !local_file_host(&url) {
+            return Some(address.to_owned());
+        }
         match url.to_file_path() {
             Ok(path) if self.allows(&path) => None,
             Ok(path) => Some(path.to_string_lossy().into_owned()),
@@ -113,6 +118,33 @@ impl Access {
     }
 }
 
+/// Whether a `file:` address names this computer (an empty host only). Any other host is refused
+/// before its path is looked at.
+pub(super) fn local_file_host(url: &Url) -> bool {
+    if url.scheme() != "file" {
+        return false;
+    }
+    matches!(url.host_str(), None | Some(""))
+}
+
+/// The file a `file:` address names, checked for a local host before looking its path up.
+pub(super) fn local_file_path(url: &Url) -> Result<Option<PathBuf>, ()> {
+    classify_file_url(url, file_path_of)
+}
+
+fn classify_file_url(
+    url: &Url,
+    path_of: impl FnOnce(&Url) -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, ()> {
+    if url.scheme() != "file" {
+        return Ok(None);
+    }
+    if !local_file_host(url) {
+        return Err(());
+    }
+    Ok(path_of(url))
+}
+
 /// The file a `file:` address names, whatever host it's written with (Chrome opens
 /// `file://127.0.0.1/…` and `file://localhost/…` as this computer's files).
 pub(super) fn file_path_of(url: &Url) -> Option<PathBuf> {
@@ -123,6 +155,25 @@ pub(super) fn file_path_of(url: &Url) -> Option<PathBuf> {
         let path = percent_encoding::percent_decode_str(url.path()).decode_utf8().ok()?;
         Some(PathBuf::from(path.into_owned()))
     })
+}
+
+/// Whether `url` reaches a loopback address or name.
+pub(super) fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|ip| ip.is_loopback() || ip.is_unspecified())
+        }
+        None => false,
+    }
 }
 
 /// Why one of Kuvo's own secret files isn't opened, in words for the agent and the person.
@@ -177,4 +228,44 @@ pub(super) fn outside_in_tree(tree: &Value, access: &Access) -> Option<String> {
         .into_iter()
         .flatten()
         .find_map(|child| outside_in_tree(child, access))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_address_on_another_host_is_refused_before_its_path_is_looked_up() {
+        let url = Url::parse("file://other.test/share/page.html").unwrap();
+        let mut looked_up = false;
+        let result = classify_file_url(&url, |_| {
+            looked_up = true;
+            Some(PathBuf::from("/share/page.html"))
+        });
+        assert!(result.is_err());
+        assert!(!looked_up, "the path must not be looked up for another host");
+        assert!(local_file_path(&url).is_err());
+        assert!(local_file_path(&Url::parse("file:///work/page.html").unwrap()).unwrap().is_some());
+        assert!(local_file_path(&Url::parse("file://127.0.0.1/work/page.html").unwrap()).is_err());
+    }
+
+    #[test]
+    fn loopback_names_and_addresses_are_told_apart_from_other_hosts() {
+        for address in [
+            "http://localhost:8080/",
+            "https://app.localhost/",
+            "http://127.0.0.1/",
+            "http://127.2.3.4/",
+            "http://0.0.0.0/",
+            "http://[::1]/",
+            "http://[::]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:0.0.0.0]/",
+        ] {
+            assert!(is_loopback(&Url::parse(address).unwrap()), "{address}");
+        }
+        for address in ["https://example.com/", "http://localhost.example.com/"] {
+            assert!(!is_loopback(&Url::parse(address).unwrap()), "{address}");
+        }
+    }
 }

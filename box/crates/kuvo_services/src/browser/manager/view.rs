@@ -1,7 +1,7 @@
 //! The app's authenticated live browser view. Only the named view commands
 //! are accepted here; the DevTools pipe isn't a client interface.
 use super::{
-    Browser, Living, Page, PanelTab,
+    Browser, Living, Page, PanelTab, preview_target_folder,
     prompts::{self, Prompts},
 };
 use crate::vault::Resident;
@@ -705,6 +705,99 @@ async fn command(
                 };
                 live.refresh_targets().await?;
                 live.use_page(&target, None).await?;
+                Ok(json!({"targetId":target}))
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
+        "Kuvo.newPreviewTab" => {
+            let group = params["panel"]
+                .as_str()
+                .ok_or_else(|| bad("Give the panel's conversation."))?
+                .to_owned();
+            let id = params["tab"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| bad("Give the panel's tab ID."))?
+                .to_owned();
+            let path = params["path"]
+                .as_str()
+                .ok_or_else(|| bad("Give the file's path."))?
+                .to_owned();
+            let live = live.clone();
+            return tokio::spawn(async move {
+                let _gate = live.panel_gate.lock().await;
+                let existing = {
+                    let tabs = live.tabs.lock().await;
+                    if tabs.closed_panel_tabs.contains(&id) {
+                        return Err(bad("That panel tab is closed."));
+                    }
+                    match tabs.panel_tabs.iter().find(|(_, tab)| tab.id == id) {
+                        Some((target, tab)) if tab.group == group => Some(target.clone()),
+                        Some(_) => return Err(bad("That tab belongs to another panel.")),
+                        None => None,
+                    }
+                };
+                if let Some(target) = existing {
+                    if !live.tabs.lock().await.preview_targets.contains_key(&target) {
+                        return Err(bad("That panel tab isn’t a file preview."));
+                    }
+                    return Ok(json!({"targetId":target}));
+                }
+                let (file, folder) = preview_target_folder(&path)?;
+                if live.secret_places.holds(&file) {
+                    return Err(bad("Kuvo’s browser never opens its own private files."));
+                }
+                let file_url = url::Url::from_file_path(kuvo_os::files::node_real_path(file))
+                    .map_err(|_| bad("That file can't be opened as a page."))?
+                    .to_string();
+                let target = live.create_preview_target(&folder).await?;
+                live.tabs.lock().await.panel_tabs.insert(
+                    target.clone(),
+                    PanelTab { group, id },
+                );
+                let opened = async {
+                    live.refresh_targets().await?;
+                    let page = live.use_page(&target, None).await?;
+                    live.navigate(&page, &file_url).await?;
+                    live.navigation_state(&page).await;
+                    Ok::<(), io::Error>(())
+                }
+                .await;
+                if let Err(error) = opened {
+                    let context = {
+                        let mut tabs = live.tabs.lock().await;
+                        let context = tabs
+                            .preview_targets
+                            .get(&target)
+                            .map(|preview| preview.context.clone());
+                        tabs.panel_tabs.remove(&target);
+                        tabs.forget(&target);
+                        if let Some(context) = &context
+                            && tabs.preview_targets.values().all(|preview| preview.context != *context)
+                        {
+                            tabs.preview_contexts.remove(context);
+                            tabs.preview_roots.remove(context);
+                            tabs.preview_awaiting.remove(context);
+                        }
+                        context
+                    };
+                    let _ = live
+                        .pipe
+                        .call("Target.closeTarget", json!({"targetId":target}), None)
+                        .await;
+                    if let Some(context) = context {
+                        let _ = live
+                            .pipe
+                            .call(
+                                "Target.disposeBrowserContext",
+                                json!({"browserContextId":context}),
+                                None,
+                            )
+                            .await;
+                    }
+                    return Err(error);
+                }
                 Ok(json!({"targetId":target}))
             })
             .await

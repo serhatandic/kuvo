@@ -682,6 +682,45 @@ impl SidePanel {
         self.after_move(cx);
     }
 
+    /// Opens `path` from a conversation: a local `.html` or `.htm` regular file in the conversation
+    /// computer's isolated Browser preview tab where it has one, any other file in its file viewer.
+    pub fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
+        let preview = client.advertises(kuvo_box::browser_view::FEATURE)
+            && client.advertises(kuvo_box::browser_view::PREVIEW_TABS)
+            && client.advertises(kuvo_box::browser_view::OVERVIEW);
+        if opens_as_page(path, preview) {
+            let uri = kuvo_box::pictures::file_uri(path);
+            let path = path.to_owned();
+            let key = self.key.clone();
+            run(
+                self,
+                self.live,
+                cx,
+                move || client.file_info(&uri).is_ok(),
+                move |this, regular, cx| {
+                    if this.key != key {
+                        return;
+                    }
+                    if regular {
+                        this.open_preview_page(&path, cx);
+                    } else {
+                        this.open(Kind::File(path), cx);
+                    }
+                },
+            );
+            return;
+        }
+        self.open(Kind::File(path.to_owned()), cx);
+    }
+
+    fn open_preview_page(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.open(Kind::Browser(0), cx);
+        if let Some(browser) = self.browser() {
+            browser.update(cx, |view, cx| view.open_preview(path.to_owned(), cx));
+        }
+    }
+
     /// Shows Files at a folder an agent showed (#5544): opened down to it and selected.
     pub fn reveal_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.open(Kind::Files, cx);
@@ -983,6 +1022,7 @@ impl SidePanel {
                 BrowserEvent::Changed => cx.notify(),
                 BrowserEvent::SelectPanelTab(id) if this.key == key => this.show_browser_page(BrowserPage::Personal(Some(id.clone())), cx),
                 BrowserEvent::SelectAgentTab(target) if this.key == key => this.show_browser_page(BrowserPage::Agent(target.clone()), cx),
+                BrowserEvent::PreviewFailed(path) if this.key == key => this.open(Kind::File(path.clone()), cx),
                 _ => {}
             }
         }));
@@ -1346,6 +1386,25 @@ impl SidePanel {
             _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
         }
     }
+}
+
+/// Whether `path` is a local `.html` or `.htm` page that the conversation computer's Browser tab
+/// can show. Network paths (Windows UNC and `//` shares) are never local files.
+fn opens_as_page(path: &str, has_preview: bool) -> bool {
+    if !has_preview {
+        return false;
+    }
+    if matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..]) {
+        return false;
+    }
+    let local = path.starts_with('/')
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    if !local {
+        return false;
+    }
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let Some((stem, extension)) = name.rsplit_once('.') else { return false };
+    !stem.is_empty() && (extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
 }
 
 /// A conversation with no folder, on a tab that shows one's (nothing reaches it there today).

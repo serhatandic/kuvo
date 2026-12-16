@@ -34,6 +34,7 @@ pub(super) fn advertised(
     features.push("browser");
     features.push("browser.view");
     features.push("browser.panel-tabs");
+    features.push("browser.preview-tabs");
     features.push("browser.tab-overview");
     if !is_mac {
         features.push("engine.start");

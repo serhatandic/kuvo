@@ -21,6 +21,8 @@ pub const FEATURE: &str = "browser.view";
 pub const OVERVIEW: &str = "browser.tab-overview";
 pub use kuvo_protocol::browser::overview;
 pub const PANEL_TABS: &str = "browser.panel-tabs";
+/// A panel can ask for a local HTML preview in an isolated browser context.
+pub const PREVIEW_TABS: &str = "browser.preview-tabs";
 const ROUTE: &str = "kuvo/browser/view";
 
 /// Why a computer's browser couldn't be had.
@@ -343,6 +345,7 @@ pub enum Command {
     /// The pages' facts, again.
     Pages,
     NewPanelTab { panel: String, tab: String },
+    NewPreviewTab { panel: String, tab: String, path: String },
     ClosePanelTab(String),
     Preview {
         target_id: String,
@@ -520,6 +523,7 @@ impl Command {
         let (method, params) = match self {
             Command::Pages => ("Kuvo.pages", json!({})),
             Command::NewPanelTab { panel, tab } => ("Kuvo.newPanelTab", json!({"panel":panel,"tab":tab})),
+            Command::NewPreviewTab { panel, tab, path } => ("Kuvo.newPreviewTab", json!({"panel":panel,"tab":tab,"path":path})),
             Command::ClosePanelTab(tab) => ("Kuvo.closePanelTab", json!({"tab":tab})),
             Command::View { target_id, width, height, scale } => ("Kuvo.view", json!({ "targetId": target_id, "width": width, "height": height, "scale": scale })),
             Command::PanelView { target_id, width, height, scale, follow, session } => ("Kuvo.view", json!({
@@ -766,6 +770,10 @@ mod tests {
         let examples = vectors()["commands"].as_array().unwrap().clone();
         let go = Command::Go { target_id: "P".into(), go: Go::Address("https://example.com/agent".into()) };
         assert_eq!(go.message(Some(2)), examples[1]);
+        assert_eq!(
+            Command::NewPreviewTab { panel: "ses_1".into(), tab: "tab_1".into(), path: "/work/index.html".into() }.message(Some(7))["method"],
+            json!("Kuvo.newPreviewTab")
+        );
         assert_eq!(Command::FrameAck(12).message(None), examples[2]);
         assert_eq!(Command::Input { target_id: "P".into(), input: Input::Text("hello".into()) }.message(Some(3)), examples[3]);
         assert_eq!(Command::StopView.message(None), examples[5]);
