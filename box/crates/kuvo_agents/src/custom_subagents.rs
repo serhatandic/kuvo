@@ -291,7 +291,11 @@ impl Subagents {
         Ok(config)
     }
 
-    pub fn grok(&self, home: &Path) -> io::Result<Option<PathBuf>> {
+    pub fn grok(
+        &self,
+        home: &Path,
+        hook_binary: Option<&Path>,
+    ) -> io::Result<Option<PathBuf>> {
         let mut files = BTreeMap::new();
         for (agent, name) in named(&self.agents, '-') {
             let mut front = vec![
@@ -306,8 +310,28 @@ impl Subagents {
                 front_matter(front, &agent.prompt),
             );
         }
+        if let Some(binary) = hook_binary {
+            let binary = binary.to_string_lossy();
+            let hooks = json!({
+                "hooks": {
+                    "PreToolUse": [{
+                        "matcher": "Task|spawn_subagent|Agent",
+                        "hooks": [{
+                            "type": "command",
+                            "command": binary,
+                            "args": ["hook-grok"],
+                            "timeout": 10
+                        }]
+                    }]
+                }
+            });
+            files.insert(
+                PathBuf::from("hooks/hooks.json"),
+                serde_json::to_string_pretty(&hooks)? + "\n",
+            );
+        }
         if !files.is_empty() {
-            files.insert(PathBuf::from(".claude-plugin/plugin.json"), serde_json::to_string_pretty(&json!({"name":"kuvo","description":"The subagents in Kuvo Code's Settings › Agents.","version":"1.0.0"}))? + "\n");
+            files.insert(PathBuf::from(".claude-plugin/plugin.json"), serde_json::to_string_pretty(&json!({"name":"kuvo","description":"The subagents and hooks in Kuvo Code.","version":"1.0.0"}))? + "\n");
         }
         set_folder(home, "grok", files)
     }

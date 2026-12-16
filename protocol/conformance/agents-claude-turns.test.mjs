@@ -376,6 +376,52 @@ describe("Claude Code's reply", () => {
   });
 });
 
+describe("Claude Code's subagents", () => {
+  const box = resident();
+
+  test("a foreground Agent call is turned into a background subagent, so a message sent meanwhile is answered before it ends", { timeout: 90000 }, async () => {
+    const { id } = box.next();
+    const input = { description: "Review the diff", prompt: "Check the change", subagent_type: "general-purpose" };
+    const hookGate = `agent-hook-${id}`;
+    const endGate = `agent-end-${id}`;
+    box.claude.script(`go ${id}`, [
+      hook("h-agent", "Agent", input, "toolu_agent"),
+      { until: hookGate },
+      ...streams("$UUID", [{ type: "tool_use", id: "toolu_agent", name: "Agent", input: { ...input, run_in_background: true } }]),
+      { type: "system", subtype: "task_started", task_id: "bg-agent", task_type: "local_agent", description: "Review the diff", tool_use_id: "toolu_agent", is_backgrounded: true, session_id: "$SESSION" },
+      ...streams("$UUID", [{ type: "text", text: "The reviewer is working while I go on." }]),
+      { wait: "user" },
+      ...streams("$UUID2", [{ type: "text", text: "Answered while the reviewer is still running." }]),
+      { until: endGate },
+      { type: "system", subtype: "task_notification", task_id: "bg-agent", tool_use_id: "toolu_agent", status: "completed", summary: "Review done", session_id: "$SESSION" },
+      result(["$UUID", "$UUID2"]),
+    ]);
+    await box.claude.prompt(id, `go ${id}`);
+    const answer = await until(() => box.claude.heard().find(line => line.type === "control_response"
+      && line.response?.request_id === "h-agent")?.response?.response,
+      "The box never answered its pre-tool-use hook for the Agent call.");
+    assert.deepEqual(answer.hookSpecificOutput, {
+      hookEventName: "PreToolUse",
+      updatedInput: { ...input, run_in_background: true },
+    });
+    box.claude.go(hookGate);
+    await until(async () => texts(await box.claude.rows(id)).includes("The reviewer is working while I go on."),
+      "Claude Code did not keep taking steps after starting the subagent.");
+    const running = toolCalls(await box.claude.rows(id)).find(tool => tool.name === "subagent");
+    assert.ok(running, JSON.stringify(toolCalls(await box.claude.rows(id))));
+    assert.equal(running.state?.status, "running");
+    const sent = await request(box.claude.listener, "POST", `kuvo/sessions/${id}/send`,
+      { id: "msg_whileAgentRuns", words: "What is it doing?", delivery: "steer" }, headers);
+    assert.equal(sent.status, 200, sent.text);
+    await until(async () => texts(await box.claude.rows(id)).includes("Answered while the reviewer is still running."),
+      async () => ["The message was not answered before the subagent ended.", JSON.stringify(texts(await box.claude.rows(id))), box.claude.log()].join("\n"));
+    // The subagent hasn't finished: its end gate is still closed.
+    assert.ok(!box.claude.heard().some(line => line.type === "system" && line.subtype === "task_notification"), "The subagent ended too early.");
+    box.claude.go(endGate);
+    await box.claude.idles(id);
+  });
+});
+
 describe("Kuvo Code's tools for Claude Code", () => {
   const box = resident();
 

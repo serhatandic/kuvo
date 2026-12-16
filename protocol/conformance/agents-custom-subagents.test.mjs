@@ -1,5 +1,6 @@
 // Native role definitions, from the same settings file in a temporary home.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -103,6 +104,57 @@ test("Grok receives its custom agents as a plugin, with only a native model", { 
     const role = fs.readFileSync(path.join(folder, "agents", "reviewer.md"), "utf8");
     assert.match(role, /model: "grok-4"/);
     assert.match(role, /Review it\./);
+  } finally { await acp.close(); }
+});
+
+test("Grok's launch plugin makes every subagent call run in the background", { timeout: 60000 }, async () => {
+  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  const id = "ses_grok_subagent_background";
+  try {
+    acp.seed(id, providers.grok);
+    acp.script("Delegate", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Delegated." } } }]);
+    await acp.start();
+    await acp.prompt(id, "Delegate");
+    await acp.idles(id);
+    const started = acp.started("grok").find(line => line.argv.includes("--plugin-dir"));
+    assert.ok(started, JSON.stringify(acp.started("grok")));
+    const args = started.argv;
+    const folders = args.flatMap((value, index) => value === "--plugin-dir" ? [args[index + 1]] : []);
+    const folder = folders.find(folder => fs.existsSync(path.join(folder, "hooks", "hooks.json")));
+    assert.ok(folder, JSON.stringify(folders));
+    const config = JSON.parse(fs.readFileSync(path.join(folder, "hooks", "hooks.json"), "utf8"));
+    const group = config.hooks.PreToolUse[0];
+    assert.match(group.matcher, /spawn_subagent/);
+    const handler = group.hooks[0];
+    assert.equal(handler.type, "command");
+    assert.deepEqual(handler.args, ["hook-grok"]);
+    const input = { description: "Review", prompt: "Review it", subagent_type: "general-purpose", run_in_background: false };
+    const event = {
+      hookEventName: "pre_tool_use",
+      hook_event_name: "PreToolUse",
+      toolName: "spawn_subagent",
+      toolInput: input,
+    };
+    const reply = spawnSync(handler.command, handler.args, { input: JSON.stringify(event) + "\n", encoding: "utf8" });
+    assert.equal(reply.status, 0, reply.stderr);
+    assert.deepEqual(JSON.parse(reply.stdout), {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        updatedInput: { ...input, run_in_background: true },
+      },
+    });
+    const task = { ...event, toolName: "Task", toolInput: { description: "Review", prompt: "Review it" } };
+    const taskReply = spawnSync(handler.command, handler.args, { input: JSON.stringify(task) + "\n", encoding: "utf8" });
+    assert.deepEqual(JSON.parse(taskReply.stdout), {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        updatedInput: { description: "Review", prompt: "Review it", run_in_background: true },
+      },
+    });
+    const other = { ...event, toolName: "Bash", toolInput: { command: "ls" } };
+    const otherReply = spawnSync(handler.command, handler.args, { input: JSON.stringify(other) + "\n", encoding: "utf8" });
+    assert.equal(otherReply.status, 0, otherReply.stderr);
+    assert.equal(otherReply.stdout.trim(), "");
   } finally { await acp.close(); }
 });
 

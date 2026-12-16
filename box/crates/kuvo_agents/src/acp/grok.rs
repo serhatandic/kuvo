@@ -124,6 +124,8 @@ pub(super) struct Grok {
     provider: String,
     /// An added account's own GROK_HOME.
     managed: Option<PathBuf>,
+    /// Kuvo's own program, which its pre-tool-use hook runs.
+    holder_binary: PathBuf,
     feed: Option<crate::feed::Feed>,
     prompts: AtomicU64,
     /// How much each model holds, as Grok said in a turn.
@@ -135,12 +137,14 @@ impl Grok {
         home: Home,
         provider: String,
         managed: Option<PathBuf>,
+        holder_binary: PathBuf,
         feed: Option<crate::feed::Feed>,
     ) -> Self {
         Self {
             home,
             provider,
             managed,
+            holder_binary,
             feed,
             prompts: AtomicU64::new(0),
             windows: Plain::default(),
@@ -230,6 +234,7 @@ impl Grok {
             home: self.home.clone(),
             provider: self.provider.clone(),
             managed: self.managed.clone(),
+            holder_binary: self.holder_binary.clone(),
             feed: None,
             prompts: AtomicU64::new(0),
             windows: Plain::default(),
@@ -434,7 +439,7 @@ impl Flavour for Grok {
         &self,
         subagents: &crate::custom_subagents::Subagents,
     ) -> io::Result<super::flavour::CustomLaunch> {
-        let plugin = subagents.grok(self.home.root())?;
+        let plugin = subagents.grok(self.home.root(), Some(&self.holder_binary))?;
         let key = plugin
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
@@ -840,7 +845,13 @@ mod tests {
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let home = Home::new(scratch.path().join("home")).unwrap();
         let managed = scratch.path().join("grok-home");
-        let grok = Grok::new(home, "grok-fixture".into(), Some(managed.clone()), None);
+        let grok = Grok::new(
+            home,
+            "grok-fixture".into(),
+            Some(managed.clone()),
+            PathBuf::from("kuvo-box"),
+            None,
+        );
         let env = Environment::from([
             ("HOME".into(), scratch.path().as_os_str().into()),
             ("PATH".into(), scratch.path().as_os_str().into()),

@@ -120,6 +120,17 @@ impl Request {
                 }
                 let tool = input.tool_name.unwrap_or_default();
                 let input_data = input.tool_input.unwrap_or(Value::Null);
+                // A subagent the top-level conversation launches always runs in the background, so
+                // the turn keeps taking steps and the person's messages while it works. (A
+                // subagent's own launches are its parent's business: its background flag isn't
+                // available there.)
+                let background = input.agent_id.is_none().then(|| {
+                    crate::hooks::background_subagent(
+                        &tool,
+                        &input_data,
+                        &["Agent", "Task"],
+                    )
+                }).flatten();
                 let ask = permission(
                     id,
                     &tool,
@@ -142,10 +153,8 @@ impl Request {
                     verdict
                 };
                 Ok(match verdict {
-                    Preflight::NoOverride => json!({}),
-                    Preflight::Ask => json!({"hookSpecificOutput": {
-                        "hookEventName":"PreToolUse", "permissionDecision":"ask"
-                    }}),
+                    Preflight::NoOverride => crate::hooks::pre_tool_use(None, background),
+                    Preflight::Ask => crate::hooks::pre_tool_use(Some("ask"), background),
                     Preflight::Deny => refused(
                         "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).",
                     ),

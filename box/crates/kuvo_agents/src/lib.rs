@@ -15,6 +15,7 @@ pub mod feed;
 pub mod file_change;
 mod foreground;
 pub mod hold;
+pub mod hooks;
 pub mod inbox;
 pub mod live_asks;
 pub mod login_path;
