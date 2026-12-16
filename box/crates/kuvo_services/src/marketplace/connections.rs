@@ -1186,12 +1186,14 @@ impl Connections {
     }
 
     pub async fn project_apps(&self, apps: Option<&[InstalledApp]>) -> Vec<String> {
-        let owned;
-        let apps = match apps { Some(a) => a, None => match self.installations.read() { Ok(s) => { owned = s.apps; &owned } Err(e) => return vec![e] } };
         let _ = kuvo_store::files::create_private_dirs(&self.installations.marketplace_dir);
         // (Others wait for this lock as long as its holder waits on the vault: not on a worker.)
         let lock = self.projection_lock.clone();
         let Ok(Ok(_g)) = kuvo_os::threads::own_thread("kuvo-projection-lock", move || OwnedLock::acquire(&lock, Duration::from_secs(15))).await else { return vec!["Couldn’t lock Marketplace app projection.".into()]; };
+        // Read the installation list under the lock, after any earlier projection or change has
+        // written its revision: a list read before waiting would write an older set of tools.
+        let owned;
+        let apps = match apps { Some(a) => a, None => match self.installations.read() { Ok(s) => { owned = s.apps; &owned } Err(e) => return vec![e] } };
 
         // A private directory of connected apps for Kuvo's tool server. Even open apps go
         // through Connections, so configured headers and resolved environment values stay here.

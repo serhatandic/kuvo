@@ -2481,6 +2481,49 @@ async fn a_steer_taken_mid_turn_is_said_delivered_once_its_agent_took_it() {
     case.settled(&id, 1).await;
 }
 
+// A steered message's row is in the conversation before its agent is asked, so an answer
+// arriving while acceptance is still on its way stays after the message that asked for it.
+#[tokio::test]
+async fn an_answer_arriving_while_a_steer_is_being_asked_stays_after_its_message() {
+    let mut case = Case::new().await;
+    let gate = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::Takes;
+        script.gate = Some(gate.clone());
+    });
+    let id = case.create("ses_steerAnswer");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let mut events = case.runs.events();
+    let steered = case.send(&id, "What's 2+2", Delivery::Steer).await;
+    until("its agent is asked", || case.with(|script| script.asked) == 1).await;
+    // The answer row arrives before the steer is accepted.
+    assert!(case.store.write_messages(&id, vec![json!({
+        "id": "msg_answer_early", "type": "assistant", "agent": "build",
+        "model": {"providerID": "codex-cli", "id": "one"}, "time": {"created": 2},
+        "content": [{"type": "text", "text": "4"}],
+    })]).await.unwrap());
+    let rows = case.rows(&id).await;
+    let at = |wanted: &str| rows.iter().position(|row| row["id"] == wanted).unwrap_or_else(|| panic!("no row {wanted}: {rows:?}"));
+    assert!(at(&steered) < at("msg_answer_early"), "the message went before its answer: {rows:?}");
+    assert!(!case.store.has_message(&id, &steered).await.unwrap(), "it was taken for delivered while its agent was still being asked");
+    assert_eq!(case.inbox(&id).await.len(), 1, "it waits in the line meanwhile");
+    gate.notify_one();
+    let said = tokio::time::timeout(Duration::from_secs(5), said_delivered(&mut events))
+        .await
+        .expect("the steer was never said delivered");
+    assert_eq!(said, steered);
+    let rows = case.rows(&id).await;
+    let at = |wanted: &str| rows.iter().position(|row| row["id"] == wanted).unwrap_or_else(|| panic!("no row {wanted}: {rows:?}"));
+    assert!(at(&steered) < at("msg_answer_early"), "the message went before its answer: {rows:?}");
+    let row = &rows[at(&steered)];
+    assert_eq!(row["text"], "What's 2+2");
+    assert!(row.pointer("/metadata/kuvo/steerPending").is_none(), "the accepted row is no longer pending: {row:?}");
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+}
+
 // A restart with an unreadable saved line must still check its uncertain handoffs
 // when the line is restored. The Codex stand-in knows whether it took the message.
 #[tokio::test]

@@ -702,8 +702,9 @@ async fn verify_phone_sync(url: &str, key: &str) {
 
 #[tokio::test]
 async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_main_is_away() {
-    // (Its steps take about 12 s, then the removed desktop's try at the returning computer waits
-    // about 20 s before it's refused: 28 to 34 s in all, alone. The limit only ends a hang.)
+    // (Its steps take about 12 s. The removed desktop is refused at once, as checked below; the
+    // 20 s that follows is pairing a new app while the main is away, waiting for its pending
+    // device change to expire: 28 to 34 s in all, alone. The limit only ends a hang.)
     time::timeout(Duration::from_secs(60), async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("main");
@@ -852,7 +853,12 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
                 .unwrap();
         assert_eq!(encode(&signed.origin), signing_key(1));
         assert_eq!(accepted["shared"]["membershipAndAccess"]["sequence"], 4);
-        assert!(open_desktop(&mut client, host(3), pairing).await.is_none());
+        assert!(
+            time::timeout(Duration::from_secs(2), open_desktop(&mut client, host(3), pairing))
+                .await
+                .expect("the returning computer refused the removed desktop at once")
+                .is_none()
+        );
         let (status, refused) = request(&new, "POST", "kuvo/devices/pair", Some(pair(&grant_key, "Member's app")), true).await;
         assert_eq!(status, 409);
         assert_eq!(refused["reason"], "removed");
