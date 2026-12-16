@@ -2,7 +2,7 @@
 //! settings supply the next resting position and the version for the next edit.
 use super::*;
 use kuvo_box::plan_caps::{AccountCaps, Thresholds};
-use kuvo_ui::limits::{Change, LimitSlider, UsageTrack, adjustable};
+use kuvo_ui::limits::{Change, LimitSlider, UsageNameParts, UsageTrack, adjustable};
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -138,6 +138,15 @@ pub(super) fn track(
         CardTone::Warning => "warning",
         _ => "calm",
     };
+    let name_parts = match (line.lead.as_deref(), line.span.as_deref()) {
+        (Some(lead), Some(span)) if !line.grouped => Some(UsageNameParts {
+            lead: lead.into(),
+            span: span.into(),
+            lead_selector: Some(format!("{prefix}-name-lead").into()),
+            span_selector: Some(format!("{prefix}-name-span").into()),
+        }),
+        _ => None,
+    };
     let track = UsageTrack {
         name: name.into(),
         reset: reset.into(),
@@ -157,6 +166,8 @@ pub(super) fn track(
             },
             selector: Some(format!("{prefix}-toned").into()),
         },
+        name_selector: Some(format!("{prefix}-name").into()),
+        name_parts,
         percent_selector: Some(format!("{prefix}-percent-{how}").into()),
         reset_selector: Some(format!("{prefix}-when").into()),
         reset_words_selector: when_words.map(|when| format!("{prefix}-when-{when}").into()),
