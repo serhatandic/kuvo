@@ -846,8 +846,14 @@ impl SidePanel {
     /// what it needs read.
     /// The tab showing, in view in the strip.
     fn reveal_active(&self) {
-        if let Some(at) = self.current().and_then(|conversation| conversation.strip.tabs().iter().position(|tab| tab.id == conversation.strip.active().id)) {
-            self.tab_scroll.scroll_to_item(at);
+        if let Some(conversation) = self.current() {
+            let strip = &conversation.strip;
+            if strip.active().kind != Kind::New {
+                let at = strip.tabs().iter().filter(|tab| tab.kind != Kind::New).position(|tab| tab.id == strip.active().id);
+                if let Some(at) = at {
+                    self.tab_scroll.scroll_to_item(at);
+                }
+            }
         }
     }
 
@@ -1148,14 +1154,17 @@ impl SidePanel {
         }
     }
 
-    /// The strip: each tab (the showing one a soft glass pill), `+`, and the panel's ×.
+    /// The strip: each open tab (the showing one a soft glass pill), the tab-like `+` that opens
+    /// the New tab page, and the panel's ×.
     fn strip_bar(&self, conversation: &Conversation, cx: &mut Context<Self>) -> AnyElement {
         let strip = &conversation.strip;
         let c = cx.theme().colors.clone();
         let (pill, pill_edge) = { let c = &cx.theme().colors; (c.element, c.border) };
         let fresh = strip.is_fresh();
         let active = strip.active().id;
-        let tabs = strip.tabs().iter().map(|tab| {
+        let on_new = strip.active().kind == Kind::New;
+        // (The New tab page is where `+` goes, not a tab of its own.)
+        let tabs = strip.tabs().iter().filter(|tab| tab.kind != Kind::New).map(|tab| {
             let selected = tab.id == active;
             let id = tab.id;
             let closes = !fresh;
@@ -1265,7 +1274,27 @@ impl SidePanel {
                     .overflow_x_scroll()
                     .children(tabs),
             )
-            .when(!fresh, |d| d.child(button("panel-new-tab", IconName::Plus, IconSize::Nav, "New Tab").on_click(cx.listener(|this, _, _, cx| this.open_new(cx)))))
+            .when(!fresh, |d| {
+                d.child(
+                    div()
+                        .id("panel-new-tab")
+                        .debug_selector(|| "panel-new-tab".into())
+                        .cursor_pointer()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.))
+                        .rounded(radius::NAV)
+                        .border_1()
+                        .border_color(if on_new { pill_edge } else { gpui::transparent_black() })
+                        .when(on_new, |d| d.bg(pill))
+                        .when(!on_new, |d| d.hover(|s| s.bg(c.hover)))
+                        .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("New Tab").build(cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_new(cx)))
+                        .child(Icon::new(IconName::Plus).size(IconSize::Nav).color(if on_new { c.icon_on } else { c.text_muted })),
+                )
+            })
             .child(div().flex_1())
             .child(button("panel-close", IconName::Close, IconSize::XSmall, "Close Panel").on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))))
             .into_any_element()

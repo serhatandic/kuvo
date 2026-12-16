@@ -602,6 +602,43 @@ fn tabs_keep_their_names_while_the_strip_has_room(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_plus_at_the_end_of_the_tabs_is_the_only_add_control_and_opens_a_new_tab(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-i");
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Subagents, cx));
+    cx.run_until_parked();
+    let before: Vec<u64> = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().iter().map(|tab| tab.id).collect());
+    assert_eq!(before.len(), 2);
+    let tabs_right = before.iter().map(|id| bounds(cx, &format!("panel-tab-{id}")).expect("a tab").right()).max().unwrap();
+    let plus = bounds(cx, "panel-new-tab").expect("the + at the end of the tabs");
+    assert!(plus.left() >= tabs_right, "+ sits after the tabs: {plus:?} after {tabs_right:?}");
+    assert_eq!(plus.size.height, bounds(cx, &format!("panel-tab-{}", before[0])).unwrap().size.height, "+ is as tall as a tab");
+
+    click(cx, "panel-new-tab");
+    let (tabs, active) = workspace.read_with(cx, |workspace, cx| {
+        let panel = workspace.panel().read(cx);
+        (panel.strip().unwrap().tabs().iter().map(|tab| tab.id).collect::<Vec<_>>(), panel.active().unwrap().clone())
+    });
+    assert_eq!(tabs.len(), 3, "the + added a tab: {tabs:?}");
+    assert_eq!(&tabs[..2], &before[..]);
+    let new_id = tabs[2];
+    assert_eq!(active.id, new_id, "the new tab is selected");
+    assert_eq!(active.kind, Kind::New);
+    assert!(bounds(cx, "new-tab").is_some());
+    assert!(bounds(cx, "new-tab-search").is_some(), "the New tab page's search/address field");
+    assert!(bounds(cx, &format!("panel-tab-{new_id}")).is_none(), "no “+ New tab” pseudo-tab of its own");
+    assert!(bounds(cx, "panel-new-tab").is_some(), "one + at the end");
+
+    // Clicking + again shows the same New tab page; there is only ever one.
+    click(cx, "panel-new-tab");
+    let again: Vec<u64> = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().iter().map(|tab| tab.id).collect());
+    assert_eq!(again, tabs, "one New tab page at a time");
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().unwrap().id), new_id);
+}
+
+#[gpui::test]
 fn plus_opens_the_new_tab_page_a_tile_takes_its_place_and_closing_the_last_tab_leaves_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
