@@ -117,6 +117,8 @@ fn before_any_agent_is_signed_in_chief_offers_sign_in_instead_of_a_composer(cx: 
     assert!(shown(cx, "chief-sign-in"));
     assert!(shown(cx, "chief-sign-in-claude-code") && shown(cx, "chief-sign-in-codex-cli") && shown(cx, "chief-more-agents"));
     assert!(!shown(cx, "composer-card") && !shown(cx, "chief-starters"));
+    // No model is said for a Chief that has none yet.
+    assert!(!shown(cx, "model-chip-name-Claude Opus 5.5"));
     // Nothing is sent to a Chief that couldn't answer, even asked straight.
     let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().map(|(_, view)| view.read(cx).composer().clone())).expect("Chief's composer");
     composer.update(cx, |composer, cx| {

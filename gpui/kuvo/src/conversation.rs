@@ -2932,6 +2932,8 @@ impl ConversationView {
             // Chief, before any coding agent is signed in: what to sign in to, in the composer's
             // place; once one is, a few starters over it until you've written.
             let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
+            // (Before any agent is signed in there's no model to say: the row says its notices alone.)
+            let bare_row = chief_sign_in.is_some() && !(asking && !beside) && self.refuses.is_none();
             if chief_sign_in.is_none() && let Some(chief) = &self.chief && !chief.guide.starters.is_empty() && !self.has_written(cx) {
                 over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
             }
@@ -2944,7 +2946,11 @@ impl ConversationView {
                 Some(in_place) => {
                     // (Full Access picked in the model card is asked over what's in its place.)
                     over.extend(self.composer.update(cx, |composer, cx| composer.full_access_question(cx)).map(|question| div().pb(space::S2).child(question).into_any_element()));
-                    let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
+                    let row = if bare_row {
+                        crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
+                    } else {
+                        self.composer.update(cx, |composer, cx| composer.row(notices, window, cx))
+                    };
                     div().debug_selector(|| "composer-in-place".into()).w_full().flex().flex_col().child(in_place).child(row).into_any_element()
                 }
                 None => {
