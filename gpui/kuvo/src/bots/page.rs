@@ -57,7 +57,11 @@ impl BotsView {
         let body: AnyElement = match item {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
             Item::Profile => div().pt(space::S5).child(self.profile_fields(None, true, cx)).into_any_element(),
-            Item::Stale(line)=>crate::stale::bar("bot-stale",&line,false,cx.listener(|this,_,_,cx|this.act(Act::TryAgain,cx)),cx),
+            Item::Away(line) => div()
+                .debug_selector(|| "bot-offline-line".into())
+                .pt(space::S4)
+                .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
+                .into_any_element(),
             Item::Prose{memory,text}=>self.prose(memory,text,cx),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
             Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),

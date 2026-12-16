@@ -1022,6 +1022,10 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     let owner=local.peer_box("key_devbox").unwrap();
     local.move_bot("bot_docs","devbox");
     owner.add_bot("bot_docs","Docs",json!({"color":"mint","shape":"round","face":"calm"}));
+    owner.set_bot_work("bot_docs", vec![
+        json!({"session":"ses_docs_working","title":"Draft docs","folder":"/home/sam/docs","project":"/home/sam/docs","state":"working","started":NOW - 60_000.}),
+        json!({"session":"ses_docs_asking","title":"Ask docs","folder":"/home/sam/docs","project":"/home/sam/docs","state":"asking","started":NOW - 120_000.}),
+    ]);
     owner.set_bot_wakes("bot_docs",vec![json!({"id":"wake1","due":NOW/1000.+60.,"summary":"note1","cancelKey":"abc"})],vec![]);
     let (workspace,cx)=open(cx,local.clone());
     click(cx,"rail-bots");
@@ -1042,12 +1046,109 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     let said=BoxClient::new(local.clone()).bots_said().unwrap();
     view.update(cx,|view,cx|view.set_said(kuvo::areas::Reading::Ready(said),cx));
     cx.run_until_parked();
-    assert!(!shown(cx,"bot-job-line") && !shown(cx,"bot-model-menu"));
+    assert!(shown(cx,"bot-offline-line") && !shown(cx,"bot-stale"));
+    assert!(shown(cx,"bot-job-line") && !shown(cx,"bot-model-menu"));
+    assert!(shown(cx,"bot-header-last-seen") && !shown(cx,"bot-header-status"));
+    assert!(view.read_with(cx, |view, cx| {
+        view.name_field().read(cx).is_read_only()
+            && view.job_fields().0.read(cx).is_read_only()
+            && view.job_fields().1.read(cx).is_read_only()
+    }));
     click(cx,"bot-delete-button");
     assert!(!shown(cx,"bot-sheet"));
     click(cx,"bot-tab-memory");
     assert!(shown(cx,"bot-open-memory"));
     assert!(owner.seen_at("DELETE","kuvo/bots/bot_docs").is_empty());
+}
+
+#[gpui::test]
+fn a_slow_or_failed_read_while_connected_keeps_the_page_normal_and_editable(cx: &mut TestAppContext) {
+    let local = StandIn::at(Replies::Never, NOW);
+    let owner = local.peer_box("key_devbox").unwrap();
+    local.move_bot("bot_docs", "devbox");
+    owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+    let (workspace, cx) = open(cx, local.clone());
+    click(cx, "rail-bots");
+    click(cx, "elsewhere-bot_docs");
+    click(cx, "bot-chat-settings");
+    click(cx, "bot-tab-settings");
+    let view = page(&workspace, cx);
+    assert!(shown(cx, "bot-name-field") && shown(cx, "bot-model-menu"));
+    assert!(!shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
+
+    // Its computer is still connected to this box, but stops answering a read for now.
+    owner.set_down(true);
+    view.update(cx, |view, cx| view.read(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
+    assert!(shown(cx, "bot-name-field") && shown(cx, "bot-model-menu"));
+    assert!(view.read_with(cx, |view, cx| {
+        !view.name_field().read(cx).is_read_only()
+            && !view.job_fields().0.read(cx).is_read_only()
+            && !view.job_fields().1.read(cx).is_read_only()
+    }));
+    assert!(view.read_with(cx, |view, _| view.shown() == &Shown::Elsewhere("bot_docs".into())));
+
+    // Once it answers, an edit goes through as usual.
+    owner.set_down(false);
+    click(cx, "bot-name-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Docs Two");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name": "Docs Two"})]);
+}
+
+#[gpui::test]
+fn an_offline_bot_page_keeps_its_last_copy_read_only_with_a_quiet_line_and_offline_sidebar_row(cx: &mut TestAppContext) {
+    let local = StandIn::at(Replies::Never, NOW);
+    let owner = local.peer_box("key_devbox").unwrap();
+    local.forget_bot_elsewhere("bot_scout");
+    local.move_bot("bot_docs", "devbox");
+    owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+    owner.set_bot_work("bot_docs", vec![
+        json!({"session":"ses_docs_working","title":"Draft docs","folder":"/home/sam/docs","project":"/home/sam/docs","state":"working","started":NOW - 60_000.}),
+        json!({"session":"ses_docs_asking","title":"Ask docs","folder":"/home/sam/docs","project":"/home/sam/docs","state":"asking","started":NOW - 120_000.}),
+    ]);
+    let (workspace, cx) = open(cx, local.clone());
+    click(cx, "rail-bots");
+    click(cx, "elsewhere-bot_docs");
+    click(cx, "bot-chat-settings");
+    click(cx, "bot-tab-settings");
+    let view = page(&workspace, cx);
+    assert!(shown(cx, "bot-name-field") && !shown(cx, "bot-offline-line"));
+    assert!(!shown(cx, "bot-avatar-offline"));
+
+    owner.set_down(true);
+    local.bot_computer_away("bot_docs", Some(NOW - 60_000.));
+    let area = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).expect("Bots").clone());
+    area.update(cx, |area, cx| area.shown(cx));
+    cx.run_until_parked();
+
+    assert!(shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
+    assert!(shown(cx, "bot-header-last-seen") && !shown(cx, "bot-header-status"));
+    assert!(shown(cx, "bot-name-field") && shown(cx, "bot-job-line") && shown(cx, "bot-job-details"));
+    assert!(view.read_with(cx, |view, cx| {
+        view.name_field().read(cx).is_read_only()
+            && view.job_fields().0.read(cx).is_read_only()
+            && view.job_fields().1.read(cx).is_read_only()
+    }));
+    assert!(!shown(cx, "bot-model-menu") && !shown(cx, "bot-avatar-edit"));
+
+    // Editing is disabled: typing changes nothing and sends nothing.
+    click(cx, "bot-name-field");
+    cx.simulate_input("Changed");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, cx| view.name_field().read(cx).text().to_owned()), "Docs");
+    assert!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").is_empty());
+
+    // Its row in the sidebar is offline, never at work with a green dot.
+    let row = bounds(cx, "elsewhere-bot_docs").expect("its sidebar row");
+    let mark = bounds(cx, "bot-avatar-offline").expect("its offline mark");
+    assert!(mark.center().x >= row.left() && mark.center().x <= row.right() && mark.center().y >= row.top() && mark.center().y <= row.bottom());
+    assert!(bounds(cx, "bot-avatar-at-work").is_none_or(|work| {
+        work.center().x < row.left() || work.center().x > row.right() || work.center().y < row.top() || work.center().y > row.bottom()
+    }));
 }
 
 #[gpui::test]
@@ -1318,7 +1419,9 @@ mod live {
             page.set_said(Reading::Ready(said), cx);
         });
         cx.run_until_parked();
-        assert!(!shown(cx, "bot-job-line"));
+        assert!(shown(cx, "bot-offline-line"));
+        assert!(shown(cx, "bot-job-line"));
+        assert!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).is_read_only()));
         assert!(shown(cx, "bot-edit-error"));
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
         cx.update(|window, cx| {
@@ -1368,16 +1471,20 @@ mod live {
             page.set_said(Reading::Ready(said), cx);
         });
         cx.run_until_parked();
-        assert!(!shown(cx, "bot-job-line"));
+        assert!(shown(cx, "bot-offline-line"));
+        assert!(shown(cx, "bot-job-line"));
+        assert!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).is_read_only()));
         local.bot_computer_away("bot_docs", None);
         page.update(cx, |page, cx| {
             let said = BoxClient::new(local.clone()).bots_said().unwrap();
             page.set_said(Reading::Ready(said), cx);
         });
         cx.run_until_parked();
+        assert!(!shown(cx, "bot-offline-line"));
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
         assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
         assert!(shown(cx, "bot-job-line"));
+        assert!(page.read_with(cx, |page, cx| !page.job_fields().0.read(cx).is_read_only()));
         let draft = page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned());
         assert!(shown(cx, "bot-edit-error"));
         assert_eq!(draft, "Draft notes");

@@ -37,7 +37,7 @@ use crate::settings::page::sheet;
 use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 
 #[path = "computers_joining.rs"]
-mod joining;
+pub(crate) mod joining;
 #[path = "computers_manage.rs"]
 mod manage;
 #[path = "computers_rental.rs"]
