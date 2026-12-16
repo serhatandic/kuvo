@@ -91,6 +91,7 @@ impl Factory for AcpFactory {
                 self.home.clone(),
                 provider.clone(),
                 home,
+                self.holder_binary.clone(),
                 self.feed.clone(),
             )),
             AgentKind::Antigravity => Arc::new(antigravity::Antigravity::new(

@@ -125,6 +125,8 @@ pub enum Command<'a> {
     Hold(&'a [OsString]),
     /// The stdio MCP forwarder an agent starts in its sandbox.
     Mcp,
+    /// Grok's pre-tool-use hook: makes subagent calls run in the background.
+    GrokHook,
     /// OpenSSH reads the previously confirmed keys from this box’s private known_hosts file.
     SshKnownHosts(&'a [OsString]),
     /// The independently installed Bun runtime for npm tools.
@@ -252,6 +254,7 @@ impl<'a> Command<'a> {
             [Some("fixture-write"), _] => Ok(Self::FixtureWrite(&args[1])),
             [Some("hold"), ..] => Ok(Self::Hold(rest)),
             [Some("mcp")] => Ok(Self::Mcp),
+            [Some("hook-grok")] => Ok(Self::GrokHook),
             [Some("ssh-known-hosts"), ..] => Ok(Self::SshKnownHosts(rest)),
             [Some("bun"), ..] => Ok(Self::Bun(rest)),
             [Some("update"), ..] => Ok(Self::Update(rest)),
@@ -589,6 +592,7 @@ mod tests {
             ("keep off", "AtHome(Keep(Off))"),
             ("hold --a b", r#"Hold(["--a", "b"])"#),
             ("mcp", "Mcp"),
+            ("hook-grok", "GrokHook"),
             ("install --join", "AtHome(Join)"),
             ("ssh-enroll Studio", r#"AtHome(SshEnroll("Studio"))"#),
             ("box seed", "AtHome(Seed)"),

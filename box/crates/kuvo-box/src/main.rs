@@ -93,6 +93,10 @@ fn run() -> Outcome {
                 ))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::GrokHook => {
+            kuvo_agents::hooks::run_grok_hook()?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::SshKnownHosts(args) => {
             let path = named_home()?.root().join("ssh/known_hosts");
             match std::fs::File::open(path) {
