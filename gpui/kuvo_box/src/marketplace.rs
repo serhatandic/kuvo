@@ -228,8 +228,8 @@ impl Status {
 }
 
 /// One computer's sign-in to an integration, as the box says it: its state (`signed-in`,
-/// `not-signed-in`, `signing-in`, `refused`, `away`, `cant-keep`, `vault-locked`), its words, a
-/// quiet line beside them and what can be done there.
+/// `not-signed-in`, `signing-in`, `refused`, `away`, `cant-keep`, `waiting-for-integration`,
+/// `waiting-for-key`, `vault-locked`), its words, a quiet line beside them and what can be done there.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct SignInRow {
     pub computer: String,

@@ -485,6 +485,46 @@ async fn ask_at(
     (status, value)
 }
 
+/// The words an integration's card shows in its dialog (summary, rows and actions).
+fn shown_words(card: &Value) -> String {
+    let mut words = String::new();
+    let mut push = |value: Option<&Value>| {
+        if let Some(text) = value.and_then(Value::as_str) {
+            words.push_str(text);
+            words.push(' ');
+        }
+    };
+    push(Some(&card["signedIn"]["words"]));
+    push(Some(&card["status"]["words"]));
+    for dot in card["signedIn"]["dots"].as_array().into_iter().flatten() {
+        push(dot.get("label"));
+    }
+    push(card["signedIn"].get("short"));
+    for row in card["signIns"].as_array().into_iter().flatten() {
+        push(row.get("words"));
+        push(row.get("line"));
+        for action in row["actions"].as_array().into_iter().flatten() {
+            push(action.get("title"));
+        }
+    }
+    for action in card["checklistActions"].as_array().into_iter().flatten() {
+        push(action.get("title"));
+    }
+    for action in card["actions"].as_array().into_iter().flatten() {
+        push(action.get("title"));
+        if let Some(confirm) = action.get("confirm") {
+            push(confirm.get("title"));
+            push(confirm.get("body"));
+        }
+    }
+    if let Some(pick) = card.get("pick") {
+        push(pick.get("line"));
+        push(pick.get("go"));
+        push(pick.get("goOne"));
+    }
+    words
+}
+
 #[tokio::test]
 async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() {
     let root = tempfile::tempdir().unwrap();
@@ -3047,6 +3087,19 @@ async fn marketplace_vault_header() {
     assert!(!added.to_string().contains(secret));
     let app = a.require_app("stats").unwrap();
     let key_id = app.vault_header.as_ref().unwrap().item.clone();
+    // Before the integration reaches Desk, its row says so and the dialog reads itself again.
+    let (status, waiting) = ask(&a, http::Method::GET, "stats", None).await;
+    assert_eq!(status, 200, "{waiting}");
+    assert_eq!(waiting["readAgainIn"], 1000);
+    let waiting_rows = waiting["signIns"].as_array().unwrap();
+    let desk = waiting_rows.iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str()), (Some("waiting-for-integration"), Some("Waiting for integration")));
+    let studio = waiting_rows.iter().find(|row| row["name"] == "Studio").unwrap();
+    assert_eq!((studio["state"].as_str(), studio["words"].as_str(), studio["actions"].as_array().map(Vec::len)), (Some("signed-in"), Some("Connected"), Some(0)));
+    assert_eq!(waiting["signedIn"]["words"], "Connected on 1 of 3 computers");
+    assert!(waiting.get("pick").is_none() && waiting["signedIn"].get("action").is_none(), "{waiting}");
+    let shown = shown_words(&waiting).to_lowercase();
+    assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
     let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
     assert_eq!(list["items"][0]["id"], key_id);
     assert_eq!(list["items"][0]["integrations"][0]["id"], app.id);
@@ -3079,6 +3132,12 @@ async fn marketplace_vault_header() {
         200
     );
     assert_eq!(b.connections.connection_state(&app).await, "unavailable");
+    let (_, without_key) = ask(&a, http::Method::GET, "stats", None).await;
+    assert_eq!(without_key["readAgainIn"], 1000);
+    let desk = without_key["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str()), (Some("waiting-for-key"), Some("Waiting for the key")));
+    let shown = shown_words(&without_key).to_lowercase();
+    assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
     let (item, values) = vault
         .with_vault(move |v| Ok((v.item(&key_id)?.unwrap(), v.values(&key_id)?)))
         .await
@@ -3089,6 +3148,14 @@ async fn marketplace_vault_header() {
         .unwrap();
     assert_eq!(b.connections.connection_state(&app).await, "ready");
     b.connections.project_apps(None).await;
+    let (_, connected) = ask(&a, http::Method::GET, "stats", None).await;
+    assert!(connected.get("readAgainIn").is_none(), "{connected}");
+    let desk = connected["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str(), desk["actions"].as_array().map(Vec::len)), (Some("signed-in"), Some("Connected"), Some(0)));
+    assert_eq!(connected["signedIn"]["words"], "Connected on 2 of 3 computers");
+    assert!(connected.get("pick").is_none() && connected["signedIn"].get("action").is_none(), "{connected}");
+    let shown = shown_words(&connected).to_lowercase();
+    assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
     let proxies: Value = serde_json::from_slice(
         &std::fs::read(root.path().join("Desk/box/marketplace/mcp-tools-v1.json")).unwrap(),
     )

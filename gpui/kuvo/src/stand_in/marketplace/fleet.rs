@@ -176,6 +176,9 @@ impl Market {
         if let Some(state) = fleet.states.get(&(app.to_owned(), pc.key.clone())) {
             return state;
         }
+        if self.apps.iter().find(|(each, _)| each["id"] == json!(app)).is_some_and(|(each, _)| each["auth"] == json!("vault")) {
+            return "signed-in";
+        }
         if pc.here && self.connected(app) { "signed-in" } else { "not-signed-in" }
     }
 
@@ -183,6 +186,23 @@ impl Market {
         let id = app["id"].as_str().unwrap_or_default();
         let token = app["auth"] == json!("token");
         let state = self.sign_in_state(id, pc);
+        if app["auth"] == json!("vault") {
+            let (row_state, words, line) = match state {
+                "signed-in" => ("signed-in", "Connected", None),
+                "waiting-for-integration" => ("waiting-for-integration", "Waiting for integration", Some(if pc.here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." })),
+                "away" => ("away", "Away", None),
+                "refused" => ("refused", "Key refused", Some("The service refused this key.")),
+                _ => ("waiting-for-key", "Waiting for the key", Some(if pc.here { "The current key isn’t in this computer’s Vault yet." } else { "The current key isn’t in its Vault yet." })),
+            };
+            let mut row = json!({ "computer": pc.key, "name": pc.name, "here": pc.here, "state": row_state, "words": words, "actions": [] });
+            if let Some(line) = line {
+                row["line"] = json!(line);
+            }
+            if self.fleet.as_ref().is_some_and(|fleet| fleet.removed_here.contains(id)) && pc.here {
+                row["removedHere"] = json!(true);
+            }
+            return row;
+        }
         let (words, line, mut actions): (&str, Option<&str>, Vec<Value>) = match state {
             "signed-in" => ("Signed in", None, vec![json!({ "id": "sign-out", "title": "Sign Out" }), json!({ "id": "sign-in-again", "title": "Sign In Again" })]),
             "not-signed-in" => ("Not signed in", None, vec![json!({ "id": "sign-in", "title": "Sign In" })]),
@@ -219,17 +239,22 @@ impl Market {
             return;
         }
         let token = app["auth"] == json!("token");
+        let key = app["auth"] == json!("vault");
         let mut rows: Vec<Value> = fleet.pcs.iter().map(|pc| self.sign_in_row(app, pc)).collect();
         let count = rows.iter().filter(|row| row["state"] == json!("signed-in")).count();
         let of = rows.iter().filter(|row| row["removedHere"] != json!(true)).count();
-        let missing_row = |row: &Value| matches!(row["state"].as_str(), Some("not-signed-in" | "refused")) && row["removedHere"] != json!(true);
+        let missing_row = |row: &Value| !key && matches!(row["state"].as_str(), Some("not-signed-in" | "refused")) && row["removedHere"] != json!(true);
         let can = |row: &Value| missing_row(row) && row["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != json!(false)));
         let offered = rows.iter().filter(|row| missing_row(row)).count();
-        let refused = rows.iter().any(|row| row["state"] == json!("refused"));
-        let words = match (of, count) {
-            (1, 1) => "Signed in".to_owned(),
-            (1, _) => "Not signed in".to_owned(),
-            (_, count) if count == of => "Signed in".to_owned(),
+        let refused = !key && rows.iter().any(|row| row["state"] == json!("refused"));
+        let words = match (key, of, count) {
+            (true, 1, 1) => "Connected".to_owned(),
+            (true, 1, _) => "Not connected".to_owned(),
+            (true, _, count) if count == of => "Connected".to_owned(),
+            (true, _, _) => format!("Connected on {count} of {of} computers"),
+            (false, 1, 1) => "Signed in".to_owned(),
+            (false, 1, _) => "Not signed in".to_owned(),
+            (false, _, count) if count == of => "Signed in".to_owned(),
             _ => format!("Signed in on {count} of {of} computers"),
         };
         card["signedIn"] = json!({ "count": count, "of": of, "words": words });
@@ -244,6 +269,15 @@ impl Market {
         let dot = |row: &Value| -> (&'static str, String) {
             let name = row["name"].as_str().unwrap_or_default();
             let removed = row["removedHere"] == json!(true);
+            if key {
+                let (state, words) = match row["state"].as_str().unwrap_or_default() {
+                    _ if removed => ("away", "Removed there".to_owned()),
+                    "signed-in" => ("signed-in", "Connected".to_owned()),
+                    "away" => ("away", "Away".to_owned()),
+                    _ => ("problem", row["words"].as_str().unwrap_or_default().to_owned()),
+                };
+                return (state, format!("{name} · {words}"));
+            }
             let (state, words) = match row["state"].as_str().unwrap_or_default() {
                 _ if removed => ("away", "Removed there".to_owned()),
                 "signed-in" => ("signed-in", "Signed in".to_owned()),
@@ -398,6 +432,18 @@ impl Market {
     pub fn computer_away(&mut self, key: &str, away: bool) {
         if let Some(pc) = self.fleet.as_mut().and_then(|fleet| fleet.pcs.iter_mut().find(|pc| pc.key == key)) {
             pc.away = away;
+        }
+    }
+
+    /// A test says `computer` is still waiting for `app` to reach it, or has it now.
+    pub fn waiting_for_integration(&mut self, app: &str, computer: &str, waiting: bool) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            let at = (app.to_owned(), computer.to_owned());
+            if waiting {
+                fleet.states.insert(at, "waiting-for-integration");
+            } else {
+                fleet.states.remove(&at);
+            }
         }
     }
 
