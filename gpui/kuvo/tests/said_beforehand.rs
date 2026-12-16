@@ -133,7 +133,8 @@ fn a_change_whose_message_went_first_is_kept_and_says_what_its_box_says(cx: &mut
     let (_, composer) = open_session(&workspace, SESSION, cx);
     click(cx, "queue-more-msg_q1");
     click(cx, "menu-item-Edit");
-    stand_in.deliver_waiting(SESSION, "msg_q1");
+    // It went to the agent before the hold landed, while its edit was open here.
+    stand_in.deliver_waiting_anyway(SESSION, "msg_q1");
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     field.update(cx, |field, cx| field.set_text("Then the username", cx));
     cx.run_until_parked();
