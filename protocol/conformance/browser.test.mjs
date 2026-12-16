@@ -1215,8 +1215,9 @@ test("a local HTML preview opens in an isolated browser context and blocks loopb
       return found.some(command=>command.method==="Runtime.runIfWaitingForDebugger")&&found;
     },"The preview's worker wasn't run");
     const enableAt=workerLog.findIndex(command=>command.method==="Fetch.enable");
+    const autoAt=workerLog.findIndex(command=>command.method==="Target.setAutoAttach");
     const runAt=workerLog.findIndex(command=>command.method==="Runtime.runIfWaitingForDebugger");
-    assert.ok(enableAt>=0&&runAt>=0&&enableAt<runAt,JSON.stringify(workerLog));
+    assert.ok(enableAt>=0&&autoAt>=0&&runAt>=0&&enableAt<runAt&&autoAt<runAt,JSON.stringify(workerLog));
     tabs.view.send({id:999,method:"Kuvo.newPreviewTab",params:{panel:"ses_preview",tab:"preview-folder",path:work}});
     assert.ok((await tabs.view.until(m=>m.id===999)).error,"a folder is not a regular HTML file");
   } finally {await tabs.close();}
@@ -1233,6 +1234,7 @@ test("a local HTML preview loads its sibling file but its network fetch and WebS
   server.listen(0,"127.0.0.1");await once(server,"listening");
   t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);}));
   const port=server.address().port;
+  write(path.join(work,"popup.html"),`<!doctype html><title>Popup loaded</title><script>fetch("http://127.0.0.1:${port}/popup").catch(()=>{});</script>`);
   const html=path.join(work,"index.html");
   write(html,`<!doctype html><title>Loading</title><script src="sibling.js"></script><script>
     const result={};
@@ -1245,6 +1247,9 @@ test("a local HTML preview loads its sibling file but its network fetch and WebS
         setTimeout(()=>end("blocked"),4000);
       });
       result.sibling=window.siblingLoaded==="yes"?"loaded":"failed";
+      result.rtc=["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel"].every(name=>typeof window[name]==="undefined")?"disabled":"available";
+      window.open("popup.html","_blank","noopener");
+      await new Promise(resolve=>setTimeout(resolve,700));
       document.title=JSON.stringify(result);
     }
     run();
@@ -1263,7 +1268,11 @@ test("a local HTML preview loads its sibling file but its network fetch and WebS
     const pages=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===targetId&&p.title.includes('"sibling"')));
     const page=pages.params.pages.find(p=>p.targetId===targetId);
     assert.equal(page.url,pathToFileURL(html).href);
-    assert.deepEqual(JSON.parse(page.title),{fetch:"blocked",socket:"blocked",sibling:"loaded"});
+    assert.deepEqual(JSON.parse(page.title),{fetch:"blocked",socket:"blocked",sibling:"loaded",rtc:"disabled"});
+    view.send({id:2,method:"Kuvo.pages"});
+    const all=await view.until(m=>m.id===2);
+    assert.ok(all.result,"pages facts");
+    assert.ok(!all.result.pages.some(p=>p.url.endsWith("/popup.html")||p.title==="Popup loaded"),"the noopener popup never loaded: "+JSON.stringify(all.result.pages));
     assert.equal(hits,0,"the preview reached the loopback server");
   }finally{await view.close();}
 });

@@ -112,6 +112,10 @@ struct Tabs {
     // may read files from.
     preview_targets: HashMap<String, PreviewTarget>,
     preview_contexts: HashMap<String, PathBuf>,
+    /// Each preview context's own preview page target.
+    preview_roots: HashMap<String, String>,
+    /// Preview contexts whose own page target hasn't been seen yet (created, not returned).
+    preview_awaiting: HashSet<String>,
     snapshots: HashMap<String, String>,
     held: HashMap<String, String>,
     seen: HashSet<String>,
@@ -494,6 +498,15 @@ impl Living {
         for target in live.refresh_targets().await? {
             let _ = live.attach(&target.target_id).await;
         }
+        // Pause every new page target before it loads so a preview's popups can be refused
+        // whatever their opener; non-preview targets are resumed at once.
+        live.pipe
+            .call(
+                "Target.setAutoAttach",
+                json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}),
+                None,
+            )
+            .await?;
         Ok::<(), io::Error>(())
         }.await;
         if let Err(error) = ready {
@@ -561,6 +574,17 @@ impl Living {
         }
         Ok(targets)
     }
+    /// Disables WebRTC only in preview pages and frames, before any of their scripts run.
+    async fn install_preview_script(&self, session: &str) -> io::Result<()> {
+        self.pipe
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": PREVIEW_NO_WEBRTC}),
+                Some(session),
+            )
+            .await
+            .map(drop)
+    }
     /// Holds each request of page or frame `session` for a look (`Fetch.requestPaused`). A preview
     /// holds every request (to block loopback and files outside its folder); any other holds only
     /// `file://` requests for Kuvo's own secret places.
@@ -604,6 +628,9 @@ impl Living {
                 .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
                 .to_owned();
             self.pipe.call("Page.enable", json!({}), Some(&id)).await?;
+            if preview.is_some() {
+                self.install_preview_script(&id).await?;
+            }
             // Before the page loads anything: its requests carry the client hints too. A page that
             // can't be dressed still works.
             if let Err(error) = self.pipe.present_as_chrome(&id).await {
@@ -706,11 +733,12 @@ impl Living {
             .as_str()
             .ok_or_else(|| io::Error::other("Couldn't open a private browser context."))?
             .to_owned();
-        self.tabs
-            .lock()
-            .await
-            .preview_contexts
-            .insert(context.clone(), folder.to_path_buf());
+        {
+            let mut tabs = self.tabs.lock().await;
+            tabs.preview_contexts
+                .insert(context.clone(), folder.to_path_buf());
+            tabs.preview_awaiting.insert(context.clone());
+        }
         let created = self
             .pipe
             .call(
@@ -726,7 +754,11 @@ impl Living {
         {
             Some(target) => target.to_owned(),
             None => {
-                self.tabs.lock().await.preview_contexts.remove(&context);
+                let mut tabs = self.tabs.lock().await;
+                tabs.preview_contexts.remove(&context);
+                tabs.preview_awaiting.remove(&context);
+                tabs.preview_roots.remove(&context);
+                drop(tabs);
                 let _ = self
                     .pipe
                     .call(
@@ -740,13 +772,20 @@ impl Living {
                 }));
             }
         };
-        self.tabs.lock().await.preview_targets.insert(
-            target.clone(),
-            PreviewTarget {
-                context,
-                folder: folder.to_path_buf(),
-            },
-        );
+        {
+            let mut tabs = self.tabs.lock().await;
+            tabs.preview_awaiting.remove(&context);
+            tabs.preview_roots
+                .entry(context.clone())
+                .or_insert_with(|| target.clone());
+            tabs.preview_targets.insert(
+                target.clone(),
+                PreviewTarget {
+                    context,
+                    folder: folder.to_path_buf(),
+                },
+            );
+        }
         Ok(target)
     }
     async fn close_page(&self, id: &str) -> io::Result<()> {
@@ -786,6 +825,10 @@ impl Living {
             })
         };
         if let Some(context) = dispose {
+            let mut tabs = self.tabs.lock().await;
+            tabs.preview_roots.remove(&context);
+            tabs.preview_awaiting.remove(&context);
+            drop(tabs);
             let _ = self
                 .pipe
                 .call(
@@ -949,35 +992,60 @@ impl Living {
                 let info_type = event.params["targetInfo"]["type"].as_str().unwrap_or_default();
                 let child_target = event.params["targetInfo"]["targetId"].as_str().map(str::to_owned);
                 let parent = target.or(frame_page);
-                let inherited = event.session_id.as_deref().and_then(|session| {
-                    self.preview_rules
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(session)
-                        .cloned()
-                });
-                let mut preview = match &parent {
-                    Some(parent) => {
-                        let tabs = self.tabs.lock().await;
-                        tabs.preview_folder_for(parent)
+                let mut preview = None;
+                let mut own_preview = false;
+                {
+                    let mut tabs = self.tabs.lock().await;
+                    if let Some(context) = event.params["targetInfo"]["browserContextId"].as_str()
+                        && let Some(folder) = tabs.preview_contexts.get(context).cloned()
+                    {
+                        preview = Some(folder.clone());
+                        if tabs
+                            .preview_roots
+                            .get(context)
+                            .is_some_and(|root| Some(root.as_str()) == child_target.as_deref())
+                        {
+                            own_preview = true;
+                        } else if info_type == "page"
+                            && tabs.preview_roots.get(context).is_none()
+                            && tabs.preview_awaiting.remove(context)
+                            && let Some(child) = &child_target
+                        {
+                            tabs.preview_roots.insert(context.to_owned(), child.clone());
+                            tabs.preview_targets.insert(
+                                child.clone(),
+                                PreviewTarget { context: context.to_owned(), folder },
+                            );
+                            own_preview = true;
+                        }
                     }
-                    None => None,
-                };
+                    if preview.is_none()
+                        && let Some(parent) = &parent
+                    {
+                        preview = tabs.preview_folder_for(parent);
+                    }
+                }
                 if preview.is_none() {
-                    preview = inherited;
+                    preview = event.session_id.as_deref().and_then(|session| {
+                        self.preview_rules
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(session)
+                            .cloned()
+                    });
+                }
+                if info_type == "page" && preview.is_some() && !own_preview {
+                    // A popup or new page in a preview's context never runs: close it before it
+                    // can ask for anything, whatever its opener.
+                    if let Some(child) = child_target.as_deref() {
+                        let _ = self
+                            .pipe
+                            .call("Target.closeTarget", json!({"targetId":child}), None)
+                            .await;
+                    }
+                    return;
                 }
                 if let Some(session) = event.params["sessionId"].as_str() {
-                    if info_type == "page" && preview.is_some() {
-                        // A popup or new page from a preview never runs: close it before it can
-                        // ask for anything.
-                        if let Some(child) = child_target.as_deref() {
-                            let _ = self
-                                .pipe
-                                .call("Target.closeTarget", json!({"targetId":child}), None)
-                                .await;
-                        }
-                        return;
-                    }
                     if info_type == "iframe" {
                         if let Some(parent) = &parent {
                             self.tabs
@@ -992,11 +1060,22 @@ impl Living {
                             .pipe
                             .call("Page.enable", json!({}), Some(session))
                             .await;
+                        if preview.is_some() {
+                            let _ = self.install_preview_script(session).await;
+                        }
                         let _ = self.hold_files(session, preview.as_deref()).await;
                         let _ = self.install_passkeys(session).await;
-                    } else if preview.is_some() {
-                        // A worker (or other child) of a preview is held with the preview's file
+                    } else if preview.is_some() && info_type != "page" {
+                        // A worker (or other child) of a preview holds its own workers and file
                         // rules before it runs.
+                        let _ = self
+                            .pipe
+                            .call(
+                                "Target.setAutoAttach",
+                                json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}),
+                                Some(session),
+                            )
+                            .await;
                         let _ = self.hold_files(session, preview.as_deref()).await;
                     }
                     if event.params["waitingForDebugger"] == true {
@@ -1031,22 +1110,36 @@ impl Living {
                     if tabs.closing.contains(&id) {
                         return;
                     }
-                    let from_preview = target.opener_id.is_some()
-                        && (target
-                            .opener_id
-                            .as_deref()
-                            .is_some_and(|opener| tabs.preview_targets.contains_key(opener))
-                            || target
-                                .browser_context_id
-                                .as_ref()
-                                .is_some_and(|context| tabs.preview_contexts.contains_key(context)));
-                    if from_preview {
-                        drop(tabs);
-                        let _ = self
-                            .pipe
-                            .call("Target.closeTarget", json!({"targetId":id}), None)
-                            .await;
-                        return;
+                    // Any page in a preview context that isn't that context's own preview target
+                    // (a popup, with or without an opener) is closed before it can load.
+                    if let Some(context) = target.browser_context_id.clone()
+                        && let Some(folder) = tabs.preview_contexts.get(&context).cloned()
+                    {
+                        let own = tabs
+                            .preview_roots
+                            .get(&context)
+                            .is_some_and(|root| *root == id);
+                        if own {
+                            tabs.preview_targets.entry(id.clone()).or_insert(PreviewTarget {
+                                context,
+                                folder,
+                            });
+                        } else if tabs.preview_roots.get(&context).is_none()
+                            && tabs.preview_awaiting.remove(&context)
+                        {
+                            tabs.preview_roots.insert(context.clone(), id.clone());
+                            tabs.preview_targets.insert(
+                                id.clone(),
+                                PreviewTarget { context, folder },
+                            );
+                        } else {
+                            drop(tabs);
+                            let _ = self
+                                .pipe
+                                .call("Target.closeTarget", json!({"targetId":id}), None)
+                                .await;
+                            return;
+                        }
                     }
                     // A tab not kept may be closed already, its closing still to be told: an older
                     // fact doesn't bring it back. (A Chrome too busy to say is taken at its word.)
@@ -1128,6 +1221,8 @@ impl Living {
                     });
                     if let Some(context) = &dispose {
                         tabs.preview_contexts.remove(context);
+                        tabs.preview_roots.remove(context);
+                        tabs.preview_awaiting.remove(context);
                     }
                     tabs.closing.remove(id);
                     tabs.loading.remove(id);
@@ -1322,22 +1417,12 @@ impl Living {
                         .await;
                     return;
                 }
-                let file = match parsed.as_ref().map(access::local_file_path) {
-                    Some(Err(())) => {
-                        // Another host's file address (a Windows UNC path) is refused before any
-                        // path lookup or secret check can touch the network.
-                        let _ = self
-                            .pipe
-                            .call(
-                                "Fetch.failRequest",
-                                json!({"requestId":request,"errorReason":"BlockedByClient"}),
-                                Some(&session),
-                            )
-                            .await;
-                        return;
-                    }
-                    Some(Ok(path)) => {
-                        if preview.is_some() && path.as_ref().is_some_and(|path| path.as_os_str().is_empty()) {
+                let file = match parsed.as_ref() {
+                    Some(url) if url.scheme() == "file" => match access::local_file_path(url) {
+                        Ok(Some(path)) if !path.as_os_str().is_empty() => Some(path),
+                        // Another host's file address, or a file address with no path, is refused
+                        // before any path lookup or secret check can touch the network.
+                        _ => {
                             let _ = self
                                 .pipe
                                 .call(
@@ -1348,13 +1433,31 @@ impl Living {
                                 .await;
                             return;
                         }
-                        path
+                    },
+                    Some(_) => None,
+                    None => {
+                        if preview.is_some() {
+                            let _ = self
+                                .pipe
+                                .call(
+                                    "Fetch.failRequest",
+                                    json!({"requestId":request,"errorReason":"BlockedByClient"}),
+                                    Some(&session),
+                                )
+                                .await;
+                            return;
+                        }
+                        None
                     }
-                    None => None,
                 };
                 let blocked_by_preview = preview.as_ref().is_some_and(|folder| {
+                    let network = parsed.as_ref().is_some_and(|url| {
+                        matches!(url.scheme(), "http" | "https" | "ws" | "wss")
+                    });
                     let loopback = parsed.as_ref().is_some_and(access::is_loopback);
-                    loopback || file.as_ref().is_some_and(|file| !preview_allows(folder, file))
+                    network
+                        || loopback
+                        || file.as_ref().is_some_and(|file| !preview_allows(folder, file))
                 });
                 let outside = if blocked_by_preview {
                     None
@@ -2129,6 +2232,14 @@ impl Browser {
             .map_err(|_| io::Error::other("The browser is closed."))?
     }
 }
+const PREVIEW_NO_WEBRTC: &str = r#"(() => {
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel"]) {
+    try {
+      Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false });
+    } catch (_) {}
+  }
+})();"#;
+
 /// Whether a preview page may load `file`: only files in its own folder and below (links followed).
 fn preview_allows(folder: &Path, file: &Path) -> bool {
     kuvo_store::secret_places::real_path(file).is_some_and(|real| real.starts_with(folder))

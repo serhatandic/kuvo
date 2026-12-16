@@ -777,6 +777,8 @@ async fn command(
                             && tabs.preview_targets.values().all(|preview| preview.context != *context)
                         {
                             tabs.preview_contexts.remove(context);
+                            tabs.preview_roots.remove(context);
+                            tabs.preview_awaiting.remove(context);
                         }
                         context
                     };
