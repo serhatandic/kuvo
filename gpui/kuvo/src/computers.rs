@@ -1941,10 +1941,10 @@ impl ComputersView {
                 .into_any_element(),
             Item::Ways { from } => {
                 let here = self.this_box.clone();
-                let way = |id: &'static str, title: &'static str, line: String, points: Vec<String>, button: Button, featured: bool, cx: &App| {
+                let way = |id: &'static str, title: &'static str, line: String, points: Vec<String>, button: Button, raised: bool, cx: &App| {
                     div().min_w_0().flex().flex_col().child(
                         Card::new()
-                            .featured(featured)
+                            .when(raised, |card| card.raised())
                             .fills()
                             .selector(id)
                             .child(
@@ -1955,7 +1955,7 @@ impl ComputersView {
                                     .child(div().text_ui(TypeSize::Body).medium().text_color(cx.theme().colors.text).child(title))
                                     .child(div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(line)),
                             )
-                            .child(div().flex().flex_col().gap(space::S2).children(points.into_iter().map(|words| kuvo_ui::small::point(words, featured, cx))))
+                            .child(div().flex().flex_col().gap(space::S2).children(points.into_iter().map(|words| kuvo_ui::small::point(words, false, cx))))
                             .child(div().debug_selector(move || format!("{id}-go")).child(button.size(ButtonSize::Medium).full_width())),
                     )
                 };

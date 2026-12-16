@@ -39,6 +39,7 @@ pub struct Card {
     parts: Vec<AnyElement>,
     room: Room,
     featured: bool,
+    raised: bool,
     fills: bool,
     band: Option<(SharedString, Option<SharedString>)>,
 }
@@ -51,7 +52,7 @@ impl Default for Card {
 
 impl Card {
     pub fn new() -> Self {
-        Self { base: div(), selector: None, header: None, parts: Vec::new(), room: Room::Sparse, featured: false, fills: false, band: None }
+        Self { base: div(), selector: None, header: None, parts: Vec::new(), room: Room::Sparse, featured: false, raised: false, fills: false, band: None }
     }
 
     /// Found by this in tests (`debug_bounds`): the card's frame, not its header.
@@ -76,6 +77,13 @@ impl Card {
     /// edge and a soft glow of it under the card's own shadow.
     pub fn featured(mut self, featured: bool) -> Self {
         self.featured = featured;
+        self
+    }
+
+    /// A plain card lifted off the page on the lighter, raised surface with no border: one card
+    /// stands out gently beside another without a colour or glow.
+    pub fn raised(mut self) -> Self {
+        self.raised = true;
         self
     }
 
@@ -172,12 +180,17 @@ impl RenderOnce for Card {
                         .into_any_element(),
                 })
         });
+        let raised = self.raised;
         let frame = card_piece(true, true, cx)
             .min_w_0()
             .flex()
             .flex_col()
             .overflow_hidden()
             .when(featured, |d| d.border_color(accent).shadow(glow))
+            .when(raised, |d| {
+                let c = &cx.theme().colors;
+                d.bg(c.elevated).border_color(gpui::transparent_black()).shadow(cx.theme().card_shadow())
+            })
             .when(self.fills, |d| d.flex_grow(1.))
             .children(band)
             .children(parts)

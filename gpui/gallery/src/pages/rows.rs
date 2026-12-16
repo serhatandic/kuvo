@@ -178,6 +178,13 @@ fn cards(cx: &App) -> impl IntoElement {
                 .child(words("Recommended for daily work.")),
         )
         .child(
+            Card::new()
+                .header(ListHeader::new("c-raised", "Raised").meta("A plain card on the lighter surface, without a border or glow."))
+                .raised()
+                .child(div().text_ui(TypeSize::Body).text_color(c.text).child("A computer from Kuvo"))
+                .child(words("Stands out gently beside a plain card.")),
+        )
+        .child(
             // Two cards side by side, one with more in it: `fills` ends both on one line, and
             // each one's band says what holds for it alone (solid on the featured one).
             div()
