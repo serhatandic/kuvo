@@ -3290,3 +3290,63 @@ async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_i
     a_relay.stop().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn a_tools_projection_that_waited_for_the_lock_uses_the_installed_apps_at_that_time() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        app_write_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (svc, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
+    let app = |id: &str, title: &str| InstalledApp {
+        id: id.into(),
+        title: title.into(),
+        category: "tools".into(),
+        summary: "An app.".into(),
+        url: "https://example.test/mcp".into(),
+        auth: "open".into(),
+        origin: "custom".into(),
+        logo: None,
+        headers: Default::default(),
+        codemode: None,
+        vault_header: None,
+        installation: None,
+    };
+    let first = app("first", "First");
+    assert!(matches!(
+        svc.installations.save(|mut state| { state.apps.push(first.clone()); Ok(state) }).await,
+        SaveOutcome::Saved { .. }
+    ));
+    let lock = svc.installations.marketplace_dir.join("mcp-projection.lock");
+    let held = kuvo_store::locks::OwnedLock::acquire(&lock, std::time::Duration::from_secs(5)).unwrap();
+    let projecting = tokio::spawn({
+        let connections = svc.connections.clone();
+        async move { connections.project_apps(None).await }
+    });
+    // (Let the projection reach the lock before the next installation is saved.)
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let second = app("second", "Second");
+    assert!(matches!(
+        svc.installations.save(|mut state| { state.apps.push(second.clone()); Ok(state) }).await,
+        SaveOutcome::Saved { .. }
+    ));
+    drop(held);
+    let problems = tokio::time::timeout(std::time::Duration::from_secs(5), projecting)
+        .await
+        .expect("the projection finishes once the lock is free")
+        .unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+    let index = svc.installations.marketplace_dir.join("mcp-tools-v1.json");
+    let tools: Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+    assert!(tools["marketplace-first"].is_object(), "{tools}");
+    assert!(tools["marketplace-second"].is_object(), "{tools}");
+    relay.stop().await;
+}
