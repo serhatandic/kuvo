@@ -161,17 +161,29 @@ mod tests {
     }
 
     /// Sweeps while the keeper has the selection. Once the sweep has been refused it, `change` is
-    /// made under that selection, which then lets go: no timing decides the order.
-    fn sweep_during_a_round(home: &Home, staged: &Release, change: impl Fn()) {
+    /// made under that selection, which then lets go. The sweep may be refused more than once while
+    /// the selection is being released, so `change` belongs to that one round and runs once.
+    fn sweep_during_a_round(home: &Home, staged: &Release, change: impl FnOnce()) {
         let mut round = Some(Lease::take(home, SELECTION).unwrap());
+        let mut change = Some(change);
         let mut refused = 0;
+        let mut changed = 0;
         sweep_waiting(home, staged, || {
             refused += 1;
-            change();
-            drop(round.take());
+            if let Some(round) = round.take() {
+                if let Some(change) = change.take() {
+                    changed += 1;
+                    change();
+                }
+                drop(round);
+            }
         })
         .unwrap();
-        assert_eq!(refused, 1, "the sweep met the keeper's round");
+        assert!(refused >= 1, "the sweep met the keeper's round");
+        assert_eq!(
+            changed, 1,
+            "the sweep was refused while the round held the selection"
+        );
     }
 
     #[test]
