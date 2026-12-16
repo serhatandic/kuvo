@@ -73,11 +73,32 @@ fn version(response: Response) -> Result<Response, Error> {
     Ok(response)
 }
 
+/// Move an old saved default relay in this Mac's link settings to the current default.
+fn migrate_saved_relay(files: &Files) -> Result<(), Error> {
+    let Some(mut config) = files.read::<serde_json::Value>("run/mac-link.json")? else {
+        return Ok(());
+    };
+    let Some(relay) = config.get("relay").and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    let next = crate::migrate_relay(relay);
+    if next == relay {
+        return Ok(());
+    }
+    let next = next.to_owned();
+    if let Some(fields) = config.as_object_mut() {
+        fields.insert("relay".into(), json!(next));
+        files.write("run/mac-link.json", &config)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn read(
     files: &Files,
     name: &str,
     relay: Option<String>,
 ) -> Result<Option<Overlay>, Error> {
+    migrate_saved_relay(files)?;
     let Some(host) = Session::connect(files).await? else {
         return Ok(None);
     };

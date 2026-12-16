@@ -75,7 +75,8 @@ fn mac_link(stage: &Disk, prefs: &Fields, home: &Path) -> Result<(), Error> {
         .get("phoneLink.relay")
         .and_then(Value::as_str)
         .map(|text| text.trim_end_matches('/'))
-        .filter(|text| url::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "ws" | "wss")));
+        .filter(|text| url::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "ws" | "wss")))
+        .map(kuvo_setup::migrate_relay);
     if phones.is_none() && relay.is_none() {
         return Ok(());
     }

@@ -101,6 +101,19 @@ pub use model::{Receipt, SharedKind};
 /// Relay used when a new setup has no saved relay.
 pub const DEFAULT_RELAY: &str = "wss://link.kuvo.run";
 
+/// The saved relay address setups used before the default moved to [`DEFAULT_RELAY`].
+pub const LEGACY_RELAY: &str = "wss://kuvolink.porigam.com.tr";
+
+/// Move a saved relay that is still [`LEGACY_RELAY`] (a trailing slash allowed) to
+/// [`DEFAULT_RELAY`]. Any other address stays exactly as it is.
+pub fn migrate_relay(relay: &str) -> &str {
+    if relay.strip_suffix('/').unwrap_or(relay) == LEGACY_RELAY {
+        DEFAULT_RELAY
+    } else {
+        relay
+    }
+}
+
 /// What a computer whose release reads the setup's analytics switch says it answers.
 pub const ANALYTICS_FEATURE: &str = kuvo_peers::setup_lists::SETUP_ANALYTICS;
 /// What a computer whose release reads the setup's instructions for every session says it answers.

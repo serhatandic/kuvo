@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An older setup moves a saved old relay address to link.kuvo.run when its box starts; a relay you chose stays as it is.
 - On a bot's page, a busy or slow computer keeps the page normal, while a computer that's offline shows its last page read-only with one quiet line saying when it went offline and that changes wait.
 - A message you send to a Cursor or Grok bot mid-turn reaches it at its next step, and an Antigravity bot hears one while it waits on a command or subagent, instead of waiting for the turn to end.
 - Claude Code plan usage is read when a window has no percentage yet, instead of showing “Plan not checked”.

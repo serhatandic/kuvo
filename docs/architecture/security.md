@@ -101,3 +101,4 @@ release key, and the offline key lets a newer release replace it without a reins
 `box/crates/kuvo_setup/src/lib.rs`). Both names reach the same relay process and data, so computers
 on either keep reaching each other, and each computer's saved relay URL (carried on by join codes
 and pairing links) keeps working. The old name stays served, rate-limited, until no released app uses it.
+A box moves a saved old default address to `link.kuvo.run` when it starts; an address the person chose stays as it is.

@@ -79,6 +79,7 @@ The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
 `edge-kuvolink` network as `kuvolink-http:8790`. `nginx/kuvo-link.conf` is that proxy's part:
 `link.kuvo.run` and the old name for older apps, both behind Cloudflare, accepting only Cloudflare
 on HTTPS, with per-route rate limits. HTTP serves ACME challenges and redirects to HTTPS.
+Boxes move a saved old default address to `link.kuvo.run` when they start; an address the person chose stays as it is.
 The shared http-level settings (load once) are in `nginx/01-kuvo-common.conf` and
 the shared server settings in `nginx/kuvo-link-proxy.conf` (the edge includes it from
 `/opt/edge/nginx/`). The container is capped at one CPU, 1 GB and 32,768 open files. These and the relay's

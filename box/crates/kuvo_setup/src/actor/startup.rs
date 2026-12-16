@@ -313,6 +313,7 @@ pub(super) fn open(
     let fresh = saved.is_none() && !read_welcome(files)?
         && files.names("bots")?.iter().all(|name| !name.starts_with("bot_"))
         && files.names("agents/sessions")?.is_empty();
+    let saved_had_relay = saved.as_ref().is_some_and(|link| link.relay.is_some());
     let mut link = saved.unwrap_or_default();
     let native = overlay.is_some();
     if let Some(overlay) = overlay {
@@ -329,6 +330,21 @@ pub(super) fn open(
                 }
                 value
             });
+    }
+    let migrated_relay = if let Some(relay) = link.relay.as_deref() {
+        let migrated = crate::migrate_relay(relay);
+        if migrated != relay {
+            link.relay = Some(migrated.to_owned());
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    // Keep the moved address in the saved link, including when this open returns before its next save.
+    if migrated_relay && saved_had_relay && kind == ComputerKind::Machine {
+        write_link(files, &link, kind)?;
     }
     if link.setup.is_some() {
         let identity = established_identity(files, &link, kind, native)?;
