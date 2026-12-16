@@ -172,6 +172,15 @@ pub fn provider_stack(marks: impl IntoIterator<Item = (String, Option<Mark>)>, c
     }))
 }
 
+/// The two parts of a name that stack rather than shorten together (a model over its span).
+#[derive(Clone)]
+pub struct UsageNameParts {
+    pub lead: gpui::SharedString,
+    pub span: gpui::SharedString,
+    pub lead_selector: Option<gpui::SharedString>,
+    pub span_selector: Option<gpui::SharedString>,
+}
+
 /// The meter always shows usage. Only a drag replaces its percentage with
 /// the snapped setting. The reset stays beside the readout at the right.
 pub struct UsageTrack {
@@ -180,7 +189,9 @@ pub struct UsageTrack {
     pub usage: gpui::SharedString,
     pub preview: gpui::SharedString,
     pub slider: LimitSlider,
-    /// Named for tests: the line's percentage and its reset words.
+    /// Named for tests: the line's name, percentage and reset words.
+    pub name_selector: Option<gpui::SharedString>,
+    pub name_parts: Option<UsageNameParts>,
     pub percent_selector: Option<gpui::SharedString>,
     pub reset_selector: Option<gpui::SharedString>,
     pub reset_words_selector: Option<gpui::SharedString>,
@@ -213,13 +224,33 @@ impl UsageTrack {
             }
             None => percent.child(usage_text),
         };
+        let name = match self.name_parts.clone() {
+            Some(parts) => {
+                let lead = div().max_w_full().truncate().child(parts.lead);
+                let lead = match parts.lead_selector {
+                    Some(selector) => lead.debug_selector(move || selector.to_string()),
+                    None => lead,
+                };
+                let span = div().max_w_full().truncate().child(parts.span);
+                let span = match parts.span_selector {
+                    Some(selector) => span.debug_selector(move || selector.to_string()),
+                    None => span,
+                };
+                div().flex_1().min_w_0().overflow_hidden().text_color(c.text).flex().flex_col().justify_center().items_start().text_ui(TypeSize::Caption).child(lead).child(span)
+            }
+            None => div().min_w_0().flex_1().truncate().child(self.name.clone()),
+        };
+        let name = match self.name_selector.clone() {
+            Some(selector) => name.debug_selector(move || selector.to_string()),
+            None => name,
+        };
         let head = div()
             .flex()
             .items_center()
             .gap(space::S1_5)
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
-            .child(div().min_w_0().flex_1().truncate().child(self.name))
+            .child(name)
             .children(reset)
             .children(show_reset.then_some("·"))
             .child(percent);
