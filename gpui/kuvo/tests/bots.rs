@@ -151,6 +151,23 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_bot_header_keeps_open_chat_and_no_model_picker_or_edit_profile(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    bot(&workspace, cx, "bot_mira");
+    assert!(shown(cx, "bot-head") && shown(cx, "bot-chat"));
+    assert!(!shown(cx, "bot-edit-profile"));
+    assert!(!shown(cx, "bot-model-menu") && !shown(cx, "bot-header-model"), "no model picker in the header");
+    assert!(shown(cx, "bot-avatar-edit"), "the avatar is in the header");
+    click(cx, "bot-avatar-edit");
+    assert!(shown(cx, "bot-sheet") && shown(cx, "look-preview"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!shown(cx, "bot-sheet"));
+    click(cx, "bot-tab-settings");
+    assert!(shown(cx, "bot-model-menu"), "Setup still holds the model picker");
+}
+
+#[gpui::test]
 fn chat_opens_the_bots_conversation_in_bots_and_back_returns_to_its_page(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");
@@ -190,23 +207,30 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     let jobs = bounds(cx, "bot-job-line").unwrap();
     let instructions = bounds(cx, "bot-job-details").unwrap();
     let avatar = bounds(cx, "bot-avatar-edit").unwrap();
+    let head = bounds(cx, "bot-head").unwrap();
+    let name_row = bounds(cx, "bot-profile-name").unwrap();
+    let description_row = bounds(cx, "bot-profile-description").unwrap();
+    let job_row = bounds(cx, "bot-profile-job").unwrap();
+    assert_eq!(avatar.size.width, avatar.size.height);
+    assert!(avatar.bottom() <= head.bottom(), "the avatar is in the header");
+    assert!(avatar.bottom() < name_row.top(), "the profile block has no avatar of its own");
+    assert_eq!(description_row.top(), name_row.bottom());
+    assert_eq!(job_row.top(), description_row.bottom());
+    for row in [name_row, description_row, job_row] {
+        assert_eq!(row.left(), name_row.left());
+        assert_eq!(row.right(), name_row.right());
+    }
     assert_eq!(name.left(), jobs.left());
     assert_eq!(name.right(), jobs.right());
-    assert_eq!(name.left() - avatar.right(), px(24.));
-    assert_eq!(avatar.top(), name.top());
-    assert_eq!(avatar.bottom(), jobs.bottom());
-    assert_eq!(avatar.size.width, avatar.size.height);
-    assert_eq!(instructions.left(), avatar.left());
+    assert_eq!(instructions.left(), name.left());
     assert_eq!(instructions.right(), name.right());
     let name_label = bounds(cx, "bot-name-field-label").unwrap();
     let job_label = bounds(cx, "bot-job-line-label").unwrap();
     let instructions_label = bounds(cx, "bot-job-details-label").unwrap();
     assert_eq!(name.top() - name_label.bottom(), px(6.));
-    assert_eq!(job_label.top() - name.bottom(), px(16.));
     assert_eq!(jobs.top() - job_label.bottom(), px(6.));
-    assert_eq!(instructions_label.top() - jobs.bottom(), px(24.));
     assert_eq!(instructions.top() - instructions_label.bottom(), px(6.));
-    assert!(bounds(cx, "bot-model-menu").unwrap().top() > instructions.bottom());
+    assert!(bounds(cx, "bot-model-menu").unwrap().top() > job_row.bottom());
     click(cx, "bot-name-field");
     cx.simulate_keystrokes("cmd-a backspace enter");
     cx.run_until_parked();
@@ -1004,7 +1028,7 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     click(cx,"elsewhere-bot_docs");
     click(cx,"bot-chat-settings");
     assert!(!owner.seen_at("GET","kuvo/bots/bot_docs/page").is_empty());
-    assert!(shown(cx,"bot-tab-memory") && shown(cx,"bot-model-menu"));
+    assert!(shown(cx,"bot-tab-memory") && !shown(cx,"bot-model-menu"));
     assert!(shown(cx,"work-wake1"));
     click(cx,"action-work-wake1");
     assert!(shown(cx,"bot-keep"));
@@ -1180,12 +1204,16 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     let name = bounds(cx, "bot-name-field").unwrap();
     let avatar = bounds(cx, "bot-avatar-edit").unwrap();
     let instructions = bounds(cx, "bot-job-details").unwrap();
-    assert_eq!(name.left() - avatar.right(), px(24.));
-    assert_eq!(avatar.top(), name.top());
-    assert_eq!(avatar.bottom(), bounds(cx, "bot-job-line").unwrap().bottom());
-    assert_eq!(instructions.left(), avatar.left());
+    let name_row = bounds(cx, "bot-profile-name").unwrap();
+    let description_row = bounds(cx, "bot-profile-description").unwrap();
+    let job_row = bounds(cx, "bot-profile-job").unwrap();
+    assert_eq!(description_row.top(), name_row.bottom());
+    assert_eq!(job_row.top(), description_row.bottom());
+    assert_eq!(instructions.left(), name.left());
     assert_eq!(instructions.right(), name.right());
-    assert!(instructions.left() >= px(0.) && instructions.right() <= px(550.), "the column fits the window");
+    for at in [avatar, name_row, description_row, job_row] {
+        assert!(at.left() >= px(0.) && at.right() <= px(550.), "the column fits the window: {at:?}");
+    }
 }
 
 /// The app's way: the box asked off the window's thread, its answers coming in later, perhaps
