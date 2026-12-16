@@ -263,14 +263,14 @@ impl StandIn {
         let offered = offered.unwrap_or(Value::Null);
         let choices = kuvo_protocol::settings_pages::model_choices(&offered);
         let settings: [(&str, &[&str], &str, &str, &str); 3] = [
-            ("new-model", &["model"], "Model for new sessions", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
+            ("new-model", &["model"], "Default model", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
             ("title-model", &["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),
             ("subagent-model", &["subagent_model"], "Subagents use", "For the parts of a task an agent hands off, in every session here.", "Same as the conversation"),
         ];
         let rows: Vec<Value> = settings.iter().map(|(id, path, title, line, none)| {
             let raw = path.iter().fold(&config, |at, key| &at[*key]);
             let current = raw.as_str().unwrap_or("automatic").to_owned();
-            let can = if offered["known"]["engine"] != true { json!({ "why": "The models offered couldn’t be read." }) } else if !raw.is_null() && !raw.is_string() { json!({ "why": "This model is set in the settings file." }) } else { json!(true) };
+            let can = if offered["known"]["engine"] != true && offered["known"]["agents"] != true { json!({ "why": "The models offered couldn’t be read." }) } else if !raw.is_null() && !raw.is_string() { json!({ "why": "This model is set in the settings file." }) } else { json!(true) };
             let mut all = vec![json!({ "id": "automatic", "title": none })];
             all.extend(choices.iter().cloned());
             if !all.iter().any(|choice| choice["id"] == current.as_str()) {

@@ -409,13 +409,6 @@ impl Catalog {
         rows
     }
 
-    /// The model a new conversation starts on, with none named: `None` while the engine can't say.
-    pub(crate) fn starting_model(&self) -> Option<Option<Value>> {
-        let offered = self.offered();
-        self.starting(None, &offered)
-            .map(|model| model.map(|model| json!({"id": model.id, "providerID": model.provider})))
-    }
-
     fn starting(&self, wanted: Option<ModelRef>, offered: &[&Listed]) -> Option<Option<ModelRef>> {
         let runnable = |model: &ModelRef| {
             self.named(model).filter(|listed| {
@@ -999,46 +992,26 @@ async fn offer(
             .filter(|model| model.provider != "auto" && !model.id.is_empty());
     }
     // A new conversation with no model named starts on this computer's choices for new sessions:
-    // its agent, then how hard its model thinks.
-    let chosen = (wanted.is_none() && place.is_none()).then(|| kuvo_store::new_sessions::read(&engine.home));
-    let wanted = wanted.or_else(|| {
+    // its default model, else its preserved agent, then how hard its model thinks.
+    let chosen = wanted.is_none().then(|| kuvo_store::new_sessions::read(&engine.home));
+    let configured = if wanted.is_none() {
+        configured_default(engine).await
+    } else {
+        None
+    };
+    let wanted = wanted.or(configured).or_else(|| {
         let agent = chosen.as_ref()?.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)?;
         agents.as_ref()?.first_of(agent)
     });
-    let (wanted, agent_choice) = match wanted {
-        Some(model) if agent_provider(&model.provider) => {
-            let choice = match &agents {
-                Some(agents) => agents.starting(model),
-                None => Some(model),
-            };
-            (None, choice)
-        }
-        other => (other, None),
-    };
-    let starting = agent_choice.map(Some).or_else(|| {
-        catalog
-            .as_ref()?
-            .starting(wanted, &engine_models)
-            .map(|model| model.or_else(|| agents.as_ref().and_then(crate::AgentCatalog::first)))
-    });
-    let mut starting = starting;
-    if let (Some(Some(model)), Some(level)) = (starting.as_mut(), chosen.as_ref().and_then(|chosen| chosen.thinking.as_deref()))
-        && model.variant.is_none()
-    {
-        let efforts: Vec<String> = models
-            .iter()
-            .find(|row| row["providerID"] == model.provider.as_str() && row["id"] == model.id.as_str())
-            .and_then(|row| row["efforts"].as_array())
-            .map(|efforts| efforts.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default();
-        model.variant = kuvo_store::new_sessions::thinking_for(level, &efforts);
-    }
+    let starting = settle_starting(
+        catalog.as_deref(),
+        agents.as_ref(),
+        wanted,
+        chosen.as_ref().and_then(|chosen| chosen.thinking.as_deref()),
+    );
     let defaults = query("for").as_deref() == Some("defaults");
     if defaults {
-        models.retain(|model| {
-            model["side"] == "engine"
-                && (!defaults || (model["retiring"] != true && model["hidden"] != true))
-        });
+        models.retain(|model| model["retiring"] != true && model["hidden"] != true);
     }
     let mut answer = json!({
         "models": models, "starred": starred,
@@ -1124,15 +1097,105 @@ impl Names {
     }
 }
 
+/// The configured default model (`kuvo/config` `model`, `provider/id`), where set.
+async fn configured_default(engine: &Engine) -> Option<ModelRef> {
+    let settings = kuvo_store::settings::value_async(
+        &engine.home,
+        kuvo_os::mac_box::mac_home(&engine.home),
+    )
+    .await
+    .ok()?;
+    let (provider, id) = settings.get("model")?.as_str()?.split_once('/')?;
+    if provider.is_empty() || id.is_empty() {
+        return None;
+    }
+    Some(ModelRef { provider: provider.to_owned(), id: id.to_owned(), variant: None })
+}
+
+/// The model a new conversation starts on, from either side's catalog, and how hard it thinks.
+fn settle_starting(
+    catalog: Option<&Catalog>,
+    agents: Option<&crate::AgentCatalog>,
+    wanted: Option<ModelRef>,
+    thinking: Option<&str>,
+) -> Option<Option<ModelRef>> {
+    let engine_models = catalog.map(Catalog::offered).unwrap_or_default();
+    let (wanted, agent_choice) = match wanted {
+        Some(model) if agent_provider(&model.provider) => {
+            let choice = match agents {
+                Some(agents) => agents.starting(model),
+                None => Some(model),
+            };
+            (None, choice)
+        }
+        other => (other, None),
+    };
+    let mut starting = agent_choice.map(Some).or_else(|| {
+        catalog
+            .and_then(|catalog| {
+                catalog
+                    .starting(wanted, &engine_models)
+                    .map(|model| model.or_else(|| agents.and_then(crate::AgentCatalog::first)))
+            })
+    });
+    if starting.is_none() && catalog.is_none() && agents.is_some() {
+        starting = Some(agents.and_then(crate::AgentCatalog::first));
+    }
+    if let (Some(Some(model)), Some(level)) = (starting.as_mut(), thinking)
+        && model.variant.is_none()
+    {
+        let efforts: Vec<String> = if agent_provider(&model.provider) {
+            agents.map(|agents| agents.efforts_of(model).to_vec()).unwrap_or_default()
+        } else {
+            catalog
+                .and_then(|catalog| {
+                    let offered = catalog.offered();
+                    let listed = offered.into_iter().find(|row| {
+                        row.identity.provider == model.provider
+                            && (row.identity.id == model.id || row.aliases.contains(&model.id))
+                    })?;
+                    Some(
+                        listed
+                            .variants
+                            .iter()
+                            .filter_map(|variant| variant["id"].as_str())
+                            .map(str::to_owned)
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default()
+        };
+        model.variant = kuvo_store::new_sessions::thinking_for(level, &efforts);
+    }
+    starting
+}
+
 /// The model a new conversation in `directory` starts on here, with none named (`starting_model`).
-/// The model a new conversation starts on here: by OpenCode's list, or its kept one while it
-/// isn't running.
+/// The model a new conversation starts on here: the configured default, else the preserved agent,
+/// else OpenCode's list or its kept one, else the coding agents' first.
 pub(crate) async fn starting_here(
     engine: &Engine,
     lease: Option<&Lease>,
     directory: &str,
 ) -> Option<Option<Value>> {
-    catalog_for(engine, lease, directory, false).await?.starting_model()
+    let chosen = kuvo_store::new_sessions::read(&engine.home);
+    let read_engine = catalog_for(engine, lease, directory, false);
+    let read_agents = async { engine.agent_models.as_ref()?.catalog(false).await.ok() };
+    let (catalog, agents, configured) = tokio::join!(read_engine, read_agents, configured_default(engine));
+    let wanted = configured.or_else(|| {
+        let agent = chosen.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)?;
+        agents.as_ref()?.first_of(agent)
+    });
+    let starting = settle_starting(
+        catalog.as_deref(),
+        agents.as_ref(),
+        wanted,
+        chosen.thinking.as_deref(),
+    )?;
+    match starting {
+        Some(model) => Some(Some(serde_json::to_value(model).ok()?)),
+        None => Some(None),
+    }
 }
 
 pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &Session) -> Option<Value> {

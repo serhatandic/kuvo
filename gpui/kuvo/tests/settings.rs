@@ -3889,6 +3889,25 @@ fn settings_model_choices_keep_the_providers_heading(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_default_model_picker_offers_every_agents_models_with_their_marks(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.offers_codex();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "new-sessions");
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-new-model")).as_deref(), Some("Default model"));
+    click(cx, "row-new-model-menu");
+    assert!(shown(cx, "model-rail-anthropic") && shown(cx, "model-rail-claude") && shown(cx, "model-rail-codex"));
+    click(cx, "model-rail-claude");
+    assert!(shown(cx, "model-row-claude-code/opus"));
+    click(cx, "model-rail-codex");
+    assert!(shown(cx, "model-row-codex-cli/gpt-6.2-sol"));
+    click(cx, "model-row-codex-cli/gpt-6.2-sol");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("new-model"), json!("codex-cli/gpt-6.2-sol")));
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-new-model")).as_deref(), Some("Default model"));
+}
+
+#[gpui::test]
 fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand.clone());

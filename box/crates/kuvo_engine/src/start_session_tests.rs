@@ -317,3 +317,79 @@ async fn deleting_a_conversation_takes_a_side_chat_started_a_moment_before() {
     assert_eq!(status, StatusCode::OK, "{said}");
     assert!(agents.kept.lock().unwrap().is_empty(), "the side chat left behind is still there");
 }
+
+struct ClaudeModels;
+
+impl crate::AgentModelSource for ClaudeModels {
+    fn catalog(&self, _: bool) -> crate::CatalogRead<'_, crate::AgentCatalog> {
+        Box::pin(async {
+            Ok(crate::AgentCatalog {
+                accounts: vec![crate::ModelAccount {
+                    provider: "claude-code".into(),
+                    kind: "claude".into(),
+                    id: "default".into(),
+                    name: "Claude Code".into(),
+                    short_name: "Claude Code".into(),
+                    label: None,
+                    signed_in_as: Some("sam@example.com".into()),
+                    plan: None,
+                    installed: true,
+                    signed_in: true,
+                    complete: true,
+                    removed: false,
+                }],
+                models: vec![crate::AgentModel {
+                    provider: "claude-code".into(),
+                    id: "opus".into(),
+                    name: "Opus 5.5".into(),
+                    aliases: vec!["default".into()],
+                    efforts: vec!["low".into(), "high".into()],
+                    default_effort: None,
+                    speeds: vec![],
+                    hidden: false,
+                    retiring: false,
+                    provisional: false,
+                }],
+                unavailable: vec![],
+                generations: Default::default(),
+            })
+        })
+    }
+
+    fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn a_new_session_starts_on_the_configured_agent_default_model() {
+    let home = tempfile::tempdir().unwrap();
+    for folder in ["box", "run", "chats"] {
+        std::fs::create_dir_all(home.path().join(folder)).unwrap();
+    }
+    std::fs::write(
+        home.path().join("box/kuvo-settings-v1.json"),
+        r#"{"model":"claude-code/opus"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("box/new-sessions.json"),
+        r#"{"agent":"codex-cli"}"#,
+    )
+    .unwrap();
+    let agents = Arc::new(Starts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_session_ownership(Arc::new(MacSetup([5; 32])))
+        .with_agent_sessions(agents.clone())
+        .with_agent_model_source(Arc::new(ClaudeModels));
+    let given = json!({ "task": "Hello", "chat": true });
+    let made = super::create(&engine, given.as_object().unwrap()).await.ok().expect("started");
+    assert!(made["session"].as_str().is_some(), "{made}");
+    let created = agents.made.lock().unwrap().clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(
+        created[0]["model"],
+        json!({"providerID":"claude-code","id":"opus"})
+    );
+}

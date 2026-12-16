@@ -34,8 +34,8 @@ pub fn model_choices(offered: &Value) -> Vec<Value> {
         let id = model["id"].as_str()?;
         let title = model["name"].as_str().unwrap_or(id);
         let mut choice = json!({"id":format!("{provider}/{id}"),"title":title,"model":{"providerID":provider,"id":id}});
-        if let Some(row) = providers.remove(provider).filter(|row| row["group"].is_object()) {
-            choice["modelProvider"] = json!({"id":provider,"name":row["name"],"group":row["group"]});
+        if let Some(row) = providers.remove(provider) {
+            choice["modelProvider"] = row.clone();
         }
         Some(choice)
     }).collect()
@@ -138,5 +138,25 @@ mod tests {
         assert_eq!(in_words("This Mac"), "this Mac");
         assert_eq!(in_words("This Computer"), "this computer");
         assert_eq!(in_words("devbox"), "devbox");
+    }
+
+    #[test]
+    fn model_choices_keep_every_providers_description_once_including_agents() {
+        let offered = json!({
+            "providers": [
+                {"id":"openai","name":"OpenAI","group":{"id":"opencode","name":"OpenCode","heading":"OpenAI · through OpenCode"}},
+                {"id":"claude-code","name":"Claude Code · Max","account":{"agent":"claude","id":"default","agentName":"Claude Code","name":"Claude Code · Max","shortName":"Max"}}
+            ],
+            "models": [
+                {"providerID":"openai","id":"gpt-6","name":"GPT-6","side":"engine"},
+                {"providerID":"claude-code","id":"opus","name":"Opus","side":"agents"},
+                {"providerID":"claude-code","id":"sonnet","name":"Sonnet","side":"agents"}
+            ]
+        });
+        let choices = model_choices(&offered);
+        assert_eq!(choices.len(), 3);
+        assert_eq!(choices[0]["modelProvider"], offered["providers"][0]);
+        assert_eq!(choices[1]["modelProvider"], offered["providers"][1]);
+        assert!(choices[2].get("modelProvider").is_none(), "the provider's description is kept once");
     }
 }

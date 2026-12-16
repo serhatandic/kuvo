@@ -605,7 +605,7 @@ impl Scanner<'_> {
             keywords.push("mcp server custom tools api key token header".into());
         }
         if self.source == format!("{PAGES}/new_sessions.rs") {
-            keywords.push("new sessions start default".into());
+            keywords.push("new sessions start default model".into());
         }
         // These tiles are the tools under Open on the New tab page, rather than
         // the already-open tool's tab name.
@@ -1099,6 +1099,19 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
         }
         visit::visit_expr_method_call(self, call);
+    }
+    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+        if self.source.ends_with("/settings/defaults.rs")
+            && let Expr::Field(field) = &*node.left
+            && matches!(&field.member, syn::Member::Named(name) if name == "title")
+            && let Some(label) = lit(&node.right)
+        {
+            let mut path = self.nav.settings("new-sessions", false);
+            path.push(label.clone());
+            let platforms = self.platforms.clone();
+            self.emit_at(path, label, "control", node.right.span(), &platforms, Vec::new());
+        }
+        visit::visit_expr_assign(self, node);
     }
     fn visit_local(&mut self, node: &'ast syn::Local) {
         // The remove button's exact label is conditional on the setup format

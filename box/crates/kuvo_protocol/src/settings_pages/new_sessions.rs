@@ -31,15 +31,20 @@ pub fn thinking_title(level: &str) -> String {
 /// from the models offered (`kuvo/models/offered`) and the engine's settings (`kuvo/config`).
 pub fn model_levels(offered: &Value, config: &Value, agent: Option<&str>) -> Option<Vec<String>> {
     let models = offered["models"].as_array()?;
-    // (A coding agent picked starts on its first model, as a new session does; else the model for
-    // new sessions.)
-    let model = match agent.filter(|agent| *agent != OPENCODE) {
-        Some(agent) => models.iter().find(|model| model["providerID"] == agent && model["side"] == "agents")?,
-        None => {
-            let (provider, id) = config["model"].as_str()?.split_once('/')?;
-            models.iter().find(|model| model["providerID"] == provider && model["id"] == id)?
-        }
-    };
+    let configured = config["model"].as_str().and_then(|named| {
+        let (provider, id) = named.split_once('/')?;
+        models.iter().find(|model| {
+            model["providerID"] == provider
+                && (model["id"] == id
+                    || model["aliases"].as_array().is_some_and(|aliases| aliases.iter().any(|alias| alias == id)))
+        })
+    });
+    // (The default model wins; else a coding agent picked starts on its first model, as a new
+    // session does.)
+    let model = configured.or_else(|| {
+        let agent = agent.filter(|agent| *agent != OPENCODE)?;
+        models.iter().find(|model| model["providerID"] == agent && model["side"] == "agents")
+    })?;
     let levels: Vec<String> = model["efforts"].as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
     (!levels.is_empty()).then_some(levels)
 }
@@ -103,12 +108,17 @@ pub fn page(agents: Option<&[(String, String)]>, levels: Option<&[String]>, agen
 /// configured fallback menu alone says nothing about a pinned account.
 pub fn start_note(offered: &Value) -> String {
     let pending = "Checking which model will start…";
-    if offered["known"]["agents"] != true || offered["known"]["engine"] != true || offered["note"].is_string() {
+    if offered["note"].is_string() {
         return pending.into();
     }
+    let both_known = offered["known"]["agents"] == true && offered["known"]["engine"] == true;
     let Some(start) = offered.get("starting") else { return pending.into() };
     if start.is_null() {
-        return "Choose a model before sending your first message.".into();
+        return if both_known {
+            "Choose a model before sending your first message.".into()
+        } else {
+            pending.into()
+        };
     }
     let Some(model) = offered["models"].as_array().and_then(|models| models.iter().find(|model| {
         model["providerID"] == start["providerID"] && model["id"] == start["id"]
@@ -172,8 +182,12 @@ mod tests {
         assert_eq!(model_levels(&offered, &json!({"model": "deepseek/flash"}), None), None, "none of its own");
         assert_eq!(model_levels(&offered, &json!({"model": "gone/model"}), None), None, "not offered here");
         assert_eq!(model_levels(&offered, &json!({}), None), None, "none set");
-        // An agent picked: its first model's, as a new session starts on it.
-        assert_eq!(model_levels(&offered, &json!({"model": "openai/gpt-6"}), Some("claude-code")), Some(["low", "high"].map(str::to_owned).to_vec()));
+        // An agent picked, with no configured default: its first model's, as a new session starts on it.
+        assert_eq!(model_levels(&offered, &json!({}), Some("claude-code")), Some(["low", "high"].map(str::to_owned).to_vec()));
+        // The configured default wins over an older pinned agent, including a coding agent's own model.
+        assert_eq!(model_levels(&offered, &json!({"model": "openai/gpt-6"}), Some("claude-code")), Some(["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec()));
+        assert_eq!(model_levels(&offered, &json!({"model": "claude-code/opus"}), None), Some(["max"].map(str::to_owned).to_vec()));
+        assert_eq!(model_levels(&offered, &json!({"model": "claude-code/opus"}), Some("codex-cli")), Some(["max"].map(str::to_owned).to_vec()));
         assert_eq!([thinking_title("xhigh"), thinking_title("highest"), thinking_title("minimal")], ["Extra", "The Most It Offers", "Minimal"]);
     }
 }

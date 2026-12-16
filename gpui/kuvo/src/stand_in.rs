@@ -4747,7 +4747,7 @@ impl StandIn {
                 }
                 if defaults {
                     said["scoped"] = json!(true);
-                    said["models"].as_array_mut().unwrap().retain(|model| model["side"] == "engine" && model["hidden"] != true && model["retiring"] != true);
+                    said["models"].as_array_mut().unwrap().retain(|model| model["hidden"] != true && model["retiring"] != true);
                 }
                 if !state.no_stars {
                     said["starred"] = json!(state.starred);

@@ -13,14 +13,14 @@ pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool, fresh: bool) {
     let mut model = rows.remove(rows.iter().position(|row| row.key == "row-new-model").unwrap());
     *title = "Session Titles and Subagents".into();
     let Block::Group(_, note, rows) = &mut blocks[sessions] else { return };
-    model.title = "Fallback model".into();
+    model.title = "Default model".into();
     model.detail.clear();
     if !fresh {
         *note = "Can’t confirm which model will start until this computer responds.".into();
     } else if saving {
         *note = "Checking which model will start…".into();
     } else if !rows.iter().any(|row| row.key == "row-default-mode") && note.contains("in Models") {
-        *note = "If you don’t pick a model, Kuvo tries the selected account’s first available model, then the fallback.".into();
+        *note = "If you don’t pick a model, Kuvo tries the selected account’s first available model, then the default model.".into();
     }
     rows.retain(|row| !matches!(row.key.as_str(), "row-agent" | "row-thinking" | "row-default-mode"));
     rows.insert(0, model);
@@ -67,7 +67,7 @@ impl SettingsView {
     }
 }
 
-/// Only the fallback has a separate thinking setting, including when the model is automatic.
+/// Only the default model has a separate thinking setting, including when the model is automatic.
 pub(super) fn with_thinking(mut picker: ModelPicker, view: Entity<SettingsView>, cx: &mut Context<ModelPicker>) -> ModelPicker {
     let Some(defaults) = view.read(cx).picker_defaults() else { return picker };
     picker.set_defaults(defaults);

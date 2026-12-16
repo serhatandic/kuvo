@@ -1140,24 +1140,10 @@ impl std::fmt::Display for Made {
     }
 }
 
-/// The model a new conversation starts on here with none named: OpenCode's by its kept list, else
-/// the coding agents' first.
+/// The model a new conversation starts on here with none named: the configured default, else the
+/// preserved agent, else OpenCode's by its kept list, else the coding agents' first.
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
-    // (This computer's agent for new sessions first, at its thinking level.)
-    let chosen = kuvo_store::new_sessions::read(&engine.home);
-    if let Some(agent) = chosen.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)
-        && let Some(agent_models) = engine.agent_models.as_ref()
-        && let Some(catalog) = agent_models.catalog(false).await.ok()
-        && let Some(mut model) = catalog.first_of(agent)
-    {
-        model.variant = chosen.thinking.as_deref().and_then(|level| kuvo_store::new_sessions::thinking_for(level, catalog.efforts_of(&model)));
-        return serde_json::to_value(model).ok();
-    }
-    if let Some(Some(model)) = crate::models::starting_here(engine, None, "").await {
-        return Some(model);
-    }
-    let catalog = engine.agent_models.as_ref()?.catalog(false).await.ok()?;
-    serde_json::to_value(catalog.first()?).ok()
+    crate::models::starting_here(engine, None, "").await.flatten()
 }
 
 /// OpenCode started to read its models only where none are kept (it never ran here).
