@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardFreshness, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
+use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardFreshness, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
@@ -1989,8 +1989,7 @@ fn computers_of(account: &Account) -> String {
 }
 
 /// A plan's details, under an agent's list when it's the one selected: a heading naming it, its
-/// windows, why there's nothing (or not all) to show, its resets, and what needs you on it, in the
-/// box's words (its own `insights`).
+/// windows, why there's nothing (or not all) to show, and its resets.
 fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let key = account_key(account);
@@ -2008,14 +2007,6 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
         .whitespace_nowrap()
         .child(div().min_w_0().truncate().medium().text_color(c.text_muted).child(card.name.clone()))
         .when(!computers.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {computers}"))));
-    let foot: Vec<AnyElement> = card
-        .insights
-        .iter()
-        .map(|insight| {
-            let selector = format!("ledger-foot-{key}-{}", insight.window);
-            div().debug_selector(move || selector).px(LEDGER_PAD).py(space::S1_5).overflow_hidden().text_ui(TypeSize::Small).child(toned_words(&insight.words, now, false, cx)).into_any_element()
-        })
-        .collect();
     div()
         .flex()
         .flex_col()
@@ -2026,38 +2017,10 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
                 .id(SharedString::from(format!("plan-windows-{key}")))
                 .min_h_0()
                 .overflow_y_scroll()
-                .children(window_rows(account, &card.lines, now, state, cx))
-                .children(foot),
+                .children(window_rows(account, &card.lines, now, state, cx)),
         )
         .children(account_rest(account, card, now, state, cx))
         .into_any_element()
-}
-
-/// What needs you, at the foot, in the box's words (`insights`: at most two, each naming its
-/// account where there are several). None where nothing does. Each is named for tests by its
-/// account and window.
-fn ledger_foot(insights: &[CardInsight], accounts: &[(&Account, &Card)], now: f64, cx: &App) -> Option<AnyElement> {
-    let entries: Vec<AnyElement> = insights
-        .iter()
-        .map(|insight| {
-            let account = match &insight.row {
-                Some(row) => accounts.iter().find(|(account, _)| account.id.as_deref() == Some(row.as_str())),
-                None => accounts.first(),
-            };
-            let selector = format!("ledger-foot-{}-{}", account.map(|(account, _)| account_key(account)).unwrap_or_default(), insight.window);
-            div().debug_selector(move || selector).overflow_hidden().child(toned_words(&insight.words, now, false, cx)).into_any_element()
-        })
-        .collect();
-    (!entries.is_empty()).then(|| {
-        div()
-            .debug_selector(|| "ledger-foot".into())
-            .mt(space::S1)
-            .flex()
-            .flex_col()
-            .child(kuvo_ui::Divider::horizontal().strong().mx(LEDGER_PAD))
-            .child(div().px(LEDGER_PAD).py(space::S2).flex().flex_col().gap(space::S1_5).text_ui(TypeSize::Small).children(entries))
-            .into_any_element()
-    })
 }
 
 fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
@@ -2065,8 +2028,7 @@ fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
     updating.map(|words| div().debug_selector(|| "ring-card-updating".into()).flex_none().px(LEDGER_PAD).py(space::S1_5).flex().items_start().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(div().pt(px(1.)).child(spinner("ring-card-updating-spinner", IconSize::Nav, c.text_faint))).child(div().flex_1().min_w_0().child(words)).into_any_element())
 }
 
-/// One account's card: its name, then its windows, open; its note and resets under them, and the
-/// foot naming what needs you.
+/// One account's card: its name, then its windows, open; its note and resets under them.
 fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let rows = window_rows(account, &card.lines, now, state, cx);
     let status = freshness(card, now);
@@ -2096,7 +2058,6 @@ fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating:
         .children(choice)
         .children(rows)
         .children(rest)
-        .children(ledger_foot(&card.insights, &[(account, card)], now, cx))
         .children(state.controls.failure.clone().map(|why| kuvo_ui::Notice::said("usage-cap-failure", kuvo_ui::Tone::Error, why)))
         .children(updating_line(updating, cx))
         .into_any_element()

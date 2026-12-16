@@ -318,22 +318,22 @@ fn a_single_account_starts_open(cx: &mut TestAppContext) {
         assert_eq!(line.size.height, px(32.), "{window}: one line");
         assert!(shown(cx, &format!("card-codex-line-{window}-percent-calm")));
     }
-    assert!(!shown(cx, "ledger-foot"), "nothing needs you, nothing at the foot");
+    assert!(shown(cx, "ring-card-title") && shown(cx, "ring-card-refresh"));
+    assert!(!shown(cx, "ledger-foot"), "no footer under the card");
 }
 
 /// The selected plan has its own window colours and estimates.
 #[gpui::test]
-fn a_plan_that_needs_you_is_coloured_and_named_at_its_foot(cx: &mut TestAppContext) {
+fn a_plan_that_needs_you_is_coloured(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-0");
     assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
     assert!(!shown(cx, "ledger-claude-Max-percent-warning"));
-    assert!(!shown(cx, "ledger-foot-claude-Max-five_hour"));
-    assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"), "only the selected plan's");
     assert!(!shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
     assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, px(32.));
     click(cx, "ledger-claude-$20");
-    assert!(shown(cx, "ledger-foot-claude-$20-five_hour") && !shown(cx, "ledger-foot-claude-Max-five_hour"));
+    assert!(shown(cx, "card-claude-$20-line-five_hour-percent-danger"));
+    assert!(!shown(cx, "ledger-foot"), "no footer for a used-up plan");
 }
 
 /// The user's card (#977): "Use a reset" asked in a popover half over the card, and pressing its
@@ -579,12 +579,15 @@ fn an_old_account_among_several_is_muted_and_the_rest_keep_their_colour(cx: &mut
 }
 
 #[gpui::test]
-fn only_the_selected_accounts_estimate_is_shown(cx: &mut TestAppContext) {
+fn a_used_up_plan_shows_its_usage_row_without_a_footer(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
     rest_on(cx, "ring-0");
-    assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"));
     click(cx, "ledger-claude-$20");
-    assert!(shown(cx, "ledger-foot-claude-$20-five_hour"), "the selected plan's, as its card says");
+    assert!(shown(cx, "ledger-claude-$20-selected"));
+    assert!(shown(cx, "card-claude-$20-line-five_hour-percent-danger"));
+    assert!(shown(cx, "card-claude-$20-line-five_hour-when"));
+    assert!(!shown(cx, "ledger-foot"), "no footer under the usage rows");
+    assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"));
 }
 
 #[gpui::test]
