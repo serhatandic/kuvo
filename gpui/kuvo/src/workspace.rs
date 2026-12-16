@@ -4833,9 +4833,58 @@ impl Workspace {
         }
     }
 
+    /// Keep the computer from the row through the menu or shortcut lookup. A late
+    /// answer must never become permission to act on a different computer.
+    pub(crate) fn action_owner(&self, session: &str) -> Option<&str> {
+        match self.listing.sessions().get(session) {
+            Some(facts) => facts.on.as_ref().map(|on| on.id.as_str()),
+            None => self.started_on.get(session).map(String::as_str),
+        }
+    }
+
+    fn action_client(&self, session: &str) -> kuvo_box::Result<BoxClient> {
+        if let Some(facts) = self.listing.sessions().get(session) {
+            let Some(on) = &facts.on else { return Ok(self.client.clone()) };
+            if !on.manages() {
+                let why = if on.away {
+                    format!("{} isn’t answering.", on.name)
+                } else {
+                    format!("You can’t change this conversation on {} right now.", on.name)
+                };
+                return Err(kuvo_box::Error::Unreachable(why));
+            }
+            return Ok(self.client.peer_for_owner(&on.id, &on.name));
+        }
+        // A missing row can be a remote session whose list hasn't arrived yet.
+        if !self.started.contains_key(session) {
+            return Err(kuvo_box::Error::Unreachable("This conversation isn’t listed yet. Try again in a moment.".into()));
+        }
+        self.client_for(session).ok_or_else(|| kuvo_box::Error::Unreachable("That computer isn’t answering.".into()))
+    }
+
+    fn begin_session_action(&mut self, session: &str, cx: &mut Context<Self>) -> Option<BoxClient> {
+        self.session_menu.action_error = None;
+        match self.action_client(session) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                self.session_menu.action_error = Some(error.to_string());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    pub(crate) fn check_action_owner(&mut self, session: &str, owner: Option<&str>, cx: &mut Context<Self>) -> bool {
+        if self.action_owner(session) == owner {
+            return true;
+        }
+        self.session_menu.action_error = Some("This conversation changed computers. Try again.".into());
+        cx.notify();
+        false
+    }
+
     fn ensure_row_actions(&mut self, session: &str, retry_failed: bool, cx: &mut Context<Self>) {
-        // (Another computer's session: its menu is that computer's, not asked of this one's box.)
-        if self.client.gate().is_held() || self.listing.computer_of(session).is_some() {
+        if self.client.gate().is_held() {
             return;
         }
         if let Some(entry) = self.session_menu.row_actions.get(session) {
@@ -4849,14 +4898,14 @@ impl Workspace {
                 return;
             }
         }
+        let Ok(client) = self.action_client(session) else { return };
         if !self.live {
-            let result = self.client.session_actions(session);
+            let result = client.session_actions(session);
             let seq = self.session_menu.begin_fetch(session);
             self.session_menu.finish_fetch(session, seq, result);
             return;
         }
         let id = session.to_owned();
-        let client = self.client.clone();
         let seq = self.session_menu.begin_fetch(&id);
         self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
             let fetch_id = id.clone();
@@ -4966,19 +5015,27 @@ impl Workspace {
         };
         let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, session);
         let moves = self.moves.clone();
+        let source = self.listing.computer_of(session).map(crate::moves::RemoteSource::session);
         window.defer(cx, move |window, cx| {
-            handle.open(crate::moves::MovesView::menu(&moves, target, window, cx), window, cx);
+            handle.open(crate::moves::MovesView::menu_from(&moves, target, source, window, cx), window, cx);
         });
     }
 
-    /// Move to Project…: this computer's projects, as the list has them, in a menu where the chat's
+    /// Move to Project…: projects on the chat's computer, in a menu where the chat's
     /// menu was; the one picked takes it in (`POST kuvo/sessions/<id>/move`).
     pub fn move_to_project_menu(&mut self, session: &str, anchor: &PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
         let handle = match anchor {
             PopoverAnchor::TitleBar => self.session_menu.title_menu.clone(),
             PopoverAnchor::Row(key) => self.session_menu.row_menu_handle(key),
         };
-        let projects: Vec<(String, String)> = self.listing().sidebar().projects.into_iter().filter(|group| !group.elsewhere).map(|group| (group.directory, group.name)).collect();
+        let owner = self.action_owner(session).map(str::to_owned);
+        let projects: Vec<_> = self.listing().sidebar().projects.into_iter().filter_map(|group| {
+            match kuvo_box::sessions::project_elsewhere(&group.directory) {
+                Some((key, directory)) if Some(key) == owner.as_deref() => Some((directory.to_owned(), group.name)),
+                None if owner.is_none() && !group.elsewhere => Some((group.directory, group.name)),
+                _ => None,
+            }
+        }).collect();
         let (workspace, session) = (cx.entity().downgrade(), session.to_owned());
         window.defer(cx, move |window, cx| {
             let menu = cx.new(|cx| {
@@ -4987,9 +5044,13 @@ impl Workspace {
                     menu = menu.empty("No projects on this computer yet.");
                 }
                 for (directory, name) in projects {
-                    let (workspace, session) = (workspace.clone(), session.clone());
+                    let (workspace, session, owner) = (workspace.clone(), session.clone(), owner.clone());
                     menu = menu.entry(kuvo_ui::menu::MenuEntry::new(name).icon(kuvo_ui::IconName::Folder).on_select(move |_, cx| {
-                        workspace.update(cx, |workspace, cx| workspace.move_to_project(&session, &directory, cx)).ok();
+                        workspace.update(cx, |workspace, cx| {
+                            if workspace.check_action_owner(&session, owner.as_deref(), cx) {
+                                workspace.move_to_project(&session, &directory, cx);
+                            }
+                        }).ok();
                     }));
                 }
                 menu
@@ -4998,10 +5059,10 @@ impl Workspace {
         });
     }
 
-    /// Moves a chat into the project `directory` names, on this computer; the lists follow the box.
+    /// Moves a chat into the project `directory` names, on its computer; the lists follow the box.
     pub fn move_to_project(&mut self, session: &str, directory: &str, cx: &mut Context<Self>) {
-        self.session_menu.action_error = None;
-        let (client, session, directory) = (self.client.clone(), session.to_owned(), directory.to_owned());
+        let Some(client) = self.begin_session_action(session, cx) else { return };
+        let (session, directory) = (session.to_owned(), directory.to_owned());
         let done = |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
             match result {
                 Ok(()) => this.refresh_list_after_action(cx),
@@ -5020,13 +5081,6 @@ impl Workspace {
         }));
     }
 
-    /// Where a chat's menu offers to move it to another computer (none for a session in a
-    /// project). Into a project is the box's to offer (its `move` action).
-    fn is_move_chat(&self, session: &str) -> session_menu::ChatMoves {
-        let chat = self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat());
-        session_menu::ChatMoves { elsewhere: chat }
-    }
-
     pub fn open_moved(&mut self, target: &kuvo_box::moves::Target, window: &mut Window, cx: &mut Context<Self>) {
         use kuvo_box::moves::Kind;
         if target.kind == Kind::Chat {
@@ -5042,54 +5096,31 @@ impl Workspace {
     }
 
     pub fn open_row_menu(&mut self, session: &str, key: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<Menu> {
-        let anchor = PopoverAnchor::Row(key.to_owned());
-        let move_chat = self.is_move_chat(session);
-        if !self.live {
-            let result = self.client.session_actions(session);
-            if let Ok(actions) = &result {
-                self.session_menu.cache_actions(session, actions.clone());
-            }
-            return session_menu::menu_from_actions(result, session.to_owned(), anchor, cx.entity().downgrade(), move_chat, cx);
-        }
-        session_menu::open_actions_menu(
-            self.client.clone(),
-            self.live,
-            session.to_owned(),
-            anchor,
-            cx.entity().downgrade(),
-            move_chat,
-            window,
-            cx,
-        )
+        self.open_session_menu(session, PopoverAnchor::Row(key.to_owned()), window, cx)
     }
 
     pub fn open_title_menu(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<Menu> {
-        if !self.live {
-            let result = self.client.session_actions(session);
-            if let Ok(actions) = &result {
-                self.session_menu.cache_actions(session, actions.clone());
-            }
-            return session_menu::menu_from_actions(
-                result,
-                session.to_owned(),
-                PopoverAnchor::TitleBar,
-                cx.entity().downgrade(),
-                session_menu::ChatMoves::default(),
-                cx,
-            );
-        }
-        session_menu::open_actions_menu(
-            self.client.clone(),
-            self.live,
-            session.to_owned(),
-            PopoverAnchor::TitleBar,
-            cx.entity().downgrade(),
-            session_menu::ChatMoves::default(),
-            window,
-            cx,
-        )
+        self.open_session_menu(session, PopoverAnchor::TitleBar, window, cx)
     }
 
+    fn open_session_menu(&mut self, session: &str, anchor: PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) -> Entity<Menu> {
+        let options = session_menu::MenuOptions {
+            elsewhere: matches!(anchor, PopoverAnchor::Row(_)) && self.listing.facts(session).is_some_and(|facts| facts.kind.is_chat()),
+            owner: self.action_owner(session).map(str::to_owned),
+        };
+        let workspace = cx.entity().downgrade();
+        let client = self.action_client(session);
+        if self.live && let Ok(client) = client {
+            return session_menu::open_actions_menu(client, session.to_owned(), anchor, workspace, options, window, cx);
+        }
+        let result = client.and_then(|client| client.session_actions(session));
+        if let Ok(actions) = &result {
+            self.session_menu.cache_actions(session, actions.clone());
+        }
+        session_menu::menu_from_actions(result, session.to_owned(), anchor, workspace, options, cx)
+    }
+
+    #[cfg(not(feature = "stand-in"))]
     fn refresh_list_now(&mut self, cx: &mut Context<Self>) {
         if let Ok(line) = self.client.session_list(None) {
             let mut listing = Listing::new();
@@ -5284,14 +5315,13 @@ impl Workspace {
     }
 
     pub fn pin_session(&mut self, session: &str, pinned: bool, cx: &mut Context<Self>) {
-        self.session_menu.action_error = None;
-        let client = self.client.clone();
+        let Some(client) = self.begin_session_action(session, cx) else { return };
         let id = session.to_owned();
         if !self.live {
             match client.pin_session(&id, pinned) {
                 Ok(_) => {
                     self.session_menu.invalidate_session(&id);
-                    self.refresh_list_now(cx);
+                    self.refresh_list_after_action(cx);
                     self.refresh_active_row_actions(cx);
                 }
                 Err(error) => {
@@ -5320,16 +5350,15 @@ impl Workspace {
     }
 
     pub fn archive_session(&mut self, session: &str, archived: bool, _window: &mut Window, cx: &mut Context<Self>) {
-        self.session_menu.action_error = None;
+        let Some(client) = self.begin_session_action(session, cx) else { return };
         self.session_menu.active_popover = None;
-        let client = self.client.clone();
         let id = session.to_owned();
         if !self.live {
             match client.archive_session(&id, archived) {
                 Ok(_) => {
                     self.clear_row_target(&id);
                     self.session_menu.invalidate_session(&id);
-                    self.refresh_list_now(cx);
+                    self.refresh_list_after_action(cx);
                 }
                 Err(error) => {
                     self.session_menu.action_error = Some(error.to_string());
@@ -5357,7 +5386,7 @@ impl Workspace {
     }
 
     pub fn start_rename(&mut self, session: &str, anchor: PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
-        self.session_menu.action_error = None;
+        let Some(client) = self.begin_session_action(session, cx) else { return };
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
         }
@@ -5369,7 +5398,7 @@ impl Workspace {
             .unwrap_or_default();
         let target = session_menu::PopoverTarget {
             session: session.to_owned(),
-            client: self.client.clone(),
+            client,
             live: self.live,
             return_to: window.focused(cx),
             workspace: cx.entity().downgrade(),
@@ -5391,7 +5420,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.session_menu.action_error = None;
+        let Some(client) = self.begin_session_action(session, cx) else { return };
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
         }
@@ -5405,7 +5434,7 @@ impl Workspace {
         };
         let target = session_menu::PopoverTarget {
             session: session.to_owned(),
-            client: self.client.clone(),
+            client,
             live: self.live,
             return_to: window.focused(cx),
             workspace: cx.entity().downgrade(),
@@ -5516,8 +5545,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.session_menu.action_error = None;
-        let client = self.client.clone();
+        let Some(client) = self.begin_session_action(session, cx) else { return };
         let session = session.to_owned();
         if !self.live {
             match client.session_actions(&session) {
@@ -5533,6 +5561,7 @@ impl Workspace {
             return;
         }
         let window_handle: AnyWindowHandle = window.window_handle();
+        let owner = self.action_owner(&session).map(str::to_owned);
         let target_session = session.clone();
         self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
             let fetch_session = target_session.clone();
@@ -5540,6 +5569,7 @@ impl Workspace {
             let _ = window_handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match result {
                     Ok(actions) => {
+                        if !this.check_action_owner(&session, owner.as_deref(), cx) { return; }
                         this.session_menu.cache_actions(&session, actions.clone());
                         this.apply_shortcut(kind, &session, anchor, actions, window, cx);
                     }

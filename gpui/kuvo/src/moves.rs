@@ -35,6 +35,10 @@ pub struct RemoteSource {
 }
 
 impl RemoteSource {
+    pub(crate) fn session(on: &kuvo_box::sessions::OnComputer) -> Self {
+        Self { key: on.id.clone(), name: on.name.clone() }
+    }
+
     pub(crate) fn of(bot: &Elsewhere) -> Option<Self> {
         (!bot.unlisted && !bot.computer_key.is_empty()).then(|| Self {
             key: bot.computer_key.clone(),

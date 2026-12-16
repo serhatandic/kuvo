@@ -934,3 +934,117 @@ fn move_to_project_shows_only_where_the_box_lists_it(cx: &mut TestAppContext) {
     assert!(bounds(cx, "menu-item-Move to…").is_some(), "another computer is still offered");
     assert!(bounds(cx, "menu-item-Move to Project…").is_none(), "not listed by its box");
 }
+
+// Session shortcuts are intentionally inactive in the composer's text field.
+fn session_shortcut(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, keys: &str) {
+    workspace.update_in(cx, |w, window, cx| window.focus(&w.focus_handle(cx), cx));
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn peer_session_menu_hover_and_shortcuts_use_the_owner(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let owner = here.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, here.clone());
+    cx.simulate_resize(size(px(1280.), px(2000.)));
+    cx.run_until_parked();
+    let row = bounds(cx, "session-project-ses_releases").unwrap();
+    right_click(cx, row.center());
+    assert!(workspace.read_with(cx, |w, _| w.session_menu().row_menus["session-project:ses_releases"].is_open()));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_releases").unwrap().is_pinned()));
+
+    let other = bounds(cx, "session-project-ses_invoices").unwrap();
+    cx.simulate_mouse_move(other.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "session-card-ses_invoices").is_some());
+    click(cx, "pin-session-project:ses_invoices");
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().is_pinned()));
+
+    click(cx, "session-project-ses_releases");
+    session_shortcut(&workspace, cx, "cmd-backspace");
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_releases").unwrap().is_archived()));
+    click(cx, "session-project-ses_invoices");
+    session_shortcut(&workspace, cx, "cmd-shift-backspace");
+    assert!(bounds(cx, "confirm-delete-popover").is_some());
+    owner.set_down(true);
+    click(cx, "delete-go");
+    assert!(bounds(cx, "delete-error").is_some());
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").is_some()));
+    owner.set_down(false);
+    click(cx, "delete-go");
+    workspace.read_with(cx, |w, _| {
+        assert!(w.listing().facts("ses_invoices").is_none());
+        assert!(w.listing().facts("ses_releases").unwrap().is_archived());
+    });
+    for id in ["ses_releases", "ses_invoices"] {
+        assert!(here.seen_at("GET", &format!("kuvo/sessions/{id}/actions")).is_empty());
+        assert!(here.seen_at("DELETE", &format!("kuvo/sessions/{id}")).is_empty());
+        for action in ["pin", "archive"] {
+            assert!(here.seen_at("POST", &format!("kuvo/sessions/{id}/{action}")).is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn peer_session_away_refuses_cached_actions_and_shortcuts(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let owner = here.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, here.clone());
+    cx.simulate_resize(size(px(1280.), px(2000.)));
+    cx.run_until_parked();
+    click(cx, "session-project-ses_invoices");
+    assert!(bounds(cx, "archive-session-project:ses_invoices").is_some());
+    owner.set_down(true);
+    click(cx, "archive-session-project:ses_invoices");
+    assert!(bounds(cx, "dismiss-session-error").is_some());
+    assert!(workspace.read_with(cx, |w, _| !w.listing().facts("ses_invoices").unwrap().is_archived()));
+
+    click(cx, "dismiss-session-error");
+    here.setup_away("key_devbox", NOW, false);
+    workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
+    cx.run_until_parked();
+    let row = bounds(cx, "session-project-ses_invoices").unwrap();
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "archive-session-project:ses_invoices").is_none());
+    session_shortcut(&workspace, cx, "cmd-backspace");
+    assert!(bounds(cx, "dismiss-session-error").is_some());
+    assert!(here.seen_at("GET", "kuvo/sessions/ses_invoices/actions").is_empty());
+    assert!(here.seen_at("POST", "kuvo/sessions/ses_invoices/archive").is_empty());
+}
+
+#[gpui::test]
+fn peer_session_chat_renames_and_moves_into_its_own_project(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let owner = here.peer_box("key_devbox").unwrap();
+    owner.set_facts("ses_invoices", |facts| {
+        facts["kind"] = serde_json::json!("chat");
+        facts.as_object_mut().unwrap().remove("project");
+    });
+    let (workspace, cx) = open(cx, here.clone());
+    cx.simulate_resize(size(px(1280.), px(2000.)));
+    cx.run_until_parked();
+    click(cx, "session-chat-ses_invoices");
+    session_shortcut(&workspace, cx, "cmd-r");
+    assert!(bounds(cx, "rename-popover").is_some());
+    cx.simulate_input("Receipts");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().title.as_deref() == Some("Receipts")));
+
+    let row = bounds(cx, "session-chat-ses_invoices").unwrap();
+    right_click(cx, row.center());
+    // Move to another computer, Pin, Rename, Move to Project.
+    cx.simulate_keystrokes("down down down down enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().project.as_deref() == Some("key_devbox:/home/sam/billing")));
+    assert!(here.seen_at("POST", "kuvo/sessions/ses_invoices/move").is_empty());
+}

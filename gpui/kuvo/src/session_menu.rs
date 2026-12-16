@@ -183,7 +183,9 @@ impl SessionMenu {
     }
 
     pub(crate) fn mark_changed_actions(&mut self, previous: &Listing, current: &Listing) {
-        self.row_actions.retain(|id, _| current.facts(id).is_some());
+        self.row_actions.retain(|id, _| {
+            current.sessions().contains_key(id) && previous.computer_of(id) == current.computer_of(id)
+        });
         for (id, entry) in &mut self.row_actions {
             if previous.facts(id) != current.facts(id) {
                 entry.stale = true;
@@ -194,16 +196,17 @@ impl SessionMenu {
     }
 }
 
-/// Where a chat's menu offers to move it besides what its box lists: to another computer (Move
-/// to…). (Into one of its computer's projects is the box's `move` action, where it lists it.)
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ChatMoves {
+/// The computer whose actions the menu shows, and whether to offer Move to…
+/// alongside them (the chat's row).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuOptions {
     pub elsewhere: bool,
+    pub owner: Option<String>,
 }
 
-impl From<bool> for ChatMoves {
+impl From<bool> for MenuOptions {
     fn from(chat: bool) -> Self {
-        ChatMoves { elsewhere: chat }
+        Self { elsewhere: chat, owner: None }
     }
 }
 
@@ -213,20 +216,25 @@ pub fn build_menu_items(
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    moves: impl Into<ChatMoves>,
+    options: impl Into<MenuOptions>,
 ) -> Vec<MenuItem> {
-    let moves = moves.into();
+    let options = options.into();
     let mut items = Vec::new();
     if let Some(held) = &actions.held {
         items.push(MenuItem::Header(held.clone().into()));
     }
     let held = actions.held.is_some();
     let mut lined = false;
-    let mut any_above = moves.elsewhere;
-    if moves.elsewhere {
+    let mut any_above = options.elsewhere;
+    if options.elsewhere {
         let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
+        let owner = options.owner.clone();
         items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
+            workspace.update(cx, |workspace, cx| {
+                if workspace.check_action_owner(&session, owner.as_deref(), cx) {
+                    workspace.move_chat_menu(&session, &anchor, window, cx);
+                }
+            }).ok();
         })));
     }
     for action in &actions.actions {
@@ -255,6 +263,7 @@ pub fn build_menu_items(
             entry = entry.shortcut(keys);
         }
         if !held {
+            let owner = options.owner.clone();
             let id = action.id.clone();
             let session = session_id.clone();
             let anchor = anchor.clone();
@@ -262,22 +271,25 @@ pub fn build_menu_items(
             let workspace = workspace.clone();
             entry = entry.on_select(move |window, cx| {
                 workspace
-                    .update(cx, |workspace, cx| match id.as_str() {
-                        "pin" => workspace.pin_session(&session, true, cx),
-                        "unpin" => workspace.pin_session(&session, false, cx),
-                        "archive" => workspace.archive_session(&session, true, window, cx),
-                        "unarchive" => workspace.archive_session(&session, false, window, cx),
-                        "rename" => workspace.start_rename(&session, anchor.clone(), window, cx),
-                        // Into one of its computer's projects, the conversation and all.
-                        "move" => workspace.move_to_project_menu(&session, &anchor, window, cx),
-                        "delete" => workspace.run_delete_action(
-                            &session,
-                            confirm.clone(),
-                            anchor.clone(),
-                            window,
-                            cx,
-                        ),
-                        _ => {}
+                    .update(cx, |workspace, cx| {
+                        if !workspace.check_action_owner(&session, owner.as_deref(), cx) { return; }
+                        match id.as_str() {
+                            "pin" => workspace.pin_session(&session, true, cx),
+                            "unpin" => workspace.pin_session(&session, false, cx),
+                            "archive" => workspace.archive_session(&session, true, window, cx),
+                            "unarchive" => workspace.archive_session(&session, false, window, cx),
+                            "rename" => workspace.start_rename(&session, anchor.clone(), window, cx),
+                            // Into one of its computer's projects, the conversation and all.
+                            "move" => workspace.move_to_project_menu(&session, &anchor, window, cx),
+                            "delete" => workspace.run_delete_action(
+                                &session,
+                                confirm.clone(),
+                                anchor.clone(),
+                                window,
+                                cx,
+                            ),
+                            _ => {}
+                        }
                     })
                     .ok();
             });
@@ -306,13 +318,13 @@ pub(crate) fn menu_from_actions(
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    moves: ChatMoves,
+    options: MenuOptions,
     cx: &mut App,
 ) -> Entity<Menu> {
     cx.new(|cx| {
         let mut menu = Menu::new(cx).width(px(208.));
         let items = match result {
-            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
+            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, options),
             Err(error) => vec![MenuItem::Failed(error.to_string().into())],
         };
         menu.set_items(items, cx);
@@ -320,23 +332,16 @@ pub(crate) fn menu_from_actions(
     })
 }
 
-/// Opens a box-driven [`Menu`] for `session_id`: immediately in tests/shots (`!live`), or
-/// loading and updating in place when `live`.
+/// Loads the computer's actions in place while the menu is open.
 pub(crate) fn open_actions_menu(
     client: BoxClient,
-    live: bool,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    moves: ChatMoves,
+    options: MenuOptions,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Menu> {
-    if !live {
-        let result = client.session_actions(&session_id);
-        return menu_from_actions(result, session_id, anchor, workspace, moves, cx);
-    }
-
     let menu = cx.new(|cx| Menu::new(cx).width(px(208.)).loading("Loading…"));
     let weak_menu = menu.downgrade();
     window
@@ -351,6 +356,7 @@ pub(crate) fn open_actions_menu(
                 let id = session_id.clone();
                 workspace
                     .update(cx, |workspace, cx| {
+                        if workspace.action_owner(&id) != options.owner.as_deref() { return; }
                         workspace.session_menu_mut().cache_actions(&id, actions);
                         cx.notify();
                     })
@@ -359,7 +365,7 @@ pub(crate) fn open_actions_menu(
             weak_menu
                 .update(cx, |menu, cx| {
                     let items = match result {
-                        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
+                        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, options),
                         Err(error) => vec![MenuItem::Failed(error.to_string().into())],
                     };
                     menu.set_items(items, cx);

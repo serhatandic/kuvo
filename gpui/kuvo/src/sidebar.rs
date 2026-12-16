@@ -876,10 +876,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let popover = active_row_popover(workspace, &row_key);
     let is_hovered = workspace.session_menu().hovered_row.as_deref() == Some(row_key.as_str());
     let gate_held = workspace.client().gate().is_held();
-    // Another computer's session: its menu is that computer's (not drawn here yet), and while that
-    // computer is away, the row says since when, or that it's updating.
     let on = facts.as_ref().and_then(|facts| facts.on.clone());
-    let hover_buttons = (!gate_held && on.is_none())
+    let hover_buttons = (!gate_held && on.as_ref().is_none_or(|on| on.manages()))
         .then(|| workspace.session_menu().cached_actions(id))
         .flatten()
         .map(hover_action_specs)
@@ -962,9 +960,9 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         div().flex().flex_none().items_center().gap(space::S2).child(slot).child(time).into_any_element()
     };
     // The card the row shows once the pointer rests on it, beside the sidebar.
-    let card = (on.is_none() && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
+    let card = (opens && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
         let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short);
-        let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| workspace.card().folder(&facts.directory));
+        let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| workspace.card().folder(on.as_ref().map(|on| on.id.as_str()), &facts.directory));
         let branch = facts.as_ref().and_then(|facts| facts.branch.clone().or_else(|| facts.pull.as_ref().and_then(|pull| pull.branch.clone())));
         let model = workspace.card().model(id).cloned();
         let card = crate::session_card::card(
@@ -998,9 +996,6 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
 
-    if on.is_some() {
-        return div().relative().debug_selector(move || row_key_id).child(row).into_any_element();
-    }
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))
     })

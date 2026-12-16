@@ -39,7 +39,7 @@ pub struct Card {
     /// Each session's model as its computer last said it, read when its row was hovered.
     models: HashMap<String, Model>,
     /// The folder its computer calls home, to show a path from it.
-    home: Option<String>,
+    homes: HashMap<Option<String>, String>,
     reading: Option<Task<()>>,
 }
 
@@ -72,8 +72,8 @@ impl Card {
     }
 
     /// A folder as it reads from its computer's home, once that's known.
-    pub fn folder(&self, path: &str) -> String {
-        match &self.home {
+    pub fn folder(&self, owner: Option<&str>, path: &str) -> String {
+        match self.homes.get(&owner.map(str::to_owned)) {
             Some(home) => crate::first_run::from_home(path, home),
             None => path.to_owned(),
         }
@@ -92,8 +92,7 @@ pub fn rest_on_row(workspace: &mut Workspace, row: Option<&str>, cx: &mut Contex
     workspace.card_mut().hide();
     let Some(row) = row.filter(|row| row.starts_with("session-")) else { return };
     let Some(id) = session_from_row_key(row).map(str::to_owned) else { return };
-    // (Another computer's session: its folder and model aren't this one's to say.)
-    if workspace.client().gate().is_held() || workspace.listing().computer_of(&id).is_some() {
+    if workspace.client().gate().is_held() {
         return;
     }
     read_model(workspace, &id, cx);
@@ -115,20 +114,21 @@ pub fn rest_on_row(workspace: &mut Workspace, row: Option<&str>, cx: &mut Contex
 }
 
 fn read_model(workspace: &mut Workspace, session: &str, cx: &mut Context<Workspace>) {
-    let client = workspace.client().clone();
+    let Some(client) = workspace.client_for(session) else { return };
+    let owner = workspace.action_owner(session).map(str::to_owned);
     let id = session.to_owned();
-    let need_home = workspace.card().home.is_none();
+    let need_home = !workspace.card().homes.contains_key(&owner);
     let read = move |client: kuvo_box::BoxClient, id: String| {
         let model = client.session_models(&[id.as_str()]).ok().and_then(|mut states| states.remove(&id)).as_ref().and_then(Model::of);
         let home = need_home.then(|| client.suggested_folders().ok().map(|folders| folders.home)).flatten();
         (model, home)
     };
-    let take = |card: &mut Card, id: String, (model, home): (Option<Model>, Option<String>)| {
+    let take = move |card: &mut Card, id: String, (model, home): (Option<Model>, Option<String>)| {
         if let Some(model) = model {
             card.models.insert(id, model);
         }
-        if home.is_some() {
-            card.home = home;
+        if let Some(home) = home {
+            card.homes.insert(owner, home);
         }
     };
     if !workspace.live() {
