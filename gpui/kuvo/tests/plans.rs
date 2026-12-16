@@ -715,7 +715,7 @@ fn adding_a_computer_offers_your_own_or_one_from_kuvo_first(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(shown(cx, "add-own-go"));
     click(cx, "add-own-go");
-    assert!(shown(cx, "add-form") && !shown(cx, "add-own") && !shown(cx, "add-kuvo"));
+    assert!(shown(cx, "add-ways") && shown(cx, "add-code") && !shown(cx, "add-own") && !shown(cx, "add-kuvo"));
     // Opened again, the two ways come first again.
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));

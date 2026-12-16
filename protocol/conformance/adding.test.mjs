@@ -101,6 +101,29 @@ test("an installer code binds one computer, survives a retry, and keeps its iden
   assert.deepEqual(roster(theirs.json), roster(primaryView.json));
 });
 
+test("an expired installer code is refused and leaves the computer out, and a fresh one joins", { timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio");
+  const applicant = await computer("Workshop");
+  const ask = main.connect(await main.start().ready());
+  const setup = (await ask("GET", "kuvo/setup")).json;
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const expired = JSON.parse(Buffer.from(invite.json.code.slice("kuvo-add-1.".length), "base64url"));
+  expired.expires = Date.now() - 1;
+  const code = "kuvo-add-1." + Buffer.from(JSON.stringify(expired)).toString("base64url");
+  const before = readJSON(path.join(applicant.home, "run", "link.json"));
+  const refused = await applicant.join(code);
+  assert.equal(refused.code, 1, refused.log);
+  assert.match(refused.log, /This installer code has expired/);
+  assert.deepEqual(readJSON(path.join(applicant.home, "run", "link.json")), before);
+  assert.equal((await ask("GET", "kuvo/setup")).json.computers.length, 1);
+  const fresh = await applicant.join(invite.json.code);
+  assert.equal(fresh.code, 0, fresh.log);
+  assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Workshop"));
+});
+
 test("an unsupported installer code leaves the new computer’s home untouched", async t => {
   const implementation = boxBinary();
   const root = fs.realpathSync(scratch());

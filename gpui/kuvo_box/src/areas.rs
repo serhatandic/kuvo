@@ -750,6 +750,15 @@ pub struct AddedComputer {
     pub name: String,
 }
 
+/// A setup code the main computer made for a server with no app (`POST kuvo/computers/add/code`):
+/// the code, and when it ends (ms). It is short-lived and works once.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct SetupCode {
+    pub code: String,
+    #[serde(default)]
+    pub expires: f64,
+}
+
 #[derive(Deserialize)]
 struct Tried {
     #[serde(rename = "try")]
@@ -1680,6 +1689,12 @@ impl BoxClient {
     /// Follows it: now, and again as a try changes.
     pub fn follow_adding(&self) -> Follow<Followed<Adding>> {
         follow_lines(self, "kuvo/computers/add/events".into())
+    }
+
+    /// Asks the main computer for a short-lived, single-use setup code for a server with no app
+    /// (`kuvo/computers/add/code`), refused in its words.
+    pub fn add_setup_code(&self) -> Result<SetupCode> {
+        self.value(&Request::post("kuvo/computers/add/code", serde_json::json!({})))
     }
 
     /// Asks the box to add the computer at `destination` (a Host from its `~/.ssh/config`, a
