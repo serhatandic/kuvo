@@ -447,6 +447,18 @@ impl Market {
         }
     }
 
+    /// A test says `computer` is still waiting for `app`'s key to reach its Vault, or has it now.
+    pub fn waiting_for_key(&mut self, app: &str, computer: &str, waiting: bool) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            let at = (app.to_owned(), computer.to_owned());
+            if waiting {
+                fleet.states.insert(at, "waiting-for-key");
+            } else {
+                fleet.states.remove(&at);
+            }
+        }
+    }
+
     /// A test says the sign-in finished on that computer (what its browser page ends with).
     pub fn sign_in_done(&mut self, app: &str, computer: &str) {
         self.mark(app, computer, "signed-in");

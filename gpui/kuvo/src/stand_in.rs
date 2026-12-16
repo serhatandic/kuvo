@@ -1482,6 +1482,11 @@ impl StandIn {
         self.state().marketplace.waiting_for_integration(app, computer, waiting);
     }
 
+    /// `computer` is still waiting for `app`'s key to reach its Vault, or has it now.
+    pub fn marketplace_waiting_for_key(&self, app: &str, computer: &str, waiting: bool) {
+        self.state().marketplace.waiting_for_key(app, computer, waiting);
+    }
+
     /// A token sent to `computer` from the sheet isn't kept there, for this reason.
     pub fn marketplace_token_fails(&self, computer: &str, words: &str) {
         self.state().marketplace.token_fails(computer, Some(words));

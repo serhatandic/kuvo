@@ -1001,6 +1001,37 @@ fn a_key_integrations_sheet_says_the_key_reaches_each_computer_and_a_late_comput
     assert!(!shown_text.contains("sign") && !shown_text.contains("browser"), "{shown_text}");
 }
 
+/// A computer still waiting for its key is read again with backoff, not every second while the
+/// sheet stays open.
+#[gpui::test]
+fn a_computer_stuck_waiting_for_the_key_is_not_asked_every_second(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Four);
+    stand_in.marketplace_waiting_for_key("stats-example-com", "mini-key", true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    assert!(shown(cx, "market-key-use"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-key-needed"));
+    cx.simulate_input("fake-secret");
+    assert!(shown(cx, "market-key-name"));
+    click(cx, "market-add-submit");
+    assert!(shown(cx, "market-app-sheet") && shown(cx, "market-signins-intro"));
+    let said = words(&workspace, cx);
+    assert_eq!(row(&said, "mini-key").words, "Waiting for the key");
+    let reads = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/marketplace/apps/stats-example-com").len();
+    let opened = reads(&stand_in);
+    assert_eq!(opened, 1, "one read when the sheet opens");
+    later(cx, 1100);
+    assert_eq!(reads(&stand_in), opened + 1, "reads again after one second");
+    later(cx, 1100);
+    assert_eq!(reads(&stand_in), opened + 1, "doesn't ask again the next second");
+    later(cx, 900);
+    assert_eq!(reads(&stand_in), opened + 2, "the next read waits two seconds");
+    assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Waiting for the key");
+}
+
 #[gpui::test]
 fn a_name_of_your_own_is_changed_in_the_sheet_and_sent(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);

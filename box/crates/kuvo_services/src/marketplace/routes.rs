@@ -534,7 +534,7 @@ impl MarketplaceService {
         });
         answer["listState"] = json!(list.id());
         if !known { unconfirmed_areas(&mut answer, &list); }
-        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(1000)).chain((check == CatalogCheck::Checking).then_some(1000)).min() { answer["readAgainIn"] = json!(ms); }
+        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(3000)).chain((check == CatalogCheck::Checking).then_some(1000)).min() { answer["readAgainIn"] = json!(ms); }
         (200, answer)
     }
 

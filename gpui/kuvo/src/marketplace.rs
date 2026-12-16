@@ -235,6 +235,31 @@ fn row_lines(item: &MarketItem) -> (String, Option<String>) {
 const MAX_W: f32 = 880.;
 const TWO_COLUMNS: f32 = 620.;
 
+/// How often the open integration's sheet asks again while the same computers are still settling:
+/// the first wait is the box's, then twice as long each time, at most this.
+const SETTLE_MOST: Duration = Duration::from_secs(30);
+/// How long the same settling rows are followed before the sheet waits for it to be opened again.
+const SETTLE_FOR: Duration = Duration::from_secs(120);
+
+/// A settling sheet read's backoff: which rows are settling, the next wait, and how long they've
+/// been waiting unchanged.
+struct Settle {
+    pending: String,
+    delay: Duration,
+    waited: Duration,
+}
+
+/// The open sheet's rows still settling (being checked, or waiting for the integration or key), as
+/// its backoff key: unchanged rows keep the same wait, and a change starts again from the box's.
+fn settling_rows(item: &MarketItem) -> String {
+    item.sign_ins
+        .iter()
+        .filter(|row| matches!(row.state.as_str(), "checking" | "waiting-for-integration" | "waiting-for-key"))
+        .map(|row| format!("{}:{}", row.computer, row.state))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub struct MarketplaceView {
     client: BoxClient,
     /// An integration's sheet's body, as it scrolls (to the row it was opened for, #5638): each
@@ -265,6 +290,8 @@ pub struct MarketplaceView {
     held_read: Option<async_channel::Receiver<()>>,
     /// Reads an open integration's sheet again while the box is still checking it.
     sheet_again: Option<Task<()>>,
+    /// The open sheet's backoff while its computers are still settling.
+    sheet_settle: Option<Settle>,
     logos: HashMap<String, Logo>,
     sheet: Option<Sheet>,
     sheet_focus: FocusHandle,
@@ -334,6 +361,7 @@ impl MarketplaceView {
             #[cfg(feature = "stand-in")]
             held_read: None,
             sheet_again: None,
+            sheet_settle: None,
             logos: HashMap::new(),
             sheet: None,
             sheet_focus: cx.focus_handle(),
@@ -797,6 +825,8 @@ impl MarketplaceView {
         }
         self.sheet = None;
         self.sheet_problem = None;
+        self.sheet_again = None;
+        self.sheet_settle = None;
         self.following = None;
         self.confirming = None;
         self.working = false;
@@ -1150,6 +1180,8 @@ impl MarketplaceView {
         // (A new sheet starts at its top.)
         self.sheet_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let checklist = sign_ins::Checklist { reveal: std::rc::Rc::new(std::cell::Cell::new(focus.is_some())), ..Default::default() };
+        self.sheet_again = None;
+        self.sheet_settle = None;
         self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then, checklist, focus: focus.clone() }));
         self.sheet_problem = None;
         let wanted = id.to_owned();
@@ -1186,15 +1218,41 @@ impl MarketplaceView {
     }
 
     /// Reads the open integration's sheet again after `ms`, in place (no Loading… between), while
-    /// the box is still checking whether it's added; then as it says next.
+    /// the box is still checking whether it's added or a computer is still settling; then as it
+    /// says next. While the same rows stay waiting, the wait doubles up to 30 s, and after two
+    /// minutes without a change it waits for the sheet to be opened again.
     fn read_app_again(&mut self, ms: Option<u64>, cx: &mut Context<Self>) {
-        let (Some(ms), Some(Sheet::App(sheet))) = (ms, &self.sheet) else {
+        let Some(ms) = ms else {
+            self.sheet_again = None;
+            self.sheet_settle = None;
+            return;
+        };
+        let pending = self.sheet_item().map(settling_rows).unwrap_or_default();
+        let wait = if pending.is_empty() {
+            self.sheet_settle = None;
+            Duration::from_millis(ms.clamp(500, 30_000))
+        } else if self.sheet_settle.as_ref().is_some_and(|state| state.pending == pending) {
+            let state = self.sheet_settle.as_mut().expect("checked above");
+            if state.waited >= SETTLE_FOR {
+                self.sheet_again = None;
+                return;
+            }
+            let wait = state.delay.min(SETTLE_MOST).max(Duration::from_millis(500));
+            state.waited += wait;
+            state.delay = (wait * 2).min(SETTLE_MOST);
+            wait
+        } else {
+            let first = Duration::from_millis(ms).max(Duration::from_millis(500)).min(SETTLE_MOST);
+            self.sheet_settle = Some(Settle { pending, delay: (first * 2).min(SETTLE_MOST), waited: first });
+            first
+        };
+        let Some(Sheet::App(sheet)) = &self.sheet else {
             self.sheet_again = None;
             return;
         };
         let (id, focus, client) = (sheet.id.clone(), sheet.focus.clone(), self.client.clone());
         self.sheet_again = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
+            cx.background_executor().timer(wait).await;
             let (wanted, on) = (id.clone(), focus.clone());
             let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, on.as_deref()) }).await;
             this.update(cx, |this, cx| {

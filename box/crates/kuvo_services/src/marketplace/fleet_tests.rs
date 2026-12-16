@@ -3100,6 +3100,9 @@ async fn marketplace_vault_header() {
     assert!(waiting.get("pick").is_none() && waiting["signedIn"].get("action").is_none(), "{waiting}");
     let shown = shown_words(&waiting).to_lowercase();
     assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
+    // The list keeps its slower interval while a row settles.
+    let (_, listed) = a.catalog_view(&HashMap::new()).await;
+    assert_eq!(listed["readAgainIn"], 3000, "{listed}");
     let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
     assert_eq!(list["items"][0]["id"], key_id);
     assert_eq!(list["items"][0]["integrations"][0]["id"], app.id);

@@ -354,7 +354,7 @@ impl MarketplaceView {
     }
 
     /// The open sheet's integration, as the box last said it.
-    fn sheet_item(&self) -> Option<&MarketItem> {
+    pub(super) fn sheet_item(&self) -> Option<&MarketItem> {
         let Some(Sheet::App(sheet)) = &self.sheet else { return None };
         match &sheet.details {
             Reading::Ready(details) => Some(&details.item),
