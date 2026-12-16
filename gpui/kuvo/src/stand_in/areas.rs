@@ -127,6 +127,12 @@ pub struct Areas {
     pub renamed: Vec<(String, String)>,
     /// The machines still joining (`joining`), as the box lists them.
     pub joining: Vec<Value>,
+    /// The setup code it last made (`kuvo/computers/add/code`): the code and when it ends (ms).
+    pub setup_code: Option<(String, f64)>,
+    /// How many setup codes it made.
+    pub setup_codes: usize,
+    /// Why it refuses to make a setup code, in its words; none: it does.
+    pub setup_code_refusal: Option<String>,
 }
 
 /// Who leads the stand-in's setup.
@@ -473,7 +479,7 @@ fn add_steps(done: usize, now: Option<Value>) -> Vec<Value> {
 /// `kuvo/computers/<key>/setup` and `/uninstall`): its answer, and whether the list of computers
 /// changed. An unknown host is asked about; Trust goes on to the engine's copy, where it waits
 /// for `adding_goes_on`; a host named `nowhere…` can't be reached.
-pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Option<((u16, Value), bool)> {
+pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f64) -> Option<((u16, Value), bool)> {
     let said = |areas: &Areas| {
         let hosts: Vec<&str> = if areas.add_cannot.is_some() { Vec::new() } else { SSH_HOSTS.iter().copied().filter(|host| !areas.added.iter().any(|added| added == host)).collect() };
         let mut said = json!({ "can": areas.add_cannot.is_none(), "hosts": hosts, "tries": areas.tries });
@@ -557,6 +563,19 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opt
     }
     if rest == "events" {
         return Some(((200, said(areas)), false));
+    }
+    if rest == "code" {
+        if method != "POST" {
+            return None;
+        }
+        if let Some(why) = areas.setup_code_refusal.clone().or_else(|| areas.add_cannot.clone()) {
+            return Some(((409, json!({ "message": why })), false));
+        }
+        areas.setup_codes += 1;
+        let code = format!("kuvo-add-1.stand-in-code-{}", areas.setup_codes);
+        let expires = now + 15.0 * MINUTE;
+        areas.setup_code = Some((code.clone(), expires));
+        return Some(((201, json!({ "code": code, "expires": expires })), false));
     }
     let (id, answering) = match rest.strip_suffix("/answer") {
         Some(id) => (id, true),

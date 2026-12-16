@@ -917,12 +917,42 @@ impl StandIn {
         self.state().areas.add_cannot = Some(why.to_owned());
     }
 
+    /// The setup code it last made (`POST kuvo/computers/add/code`), and when it ends (ms).
+    pub fn setup_code_now(&self) -> Option<(String, f64)> {
+        self.state().areas.setup_code.clone()
+    }
+
+    /// It refuses to make a setup code, in its words; `None` makes one again.
+    pub fn setup_code_refused(&self, why: Option<&str>) {
+        self.state().areas.setup_code_refusal = why.map(str::to_owned);
+    }
+
+    /// Its clock moves on by `by` ms (a code it made ends, as the page counts down).
+    pub fn advance_clock(&self, by: f64) {
+        let mut state = self.state();
+        let made = state.made.unwrap_or_else(now_ms);
+        state.made = Some(made + by);
+    }
+
+    /// A server joined with a setup code: it's listed among your computers as `name`.
+    pub fn server_joined(&self, name: &str) {
+        let mut state = self.state();
+        if !state.areas.added.iter().any(|added| added == name) {
+            state.areas.added.push(name.to_owned());
+        }
+        let line = state.area("GET", "kuvo/computers").map(|(_, said)| said.to_string());
+        if let Some(line) = line {
+            state.computers.retain(|_, sender| sender.send(line.clone()).is_ok());
+        }
+    }
+
     /// A try at adding `destination`, as far as `stage` (`asking`: its host key's question;
     /// `recovery`: clearing an earlier attempt; `copying`: the engine going over; `done`).
     pub fn adding_at(&self, destination: &str, stage: &str) {
         let tried = {
             let mut state = self.state();
-            let begun = areas::adding(&mut state.areas, "POST", "kuvo/computers/add", &serde_json::json!({ "destination": destination }));
+            let now = state.made.unwrap_or_else(now_ms);
+            let begun = areas::adding(&mut state.areas, "POST", "kuvo/computers/add", &serde_json::json!({ "destination": destination }), now);
             let id = begun.and_then(|((_, value), _)| value["try"]["id"].as_str().map(str::to_owned));
             if stage == "recovery"
                 && let Some(id) = id.as_deref()
@@ -938,7 +968,11 @@ impl StandIn {
             id
         };
         if let (Some(id), "copying" | "done") = (tried, stage) {
-            areas::adding(&mut self.state().areas, "POST", &format!("kuvo/computers/add/{id}/answer"), &serde_json::json!({ "answer": "trust" }));
+            let now = {
+                let state = self.state();
+                state.made.unwrap_or_else(now_ms)
+            };
+            areas::adding(&mut self.state().areas, "POST", &format!("kuvo/computers/add/{id}/answer"), &serde_json::json!({ "answer": "trust" }), now);
             if stage == "done" {
                 self.adding_goes_on();
             }
@@ -4167,7 +4201,8 @@ impl StandIn {
             }
             return answer(status, value);
         }
-        let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null));
+        let code_now = state.made.unwrap_or_else(now_ms);
+        let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null), code_now);
         let body = request.body.clone().unwrap_or(Value::Null);
         let setup = areas::setup(&mut state.areas, method, route, &body);
         let account = state.areas.cloud.as_mut().and_then(|cloud| cloud.answer(method, route, &body));

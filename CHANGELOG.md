@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The cloud button beside Help in the rail still offers Plans while sales are paused, so you can join a size's waitlist.
 - The @ list in a conversation includes bots from all your computers, naming the computer a bot lives on.
 - Claude Code and Grok subagents run in the background by default, so a bot keeps taking steps and your messages while they work.
+- Add a Computer also adds a server with a setup code: it shows the one-line install command to run on the server and the code, how long the code lasts, and says when the server joins.
 - On a bot's page, change its avatar from the header; Name, Description and Job sit together in one card in Settings, and the extra model picker and Edit Profile button are gone.
 - Marketplace › Skills can import skills from the Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode folders on this computer, with a choice to keep both or skip when a name is already taken.
 
