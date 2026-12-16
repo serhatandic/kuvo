@@ -103,6 +103,15 @@ impl WakeEngine {
             .is_ok_and(|queue| queue.is_paused())
     }
 
+    /// Whether the person stopped the conversation, rather than a usage limit pausing it.
+    pub async fn stopped_by_you(&self, session: &str) -> bool {
+        self.engine
+            .queues
+            .get(session)
+            .await
+            .is_ok_and(|queue| queue.stopped_by_you())
+    }
+
     /// A previous occurrence of this same schedule still waits for a turn, durably.
     /// News deferred until a future prompt does not replace the next scheduled occurrence.
     pub async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {

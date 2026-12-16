@@ -20,7 +20,10 @@ use std::{
 use futures_util::future::BoxFuture;
 use kuvo_agents::{
     background::{Background, CommandSource, Printed, WorkOrder, now},
-    permissions::{ConfigLocation, Standing, command_standing},
+    permissions::{
+        ConfigLocation, Standing, command_standing, external_directory_pattern, folder_outside,
+        folder_standing,
+    },
 };
 use kuvo_engine::Engine;
 use kuvo_os::{
@@ -129,6 +132,15 @@ impl BackgroundCommands {
         let Some(command) = given("command") else {
             return Err("Give the command to run (command).".into());
         };
+        let Some(conversation_folder) = data["location"]["directory"]
+            .as_str()
+            .or_else(|| data["directory"].as_str())
+            .map(str::trim)
+            .filter(|folder| !folder.is_empty())
+            .map(PathBuf::from)
+        else {
+            return Err("This conversation has no folder to run in.".into());
+        };
         let folder = match given("folder") {
             Some(folder) => {
                 let path = PathBuf::from(folder);
@@ -137,17 +149,7 @@ impl BackgroundCommands {
                 }
                 path
             }
-            None => {
-                let Some(folder) = data["location"]["directory"]
-                    .as_str()
-                    .or_else(|| data["directory"].as_str())
-                    .map(str::trim)
-                    .filter(|folder| !folder.is_empty())
-                else {
-                    return Err("This conversation has no folder to run in. Give one (folder).".into());
-                };
-                PathBuf::from(folder)
-            }
+            None => conversation_folder.clone(),
         };
         if !folder.is_dir() {
             return Err(format!("There's no folder at {}.", folder.display()));
@@ -155,45 +157,61 @@ impl BackgroundCommands {
         let note = given("note").unwrap_or("Background command").to_owned();
 
         let rules = data["permissions"].as_array().cloned().unwrap_or_default();
-        let applied = data["metadata"]["kuvo"]["applied"].as_str();
         let location = if is_mac {
             ConfigLocation::Desktop
         } else {
             ConfigLocation::Machine
         };
-        let standing = command_standing(&self.inner.home, location, &folder, &rules, command)
+        let refused = || "Settings › Permissions don’t let this command run.".to_owned();
+        let standing = command_standing(&self.inner.home, location, &conversation_folder, &rules, command)
             .await
             .map_err(|_| {
                 "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run."
                     .to_owned()
             })?;
-        let asks = match standing {
-            Standing::Refused => {
-                return Err("Settings › Permissions don’t let this command run.".into());
-            }
-            Standing::Allowed => false,
-            Standing::Asks => true,
-            Standing::ByMode => applied != Some("fullAccess"),
-        };
-        if asks {
-            let Some(source) = engine.agent_source() else {
-                return Err(
-                    "Kuvo couldn’t ask about this command: the coding agents aren’t running.".into(),
-                );
-            };
-            match source
-                .approve_command(session, caller, command, None, None, cancel.clone())
+        if standing == Standing::Refused {
+            return Err(refused());
+        }
+        let outside = folder_outside(&conversation_folder, &folder);
+        let folder_standing =
+            folder_standing(&self.inner.home, location, &conversation_folder, &rules, &folder)
                 .await
-            {
-                Ok(true) => {}
-                Ok(false) => return Err("The user didn’t let this command run.".into()),
-                Err(error) => {
-                    return Err(format!("Kuvo couldn’t ask about this command: {error}"));
-                }
+                .map_err(|_| {
+                    "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run."
+                        .to_owned()
+                })?;
+        if folder_standing == Standing::Refused {
+            return Err(refused());
+        }
+        let differs = outside || folder_outside(&folder, &conversation_folder);
+        let shown = differs.then(|| folder.to_string_lossy().into_owned());
+        let outside_pattern = outside.then(|| external_directory_pattern(&folder));
+        let Some(source) = engine.agent_source() else {
+            return Err(
+                "Kuvo couldn’t ask about this command: the coding agents aren’t running.".into(),
+            );
+        };
+        match source
+            .approve_command(
+                session,
+                caller,
+                command,
+                shown.as_deref(),
+                outside_pattern.as_deref(),
+                None,
+                None,
+                cancel.clone(),
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return Err("The user didn’t let this command run.".into()),
+            Err(error) => {
+                return Err(format!("Kuvo couldn’t ask about this command: {error}"));
             }
-            if cancel.is_cancelled() {
-                return Err("The user didn’t let this command run.".into());
-            }
+        }
+        if cancel.is_cancelled() {
+            return Err("The user didn’t let this command run.".into());
         }
 
         let id = {
@@ -448,7 +466,7 @@ impl BackgroundCommands {
         let Some(wake) = engine.agents_wake_engine() else {
             return false;
         };
-        if wake.stopped(&record.session).await {
+        if wake.stopped_by_you(&record.session).await {
             return true;
         }
         let message = finished_message(record);
@@ -477,7 +495,7 @@ impl BackgroundCommands {
         let Some(wake) = engine.agents_wake_engine() else {
             return false;
         };
-        if wake.stopped(&record.session).await {
+        if wake.stopped_by_you(&record.session).await {
             return true;
         }
         let message = interrupted_message(record);

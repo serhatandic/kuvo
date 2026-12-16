@@ -482,12 +482,16 @@ impl AgentSessionSource for Inventory {
         session: &'a str,
         caller: &'a str,
         command: &'a str,
+        folder: Option<&'a str>,
+        outside: Option<&'a str>,
         call: Option<&'a str>,
         ask: Option<&'a str>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> AgentCall<'a, bool> {
         Box::pin(async move {
-            self.runs()?.approve_command(session, caller, command, call, ask, cancel).await
+            self.runs()?
+                .approve_command(session, caller, command, folder, outside, call, ask, cancel)
+                .await
         })
     }
 

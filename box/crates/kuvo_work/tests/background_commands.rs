@@ -10,10 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use http::{HeaderMap, Method};
+use kuvo_agents::background::Background;
 use kuvo_engine::{
     AgentCall, AgentLinePrompt, AgentSessionRead, AgentSessionSource, Engine,
 };
-use kuvo_agents::background::Background;
+use kuvo_server::{
+    Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport,
+};
 use kuvo_work::work::background_commands::BackgroundCommands;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -30,6 +34,12 @@ impl Agent {
     fn new() -> Arc<Self> {
         let agent = Self::default();
         agent.allow.store(true, Ordering::SeqCst);
+        Arc::new(agent)
+    }
+
+    fn denying() -> Arc<Self> {
+        let agent = Self::default();
+        agent.allow.store(false, Ordering::SeqCst);
         Arc::new(agent)
     }
 
@@ -84,6 +94,8 @@ impl AgentSessionSource for Agent {
         session: &'a str,
         caller: &'a str,
         command: &'a str,
+        folder: Option<&'a str>,
+        outside: Option<&'a str>,
         _call: Option<&'a str>,
         _ask: Option<&'a str>,
         _cancel: CancellationToken,
@@ -92,7 +104,9 @@ impl AgentSessionSource for Agent {
             self.approvals.lock().unwrap().push(json!({
                 "session": session,
                 "caller": caller,
-                "command": command
+                "command": command,
+                "folder": folder,
+                "outside": outside
             }));
             Ok(self.allow.load(Ordering::SeqCst))
         })
@@ -376,7 +390,13 @@ async fn run_in_background_asks_as_the_conversations_shell_commands_do() {
         .unwrap();
     assert_eq!(
         agent.approvals(),
-        vec![json!({ "session": "ses_test", "caller": "ses_test", "command": "echo ok" })]
+        vec![json!({
+            "session": "ses_test",
+            "caller": "ses_test",
+            "command": "echo ok",
+            "folder": null,
+            "outside": null
+        })]
     );
 
     // A denied Settings rule refuses the command before anything is asked or run.
@@ -408,4 +428,245 @@ async fn run_in_background_asks_as_the_conversations_shell_commands_do() {
         "the approved command did not wake",
     )
     .await;
+}
+
+
+#[tokio::test]
+async fn a_blocked_command_is_refused_even_with_folder_set_to_another_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    let other = home.path().join("other");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        project.join("opencode.json"),
+        json!({"policies":[{"action":"tool.use","resource":"shell:echo forbidden*","effect":"deny"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(Background::default());
+    let mut with_folder = args("echo forbidden", "Blocked elsewhere");
+    with_folder.insert("folder".into(), json!(other));
+    let refused = commands
+        .run_tool(
+            &engine,
+            &with_folder,
+            "ses_test",
+            "ses_test",
+            &full_access_data(&project),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("Permissions"), "{refused}");
+    assert!(agent.approvals().is_empty(), "a blocked command must not ask");
+}
+
+#[tokio::test]
+async fn a_folder_outside_the_conversations_goes_by_external_directory_rules() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    let other = home.path().join("other");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(Background::default());
+    let asking = json!({
+        "id": "ses_test",
+        "location": { "directory": project },
+        "permissions": [
+            { "action": "shell", "resource": "*", "effect": "allow" },
+            { "action": "external_directory", "resource": "*", "effect": "ask" }
+        ],
+        "metadata": { "kuvo": { "applied": "fullAccess" } }
+    });
+    let mut with_folder = args("echo ok", "Outside folder");
+    with_folder.insert("folder".into(), json!(other));
+    let started = commands
+        .run_tool(
+            &engine,
+            &with_folder,
+            "ses_test",
+            "ses_test",
+            &asking,
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let expected = kuvo_agents::permissions::external_directory_pattern(&other);
+    assert_eq!(
+        agent.approvals(),
+        vec![json!({
+            "session": "ses_test",
+            "caller": "ses_test",
+            "command": "echo ok",
+            "folder": other.to_string_lossy(),
+            "outside": expected
+        })]
+    );
+
+    // An external_directory Block refuses before anything is asked or run.
+    let kept = agent.approvals().len();
+    std::fs::create_dir_all(home.path().join("box")).unwrap();
+    std::fs::write(
+        home.path().join("box/kuvo-settings-v1.json"),
+        json!({"policies":[{
+            "action":"tool.use",
+            "resource": format!("external_directory:{}", expected),
+            "effect":"deny"
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut with_folder = args("echo second", "Denied outside");
+    with_folder.insert("folder".into(), json!(other));
+    let refused = commands
+        .run_tool(
+            &engine,
+            &with_folder,
+            "ses_test",
+            "ses_test",
+            &asking,
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("Permissions"), "{refused}");
+    assert_eq!(agent.approvals().len(), kept, "a blocked folder must not ask");
+    until(
+        || agent.prompts().len() == 1 && settled(home.path(), &started.id, "done"),
+        "the outside command did not wake",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_shell_denied_subagent_role_is_refused_in_full_access() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let agent = Agent::denying();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(Background::default());
+    let refused = commands
+        .run_tool(
+            &engine,
+            &args("echo ok", "Denied role"),
+            "ses_test",
+            "ses_child",
+            &full_access_data(&project),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("didn’t let"), "{refused}");
+    assert_eq!(
+        agent.approvals(),
+        vec![json!({
+            "session": "ses_test",
+            "caller": "ses_child",
+            "command": "echo ok",
+            "folder": null,
+            "outside": null
+        })],
+        "full access still asks the conversation's source, which refuses by the role's rules"
+    );
+}
+
+#[tokio::test]
+async fn a_wake_during_a_limit_pause_is_delivered_after_the_conversation_resumes() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(home.path().join("run")).unwrap();
+    std::fs::write(
+        home.path().join("run/queues.json"),
+        json!({
+            "ses_test": {
+                "formatVersion": 1,
+                "paused": true,
+                "limitStop": { "message": "Usage limit reached." }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher: Dispatcher = routes.build(LineTiming::default());
+    let background = Background::default();
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(background.clone());
+    let started = commands
+        .run_tool(
+            &engine,
+            &args("echo ok", "Limit paused"),
+            "ses_test",
+            "ses_test",
+            &full_access_data(&project),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    until(
+        || !background.work(false).contains_key("ses_test") && settled(home.path(), &started.id, "done"),
+        "the command did not end",
+    )
+    .await;
+    assert!(agent.prompts().is_empty(), "a wake at a limit pause was sent anyway");
+    let queues: Value = serde_json::from_slice(&std::fs::read(home.path().join("run/queues.json")).unwrap()).unwrap();
+    let waiting = queues["ses_test"]["waiting"].as_array().cloned().unwrap_or_default();
+    assert_eq!(waiting.len(), 1, "{queues}");
+    let message_id = waiting[0]["id"].as_str().unwrap();
+    let payload: Value = serde_json::from_slice(
+        &std::fs::read(home.path().join("run/waiting").join(format!("{message_id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert!(payload["text"].as_str().unwrap_or_default().contains("Note: Limit paused"), "{payload}");
+    assert!(payload["text"].as_str().unwrap_or_default().contains("Background command ended"), "{payload}");
+
+    let answer = dispatcher
+        .dispatch(
+            DispatchRequest {
+                method: Method::POST,
+                path: "kuvo/sessions/ses_test/queue/resume".into(),
+                headers: HeaderMap::new(),
+                body: json!({}).to_string().into(),
+                caller: Caller::Local(Transport::Http {
+                    origin: LocalOrigin::App,
+                    internal: false,
+                }),
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    let status = answer.status;
+    let body = answer.checked_body("POST", "kuvo/sessions/ses_test/queue/resume").await;
+    assert_eq!(status, http::StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    until(|| agent.prompts().len() == 1, "the held wake was not delivered after resume").await;
+    let prompts = agent.prompts();
+    let text = prompts[0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("Note: Limit paused"), "{text}");
+    assert!(text.contains("Background command ended"), "{text}");
 }

@@ -234,13 +234,12 @@ pub enum Standing {
     ByMode,
 }
 
-pub async fn command_standing(
+async fn loaded_policy(
     home: &Path,
     location: ConfigLocation,
     folder: &Path,
     session_rules: &[serde_json::Value],
-    command: &str,
-) -> std::io::Result<Standing> {
+) -> std::io::Result<Policy> {
     let layers = {
         let folder = folder.to_owned();
         tokio::task::spawn_blocking(move || turn::project_layers(&folder)).await?
@@ -251,6 +250,65 @@ pub async fn command_standing(
         .iter()
         .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
         .collect();
+    Ok(policy)
+}
+
+/// Whether `folder` lies outside the conversation's `conversation_folder`, by its spelling or
+/// its real path.
+pub fn folder_outside(conversation_folder: &Path, folder: &Path) -> bool {
+    if normalized(folder).starts_with(normalized(conversation_folder)) {
+        return false;
+    }
+    match (conversation_folder.canonicalize(), folder.canonicalize()) {
+        (Ok(conversation), Ok(folder)) => !folder.starts_with(conversation),
+        _ => true,
+    }
+}
+
+/// The folder pattern `external_directory` rules are matched against for `folder`.
+pub fn external_directory_pattern(folder: &Path) -> String {
+    policy_name(&normalized(folder).join("*"))
+}
+
+/// Where running a command in `folder` stands for a conversation whose own folder is
+/// `conversation_folder`: inside it asks nothing, while outside it goes by the same
+/// `external_directory` Blocks and rules the shell tool uses. Its Blocks and project layers come
+/// from `conversation_folder`, never from `folder`.
+pub async fn folder_standing(
+    home: &Path,
+    location: ConfigLocation,
+    conversation_folder: &Path,
+    session_rules: &[serde_json::Value],
+    folder: &Path,
+) -> std::io::Result<Standing> {
+    if !folder_outside(conversation_folder, folder) {
+        return Ok(Standing::Allowed);
+    }
+    let policy = loaded_policy(home, location, conversation_folder, session_rules).await?;
+    let pattern = external_directory_pattern(folder);
+    let names = [pattern.as_str()];
+    let blocks = policy.blocks.as_deref().unwrap_or_default();
+    let rules = policy.agent_rules.iter().chain(&policy.session_rules);
+    if strictest(blocks.iter(), "external_directory", &names) == Some(Effect::Deny)
+        || strictest(rules.clone(), "external_directory", &names) == Some(Effect::Deny)
+    {
+        return Ok(Standing::Refused);
+    }
+    match strictest(rules, "external_directory", &names) {
+        Some(Effect::Allow) => Ok(Standing::Allowed),
+        Some(Effect::Ask) | None => Ok(Standing::Asks),
+        Some(Effect::Deny) => Ok(Standing::Refused),
+    }
+}
+
+pub async fn command_standing(
+    home: &Path,
+    location: ConfigLocation,
+    folder: &Path,
+    session_rules: &[serde_json::Value],
+    command: &str,
+) -> std::io::Result<Standing> {
+    let mut policy = loaded_policy(home, location, folder, session_rules).await?;
     let ask = PermissionAsk {
         id: String::new(),
         tool_call_id: None,
