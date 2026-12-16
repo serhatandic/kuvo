@@ -143,6 +143,15 @@ fn is_zero(revision: &u32) -> bool {
 }
 
 impl Input {
+    /// A command-result notice Kuvo made to wake a conversation whose command ended.
+    pub(crate) fn is_command_result(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("kuvo"))
+            .and_then(|kuvo| kuvo.get("commandResult"))
+            == Some(&Value::Bool(true))
+    }
+
     /// The selected/handed-over message goes first on the next resident.
     pub fn keep_for_next(&mut self) -> bool {
         let changed = !self.held || self.delivery != Delivery::Steer;

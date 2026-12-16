@@ -1810,6 +1810,40 @@ impl Service {
                 }
             }
             Command::RoutineAdmitted { session, input } => {
+                if input.is_command_result() {
+                    if state.conversation(&session).routine_stopped
+                        || state.conversation(&session).retired
+                    {
+                        let id = input.id.clone();
+                        let removed = self
+                            .store
+                            .edit_line(&session, move |line| {
+                                let removed = line.take(&id).is_some();
+                                (removed, removed)
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                            .unwrap_or(false);
+                        if removed {
+                            let _ = self.events.send(InboxEvent::Cancelled {
+                                session,
+                                id: input.id,
+                            });
+                        }
+                        return;
+                    }
+                    if let Ok(Some(line)) = self.store.line(&session).await
+                        && let Some(waiting) = line.iter().find(|waiting| waiting.id == input.id)
+                    {
+                        let _ = self.events.send(InboxEvent::Enqueued {
+                            session: session.clone(),
+                            input: Box::new(waiting.clone()),
+                        });
+                    }
+                    self.wake(state, &session).await;
+                    return;
+                }
                 if let Some(at) = input.routine_at() {
                     self.arm_routine(state, &session, at);
                 }

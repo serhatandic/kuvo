@@ -12,6 +12,7 @@ pub use migration::migrate;
 mod own_runs;
 mod rewind;
 mod shell_output;
+mod shells;
 pub mod server;
 mod thread;
 mod titles;
@@ -319,6 +320,14 @@ impl Agent for OpenCode {
         Box::pin(async move {
             let threads = self.threads.lock().await;
             Ok(threads.keys().cloned().collect())
+        })
+    }
+
+    fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads.get(&session).is_some_and(|thread| thread.keeps_working()))
         })
     }
 

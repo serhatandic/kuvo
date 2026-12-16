@@ -63,6 +63,11 @@ already belong to a prompt. If the resident refuses the turn after Stop or durin
 watcher interrupts it. The watcher can miss a run that begins during a gap in the event feed or a
 resident restart. See `agents-opencode-own-turns.test.mjs`.
 
+A shell command it left running also keeps the conversation and its server alive. When it ends, Kuvo
+reports it in the conversation's background work, and if OpenCode doesn't continue on its own, Kuvo
+starts one turn with the command's exit status and last lines of output (`opencode/shells.rs`). A
+conversation you stopped starts none.
+
 The retired engine-conversation test (`engine-steering.test.mjs`) no longer applies: Kuvo
 does not run turns through that path. `agents-opencode.test.mjs` checks next-step steering on
 the computer's OpenCode server, including a tool finishing while a turn is still running.
