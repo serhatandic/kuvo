@@ -124,7 +124,10 @@ test("Grok's launch plugin makes every subagent call run in the background", { t
     assert.ok(folder, JSON.stringify(folders));
     const config = JSON.parse(fs.readFileSync(path.join(folder, "hooks", "hooks.json"), "utf8"));
     const group = config.hooks.PreToolUse[0];
-    assert.match(group.matcher, /spawn_subagent/);
+    assert.equal(group.matcher, "^(Task|spawn_subagent|Agent)$");
+    const matches = new RegExp(group.matcher);
+    for (const name of ["Task", "spawn_subagent", "Agent"]) assert.equal(matches.test(name), true, name);
+    for (const name of ["TaskCreate", "TaskUpdate", "TaskList", "TaskOutput", "Bash"]) assert.equal(matches.test(name), false, name);
     const handler = group.hooks[0];
     assert.equal(handler.type, "command");
     assert.deepEqual(handler.args, ["hook-grok"]);
@@ -144,7 +147,8 @@ test("Grok's launch plugin makes every subagent call run in the background", { t
       },
     });
     const task = { ...event, toolName: "Task", toolInput: { description: "Review", prompt: "Review it" } };
-    const taskReply = spawnSync(handler.command, handler.args, { input: JSON.stringify(task) + "\n", encoding: "utf8" });
+    const taskReply = spawnSync(handler.command, handler.args, { input: JSON.stringify(task, null, 2) + "\n", encoding: "utf8" });
+    assert.equal(taskReply.status, 0, taskReply.stderr);
     assert.deepEqual(JSON.parse(taskReply.stdout), {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -155,6 +159,10 @@ test("Grok's launch plugin makes every subagent call run in the background", { t
     const otherReply = spawnSync(handler.command, handler.args, { input: JSON.stringify(other) + "\n", encoding: "utf8" });
     assert.equal(otherReply.status, 0, otherReply.stderr);
     assert.equal(otherReply.stdout.trim(), "");
+    const oversized = JSON.stringify({ ...event, toolInput: { ...input, prompt: "x".repeat(1024 * 1024) } });
+    const oversizedReply = spawnSync(handler.command, handler.args, { input: oversized + "\n", encoding: "utf8" });
+    assert.equal(oversizedReply.status, 0, oversizedReply.stderr);
+    assert.equal(oversizedReply.stdout.trim(), "");
   } finally { await acp.close(); }
 });
 

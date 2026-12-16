@@ -55,16 +55,30 @@ pub fn grok_pre_tool_use(event: &Value) -> Option<Value> {
         .map(|updated| pre_tool_use(None, Some(updated)))
 }
 
+/// The most stdin bytes a hook event may hold; a larger payload is left alone.
+const MAX_HOOK_INPUT: usize = 1024 * 1024;
+
+/// Grok's hook reply for one whole event payload, or none when it is over the cap or not a
+/// subagent call.
+fn grok_hook_reply(input: &str) -> Option<Value> {
+    if input.len() > MAX_HOOK_INPUT {
+        return None;
+    }
+    let event = serde_json::from_str::<Value>(input).ok()?;
+    grok_pre_tool_use(&event)
+}
+
 /// Runs Grok's hook for one event on stdin and writes its reply to stdout, if there is one.
 pub fn run_grok_hook() -> std::io::Result<()> {
-    use std::io::{BufRead, Write};
+    use std::io::{Read, Write};
 
-    let mut line = String::new();
-    std::io::BufReader::new(std::io::stdin().lock()).read_line(&mut line)?;
-    let Ok(event) = serde_json::from_str::<Value>(&line) else {
+    let mut input = String::new();
+    let stdin = std::io::stdin();
+    let mut bounded = stdin.lock().take(MAX_HOOK_INPUT as u64 + 1);
+    if bounded.read_to_string(&mut input).is_err() {
         return Ok(());
-    };
-    let Some(reply) = grok_pre_tool_use(&event) else {
+    }
+    let Some(reply) = grok_hook_reply(&input) else {
         return Ok(());
     };
     let mut out = std::io::stdout().lock();
@@ -116,5 +130,42 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn pretty_printed_multi_line_input_is_still_rewritten() {
+        let event = json!({
+            "hookEventName": "pre_tool_use",
+            "toolName": "spawn_subagent",
+            "toolInput": {
+                "description": "Review",
+                "prompt": "Check it",
+            },
+        });
+        let pretty = serde_json::to_string_pretty(&event).unwrap();
+        assert!(pretty.lines().count() > 1);
+        assert_eq!(
+            grok_hook_reply(&pretty),
+            Some(json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": {
+                    "description": "Review",
+                    "prompt": "Check it",
+                    "run_in_background": true,
+                },
+            }}))
+        );
+    }
+
+    #[test]
+    fn an_oversized_input_is_left_alone() {
+        let event = json!({
+            "hookEventName": "pre_tool_use",
+            "toolName": "spawn_subagent",
+            "toolInput": {"prompt": "x".repeat(MAX_HOOK_INPUT)},
+        });
+        let text = event.to_string();
+        assert!(text.len() > MAX_HOOK_INPUT);
+        assert_eq!(grok_hook_reply(&text), None);
     }
 }

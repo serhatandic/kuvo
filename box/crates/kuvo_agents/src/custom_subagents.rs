@@ -315,7 +315,7 @@ impl Subagents {
             let hooks = json!({
                 "hooks": {
                     "PreToolUse": [{
-                        "matcher": "Task|spawn_subagent|Agent",
+                        "matcher": "^(Task|spawn_subagent|Agent)$",
                         "hooks": [{
                             "type": "command",
                             "command": binary,
