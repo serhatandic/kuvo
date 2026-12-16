@@ -490,6 +490,24 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn approve_command<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a str,
+        command: &'a str,
+        folder: Option<&'a str>,
+        outside: Option<&'a str>,
+        call: Option<&'a str>,
+        ask: Option<&'a str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.runs()?
+                .approve_command(session, caller, command, folder, outside, call, ask, cancel)
+                .await
+        })
+    }
+
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         let mut pending = self.running.as_ref()?.asks().pending();
         let (tell, waiting) = watch::channel(Arc::new(waiting_now(&pending.borrow_and_update())));

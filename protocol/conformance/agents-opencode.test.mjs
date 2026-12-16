@@ -327,10 +327,10 @@ describe("OpenCode conversations", { skip }, () => {
     let rows;
     try { rows = await answered(id, "Added it."); } finally { clearInterval(allowing); }
     const offered = (lastTurn()?.tools ?? []).map(tool => tool.function?.name ?? tool.name);
-    for (const name of ["kuvo_find_tools", "kuvo_call_tool", "kuvo_queue_show", "kuvo_queue_update"]) assert.ok(offered.includes(name), JSON.stringify(offered));
+    for (const name of ["kuvo_find_tools", "kuvo_call_tool", "kuvo_queue_show", "kuvo_queue_update", "kuvo_run_in_background"]) assert.ok(offered.includes(name), JSON.stringify(offered));
     // (A plain session's are those of any agent: no bot's tools either.)
     for (const name of ["kuvo_queue_labels", "kuvo_browser_navigate", "kuvo_kuvo_help", "kuvo_start_session", "kuvo_show_file", "kuvo_schedule_wake_up"]) assert.ok(!offered.includes(name), JSON.stringify(offered));
-    assert.equal(offered.filter(name => name.startsWith("kuvo_")).length, 11, JSON.stringify(offered));
+    assert.equal(offered.filter(name => name.startsWith("kuvo_")).length, 12, JSON.stringify(offered));
     const steps = tools(rows);
     const found = steps.find(part => part.name === "kuvo_find_tools");
     assert.equal(found?.state?.status, "completed", JSON.stringify(steps).slice(0, 3000));

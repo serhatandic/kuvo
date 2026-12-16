@@ -1938,6 +1938,7 @@ dependencies = [
  "icu_locale_core",
  "icu_provider",
  "jiff",
+ "kuvo_agents",
  "kuvo_engine",
  "kuvo_os",
  "kuvo_peers",

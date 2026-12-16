@@ -37,6 +37,7 @@ pub const LISTED: &[&str] = &[
     "send_message",
     "read_conversation",
     "plan_limits",
+    "run_in_background",
 ];
 /// Listed for a bot as well, which leads sessions, shows what they made and comes back on its own
 /// (each called over a hundred times by a bot in those two weeks).

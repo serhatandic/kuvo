@@ -26,6 +26,7 @@ icu_datetime = { version = "2", default-features = false, features = ["compiled_
 icu_locale_core = "2"
 # Recap formatters live across the resident's asynchronous memory updates.
 icu_provider = { version = "2", features = ["sync"] }
+kuvo_agents = { path = "../kuvo_agents" }
 kuvo_engine = { path = "../kuvo_engine" }
 kuvo_os = { path = "../kuvo_os" }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }

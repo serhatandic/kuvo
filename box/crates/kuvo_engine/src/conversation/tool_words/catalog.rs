@@ -424,6 +424,11 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ),
     ("send_message", "Sent a message", "Sending a message"),
     (
+        "run_in_background",
+        "Started a background command",
+        "Starting a background command",
+    ),
+    (
         "schedule_wake_up",
         "Scheduled a wake-up",
         "Scheduling a wake-up",

@@ -420,6 +420,24 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Ask about a shell command one of Kuvo's own tools runs for the conversation (`command`),
+    /// by the conversation's live policy for `shell`, shown on its step `call`; `folder` is shown
+    /// on the card when the command runs somewhere else, and `outside` is the folder rule to
+    /// ask about when it lies outside the conversation's folder.
+    fn approve_command<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a str,
+        _command: &'a str,
+        _folder: Option<&'a str>,
+        _outside: Option<&'a str>,
+        _call: Option<&'a str>,
+        _ask: Option<&'a str>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// The conversation as clients read it, or `None` when the coding agents
     /// don't keep it.
     fn session<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {

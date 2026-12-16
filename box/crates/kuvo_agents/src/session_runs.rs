@@ -699,6 +699,55 @@ impl SessionRuns {
         self.approve_tool(session, caller, name, call, id, false, cancel).await
     }
 
+    /// A shell command one of Kuvo's own tools runs for the conversation, asked by its live
+    /// policy for `shell` and, when it runs outside the conversation's folder, for
+    /// `external_directory`: its Blocks, rules, mode and remembered answers, shown on step `call`.
+    pub async fn approve_command(
+        &self,
+        session: &str,
+        caller: &str,
+        command: &str,
+        folder: Option<&str>,
+        outside: Option<&str>,
+        call: Option<&str>,
+        ask_id: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        let id = format!("tool-{}", ask_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        let message = folder.map(|folder| format!("Runs in {folder}"));
+        let allowed = self
+            .approve_action(
+                session,
+                caller,
+                "shell".into(),
+                vec![command.to_owned()],
+                call,
+                id.clone(),
+                false,
+                message,
+                cancel.clone(),
+            )
+            .await?;
+        if !allowed {
+            return Ok(false);
+        }
+        let Some(outside) = outside else {
+            return Ok(true);
+        };
+        self.approve_action(
+            session,
+            caller,
+            "external_directory".into(),
+            vec![outside.to_owned()],
+            call,
+            format!("{id}-folder"),
+            false,
+            None,
+            cancel,
+        )
+        .await
+    }
+
     async fn approve_tool(
         &self,
         session: &str,
@@ -707,6 +756,33 @@ impl SessionRuns {
         call: Option<&str>,
         id: String,
         unclassified: bool,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        self.approve_action(
+            session,
+            caller,
+            kuvo_store::own_tools::named(name),
+            vec!["*".into()],
+            call,
+            id,
+            unclassified,
+            None,
+            cancel,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn approve_action(
+        &self,
+        session: &str,
+        caller: &str,
+        action: String,
+        resources: Vec<String>,
+        call: Option<&str>,
+        id: String,
+        unclassified: bool,
+        message: Option<String>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> io::Result<bool> {
         use crate::session::PermissionAsk;
@@ -740,10 +816,10 @@ impl SessionRuns {
         let ask = PermissionAsk {
             id: id.clone(),
             tool_call_id: call.map(str::to_owned),
-            action: kuvo_store::own_tools::named(name),
-            resources: vec!["*".into()],
+            action,
+            resources,
             save: vec![],
-            message: None,
+            message,
             metadata: Default::default(),
             already_weighed: false,
             unclassified,

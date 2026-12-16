@@ -35,6 +35,7 @@ async function reaches(given, why, env) {
   // the model's tool catalog when it receives list_changed.
   const offered = (await listKuvoTools(configured)).map(tool => tool.name);
   assert.ok(offered.includes("integration_list") && offered.includes("integration_call"), JSON.stringify(offered));
+  assert.ok(offered.includes("run_in_background"), "run_in_background wasn't offered: " + JSON.stringify(offered));
   const list = await callKuvoTool(configured, "integration_list");
   assert.equal(list.isError, false, JSON.stringify(list.said));
   assert.deepEqual(JSON.parse(list.text), []);

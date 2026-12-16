@@ -140,7 +140,7 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
     }
 }
 
-pub(crate) use command::command_environment;
+pub use command::command_environment;
 
 /// A file's size as people say it: "812 bytes", "34 KB", "1.2 MB".
 pub(crate) fn size_words(bytes: u64) -> String {
