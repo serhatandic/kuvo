@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When switching to a new release fails, Kuvo says what went wrong instead of stopping silently.
 - Antigravity shows each model's real context window before the first message, a summary Kuvo starts at the limit is automatic, and usage from a steered prompt still counts after a handover.
 - When a coding agent's turn ends before it reads a message you steered into it, the next message hands it those words under a heading about its own conversation, not as another agent's.
 - A long message sent to another computer that has to be cut short after a move or rollback tells the sending agent it went only in part; its reader sees where it was cut and can ask for the rest.
