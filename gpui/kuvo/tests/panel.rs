@@ -1341,6 +1341,13 @@ fn blank_page(id: &str, panel_tab: Option<&str>) -> serde_json::Value {
     page
 }
 
+fn page_at(id: &str, panel_tab: &str, url: &str, title: &str) -> serde_json::Value {
+    json!({
+        "targetId": id, "panelTab": panel_tab, "url": url, "title": title,
+        "loading": false, "canGoBack": false, "canGoForward": false, "working": false
+    })
+}
+
 #[gpui::test]
 fn an_html_file_from_a_conversation_opens_as_a_page_in_the_browser_and_text_stays_in_the_editor(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1364,14 +1371,13 @@ fn an_html_file_from_a_conversation_opens_as_a_page_in_the_browser_and_text_stay
     assert_eq!(created[0]["path"], json!(html));
     assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty(), "a preview never opens in a normal profile tab");
     let tab = created[0]["tab"].as_str().expect("preview tab id").to_owned();
-    stand_in.browser_pages(json!({ "active": "P", "pages": [blank_page("A", None), blank_page("P", Some(&tab))] }));
+    let html_url = kuvo_box::pictures::file_uri(&html);
+    stand_in.browser_pages(json!({ "active": "P", "pages": [blank_page("A", None), page_at("P", &tab, &html_url, "Page")] }));
     cx.run_until_parked();
     let browser = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).expect("the browser tab");
     assert_eq!(browser.read_with(cx, |view, _| view.state()), BrowserState::Open);
-    assert_eq!(
-        stand_in.browser_sent_of("Kuvo.go").last().map(|go| (go["targetId"].clone(), go["input"].clone())),
-        Some((json!("P"), json!(kuvo_box::pictures::file_uri(&html))))
-    );
+    assert_eq!(browser.read_with(cx, |view, _| view.page().map(|page| (page.target_id.clone(), page.url.clone()))), Some(("P".into(), html_url)));
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty(), "the preview tab loads the file itself");
 
     workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&htm, window, cx));
     cx.run_until_parked();
@@ -1379,12 +1385,11 @@ fn an_html_file_from_a_conversation_opens_as_a_page_in_the_browser_and_text_stay
     let created = stand_in.browser_sent_of("Kuvo.newPreviewTab");
     assert_eq!(created.len(), 2);
     let tab = created[1]["tab"].as_str().expect("preview tab id").to_owned();
-    stand_in.browser_pages(json!({ "active": "Q", "pages": [blank_page("A", None), blank_page("P", Some("old")), blank_page("Q", Some(&tab))] }));
+    let htm_url = kuvo_box::pictures::file_uri(&htm);
+    stand_in.browser_pages(json!({ "active": "Q", "pages": [blank_page("A", None), blank_page("P", Some("old")), page_at("Q", &tab, &htm_url, "Page two")] }));
     cx.run_until_parked();
-    assert_eq!(
-        stand_in.browser_sent_of("Kuvo.go").last().map(|go| (go["targetId"].clone(), go["input"].clone())),
-        Some((json!("Q"), json!(kuvo_box::pictures::file_uri(&htm))))
-    );
+    assert_eq!(browser.read_with(cx, |view, _| view.page().map(|page| (page.target_id.clone(), page.url.clone()))), Some(("Q".into(), htm_url)));
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
 
     workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&txt, window, cx));
     cx.run_until_parked();
@@ -1434,13 +1439,78 @@ fn a_unc_html_path_never_opens_as_a_page(cx: &mut TestAppContext) {
     stand_in.set_elsewhere(true);
     stand_in.browser_overview();
     stand_in.browser_pages(json!({ "active": "A", "pages": [blank_page("A", None)] }));
-    let path = r"\\server\share\page.html";
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(path, window, cx));
-    cx.run_until_parked();
-    assert_eq!(showing(&workspace, cx), Some(Kind::File(path.into())));
-    assert!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).is_none());
+    for path in [r"\\server\share\page.html", r"//server/share/page.html", r"/\server\share\page.html", r"\/server/share\page.html"] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(path, window, cx));
+        cx.run_until_parked();
+        assert_eq!(showing(&workspace, cx), Some(Kind::File(path.into())));
+        let has_browser_tab = workspace.read_with(cx, |workspace, cx| {
+            workspace.panel().read(cx).strip().is_some_and(|strip| strip.tabs().iter().any(|tab| matches!(tab.kind, Kind::Browser(_))))
+        });
+        assert!(!has_browser_tab, "{path} never opens a browser tab");
+    }
     assert!(stand_in.browser_sent().is_empty());
+}
+
+#[gpui::test]
+fn a_preview_reconnecting_while_created_retries_as_a_preview(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({ "active": "A", "pages": [blank_page("A", None)] }));
+    let root = website();
+    let html = format!("{root}/index.html");
+    stand_in.put_file(&html, b"<!doctype html><title>Page</title><h1>Hello</h1>".to_vec());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&html, window, cx));
+    cx.run_until_parked();
+    let created = stand_in.browser_sent_of("Kuvo.newPreviewTab");
+    assert_eq!(created.len(), 1);
+    let tab = created[0]["tab"].as_str().expect("preview tab id").to_owned();
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    let created = stand_in.browser_sent_of("Kuvo.newPreviewTab");
+    assert_eq!(created.len(), 2, "the reconnect retries the preview");
+    assert_eq!(created[1]["tab"], json!(tab));
+    assert_eq!(created[1]["path"], json!(html));
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty(), "never a normal tab");
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+
+    let url = kuvo_box::pictures::file_uri(&html);
+    stand_in.browser_pages(json!({ "active": "P", "pages": [blank_page("A", None), page_at("P", &tab, &url, "Page")] }));
+    cx.run_until_parked();
+    assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
+    let browser = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).expect("the browser tab");
+    assert_eq!(browser.read_with(cx, |view, _| view.state()), BrowserState::Open);
+    assert_eq!(browser.read_with(cx, |view, _| view.page().map(|page| page.target_id.clone())), Some("P".into()));
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+}
+
+#[gpui::test]
+fn a_preview_that_fails_while_created_opens_in_the_file_viewer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    stand_in.browser_pages(json!({ "active": "A", "pages": [blank_page("A", None)] }));
+    let root = website();
+    let html = format!("{root}/index.html");
+    stand_in.put_file(&html, b"<!doctype html><title>Page</title><h1>Hello</h1>".to_vec());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&html, window, cx));
+    cx.run_until_parked();
+    assert_eq!(stand_in.browser_sent_of("Kuvo.newPreviewTab").len(), 1);
+
+    stand_in.browser_running(false);
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(showing(&workspace, cx), Some(Kind::File(html.clone())));
+    let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).expect("the file tab");
+    assert!(matches!(file.read_with(cx, |file, _| file.read().clone()), Load::Ready(Shown::Text { .. })));
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty(), "never a normal tab");
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
 }
 
 #[gpui::test]

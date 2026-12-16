@@ -1191,15 +1191,81 @@ test("a local HTML preview opens in an isolated browser context and blocks loopb
       ["loopback-v4","http://127.0.0.1:9/"],
       ["loopback-v6","http://[::1]:9/"],
       ["loopback-name","http://localhost:9/"],
+      ["unspecified-v4","http://0.0.0.0:9/"],
+      ["loopback-mapped","http://[::ffff:127.0.0.1]:9/"],
       ["outside-folder",pathToFileURL(outside).href],
       ["other-host","file://other.test/share/page.html"],
+      ["unparseable","not a url"],
     ]) {
       assert.equal((await decided(requestId,address)).blocked,true,address);
     }
     assert.equal((await decided("inside-folder",pathToFileURL(asset).href)).blocked,false);
+    // A popup from a preview is closed before it runs; a worker is held with the preview's file
+    // rules before it runs.
+    const commandLog=()=>chrome.step("log");
+    const beforePopup=(await commandLog()).length;
+    await chrome.step("attached",{id:targetId,session:"popup-session",targetId:"popup-1",type:"page"});
+    await until(async()=>(await commandLog()).slice(beforePopup).some(command=>command.method==="Target.closeTarget"&&command.params.targetId==="popup-1"),"The preview's popup wasn't closed");
+    const popupCommands=(await commandLog()).slice(beforePopup);
+    assert.ok(!popupCommands.some(command=>command.method==="Runtime.runIfWaitingForDebugger"&&command.sessionId==="popup-session"));
+    const beforeWorker=(await commandLog()).length;
+    await chrome.step("attached",{id:targetId,session:"worker-1",targetId:"worker-1",type:"worker"});
+    const workerLog=await until(async()=>{
+      const found=(await commandLog()).slice(beforeWorker).filter(command=>command.sessionId==="worker-1");
+      return found.some(command=>command.method==="Runtime.runIfWaitingForDebugger")&&found;
+    },"The preview's worker wasn't run");
+    const enableAt=workerLog.findIndex(command=>command.method==="Fetch.enable");
+    const runAt=workerLog.findIndex(command=>command.method==="Runtime.runIfWaitingForDebugger");
+    assert.ok(enableAt>=0&&runAt>=0&&enableAt<runAt,JSON.stringify(workerLog));
     tabs.view.send({id:999,method:"Kuvo.newPreviewTab",params:{panel:"ses_preview",tab:"preview-folder",path:work}});
     assert.ok((await tabs.view.until(m=>m.id===999)).error,"a folder is not a regular HTML file");
   } finally {await tabs.close();}
+});
+
+test("a local HTML preview loads its sibling file but its network fetch and WebSocket fail",{timeout:90000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),http=await import("node:http"),{once}=await import("node:events"),{pathToFileURL}=await import("node:url");
+  const {write}=await import("./adapter.mjs");
+  const box=await computer("Preview network",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
+  const work=path.join(box.home,"work");
+  write(path.join(work,"sibling.js"),'window.siblingLoaded="yes";');
+  let hits=0;
+  const server=http.createServer((request,response)=>{hits++;response.end("server");});
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);}));
+  const port=server.address().port;
+  const html=path.join(work,"index.html");
+  write(html,`<!doctype html><title>Loading</title><script src="sibling.js"></script><script>
+    const result={};
+    async function run(){
+      result.fetch=await fetch("http://127.0.0.1:${port}/fetch").then(()=>"opened",()=>"blocked");
+      result.socket=await new Promise(resolve=>{
+        const ws=new WebSocket("ws://127.0.0.1:${port}/ws");
+        let done=false;const end=value=>{if(!done){done=true;resolve(value);}};
+        ws.onopen=()=>end("opened");ws.onerror=()=>end("blocked");ws.onclose=()=>end("blocked");
+        setTimeout(()=>end("blocked"),4000);
+      });
+      result.sibling=window.siblingLoaded==="yes"?"loaded":"failed";
+      document.title=JSON.stringify(result);
+    }
+    run();
+  </script>`);
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready();
+  await box.connect(record)("GET","kuvo/info");
+  const view=await openView(record);
+  try{
+    await view.until(m=>m.method==="Kuvo.hello");
+    view.send({id:1,method:"Kuvo.newPreviewTab",params:{panel:"ses_preview",tab:"real-preview",path:html}});
+    const created=await view.until(m=>m.id===1);
+    assert.ok(created.result,JSON.stringify(created));
+    const targetId=created.result.targetId;
+    const pages=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===targetId&&p.title.includes('"sibling"')));
+    const page=pages.params.pages.find(p=>p.targetId===targetId);
+    assert.equal(page.url,pathToFileURL(html).href);
+    assert.deepEqual(JSON.parse(page.title),{fetch:"blocked",socket:"blocked",sibling:"loaded"});
+    assert.equal(hits,0,"the preview reached the loopback server");
+  }finally{await view.close();}
 });
 
 test("closing a popup goes back to the page that opened it, and an older fact doesn't bring a closed tab back",tabCases,async t=>{

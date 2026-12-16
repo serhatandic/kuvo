@@ -11,7 +11,7 @@ function tabsChrome() {
   return `#!${process.execPath}
 const fs=require("node:fs"),http=require("node:http");
 if(process.argv.includes("--version")){console.log("Google Chrome for Testing ${tabsChromeVersion}");process.exit(0);}
-const tabs=new Map(),calls={},fetchOutcomes=[];
+const tabs=new Map(),calls={},fetchOutcomes=[],log=[],childSessions=new Set();
 let next=0,nextContext=0;
 const say=message=>fs.writeSync(4,JSON.stringify(message)+"\\0");
 const tell=(method,params,tab)=>say({method,params,...(tab?{sessionId:"session-"+tab.id}:{})});
@@ -41,9 +41,10 @@ function load(tab,url){
 }
 function answer({id,method,params,sessionId}){
   calls[method]=(calls[method]||0)+1;
+  log.push({method,sessionId,params});
   const refuse=message=>say({id,...(sessionId?{sessionId}:{}),error:{code:-32602,message}});
   let tab=sessionId?tabs.get(sessionId.slice("session-".length)):null,after=null,result={};
-  if(sessionId&&!tab)return refuse("Session with given id not found.");
+  if(sessionId&&!tab&&!childSessions.has(sessionId))return refuse("Session with given id not found.");
   if(params.targetId){tab=tabs.get(params.targetId);if(!tab)return refuse("No target with given id found");}
   switch(method){
     case "Browser.getVersion":result={product:"Chrome/${tabsChromeVersion}"};break;
@@ -102,6 +103,8 @@ const steps={
   vanishes:({id})=>{const tab=tabs.get(id);tabs.delete(id);return info(tab);},
   paused:({id,requestId,url})=>tell("Fetch.requestPaused",{requestId,request:{url}},{id}),
   fetch:()=>fetchOutcomes,
+  log:()=>log,
+  attached:({id,session,type,targetId})=>{childSessions.add(session);tell("Target.attachedToTarget",{sessionId:session,targetInfo:{targetId:targetId??session,type,attached:false},waitingForDebugger:true},{id});},
   tell:({method,params,id})=>tell(method,params,id&&{id}),
 };
 const control=http.createServer((request,response)=>{

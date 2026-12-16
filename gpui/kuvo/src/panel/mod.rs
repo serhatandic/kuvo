@@ -717,8 +717,7 @@ impl SidePanel {
     fn open_preview_page(&mut self, path: &str, cx: &mut Context<Self>) {
         self.open(Kind::Browser(0), cx);
         if let Some(browser) = self.browser() {
-            let address = kuvo_box::pictures::file_uri(path);
-            browser.update(cx, |view, cx| view.open_preview(path.to_owned(), address, cx));
+            browser.update(cx, |view, cx| view.open_preview(path.to_owned(), cx));
         }
     }
 
@@ -1017,6 +1016,7 @@ impl SidePanel {
                 BrowserEvent::Changed => cx.notify(),
                 BrowserEvent::SelectPanelTab(id) if this.key == key => this.show_browser_page(BrowserPage::Personal(Some(id.clone())), cx),
                 BrowserEvent::SelectAgentTab(target) if this.key == key => this.show_browser_page(BrowserPage::Agent(target.clone()), cx),
+                BrowserEvent::PreviewFailed(path) if this.key == key => this.open(Kind::File(path.clone()), cx),
                 _ => {}
             }
         }));
@@ -1365,7 +1365,10 @@ fn opens_as_page(path: &str, has_preview: bool) -> bool {
     if !has_preview {
         return false;
     }
-    let local = (path.starts_with('/') && !path.starts_with("//"))
+    if matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..]) {
+        return false;
+    }
+    let local = path.starts_with('/')
         || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
     if !local {
         return false;

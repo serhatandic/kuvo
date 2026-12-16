@@ -118,16 +118,13 @@ impl Access {
     }
 }
 
-/// Whether a `file:` address names this computer (an empty host, `localhost` or `127.0.0.1`).
-/// Any other host is refused before its path is looked at.
+/// Whether a `file:` address names this computer (an empty host only). Any other host is refused
+/// before its path is looked at.
 pub(super) fn local_file_host(url: &Url) -> bool {
     if url.scheme() != "file" {
         return false;
     }
-    match url.host_str() {
-        None | Some("") => true,
-        Some(host) => host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1",
-    }
+    matches!(url.host_str(), None | Some(""))
 }
 
 /// The file a `file:` address names, checked for a local host before looking its path up.
@@ -167,12 +164,13 @@ pub(super) fn is_loopback(url: &Url) -> bool {
             let name = name.trim_end_matches('.').to_ascii_lowercase();
             name == "localhost" || name.ends_with(".localhost")
         }
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
         Some(url::Host::Ipv6(ip)) => {
             ip.is_loopback()
+                || ip.is_unspecified()
                 || ip
                     .to_ipv4_mapped()
-                    .is_some_and(|ip| ip.is_loopback())
+                    .is_some_and(|ip| ip.is_loopback() || ip.is_unspecified())
         }
         None => false,
     }
@@ -247,9 +245,8 @@ mod tests {
         assert!(result.is_err());
         assert!(!looked_up, "the path must not be looked up for another host");
         assert!(local_file_path(&url).is_err());
-        assert_eq!(local_file_path(&Url::parse("file:///work/page.html").unwrap()).unwrap().is_some(), true);
-        assert!(local_file_path(&Url::parse("file://localhost/work/page.html").unwrap()).is_ok());
-        assert!(local_file_path(&Url::parse("file://127.0.0.1/work/page.html").unwrap()).is_ok());
+        assert!(local_file_path(&Url::parse("file:///work/page.html").unwrap()).unwrap().is_some());
+        assert!(local_file_path(&Url::parse("file://127.0.0.1/work/page.html").unwrap()).is_err());
     }
 
     #[test]
@@ -259,8 +256,11 @@ mod tests {
             "https://app.localhost/",
             "http://127.0.0.1/",
             "http://127.2.3.4/",
+            "http://0.0.0.0/",
             "http://[::1]/",
+            "http://[::]/",
             "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:0.0.0.0]/",
         ] {
             assert!(is_loopback(&Url::parse(address).unwrap()), "{address}");
         }

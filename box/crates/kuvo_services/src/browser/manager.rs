@@ -448,22 +448,30 @@ impl Living {
                             live.publish().await;
                             live.changed.notify_waiters();
                             // A file request held in what was missed would wait for good: let go
-                            // of what's held, and hold what comes next again.
-                            let sessions: Vec<(String, Option<PathBuf>)> = {
+                            // of what's held, and hold what comes next again. A preview can't be
+                            // safely re-held after missing its events: close it instead of ever
+                            // disabling its rules.
+                            let (previews, sessions): (Vec<String>, Vec<String>) = {
                                 let tabs = live.tabs.lock().await;
+                                let previews = tabs.preview_targets.keys().cloned().collect();
                                 let pages = tabs
                                     .attached
                                     .iter()
-                                    .map(|(target, session)| (session.clone(), tabs.preview_folder_for(target)));
+                                    .filter(|(target, _)| tabs.preview_folder_for(target).is_none())
+                                    .map(|(_, session)| session.clone());
                                 let frames = tabs
                                     .frame_sessions
                                     .iter()
-                                    .map(|(session, target)| (session.clone(), tabs.preview_folder_for(target)));
-                                pages.chain(frames).collect()
+                                    .filter(|(_, target)| tabs.preview_folder_for(target).is_none())
+                                    .map(|(session, _)| session.clone());
+                                (previews, pages.chain(frames).collect())
                             };
-                            for (session, preview) in sessions {
+                            for target in previews {
+                                let _ = live.close_page(&target).await;
+                            }
+                            for session in sessions {
                                 let _ = live.pipe.call("Fetch.disable", json!({}), Some(&session)).await;
-                                let _ = live.hold_files(&session, preview.as_deref()).await;
+                                let _ = live.hold_files(&session, None).await;
                             }
                         } else {
                             break;
@@ -685,7 +693,14 @@ impl Living {
     async fn create_preview_target(&self, folder: &Path) -> io::Result<String> {
         let created = self
             .pipe
-            .call("Target.createBrowserContext", json!({}), None)
+            .call(
+                "Target.createBrowserContext",
+                json!({
+                    "proxyServer": "http://127.0.0.1:9",
+                    "proxyBypassList": "<-loopback>"
+                }),
+                None,
+            )
             .await?;
         let context = created["browserContextId"]
             .as_str()
@@ -931,15 +946,46 @@ impl Living {
         };
         match event.method.as_str() {
             "Target.attachedToTarget" => {
-                if let Some(target) = target.or(frame_page)
-                    && let Some(session) = event.params["sessionId"].as_str()
-                {
-                    if event.params["targetInfo"]["type"] == "iframe" {
-                        let preview = {
-                            let mut tabs = self.tabs.lock().await;
-                            tabs.frame_sessions.insert(session.into(), target.clone());
-                            tabs.preview_folder_for(&target)
-                        };
+                let info_type = event.params["targetInfo"]["type"].as_str().unwrap_or_default();
+                let child_target = event.params["targetInfo"]["targetId"].as_str().map(str::to_owned);
+                let parent = target.or(frame_page);
+                let inherited = event.session_id.as_deref().and_then(|session| {
+                    self.preview_rules
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(session)
+                        .cloned()
+                });
+                let mut preview = match &parent {
+                    Some(parent) => {
+                        let tabs = self.tabs.lock().await;
+                        tabs.preview_folder_for(parent)
+                    }
+                    None => None,
+                };
+                if preview.is_none() {
+                    preview = inherited;
+                }
+                if let Some(session) = event.params["sessionId"].as_str() {
+                    if info_type == "page" && preview.is_some() {
+                        // A popup or new page from a preview never runs: close it before it can
+                        // ask for anything.
+                        if let Some(child) = child_target.as_deref() {
+                            let _ = self
+                                .pipe
+                                .call("Target.closeTarget", json!({"targetId":child}), None)
+                                .await;
+                        }
+                        return;
+                    }
+                    if info_type == "iframe" {
+                        if let Some(parent) = &parent {
+                            self.tabs
+                                .lock()
+                                .await
+                                .frame_sessions
+                                .insert(session.into(), parent.clone());
+                        }
                         // A frame of another site is its own process: it isn't dressed with its page.
                         let _ = self.pipe.present_as_chrome(session).await;
                         let _ = self
@@ -948,6 +994,10 @@ impl Living {
                             .await;
                         let _ = self.hold_files(session, preview.as_deref()).await;
                         let _ = self.install_passkeys(session).await;
+                    } else if preview.is_some() {
+                        // A worker (or other child) of a preview is held with the preview's file
+                        // rules before it runs.
+                        let _ = self.hold_files(session, preview.as_deref()).await;
                     }
                     if event.params["waitingForDebugger"] == true {
                         let _ = self
@@ -979,6 +1029,23 @@ impl Living {
                     let id = target.target_id.clone();
                     let mut tabs = self.tabs.lock().await;
                     if tabs.closing.contains(&id) {
+                        return;
+                    }
+                    let from_preview = target.opener_id.is_some()
+                        && (target
+                            .opener_id
+                            .as_deref()
+                            .is_some_and(|opener| tabs.preview_targets.contains_key(opener))
+                            || target
+                                .browser_context_id
+                                .as_ref()
+                                .is_some_and(|context| tabs.preview_contexts.contains_key(context)));
+                    if from_preview {
+                        drop(tabs);
+                        let _ = self
+                            .pipe
+                            .call("Target.closeTarget", json!({"targetId":id}), None)
+                            .await;
                         return;
                     }
                     // A tab not kept may be closed already, its closing still to be told: an older
@@ -1234,7 +1301,27 @@ impl Living {
                 // (A frame's request is noted on its page.)
                 let target = target.or(frame_page);
                 let request = event.params["requestId"].clone();
+                let preview = self
+                    .preview_rules
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&session)
+                    .cloned();
                 let parsed = url::Url::parse(address).ok();
+                // A preview fails closed: an address it can't parse, or a file address with no
+                // path, is refused.
+                let malformed = preview.is_some() && preview_request_malformed(parsed.as_ref());
+                if malformed {
+                    let _ = self
+                        .pipe
+                        .call(
+                            "Fetch.failRequest",
+                            json!({"requestId":request,"errorReason":"BlockedByClient"}),
+                            Some(&session),
+                        )
+                        .await;
+                    return;
+                }
                 let file = match parsed.as_ref().map(access::local_file_path) {
                     Some(Err(())) => {
                         // Another host's file address (a Windows UNC path) is refused before any
@@ -1249,15 +1336,22 @@ impl Living {
                             .await;
                         return;
                     }
-                    Some(Ok(path)) => path,
+                    Some(Ok(path)) => {
+                        if preview.is_some() && path.as_ref().is_some_and(|path| path.as_os_str().is_empty()) {
+                            let _ = self
+                                .pipe
+                                .call(
+                                    "Fetch.failRequest",
+                                    json!({"requestId":request,"errorReason":"BlockedByClient"}),
+                                    Some(&session),
+                                )
+                                .await;
+                            return;
+                        }
+                        path
+                    }
                     None => None,
                 };
-                let preview = self
-                    .preview_rules
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&session)
-                    .cloned();
                 let blocked_by_preview = preview.as_ref().is_some_and(|folder| {
                     let loopback = parsed.as_ref().is_some_and(access::is_loopback);
                     loopback || file.as_ref().is_some_and(|file| !preview_allows(folder, file))
@@ -1508,6 +1602,15 @@ impl Living {
         serde_json::from_value(answer["targetInfo"].clone()).map_err(io::Error::other)
     }
     async fn note_visit(&self, target: &Target) {
+        if self
+            .tabs
+            .lock()
+            .await
+            .preview_folder_for(&target.target_id)
+            .is_some()
+        {
+            return;
+        }
         if !target.url.starts_with("https://") && !target.url.starts_with("http://") {
             return;
         }
@@ -2031,11 +2134,36 @@ fn preview_allows(folder: &Path, file: &Path) -> bool {
     kuvo_store::secret_places::real_path(file).is_some_and(|real| real.starts_with(folder))
 }
 
+/// Whether a preview request's address is malformed: unparseable, or a `file:` address without a
+/// path.
+fn preview_request_malformed(parsed: Option<&url::Url>) -> bool {
+    match parsed {
+        None => true,
+        Some(url) => url.scheme() == "file" && url.path().is_empty(),
+    }
+}
+
 /// The real file and its folder for a local HTML preview: a regular `.html` or `.htm` file on this
 /// computer, never a network path or anything else.
 fn preview_target_folder(path: &str) -> io::Result<(PathBuf, PathBuf)> {
     let refuse = |message: &str| io::Error::other(message.to_owned());
-    if path.starts_with("\\\\") || path.starts_with("//") {
+    let bytes = path.as_bytes();
+    let network = matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]);
+    if network {
+        return Err(refuse("Only a local file can be opened as a page."));
+    }
+    #[cfg(windows)]
+    {
+        let drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\');
+        if !drive {
+            return Err(refuse("Only a local file can be opened as a page."));
+        }
+    }
+    #[cfg(not(windows))]
+    if !path.starts_with('/') {
         return Err(refuse("Only a local file can be opened as a page."));
     }
     let path = Path::new(path);
@@ -2082,7 +2210,9 @@ mod tests {
         let text = folder.path().join("notes.txt");
         fs::write(&text, "notes").unwrap();
         assert!(preview_target_folder(text.to_str().unwrap()).is_err());
-        assert!(preview_target_folder(r"\\server\share\page.html").is_err());
+        for network in [r"\\server\share\page.html", r"//server/share/page.html", r"/\server\share\page.html", r"\/server/share/page.html"] {
+            assert!(preview_target_folder(network).is_err(), "{network}");
+        }
         let photo = folder.path().join("photo.png");
         fs::write(&photo, "png").unwrap();
         assert!(preview_allows(&scope, &photo));
@@ -2090,6 +2220,15 @@ mod tests {
         let outside = other.path().join("outside.txt");
         fs::write(&outside, "outside").unwrap();
         assert!(!preview_allows(&scope, &outside));
+    }
+
+    #[test]
+    fn a_preview_refuses_an_unparseable_address_or_a_file_address_without_a_path() {
+        assert!(preview_request_malformed(None));
+        let valid = url::Url::parse("file:///work/index.html").unwrap();
+        assert!(!preview_request_malformed(Some(&valid)));
+        let web = url::Url::parse("https://example.com/").unwrap();
+        assert!(!preview_request_malformed(Some(&web)));
     }
 }
 

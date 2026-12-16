@@ -748,6 +748,9 @@ async fn command(
                 if live.secret_places.holds(&file) {
                     return Err(bad("Kuvo’s browser never opens its own private files."));
                 }
+                let file_url = url::Url::from_file_path(kuvo_os::files::node_real_path(file))
+                    .map_err(|_| bad("That file can't be opened as a page."))?
+                    .to_string();
                 let target = live.create_preview_target(&folder).await?;
                 live.tabs.lock().await.panel_tabs.insert(
                     target.clone(),
@@ -755,16 +758,21 @@ async fn command(
                 );
                 let opened = async {
                     live.refresh_targets().await?;
-                    live.use_page(&target, None).await?;
+                    let page = live.use_page(&target, None).await?;
+                    live.navigate(&page, &file_url).await?;
+                    live.navigation_state(&page).await;
                     Ok::<(), io::Error>(())
                 }
                 .await;
                 if let Err(error) = opened {
                     let context = {
                         let mut tabs = live.tabs.lock().await;
+                        let context = tabs
+                            .preview_targets
+                            .get(&target)
+                            .map(|preview| preview.context.clone());
                         tabs.panel_tabs.remove(&target);
                         tabs.forget(&target);
-                        let context = tabs.preview_targets.remove(&target).map(|preview| preview.context);
                         if let Some(context) = &context
                             && tabs.preview_targets.values().all(|preview| preview.context != *context)
                         {
