@@ -544,7 +544,7 @@ impl MarketplaceView {
                 .child(
                     div()
                         .debug_selector(|| "import-step-checking".into())
-                        .child(kuvo_ui::Empty::new("import-reading", format!("Looking for skills on {computer}…")).whole().busy(true)),
+                        .child(kuvo_ui::Empty::new("import-reading", format!("Looking for Skills on {computer}…")).whole().busy(true)),
                 )
                 .button(close_button("Cancel", cx)),
             Step::Empty => modal
