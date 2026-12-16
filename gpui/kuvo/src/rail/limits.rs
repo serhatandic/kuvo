@@ -22,9 +22,6 @@ impl Rings {
         if self.card != Some(ix) {
             self.show_card(ix, cx);
         }
-        if !self.controls.pinned {
-            self.tallest.set(px(0.));
-        }
         self.controls.pinned = true;
         self.controls.preview = None;
         self.controls.failure = None;
@@ -33,7 +30,7 @@ impl Rings {
     }
 
     pub(super) fn read_caps(&mut self, cx: &mut Context<Self>) {
-        if self.controls.pinned && !self.controls.saving && self.controls.preview.is_none() {
+        if self.card.is_some() && !self.controls.saving && self.controls.preview.is_none() && self.controls.task.is_none() {
             let client = self.client.clone();
             self.cap_request(false, move || client.account_caps(), cx);
         }
@@ -72,7 +69,7 @@ impl Rings {
     }
 
     fn adjust_cap(&mut self, event: Change, id: &str, account: &str, minutes: u32, cx: &mut Context<Self>) {
-        if self.controls.saving || !self.controls.pinned {
+        if self.controls.saving {
             return;
         }
         let snap = |x: f32| ((x * 20.).round() as u8).clamp(1, 20) * 5;
@@ -101,11 +98,12 @@ pub(super) fn track(
     controls: &Controls,
     cx: &mut Context<Rings>,
 ) -> Option<AnyElement> {
-    if !controls.pinned || line_stale(account, line, now) {
+    if line_stale(account, line, now) {
         return None;
     }
     let window = account.windows.iter().find(|window| window.id == line.window && !window.expired)?;
     let minutes = window.minutes?;
+    let key = account_key(account);
     let account = account.id.clone().filter(|id| !id.is_empty())?;
     let caps = controls.accepted.as_ref();
     let field = |t: &Thresholds| if minutes == 300 { t.session } else { t.weekly };
@@ -124,7 +122,9 @@ pub(super) fn track(
     let cap = preview.or_else(|| caps.and_then(|caps| caps.accounts.get(&account).and_then(field).or_else(|| field(&caps.default)))).unwrap_or(0);
     let off = cap == 0;
     let position = if off { 1. } else { cap as f32 / 100. };
-    let reset = resets_of(line, now)
+    let when_words = resets_of(line, now);
+    let reset = when_words
+        .as_ref()
         .map(|when| {
             let relative = line.resets.as_ref().is_some_and(|word| word.written_as.as_deref() == Some("in"));
             if relative { format!("Resets in {when}") } else { format!("Resets {when}") }
@@ -132,11 +132,17 @@ pub(super) fn track(
         .unwrap_or_default();
     let reading = (1. - line.left).clamp(0., 1.);
     let c = &cx.theme().colors;
+    let prefix = format!("card-{key}-line-{}", line.window);
+    let how = match line.tone {
+        CardTone::Danger => "danger",
+        CardTone::Warning => "warning",
+        _ => "calm",
+    };
     let track = UsageTrack {
         name: name.into(),
         reset: reset.into(),
         usage: format!("{:.0}%", reading * 100.).into(),
-        preview: if off { "Off".into() } else { format!("Pause at {cap}% used").into() },
+        preview: if off { "Off".into() } else { format!("Pause at {cap}% used") }.into(),
         slider: LimitSlider {
             reading,
             position,
@@ -149,9 +155,15 @@ pub(super) fn track(
             } else {
                 c.text
             },
+            selector: Some(format!("{prefix}-toned").into()),
         },
+        percent_selector: Some(format!("{prefix}-percent-{how}").into()),
+        reset_selector: Some(format!("{prefix}-when").into()),
+        reset_words_selector: when_words.map(|when| format!("{prefix}-when-{when}").into()),
     };
     let weak = cx.weak_entity();
+    let row_selector = prefix.clone();
+    let hint = "Drag to pause at a usage limit. Drag to the end to turn pausing off.";
     Some(
         track
             .row(cx, |strip| {
@@ -167,8 +179,10 @@ pub(super) fn track(
                 adjustable(strip, id.clone(), dragging, position, 0.05, move |event, _, cx| {
                     weak.update(cx, |this, cx| this.adjust_cap(event, &id, &account, minutes, cx)).ok();
                 })
+                .tooltip(move |_, cx| Tooltip::new(hint).build(cx))
                 .into_any_element()
             })
+            .debug_selector(move || row_selector.clone())
             .into_any_element(),
     )
 }

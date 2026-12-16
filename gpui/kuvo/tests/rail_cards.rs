@@ -313,12 +313,15 @@ fn a_single_account_starts_open(cx: &mut TestAppContext) {
     rest_on(cx, "ring-1");
     assert!(shown(cx, "ledger-codex-pin-unpinned"));
     assert!(bounds(cx, "ledger-codex").unwrap().bottom() <= bounds(cx, "card-codex-line-primary").unwrap().top());
+    let height = bounds(cx, "card-codex-line-primary").unwrap().size.height;
     for window in ["primary", "secondary"] {
         let line = bounds(cx, &format!("card-codex-line-{window}")).unwrap();
-        assert_eq!(line.size.height, px(32.), "{window}: one line");
+        assert_eq!(line.size.height, height, "{window}: one compact row");
         assert!(shown(cx, &format!("card-codex-line-{window}-percent-calm")));
+        assert!(shown(cx, &format!("usage-cap-{window}")), "{window}: its pause slider");
     }
     assert!(shown(cx, "ring-card-title") && shown(cx, "ring-card-refresh"));
+    assert!(shown(cx, "ring-card-updated-Updated 2m ago"), "its last reading, beside ↻");
     assert!(!shown(cx, "ledger-foot"), "no footer under the card");
 }
 
@@ -330,7 +333,7 @@ fn a_plan_that_needs_you_is_coloured(cx: &mut TestAppContext) {
     assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
     assert!(!shown(cx, "ledger-claude-Max-percent-warning"));
     assert!(!shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
-    assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, px(32.));
+    assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, bounds(cx, "card-claude-Max-line-seven_day").unwrap().size.height, "compact rows one height");
     click(cx, "ledger-claude-$20");
     assert!(shown(cx, "card-claude-$20-line-five_hour-percent-danger"));
     assert!(!shown(cx, "ledger-foot"), "no footer for a used-up plan");
@@ -1024,13 +1027,14 @@ fn a_partial_refresh_labels_each_limit_beside_its_own_bar(cx: &mut TestAppContex
         ("gemini-5h", "40m old", "muted"),
         ("gemini-weekly", "52m old", "muted"),
         ("3p-5h", "40m old", "muted"),
-        ("3p-weekly", "Current", "toned"),
     ] {
         let prefix = format!("card-antigravity-line-{window}");
         let age = bounds(cx, &format!("{prefix}-freshness-{label}")).expect("its own age");
         let meter = bounds(cx, &format!("{prefix}-{bar}")).expect("its own bar");
         assert!(age.right() <= meter.left() && (age.center().y - meter.center().y).abs() < px(4.));
     }
+    assert!(shown(cx, "card-antigravity-line-3p-weekly-toned"), "the current line in its colour");
+    assert!(shown(cx, "usage-cap-3p-weekly"), "its slider, where current");
     cx.executor().advance_clock(std::time::Duration::from_secs(60));
     cx.run_until_parked();
     assert!(shown(cx, "card-antigravity-line-gemini-5h-freshness-41m old"));
@@ -1095,11 +1099,11 @@ fn pinned_usage_saves_the_selected_account_once_per_drag(cx: &mut TestAppContext
     let (stand, _, cx) = open(cx, UsageSample::Cards);
     let route = "kuvo/agents/api/kuvo/usage/settings";
     rest_on(cx, "ring-1");
-    assert!(!shown(cx, "usage-cap-primary") && !shown(cx, "usage-insights"));
+    assert!(shown(cx, "usage-cap-primary") && shown(cx, "usage-insights"), "the same card on hover");
     click(cx, "ring-1");
     settle(cx);
     assert!(shown(cx, "usage-insights") && shown(cx, "usage-cap-secondary"));
-    assert!(shown(cx, "ledger-codex-pin-unpinned") && !shown(cx, "ledger-codex"));
+    assert!(shown(cx, "ledger-codex-pin-unpinned") && shown(cx, "ledger-codex"));
     click(cx, "ring-card-refresh");
     assert_eq!(stand.usage_refreshes(), 1);
     let bar = bounds(cx, "usage-cap-primary").unwrap();
@@ -1145,4 +1149,66 @@ fn pinned_usage_edits_the_week_of_the_account_selected_in_the_card(cx: &mut Test
     assert_eq!(cap["minutes"], 10080);
     assert_eq!(cap["percent"], 85);
     assert!(shown(cx, "ledger-claude-$20-selected"));
+}
+
+/// #6231: the card a ring shows on hover is the card a click keeps open, by its elements and place.
+#[gpui::test]
+fn hovering_and_clicking_a_ring_show_the_same_card(cx: &mut TestAppContext) {
+    for (ring, ids) in [
+        ("ring-1", vec![
+            "ring-card-title", "ring-card-refresh", "ring-card-updated-Updated 2m ago",
+            "ledger-codex", "ledger-codex-pin-unpinned",
+            "card-codex-line-primary", "card-codex-line-primary-percent-calm",
+            "card-codex-line-secondary", "card-codex-line-secondary-percent-calm",
+            "usage-cap-primary", "usage-cap-secondary", "usage-insights",
+        ]),
+        ("ring-0", vec![
+            "ring-card-title", "ring-card-refresh", "ring-card-updated-Updated 2m ago",
+            "ledger-rows", "ledger-claude-Max-selected", "ledger-details-claude-Max",
+            "card-claude-Max-line-five_hour", "card-claude-Max-line-five_hour-percent-calm",
+            "card-claude-Max-line-seven_day", "usage-cap-five_hour", "usage-cap-seven_day", "usage-insights",
+        ]),
+    ] {
+        let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+        rest_on(cx, ring);
+        let card = bounds(cx, "ring-card").unwrap();
+        for id in &ids {
+            assert!(shown(cx, id), "{ring} on hover shows {id}");
+        }
+        click(cx, ring);
+        settle(cx);
+        for id in &ids {
+            assert!(shown(cx, id), "{ring} clicked shows {id}");
+        }
+        assert_eq!(bounds(cx, "ring-card").unwrap(), card, "{ring}: the same card, in the same place");
+    }
+}
+
+/// #6231: every percentage is the share used, never what's left: 30% used shows 30.
+#[gpui::test]
+fn a_limits_percentage_is_the_share_used(cx: &mut TestAppContext) {
+    let (_stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-2");
+    // (Lab 27's 5-hour and week are both 30% used: 70% left.)
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    rings.update(cx, |rings, cx| rings.select_account("antigravity#lab-27".into(), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "card-antigravity-Lab 27-line-gemini-5h-percent-calm-30%"), "30% used shows 30, not 70");
+    assert!(shown(cx, "card-antigravity-Lab 27-line-gemini-weekly-percent-calm-30%"));
+    assert!(!shown(cx, "card-antigravity-Lab 27-line-gemini-5h-percent-calm-70%"), "never what's left");
+    assert!(!shown(cx, "card-antigravity-Lab 27-line-gemini-weekly-percent-calm-70%"));
+}
+
+/// #6231: resting on a pause slider explains what dragging it does, as Activity's does.
+#[gpui::test]
+fn hovering_the_pause_slider_explains_it(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-1");
+    let at = bounds(cx, "usage-cap-primary").expect("Codex's 5-hour pause slider").center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx, "tooltip-Drag to pause at a usage limit. Drag to the end to turn pausing off."), "the slider's explanation");
+    assert!(shown(cx, "ring-card"), "the card stays open under the pointer");
 }
