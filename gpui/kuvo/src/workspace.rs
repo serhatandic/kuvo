@@ -4846,12 +4846,7 @@ impl Workspace {
         if let Some(facts) = self.listing.sessions().get(session) {
             let Some(on) = &facts.on else { return Ok(self.client.clone()) };
             if !on.manages() {
-                let why = if on.away {
-                    format!("{} isn’t answering.", on.name)
-                } else {
-                    format!("You can’t change this conversation on {} right now.", on.name)
-                };
-                return Err(kuvo_box::Error::Unreachable(why));
+                return Err(kuvo_box::Error::Unreachable(session_menu::unavailable(on)));
             }
             return Ok(self.client.peer_for_owner(&on.id, &on.name));
         }
@@ -5386,6 +5381,9 @@ impl Workspace {
     }
 
     pub fn start_rename(&mut self, session: &str, anchor: PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
+        if anchor == PopoverAnchor::TitleBar && self.opened() != Some(session) {
+            return;
+        }
         let Some(client) = self.begin_session_action(session, cx) else { return };
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
@@ -5420,6 +5418,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if anchor == PopoverAnchor::TitleBar && self.opened() != Some(session) {
+            return;
+        }
         let Some(client) = self.begin_session_action(session, cx) else { return };
         if matches!(anchor, PopoverAnchor::Row(_)) {
             self.ensure_row_actions(session, false, cx);
@@ -5545,6 +5546,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.session_menu.shortcut_read = None;
         let Some(client) = self.begin_session_action(session, cx) else { return };
         let session = session.to_owned();
         if !self.live {
@@ -5563,7 +5565,7 @@ impl Workspace {
         let window_handle: AnyWindowHandle = window.window_handle();
         let owner = self.action_owner(&session).map(str::to_owned);
         let target_session = session.clone();
-        self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
+        self.session_menu.shortcut_read = Some(cx.spawn(async move |this, cx| {
             let fetch_session = target_session.clone();
             let result = cx.background_executor().spawn(async move { client.session_actions(&fetch_session) }).await;
             let _ = window_handle.update(cx, |_, window, cx| {
@@ -5592,6 +5594,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.area != Area::Sessions || self.session_menu.active_popover.is_some() {
+            return;
+        }
         if let Some(held) = actions.held {
             self.session_menu.action_error = Some(held);
             cx.notify();

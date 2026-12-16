@@ -1048,3 +1048,56 @@ fn peer_session_chat_renames_and_moves_into_its_own_project(cx: &mut TestAppCont
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().project.as_deref() == Some("key_devbox:/home/sam/billing")));
     assert!(here.seen_at("POST", "kuvo/sessions/ses_invoices/move").is_empty());
 }
+
+#[gpui::test]
+fn peer_session_row_delete_stops_when_owner_withdraws_management(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let owner = here.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, here.clone());
+    cx.simulate_resize(size(px(1280.), px(2000.)));
+    cx.run_until_parked();
+    click(cx, "session-project-ses_dark");
+    let row = bounds(cx, "session-project-ses_invoices").unwrap();
+    right_click(cx, row.center());
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    assert!(bounds(cx, "confirm-delete-popover").is_some());
+
+    // The list withdraws management before the old connection closes.
+    here.setup_away("key_devbox", NOW, false);
+    workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "confirm-delete-popover").is_none());
+    assert!(bounds(cx, "dismiss-session-error").is_some());
+    assert!(owner.seen_at("DELETE", "kuvo/sessions/ses_invoices").is_empty());
+
+    here.setup_present("key_devbox");
+    workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
+    cx.run_until_parked();
+    let row = bounds(cx, "session-project-ses_invoices").unwrap();
+    right_click(cx, row.center());
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    click(cx, "delete-go");
+    workspace.read_with(cx, |w, _| {
+        assert_eq!(w.opened(), Some("ses_dark"));
+        assert!(w.listing().facts("ses_invoices").is_none());
+        assert!(w.listing().facts("ses_releases").is_some());
+    });
+}
+
+#[gpui::test]
+fn peer_session_delete_must_not_appear_under_another_title(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let (workspace, cx) = open(cx, here);
+    click(cx, "session-project-ses_dark");
+    // A remote request's target after the user has switched conversations.
+    workspace.update_in(cx, |w, window, cx| {
+        w.trigger_session_action("ses_invoices", "delete", PopoverAnchor::TitleBar, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |w, _| w.opened() == Some("ses_dark")));
+    assert!(bounds(cx, "confirm-delete-popover").is_none());
+}

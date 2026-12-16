@@ -108,6 +108,8 @@ pub struct SessionMenu {
     pub title_menu: PopoverMenuHandle,
     pub active_popover: Option<ActivePopover>,
     pub action_error: Option<String>,
+    /// A newer shortcut supersedes the lookup, never an action already sent.
+    pub(crate) shortcut_read: Option<Task<()>>,
     pub action_tasks: Vec<Task<()>>,
 }
 
@@ -183,6 +185,22 @@ impl SessionMenu {
     }
 
     pub(crate) fn mark_changed_actions(&mut self, previous: &Listing, current: &Listing) {
+        // A confirmation belongs to the computer that supplied it, even when
+        // another computer takes over the same row while the question is open.
+        if let Some(popover) = &self.active_popover {
+            let id = popover.session();
+            let was = previous.computer_of(id);
+            let now = current.computer_of(id);
+            if !current.sessions().contains_key(id) {
+                self.active_popover = None;
+            } else if was.map(|on| &on.id) != now.map(|on| &on.id) {
+                self.active_popover = None;
+                self.action_error = Some("This conversation changed computers. Try again.".into());
+            } else if let Some(on) = now.filter(|on| !on.manages()) {
+                self.active_popover = None;
+                self.action_error = Some(unavailable(on));
+            }
+        }
         self.row_actions.retain(|id, _| {
             current.sessions().contains_key(id) && previous.computer_of(id) == current.computer_of(id)
         });
@@ -193,6 +211,14 @@ impl SessionMenu {
                 entry.fetching = None;
             }
         }
+    }
+}
+
+pub(crate) fn unavailable(on: &kuvo_box::sessions::OnComputer) -> String {
+    if on.away {
+        format!("{} isn’t answering.", on.name)
+    } else {
+        format!("You can’t change this conversation on {} right now.", on.name)
     }
 }
 
