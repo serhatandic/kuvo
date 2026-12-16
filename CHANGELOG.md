@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The @ list in a conversation includes bots from all your computers, naming the computer a bot lives on.
 - On a bot's page, change its avatar from the header; Name, Description and Job sit together in one card in Settings, and the extra model picker and Edit Profile button are gone.
 - Marketplace › Skills can import skills from the Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode folders on this computer, with a choice to keep both or skip when a name is already taken.
 

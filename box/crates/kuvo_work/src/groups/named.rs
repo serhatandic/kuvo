@@ -139,9 +139,8 @@ pub fn directory(
             }
         }
     }
-    if group {
-        agents.sort_by_key(|agent| agent.kind != AgentKind::Bot);
-    }
+    // (In every @ list, bots from every computer come before the sessions.)
+    agents.sort_by_key(|agent| agent.kind != AgentKind::Bot);
     Directory {
         machine: group.then(|| view.roster.name.clone()),
         agents,
