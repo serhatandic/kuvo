@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can now pin, rename, archive or delete chats on your other computers from the sidebar, using the same menus and shortcuts.
+
 - Mac updates are smaller and need less disk space.
 - Agents keep working after asking a question. You can keep typing, expand a stack of questions above the message field, and answer or dismiss each one when you’re ready.
 
