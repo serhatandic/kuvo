@@ -67,9 +67,13 @@ fn push(fields: &mut Fields, field: Field) {
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let face = shape(json!({"object": {"bot": "string", "color": "string", "shape": "string", "face": "string"}}))?;
-    let model_provider = shape(json!({"object": {"id":"string", "name":"string", "group":{"object":{
-        "id":"string", "name":"string", "heading":"string"
-    }}}}))?;
+    let model_provider = shape(json!({"object": {
+        "id":"string", "name":"string",
+        "group?":{"object":{"id":"string", "name":"string", "heading":"string"}},
+        "label?":"string",
+        "account?":{"object":{"agent":"string","id":"string","agentName":"string","name":"string","shortName?":"string","plan?":"string"}},
+        "speed?":"string"
+    }}))?;
     let style = shape(json!({"oneOf": [{"literal": "default"}, {"literal": "destructive"}, {"literal": "primary"}, {"literal": "quiet"}]}))?;
     let mut found = (0, 0, 0, 0);
     for route in answers.routes.iter_mut().filter(|route| route.route.contains("kuvo/settings")) {

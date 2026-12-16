@@ -1035,10 +1035,7 @@ async fn offer(
     }
     let defaults = query("for").as_deref() == Some("defaults");
     if defaults {
-        models.retain(|model| {
-            model["side"] == "engine"
-                && (!defaults || (model["retiring"] != true && model["hidden"] != true))
-        });
+        models.retain(|model| model["retiring"] != true && model["hidden"] != true);
     }
     let mut answer = json!({
         "models": models, "starred": starred,

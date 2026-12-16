@@ -147,3 +147,81 @@ fn agent_lists_keep_speeds_together_and_specialties_last_without_release_dates()
         ["GPT-6", "GPT-6 Fast", "GPT-5", "GPT-6 Cyber"]
     );
 }
+
+struct Agents;
+
+impl crate::AgentModelSource for Agents {
+    fn catalog(&self, _: bool) -> crate::CatalogRead<'_, crate::AgentCatalog> {
+        Box::pin(async {
+            let account = |provider: &str, name: &str| crate::ModelAccount {
+                provider: provider.into(),
+                kind: provider.trim_end_matches("-cli").into(),
+                id: "default".into(),
+                name: name.into(),
+                short_name: name.into(),
+                label: None,
+                signed_in_as: Some(name.into()),
+                plan: None,
+                installed: true,
+                signed_in: true,
+                complete: true,
+                removed: false,
+            };
+            let model = |provider: &str, id: &str, name: &str, retiring: bool| crate::AgentModel {
+                provider: provider.into(),
+                id: id.into(),
+                name: name.into(),
+                aliases: vec![],
+                efforts: vec![],
+                default_effort: None,
+                speeds: vec![],
+                hidden: false,
+                retiring,
+                provisional: false,
+            };
+            Ok(crate::AgentCatalog {
+                accounts: vec![account("claude-code", "Claude Code"), account("codex-cli", "Codex")],
+                models: vec![model("claude-code", "opus", "Opus", false), model("codex-cli", "gpt-6", "GPT-6", false), model("codex-cli", "old", "Old", true)],
+                unavailable: vec![],
+                generations: Default::default(),
+            })
+        })
+    }
+
+    fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+#[tokio::test]
+async fn defaults_offer_every_agents_models_and_leave_out_retiring_ones() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_model_source(std::sync::Arc::new(Agents));
+    let list = LocalSessions::start(engine.clone());
+    let accounts = vec![json!({"id":"openai","name":"OpenAI"})];
+    kept::keep(
+        home.path(),
+        &kept::Raw {
+            providers: accounts.clone(),
+            accounts,
+            models: vec![
+                json!({"providerID":"openai","id":"gpt-6","name":"GPT-6"}),
+                json!({"providerID":"openai","id":"old","name":"Old","status":"deprecated","time":{"released":1}}),
+            ],
+            fallback: Some(Value::Null),
+        },
+    );
+    let (answer, _) = offer(&engine, &list, "kuvo/models/offered?for=defaults", Demand::Passive).await.ok().expect("the defaults are offered");
+    let offered = answer["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| (model["providerID"].as_str().unwrap().to_owned(), model["id"].as_str().unwrap().to_owned()))
+        .collect::<Vec<_>>();
+    assert!(offered.contains(&("openai".into(), "gpt-6".into())), "{offered:?}");
+    assert!(offered.contains(&("claude-code".into(), "opus".into())), "{offered:?}");
+    assert!(offered.contains(&("codex-cli".into(), "gpt-6".into())), "{offered:?}");
+    assert!(!offered.iter().any(|(_, id)| id == "old"), "{offered:?}");
+}

@@ -50,7 +50,7 @@ const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
     (
         "new-model",
         &["model"],
-        "Model for new sessions",
+        "Default model",
         "New sessions use the model you picked last; this one is for when there’s none.",
         "The engine’s choice",
     ),

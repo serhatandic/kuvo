@@ -615,6 +615,21 @@
     ]
   },
   {
+    "question": "How do I change the default model for new sessions?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Agents",
+      "Default model"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
     "question": "Where can I add a new agent?",
     "path": [
       "Sidebar",

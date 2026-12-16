@@ -455,7 +455,7 @@ pub struct Reasoning {
     pub default: bool,
 }
 
-/// Settings uses the computer's own choices even when the fallback model is automatic.
+/// Settings uses the computer's own choices even when the default model is automatic.
 pub(crate) struct SessionDefaults {
     pub levels: Vec<(String, String)>,
     pub thinking: String,

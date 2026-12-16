@@ -263,7 +263,7 @@ impl StandIn {
         let offered = offered.unwrap_or(Value::Null);
         let choices = kuvo_protocol::settings_pages::model_choices(&offered);
         let settings: [(&str, &[&str], &str, &str, &str); 3] = [
-            ("new-model", &["model"], "Model for new sessions", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
+            ("new-model", &["model"], "Default model", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
             ("title-model", &["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),
             ("subagent-model", &["subagent_model"], "Subagents use", "For the parts of a task an agent hands off, in every session here.", "Same as the conversation"),
         ];
