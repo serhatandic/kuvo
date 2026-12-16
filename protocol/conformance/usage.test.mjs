@@ -577,6 +577,41 @@ test('Claude Code answers its plan via its own demand-started control process (R
   assert.ok(!signedOut.json.data.accounts.some(a=>a.provider==='claude-code'));
 });
 
+test('Claude Code 2.1.348 usage with null meters is read, and an unreadable answer says so', async t => {
+  const {scriptedClaude}=await import('./claude.mjs');
+  const claude=await scriptedClaude();
+  const config=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
+  t.after(()=>claude.close());
+  write(path.join(config,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'usage-fixture',organizationUuid:'fixture-org'}}));
+  write(path.join(config,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-plan',expiresAt:Date.now()+3600000}}));
+  const recorded=JSON.parse(fs.readFileSync(new URL('../../box/crates/kuvo_agents/tests/fixtures/claude-usage-2.1.348.jsonl',import.meta.url),'utf8').trim());
+  write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify(recorded.response.response));
+  const listener=await claude.start(),base='kuvo/agents/api/kuvo/limits';
+  const refresh=async()=>{
+    const answer=await request(listener,'POST',base+'/refresh',{});
+    assert.equal(answer.status,200,answer.text);
+    return until(async()=>{
+      const response=await request(listener,'GET',base);
+      const row=response.json.data.accounts.find(account=>account.provider==='claude-code');
+      return row && !response.json.data.refreshPending && row;
+    },'Claude did not report the recorded 2.1.348 usage');
+  };
+  const read=await refresh();
+  assert.equal(read.plan,'Max');
+  assert.equal(read.problem,undefined);
+  assert.deepEqual(read.windows.map(window=>[window.id,window.used,window.minutes]),[['five_hour',.34,300],['seven_day_opus',.11,10080]]);
+  const reset=new Date(Date.now()+7200000).toISOString();
+  write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify({subscription_type:'max',rate_limits_available:true,rate_limits:{five_hour:{utilization:34,resets_at:reset},seven_day:{utilization:'malformed',resets_at:reset}}}));
+  assert.equal((await request(listener,'POST',base+'/refresh',{})).status,200);
+  const failed=await until(async()=>{
+    const response=await request(listener,'GET',base);
+    const row=response.json.data.accounts.find(account=>account.provider==='claude-code');
+    return row?.problem?.reason==='invalid-response' && row;
+  },'Claude did not report an unreadable answer');
+  assert.equal(failed.problem.kind,'failed');
+  assert.equal(failed.problem.message,"Claude Code returned an answer Kuvo couldn't read.");
+});
+
 test('a Codex reset is offered without spending, journaled before the maker, and replayed once after restart (Rust reader)', async t=>{
   const codex=await scriptedCodex();
   t.after(()=>codex.close());

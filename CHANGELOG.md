@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A message you send to a Cursor or Grok bot mid-turn reaches it at its next step, and an Antigravity bot hears one while it waits on a command or subagent, instead of waiting for the turn to end.
+- Claude Code plan usage is read when a window has no percentage yet, instead of showing “Plan not checked”.
 - A usage ring keeps showing a current limit's share when another window has started over, and long limit names such as Fable · Weekly are no longer cut to initials.
 - The side panel's tab bar has one + tab at the end of its tabs that opens a new browser tab (the New tab page with its search and address field).
 - Add a Computer's card for a computer from Kuvo sits on a lighter raised surface without a blue outline, beside the plain card for your own computer.
