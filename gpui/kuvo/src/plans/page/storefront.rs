@@ -213,7 +213,6 @@ impl PlansView {
         let narrow = self.narrow();
         let width = self.width.get();
         let single = width > px(0.) && width < kuvo_ui::theme::scaled(px(600.));
-        let mut tiers = div().debug_selector(|| "plans-sizes".into()).flex().items_stretch().gap(if narrow { space::S3 } else { space::S6 }).when(single, |d| d.flex_col());
         let c = cx.theme().colors.clone();
         let pitch = if narrow { TypeSize::Small } else { TypeSize::Body };
         let lines = if single {
@@ -223,59 +222,98 @@ impl PlansView {
         } else {
             2.
         };
-        for (i, plan) in offers.plans.iter().enumerate() {
-            if i > 0 {
-                tiers = if single { tiers.child(Divider::horizontal()) } else { tiers.child(Divider::vertical().full()) };
-            }
+        // Each column is drawn a row at a time, so a longer pitch moves the whole row down
+        // together: every price, button and spec list stays level across the columns.
+        let mut names = Vec::new();
+        let mut rates = Vec::new();
+        let mut actions = Vec::new();
+        let mut specs = Vec::new();
+        for plan in offers.plans.iter() {
             let selector = format!("plans-tier-{}", plan.id);
             let usage = format!("plans-pitch-{}", plan.id);
-            let specs = format!("plans-specs-{}", plan.id);
-            let name = stack().gap(space::S2).child(div().text_ui(TypeSize::Title).semibold().text_color(c.text).child(plan.price.name.clone())).children(
-                plan.pitch.clone().map(|words| div().debug_selector(move || usage).text_ui(pitch).text_color(c.text_muted).min_h(pitch.line_height() * lines).child(words)),
-            );
+            let specs_selector = format!("plans-specs-{}", plan.id);
+            let name = stack()
+                .debug_selector(move || selector)
+                .gap(space::S2)
+                .child(div().text_ui(TypeSize::Title).semibold().text_color(c.text).child(plan.price.name.clone()))
+                .children(plan.pitch.clone().map(|words| div().debug_selector(move || usage).text_ui(pitch).text_color(c.text_muted).min_h(pitch.line_height() * lines).child(words)));
             let sold_out = offers.open() && !plan.available;
-            let rate = plan.shown.as_ref().map(|shown| {
-                let b = shown.billed(self.billing);
-                stack()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(space::S1)
-                            .child(div().text_display(Display::Price).text_color(c.text).child(b.price.clone()))
-                            .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(b.per.clone())),
-                    )
-                    .when(offers.open() && plan.available && !shared, |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(b.under.clone())))
-            });
+            let rate = plan
+                .shown
+                .as_ref()
+                .map(|shown| {
+                    let b = shown.billed(self.billing);
+                    stack()
+                        .gap(space::S1)
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(space::S1)
+                                .child(div().text_display(Display::Price).text_color(c.text).child(b.price.clone()))
+                                .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(b.per.clone())),
+                        )
+                        .when(offers.open() && plan.available && !shared, |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(b.under.clone())))
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| div().into_any_element());
             let order = self.buy_row(plan, offers, offers.room, current, cx);
-            let hardware = plan.shown.as_ref().filter(|s| !s.specs.is_empty()).map(|shown| {
-                stack().debug_selector(move || specs).gap(space::S2).child(Divider::horizontal().mb(space::S2)).children(shown.specs.iter().map(|spec| {
-                    div()
-                        .flex()
-                        .justify_between()
+            let action = stack()
+                .gap(space::S2)
+                .when(sold_out, |d| d.child(div().debug_selector(|| "plans-sold-out".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Sold out")))
+                .child(order)
+                .into_any_element();
+            let hardware = plan
+                .shown
+                .as_ref()
+                .filter(|s| !s.specs.is_empty())
+                .map(|shown| {
+                    stack()
+                        .debug_selector(move || specs_selector)
                         .gap(space::S2)
-                        .text_ui(TypeSize::Small)
-                        .child(div().text_color(c.text_muted).child(spec.label.clone()))
-                        .child(div().text_color(c.text).medium().tabular().child(spec.value.clone()))
-                }))
-            });
-            tiers = tiers.child(
-                stack()
-                    .debug_selector(move || selector)
-                    .gap(space::S5)
-                    .when(!single, |d| d.flex_1())
-                    .child(
-                        stack()
-                            .gap(space::S4)
-                            .flex_grow(1.)
-                            .child(name)
-                            .children(rate)
-                            .when(sold_out, |d| d.child(div().debug_selector(|| "plans-sold-out".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Sold out")))
-                            .child(order),
-                    )
-                    .children(hardware),
-            );
+                        .child(Divider::horizontal().mb(space::S2))
+                        .children(shown.specs.iter().map(|spec| {
+                            div()
+                                .flex()
+                                .justify_between()
+                                .gap(space::S2)
+                                .text_ui(TypeSize::Small)
+                                .child(div().text_color(c.text_muted).child(spec.label.clone()))
+                                .child(div().text_color(c.text).medium().tabular().child(spec.value.clone()))
+                        }))
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| div().into_any_element());
+            names.push(name.into_any_element());
+            rates.push(rate);
+            actions.push(action);
+            specs.push(hardware);
+        }
+        let count = names.len();
+        if single {
+            let mut list = stack().debug_selector(|| "plans-sizes".into()).gap(space::S3);
+            for (ix, ((name, rate), (action, specs))) in names.into_iter().zip(rates).zip(actions.into_iter().zip(specs)).enumerate() {
+                if ix > 0 {
+                    list = list.child(Divider::horizontal());
+                }
+                list = list.child(stack().gap(space::S5).child(stack().gap(space::S4).child(name).child(rate).child(action)).child(specs));
+            }
+            return list;
+        }
+        let side = if narrow { space::S3 } else { space::S6 };
+        let row = |cells: Vec<AnyElement>, below: Option<gpui::Pixels>| -> AnyElement {
+            let mut row = div().flex().items_stretch();
+            for (ix, cell) in cells.into_iter().enumerate() {
+                if ix > 0 && count > 1 {
+                    row = row.child(Divider::vertical().full().mx(side));
+                }
+                row = row.child(div().flex_1().min_w_0().when_some(below, |d, below| d.pb(below)).child(cell));
+            }
+            row.into_any_element()
+        };
+        let mut tiers = div().debug_selector(|| "plans-sizes".into()).flex().flex_col();
+        for (cells, below) in [(names, Some(space::S4)), (rates, Some(space::S4)), (actions, Some(space::S5)), (specs, None)] {
+            tiers = tiers.child(row(cells, below));
         }
         tiers
     }

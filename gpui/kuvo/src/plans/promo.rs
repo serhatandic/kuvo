@@ -54,7 +54,8 @@ fn rented(computers: &Reading<Vec<Computer>>) -> Option<Vec<Rented>> {
 }
 
 /// What the rail's button offers, if it shows: where the box rents computers, once something's
-/// rented (it stays), or while sales are read open and nothing is.
+/// rented (it stays), or once the account is read and nothing is (Plans still says what's coming
+/// while sales are paused).
 pub fn rail(account: &Account, computers: &Reading<Vec<Computer>>) -> Option<Rail> {
     if !account.supported {
         return None;
@@ -68,13 +69,13 @@ pub fn rail(account: &Account, computers: &Reading<Vec<Computer>>) -> Option<Rai
         let more = account.on_sale() && limit.is_none_or(|limit| (rented.len() as u32) < limit);
         return Some(Rail::Owned { rented, more });
     }
-    (account.on_sale() && account.sandboxes().is_empty()).then(|| Rail::Offer { from: account.from_price() })
+    (matches!(account.availability, Reading::Ready(_)) && account.sandboxes().is_empty()).then(|| Rail::Offer { from: account.from_price() })
 }
 
 /// Whether the card at the sidebar's foot shows: sales read open with a price, nothing rented in
 /// the read list of yours (or the account's), and it wasn't closed.
 pub fn foot_offered(account: &Account, computers: &Reading<Vec<Computer>>, closed: bool) -> bool {
-    !closed && matches!(rail(account, computers), Some(Rail::Offer { from: Some(_) }))
+    !closed && account.on_sale() && matches!(rail(account, computers), Some(Rail::Offer { from: Some(_) }))
 }
 
 /// The card at the sidebar's foot: the promise, the lowest price, See Plans, and × for good.

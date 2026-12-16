@@ -8,6 +8,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A usage ring keeps showing a current limit's share when another window has started over, and long limit names such as Fable · Weekly are no longer cut to initials.
 - The side panel's tab bar has one + tab at the end of its tabs that opens a new browser tab (the New tab page with its search and address field).
+- Settings › Kuvo Account's See Plans buttons look like the in-app pages they open, without an external-link arrow, and Plans keeps each size's price, button and hardware level across the columns even when a description wraps.
+- The cloud button beside Help in the rail still offers Plans while sales are paused, so you can join a size's waitlist.
 - On a bot's page, change its avatar from the header; Name, Description and Job sit together in one card in Settings, and the extra model picker and Edit Profile button are gone.
 - Marketplace › Skills can import skills from the Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode folders on this computer, with a choice to keep both or skip when a name is already taken.
 

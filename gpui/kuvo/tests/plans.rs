@@ -280,6 +280,7 @@ fn settings_account_heads_the_first_card_and_uses_row_buttons_in_each_state(cx: 
         assert!(heading.bottom() <= bounds(cx, row).unwrap().top(), "{title} belongs above {row}");
     };
     check(cx, "Sign In or Sign Up", "account-signed-out", &["account-sign-up", "account-sign-in", "account-see-plans"]);
+    assert!(!shown(cx, "account-see-plans-away"), "See Plans opens Plans in the app");
 
     let refresh = |cx: &mut VisualTestContext, cloud| {
         stand_in.cloud(cloud);
@@ -288,10 +289,13 @@ fn settings_account_heads_the_first_card_and_uses_row_buttons_in_each_state(cx: 
     };
     refresh(cx, Cloud::signed_in(Vec::new(), Licence::None));
     check(cx, "Signed In As", "account-who", &["account-sign-out", "account-sandboxes-plans", "account-licence-plans", "account-billing-open"]);
+    assert!(!shown(cx, "account-sandboxes-plans-away") && !shown(cx, "account-licence-plans-away"), "See Plans opens Plans in the app");
+    assert!(shown(cx, "account-billing-open-away"), "Open in Browser leaves the app");
     refresh(cx, Cloud::signed_in(Vec::new(), Licence::Own));
     check(cx, "Signed In As", "account-who", &["account-licence-cancel"]);
     refresh(cx, Cloud::signed_in(three(), Licence::Included));
     check(cx, "Signed In As", "account-who", &["account-add-sandbox"]);
+    assert!(!shown(cx, "account-add-sandbox-away"), "Add a Sandbox opens Plans in the app");
 }
 
 /// Settings › Account: who's signed in, each sandbox with its plan and renewal, the licence and
@@ -768,14 +772,21 @@ fn the_rails_cloud_stays_once_something_is_rented_and_lists_it(cx: &mut TestAppC
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
 }
 
+/// The rail's cloud stays as the way into Plans while sales are paused: Plans says what's coming
+/// and lets you join the waitlist. The sidebar's offer card still waits for sales to open.
 #[gpui::test]
-fn the_rails_cloud_isnt_there_while_nothing_can_be_rented(cx: &mut TestAppContext) {
+fn the_rails_cloud_offers_plans_while_sales_are_paused(cx: &mut TestAppContext) {
     let paused = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.paused = true;
     paused.cloud(cloud);
-    let (_workspace, _page, cx) = open(cx, paused);
-    assert!(!shown(cx, "rail-kuvo-computers"));
+    let (_workspace, page, cx) = open(cx, paused);
+    click(cx, "rail-bots");
+    assert!(shown(cx, "rail-kuvo-computers"), "the promotion stays");
+    assert!(!shown(cx, "promo-card"), "the sidebar's offer card waits for sales");
+    click(cx, "rail-kuvo-computers");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+    assert!(shown(cx, "plans-page") && shown(cx, "plans-not-on-sale"));
 }
 
 #[gpui::test]
@@ -872,5 +883,30 @@ fn each_column_orders_its_own_quantity(cx: &mut TestAppContext) {
         let requests = stand_in.seen_at("POST", "kuvo/account/holds");
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].body, Some(serde_json::json!({"plan":id,"billing":"yearly","count":2})));
+    }
+}
+
+/// All three columns' buttons line up on one line, and their specs start on one line, whatever
+/// the description's length: a longer pitch moves every column down together.
+#[gpui::test]
+fn plans_columns_line_up_their_buttons_and_specs_whatever_the_pitch_length(cx: &mut TestAppContext) {
+    for paused in [false, true] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let mut cloud = Cloud::signed_in(Vec::new(), Licence::None);
+        cloud.paused = paused;
+        stand_in.cloud(cloud);
+        let (workspace, _page, cx) = open(cx, stand_in);
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+        cx.run_until_parked();
+        let starter = bounds(cx, "plans-pitch-starter").unwrap();
+        let pro = bounds(cx, "plans-pitch-pro").unwrap();
+        assert!(starter.size.height > pro.size.height, "the longer pitch wraps to more lines");
+        let mut button = |id: &str| bounds(cx, &format!("plans-{}-{id}", if paused { "waitlist" } else { "buy" })).unwrap().top();
+        let first = button("starter");
+        for other in [button("pro"), button("max")] {
+            assert!((first - other).abs() <= px(1.), "the buttons start on one line");
+        }
+        let mut specs = |id: &str| bounds(cx, &format!("plans-specs-{id}")).unwrap().top();
+        assert!((specs("starter") - specs("pro")).abs() <= px(1.) && (specs("pro") - specs("max")).abs() <= px(1.), "the specs start on one line");
     }
 }

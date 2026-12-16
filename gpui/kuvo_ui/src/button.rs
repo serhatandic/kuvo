@@ -584,6 +584,12 @@ impl RenderOnce for Button {
             Leads::Opens => Some(IconName::ChevronRight),
             Leads::Away => Some(IconName::External),
         };
+        // Found by `{id}-opens` or `{id}-away` in tests (tests assert which mark a button has).
+        let mark_selector = match self.leads {
+            Leads::Here => None,
+            Leads::Opens => Some(format!("{}-opens", self.id)),
+            Leads::Away => Some(format!("{}-away", self.id)),
+        };
         let disabled = self.disabled;
 
         // Found by its id in tests (`debug_bounds`), its dot as `{id}-dot`.
@@ -718,7 +724,7 @@ impl RenderOnce for Button {
                     .child(detail)
             }))
             .children(self.icon_after.map(|i| Icon::new(i).size(size).color(icon_color)))
-            .children(mark.map(|i| Icon::new(i).size(IconSize::Nav).color(mark_color)))
+            .children(mark.map(|i| div().flex_none().when_some(mark_selector, |d, selector| d.debug_selector(move || selector)).child(Icon::new(i).size(IconSize::Nav).color(mark_color))))
             .children(self.shortcut.map(|keys| {
                 let cap = crate::keys::KeyCap::new(keys).faint(disabled);
                 match on_fill {

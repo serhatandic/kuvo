@@ -122,7 +122,8 @@ fn size(plan: &str) -> (u32, u32, u32) {
 /// Each plan's words, as the account service says them (`account/src/plans.ts`).
 fn pitch(plan: &str) -> &'static str {
     match plan {
-        "starter" => "For overnight jobs and builds.",
+        // (Three lines at the store's width, as the older service's Small pitch was.)
+        "starter" => "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
         "pro" => "For running several agents at once.",
         _ => "For big repos, long builds and full bot teams.",
     }

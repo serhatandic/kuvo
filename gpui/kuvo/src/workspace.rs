@@ -588,6 +588,8 @@ impl Workspace {
         }).detach();
         cx.observe(&marketplace, |_, _, cx| cx.notify()).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
+        // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
+        area_subscriptions.push(cx.observe(&account, |_, _, cx| cx.notify()));
         area_subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
         // (The bell lists your computers' news shown in Kuvo: drawn again as it changes.)
         if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
