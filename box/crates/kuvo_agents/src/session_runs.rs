@@ -2623,7 +2623,14 @@ impl Service {
         let asked = live.as_ref().is_some_and(|live| {
             !live.compacting
                 && crate::accounts::Provider::of_model(&live.turn.control().model.provider)
-                    .is_some_and(|provider| crate::session_view::asked_at_limit(provider.kind))
+                    .is_some_and(|provider| {
+                        crate::session_view::asked_at_limit(provider.kind)
+                            && self
+                                .agents
+                                .roster()
+                                .find(&provider)
+                                .is_some_and(|entry| entry.agent.compacts())
+                    })
         });
         if succeeded && asked {
             state.summarize_after.insert(session.to_owned());
@@ -3106,7 +3113,7 @@ impl Service {
         };
         let immediate_start = !retry && pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
         match input.kind {
-            TurnKind::Prompt(_) | TurnKind::Compact if !immediate_start && !retry => {
+            TurnKind::Prompt(_) | TurnKind::Compact { .. } if !immediate_start && !retry => {
                 self.leave_line(session, &input.id, row.clone(), None).await?;
             }
             TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,
@@ -3114,7 +3121,7 @@ impl Service {
         }
         let mut writer = writer.with_snapshots(snapshots.clone());
         let id = input.id.clone();
-        let compacting = matches!(input.kind, TurnKind::Compact);
+        let compacting = matches!(input.kind, TurnKind::Compact { .. });
         let agent_started = matches!(input.kind, TurnKind::AgentStarted);
         // Stop on a command it waits on stops the turn, as Stop does.
         let (commands, stopped, stopped_turn) = (self.commands.clone(), session.to_owned(), id.clone());

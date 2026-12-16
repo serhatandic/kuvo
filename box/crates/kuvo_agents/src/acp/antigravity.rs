@@ -52,6 +52,18 @@ fn asks_sign_in(line: &str) -> bool {
 const METHOD: &str = "oauth-personal";
 /// How much a model holds before it says (not all are Gemini's 1M).
 const CONTEXT: u64 = 1_000_000;
+/// The windows `agy` reports for its models once a turn says; its Claude models hold 1,000,000.
+const MODEL_WINDOWS: [(&str, u64); 1] = [("gemini-4-neon", 1_048_576)];
+
+/// A model's window before its first message, from its own known window or 1,000,000.
+fn context_window(model: &str) -> u64 {
+    let model = model.to_ascii_lowercase();
+    MODEL_WINDOWS
+        .iter()
+        .find(|(id, _)| model == *id || model.starts_with(&format!("{id}-")))
+        .map_or(CONTEXT, |(_, window)| *window)
+}
+
 /// Your other Google keys and settings, kept from it: it signs in its own way.
 const SCRUBBED: [&str; 22] = [
     "GEMINI_API_KEY",
@@ -765,7 +777,12 @@ impl Flavour for Antigravity {
     fn models(&self, _refresh: bool) -> AdapterCall<'_, Models> {
         Box::pin(async move {
             let windows = lock(&self.windows).clone();
-            let context = |model: &str| windows.get(model).copied().unwrap_or(CONTEXT);
+            let context = |model: &str| {
+                windows
+                    .get(model)
+                    .copied()
+                    .unwrap_or_else(|| context_window(model))
+            };
             Ok(match self.saved_models() {
                 Some(catalog) => local::models(&catalog, context, model_name),
                 None => local::provisional("Antigravity"),
@@ -1344,5 +1361,50 @@ mod tests {
             matches!(found, Some(ToolOutput::File { name: Some(name), .. }) if name == "cat_1.jpg")
         );
         assert!(generated_image(folder.path(), &json!({}), u64::MAX / 2).is_none());
+    }
+
+    #[tokio::test]
+    async fn before_its_first_message_each_model_reports_its_real_window() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        let managed = folder.path().join("account");
+        let profile = managed.join("profile");
+        std::fs::create_dir_all(acp_folder(&profile)).unwrap();
+        std::fs::write(
+            sign_in_file(&profile),
+            r#"{"id":"agy_fixture","at":1}"#,
+        )
+        .unwrap();
+        let credential = local::fingerprint("agy_fixture");
+        std::fs::write(
+            models_file(&profile),
+            json!({
+                "credential": credential,
+                "current": "claude-opus-5-5",
+                "models": [
+                    {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                    {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let agent = Antigravity::new(
+            home,
+            "antigravity".into(),
+            Some(managed),
+            PathBuf::new(),
+            None,
+        );
+        let listed = agent.models(false).await.unwrap();
+        let window = |id: &str| {
+            listed
+                .models
+                .iter()
+                .find(|model| model.id == id)
+                .and_then(|model| model.context)
+        };
+        assert_eq!(window("gemini-4-neon"), Some(1_048_576));
+        assert_eq!(window("claude-opus-5-5"), Some(1_000_000));
     }
 }

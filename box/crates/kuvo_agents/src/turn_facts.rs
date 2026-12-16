@@ -77,7 +77,7 @@ impl TurnFacts {
             TurnKind::Prompt(_) => Some(kuvo_telemetry::origins::take(session).unwrap_or(StartedBy::User)),
             TurnKind::AgentStarted => Some(StartedBy::Agent),
             TurnKind::Recover { .. } => Some(StartedBy::Continuation),
-            TurnKind::Compact => None,
+            TurnKind::Compact { .. } => None,
         };
         if let (Some(agent), Ok(mut agents)) = (who(&input.model).0, AGENTS.lock()) {
             if agents.len() >= 1024 {
@@ -101,7 +101,7 @@ impl TurnFacts {
             auto_approvals,
             started_by,
             queue_wait,
-            compacting: matches!(input.kind, TurnKind::Compact),
+            compacting: matches!(input.kind, TurnKind::Compact { .. }),
             agent_started: None,
             first_output: None,
             usage: Usage::default(),

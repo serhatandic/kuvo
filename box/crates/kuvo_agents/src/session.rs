@@ -204,7 +204,8 @@ pub enum PermissionMode {
 #[derive(Clone)]
 pub enum TurnKind {
     Prompt(Prompt),
-    Compact,
+    /// A summary turn: `automatic` when Kuvo started it at the limit, not the person.
+    Compact { automatic: bool },
     /// A turn the agent started itself between prompts.
     AgentStarted,
     /// `Adoption::attach` has already installed the holder's reader. Connect

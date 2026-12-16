@@ -54,6 +54,8 @@ pub(crate) struct Projection {
     /// A summary you asked for: its row (the turn's own ID) says how it went,
     /// and the conversation's last outcome stays as it was.
     summary: bool,
+    /// Why it was summarized: `manual` when you asked, `auto` when Kuvo did at the limit.
+    summary_reason: &'static str,
     /// A subagent's turn: what it saw isn't its conversation's agent's to note.
     child: bool,
     /// A turn its agent began by itself (`TurnKind::AgentStarted`), handed nothing as it began.
@@ -193,6 +195,7 @@ impl Projection {
             restarts,
             spent: Usage::default(),
             summary: false,
+            summary_reason: "manual",
             child: false,
             began_itself: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
@@ -209,7 +212,10 @@ impl Projection {
         };
         let mut projection = projection;
         projection.summary = match &input.kind {
-            TurnKind::Compact => true,
+            TurnKind::Compact { automatic } => {
+                projection.summary_reason = if *automatic { "auto" } else { "manual" };
+                true
+            }
             // A summary taken up again: its row is there, under the turn's own ID.
             TurnKind::Recover { .. } => {
                 let saved = projection
@@ -221,6 +227,9 @@ impl Projection {
                     .find(|row| row["id"] == input.id.as_str() && row["type"] == "compaction");
                 projection.summary_started =
                     summary.and_then(|row| row["time"]["created"].as_u64());
+                if summary.is_some_and(|row| row["reason"] == "auto") {
+                    projection.summary_reason = "auto";
+                }
                 summary.is_some()
             }
             _ => false,
@@ -232,13 +241,13 @@ impl Projection {
             projection.close_prior().await?;
             projection.notice("Some agent output could not be replayed after reconnecting. The saved conversation is kept; the remaining output follows and may overlap it.".into()).await?;
         }
-        if matches!(input.kind, TurnKind::Compact) {
+        if matches!(input.kind, TurnKind::Compact { .. }) {
             let created = now();
             projection.summary_started = Some(created);
             projection
                 .write(vec![json!({
                     "type":"compaction", "id":input.id, "time":{"created":created},
-                    "status":"running", "reason":"manual"
+                    "status":"running", "reason":projection.summary_reason
                 })])
                 .await?;
         }
@@ -896,7 +905,7 @@ impl Projection {
                 if self.summary {
                     let done = matches!(result.outcome, Outcome::Succeeded);
                     rows.push(json!({
-                        "type":"compaction", "id":self.turn, "reason":"manual",
+                        "type":"compaction", "id":self.turn, "reason":self.summary_reason,
                         "status":if done { "completed" } else { "failed" },
                         "time":{"created":self.summary_created(), "completed":now()}
                     }));
@@ -1837,7 +1846,7 @@ mod tests {
         ]).await.unwrap();
         input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
             session: session.into(), from: 0, turn: Some(input.id.clone()),
-            request: None, sent_at: None, state: None, replay_gap: false,
+            request: None, earlier: Vec::new(), sent_at: None, state: None, replay_gap: false,
         }};
         let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
         projection.apply(&EventEnvelope {
@@ -2081,6 +2090,66 @@ mod tests {
             error: None,
         }));
         assert!(ended(&step, 0), "{step}");
+    }
+
+    #[tokio::test]
+    async fn a_summary_started_by_kuvo_at_the_limit_is_stored_as_automatic() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        for (automatic, reason) in [(true, "auto"), (false, "manual")] {
+            let session = format!("ses_summary_{reason}");
+            store
+                .create(
+                    json!({
+                        "id": session,
+                        "location": {"directory": home.path()},
+                        "model": {"providerID": "claude-code@a1", "id": "default"},
+                        "time": {"created": 1, "updated": 1}
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                )
+                .await
+                .unwrap();
+            let mut turn = input(&format!("turn_{reason}"));
+            turn.kind = TurnKind::Compact { automatic };
+            let mut projection = Projection::start(
+                store.clone(),
+                session.clone(),
+                "build".into(),
+                &turn,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            projection
+                .finish(TurnResult {
+                    outcome: Outcome::Succeeded,
+                    took_prompt: true,
+                    missed: vec![],
+                })
+                .await
+                .unwrap();
+            let rows = store
+                .message_page(
+                    &session,
+                    None,
+                    50,
+                    crate::session_store::MessageOrder::OldestFirst,
+                )
+                .await
+                .unwrap()
+                .map(|page| page.messages)
+                .unwrap_or_default();
+            let summary = rows
+                .iter()
+                .find(|row| row["type"] == "compaction" && row["id"] == turn.id.as_str())
+                .unwrap();
+            assert_eq!(summary["reason"], reason);
+            assert_eq!(summary["status"], "completed");
+        }
     }
 
     #[tokio::test]

@@ -117,6 +117,12 @@ impl Projection {
         total.cache_write += used.cache_write;
     }
 
+    /// What its prompts' answers said they used so far, for tests.
+    #[cfg(test)]
+    pub(super) fn prompt_usage(&self) -> Option<&Usage> {
+        self.prompt_usage.as_ref()
+    }
+
     /// A step's usage, as the context gauge reads it: what the conversation fills.
     fn step_usage(&self) -> Option<Usage> {
         self.used.map(|input| Usage {

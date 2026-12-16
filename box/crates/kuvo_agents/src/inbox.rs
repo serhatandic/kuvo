@@ -207,6 +207,12 @@ impl Input {
         self.other.get("compact").and_then(Value::as_bool) == Some(true)
     }
 
+    /// A summary Kuvo started on its own at the limit, not one the person asked for.
+    pub(crate) fn is_automatic_compaction(&self) -> bool {
+        self.is_compaction()
+            && self.other.get("compactAutomatic").and_then(Value::as_bool) == Some(true)
+    }
+
     /// The box's routine delivery deadline. A selected or explicitly sent message no longer waits.
     pub(crate) fn is_routine(&self) -> bool {
         !self.send_now && self.start_state.is_none()

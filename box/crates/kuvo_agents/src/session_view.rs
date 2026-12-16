@@ -145,12 +145,13 @@ impl Compaction {
     }
 }
 
-/// The agents that summarize at this computer's choice.
-pub fn chooses(kind: AgentKind) -> bool {
-    matches!(
-        kind,
-        AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
-    )
+/// The agents that summarize at this computer's choice, where their runtime can summarize.
+pub fn chooses(kind: AgentKind, summarizes: bool) -> bool {
+    summarizes
+        && matches!(
+            kind,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
+        )
 }
 
 /// The agents that take no such choice of their own: Kuvo asks them to summarize once a turn
@@ -165,6 +166,7 @@ fn setting(
     bot: bool,
     kind: AgentKind,
     window: Option<u64>,
+    summarizes: bool,
 ) -> Value {
     let own = Compaction::overridden(header);
     let global = Compaction::global(home, bot);
@@ -178,7 +180,7 @@ fn setting(
         Compaction::At(_) => format!("{}k", global.field()),
         Compaction::Never => String::new(),
     };
-    let effective = summarize_at(kind, window, choice);
+    let effective = summarize_at(kind, window, choice, summarizes);
     let line = match (effective, choice) {
         (Some(at), _) => format!("Summarizes at {}k", thousands(at)),
         (None, Compaction::At(at)) if window.is_some_and(|w| w > 0 && u64::from(at) > w) => {
@@ -212,8 +214,13 @@ fn summary_ceiling(kind: AgentKind, window: u64) -> u64 {
 
 /// Where a conversation on a model holding `window` tokens is summarized by
 /// itself, or `None` where its agent decides instead.
-pub fn summarize_at(kind: AgentKind, window: Option<u64>, choice: Compaction) -> Option<u64> {
-    if !chooses(kind) {
+pub fn summarize_at(
+    kind: AgentKind,
+    window: Option<u64>,
+    choice: Compaction,
+    summarizes: bool,
+) -> Option<u64> {
+    if !chooses(kind, summarizes) {
         return None;
     }
     let at = match choice {
@@ -242,7 +249,11 @@ pub fn grok_percent(tokens: u64, window: u64) -> u64 {
 }
 
 /// The header with what a client shows for it.
-pub fn for_clients(mut header: Map<String, Value>, home: &Path) -> Map<String, Value> {
+pub fn for_clients(
+    mut header: Map<String, Value>,
+    home: &Path,
+    summarizes: impl Fn(AgentKind) -> bool,
+) -> Map<String, Value> {
     let kind = header
         .get("contextModel")
         .or_else(|| header.get("model"))
@@ -255,7 +266,7 @@ pub fn for_clients(mut header: Map<String, Value>, home: &Path) -> Map<String, V
     {
         time.insert("activity".into(), at);
     }
-    let Some(kind) = kind.filter(|kind| chooses(*kind)) else {
+    let Some(kind) = kind.filter(|kind| chooses(*kind, summarizes(*kind))) else {
         return header;
     };
     let bot = header
@@ -266,7 +277,7 @@ pub fn for_clients(mut header: Map<String, Value>, home: &Path) -> Map<String, V
         .get("context")
         .and_then(|c| c["window"].as_u64())
         .or_else(|| header.get("contextWindow").and_then(Value::as_u64));
-    let control = setting(home, &header, bot, kind, window);
+    let control = setting(home, &header, bot, kind, window, summarizes(kind));
     if let Some(context) = header.get_mut("context").and_then(Value::as_object_mut) {
         context.remove("summarizeAt");
         if let Some(at) = control["effective"].as_u64() {
@@ -285,22 +296,46 @@ mod tests {
     fn summarizing_follows_each_agents_margin() {
         let at = Compaction::At(400_000);
         assert_eq!(
-            summarize_at(AgentKind::Codex, Some(1_000_000), at),
+            summarize_at(AgentKind::Codex, Some(1_000_000), at, true),
             Some(400_000)
         );
-        assert_eq!(summarize_at(AgentKind::Codex, Some(400_000), at), None);
-        assert_eq!(summarize_at(AgentKind::Cursor, None, at), None);
+        assert_eq!(summarize_at(AgentKind::Codex, Some(400_000), at, true), None);
+        assert_eq!(summarize_at(AgentKind::Cursor, None, at, true), None);
+        assert_eq!(summarize_at(AgentKind::Antigravity, Some(1_000_000), at, false), None);
         let never = Compaction::Never;
-        assert_eq!(summarize_at(AgentKind::Claude, Some(200_000), never), None);
+        assert_eq!(summarize_at(AgentKind::Claude, Some(200_000), never, true), None);
         assert_eq!(
-            summarize_at(AgentKind::Claude, Some(500_000), never),
+            summarize_at(AgentKind::Claude, Some(500_000), never, true),
             Some(400_000)
         );
         assert_eq!(
-            summarize_at(AgentKind::Claude, Some(1_000_000), never),
+            summarize_at(AgentKind::Claude, Some(1_000_000), never, true),
             None
         );
-        assert_eq!(summarize_at(AgentKind::Grok, None, never), None);
+        assert_eq!(summarize_at(AgentKind::Grok, None, never, true), None);
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_summarize_is_not_offered_it() {
+        let home = tempfile::tempdir().unwrap();
+        let header = json!({
+            "id": "ses_antigravity",
+            "model": {"providerID": "antigravity", "id": "gemini-4-neon"},
+            "context": {"used": 450_000, "window": 1_048_576}
+        });
+        let read = |summarizes: bool| {
+            for_clients(
+                header.as_object().unwrap().clone(),
+                home.path(),
+                move |_| summarizes,
+            )
+        };
+        let without = read(false);
+        assert!(without.get("summarize").is_none());
+        assert!(without["context"].get("summarizeAt").is_none());
+        let with = read(true);
+        assert_eq!(with["summarize"]["label"], "Summarize at");
+        assert_eq!(with["context"]["summarizeAt"], 400_000);
     }
 
     #[test]
@@ -308,7 +343,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut header = json!({"id":"ses_chat","model":{"providerID":"codex-cli","id":"gpt"},
             "context":{"used":196000,"window":258400,"summarizeAt":245000}});
-        let read = |header: &Value| for_clients(header.as_object().unwrap().clone(), home.path());
+        let read = |header: &Value| for_clients(header.as_object().unwrap().clone(), home.path(), |_| true);
         let view = read(&header);
         assert_eq!(view["summarize"]["line"], "400k exceeds model limit");
         assert_eq!(view["summarize"]["placeholder"], "400k");
@@ -384,7 +419,7 @@ mod tests {
         );
         let fields = reopened.read(id).await.unwrap().unwrap().into_fields();
         assert_eq!(fields[OVERRIDE], "250125");
-        let view = for_clients(fields.clone(), home);
+        let view = for_clients(fields.clone(), home, |_| true);
         assert_eq!(view["summarize"]["source"], "This conversation");
         assert_eq!(view["summarize"]["value"], "250.125");
         assert_eq!(view["summarize"]["placeholder"], "350k");
@@ -392,7 +427,7 @@ mod tests {
         assert_eq!(view["context"]["summarizeAt"], 250125);
         let mut smaller = fields;
         smaller.get_mut("context").unwrap()["window"] = json!(200000);
-        let view = for_clients(smaller, home);
+        let view = for_clients(smaller, home, |_| true);
         assert_eq!(view["summarize"]["effective"], Value::Null);
         assert!(view["context"].get("summarizeAt").is_none());
         assert_eq!(view["summarize"]["line"], "250.125k exceeds model limit");

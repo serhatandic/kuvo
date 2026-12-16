@@ -310,6 +310,7 @@ impl Case {
                 replay_gap: false,
                 turn: Some(TURN.into()),
                 request: None,
+                earlier: Vec::new(),
                 sent_at: None,
                 state: None,
             },
