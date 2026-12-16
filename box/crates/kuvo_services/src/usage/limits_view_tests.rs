@@ -1356,6 +1356,47 @@ fn a_week_waiting_for_a_reading_does_not_count_as_room() {
 }
 
 #[test]
+fn a_started_over_five_hour_window_leaves_the_ring_on_its_current_week() {
+    let reset = NOW + 2 * DAY;
+    let mut fable = window("seven_day_fable", 10080, 0., NOW - 2 * MINUTE, Some(reset));
+    fable.model = Some("Fable".into());
+    let m = member(
+        "Studio",
+        vec![
+            window("five_hour", 300, 0.42, NOW - 10 * MINUTE, Some(NOW - MINUTE)),
+            window("seven_day", 10080, 0.43, NOW - 2 * MINUTE, Some(reset)),
+            fable,
+        ],
+        Facts {
+            plan: Some("Max".into()),
+            checked: Some(NOW),
+            ..Default::default()
+        },
+    );
+    let (_, mut row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
+    row["usage"] = usage(&m, NOW);
+    row["card"] = card(&m.entry, &row, NOW, 1, 1);
+    assert_eq!(row["card"]["tone"], "calm");
+    assert_eq!(row["card"]["line"], "seven_day");
+    assert_eq!((row["card"]["left"].as_f64().unwrap() * 100.).round(), 57.);
+    assert_eq!(row["card"]["freshness"][0]["header"], "2 of 3 limits current");
+    let lines = row["card"]["lines"].as_array().unwrap();
+    let five = lines.iter().find(|line| line["window"] == "five_hour").unwrap();
+    assert_eq!(five["stale"], true);
+    assert_eq!(five["words"][0]["text"], "Started over, not read since");
+    let model_week = lines.iter().find(|line| line["window"] == "seven_day_fable").unwrap();
+    assert_eq!(model_week["lead"], "Fable");
+    assert_eq!(model_week["span"], "Weekly");
+    assert_eq!(model_week["title"], "Fable · Weekly");
+    let expected = row["id"].clone();
+    let items = rail(std::slice::from_ref(&row));
+    assert_eq!(items[0]["ring"], expected);
+    assert_eq!(items[0]["meter"]["window"], "seven_day");
+    assert_eq!(items[0]["meter"]["tone"], "calm");
+    assert_eq!((items[0]["meter"]["left"].as_f64().unwrap() * 100.).round(), 57.);
+}
+
+#[test]
 fn the_account_figure_follows_the_tightest_window_even_if_another_might_run_out_soon() {
     let mut m = member(
         "Studio",

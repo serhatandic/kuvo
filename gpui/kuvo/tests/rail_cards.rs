@@ -689,6 +689,27 @@ fn windows_of_a_group_go_under_its_heading(cx: &mut TestAppContext) {
     assert!(!shown(cx, "card-antigravity-group-gemini-weekly"), "one heading for a group");
 }
 
+/// A model's weekly limit keeps its model and span names whole, one over the other, so
+/// "Fable · Weekly" never reads as "F… · W…".
+#[gpui::test]
+fn a_model_weekly_limit_keeps_its_name_whole_in_a_narrow_row(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsFable);
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "card-claude-Max-line-five_hour"), "the 5-hour row says it started over");
+    assert!(shown(cx, "card-claude-Max-line-seven_day_fable"), "the model's week has its own row");
+    let name = bounds(cx, "card-claude-Max-line-seven_day_fable-name").expect("the model week's name");
+    let lead = bounds(cx, "card-claude-Max-line-seven_day_fable-name-lead").expect("its model name");
+    let span = bounds(cx, "card-claude-Max-line-seven_day_fable-name-span").expect("its weekly span");
+    let (fable, weekly) = cx.update(|_, cx| {
+        let size = kuvo_ui::TypeSize::Caption.size();
+        (kuvo_ui::path::text_width("Fable", size, cx), kuvo_ui::path::text_width("Weekly", size, cx))
+    });
+    assert!(lead.size.width >= fable - px(1.), "the whole model name shows: {lead:?}, needs {fable:?}");
+    assert!(span.size.width >= weekly - px(1.), "the whole weekly span shows: {span:?}, needs {weekly:?}");
+    assert!(lead.right() <= name.right() + px(0.5) && span.right() <= name.right() + px(0.5), "both stay inside the row: {name:?}, {lead:?}, {span:?}");
+    assert!(lead.bottom() <= span.top() + px(0.5) && span.bottom() <= name.bottom() + px(0.5), "its span sits under its name: {name:?}, {lead:?}, {span:?}");
+}
+
 /// Presses a line's pin: the pointer comes to its line's end first, where it shows.
 fn press_pin(cx: &mut VisualTestContext, plan: &str) {
     let slot = [format!("{plan}-pin-unpinned"), format!("{plan}-pin-pinned")].into_iter().find_map(|selector| bounds(cx, &selector)).unwrap_or_else(|| panic!("{plan}'s pin isn't there"));

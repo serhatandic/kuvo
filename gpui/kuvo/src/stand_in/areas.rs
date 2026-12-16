@@ -266,6 +266,9 @@ pub enum UsageSample {
     CardsTall,
     /// The CardsTall sample with Lab 30, far down Antigravity's list, pinned to its ring.
     CardsRingLow,
+    /// Claude's Max account with its 5-hour window started over, its week 57% left, and a model's
+    /// weekly limit (Fable · Weekly) at 100% left.
+    CardsFable,
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -350,7 +353,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), json!([])),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
@@ -996,7 +999,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1553,6 +1556,41 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             ], json!({ "title": "Grok", "name": "SuperGrok" }));
             let rail = json!([group(vec![max.clone(), pro.clone()]), single(&codex), single(&gemini), single(&grok)]);
             (vec![max, pro, codex, gemini, grok], rail)
+        }
+        UsageSample::CardsFable => {
+            let reset = 2.0 * DAY;
+            let (mut five, mut five_line) = window("five_hour", "Session", 0.42, MINUTE, 300);
+            five["resetsAt"] = json!(now - MINUTE);
+            five["read"] = json!(now - 10.0 * MINUTE);
+            five_line["stale"] = json!(true);
+            five_line["words"] = json!([{ "text": "Started over, not read since", "tone": "muted" }]);
+            five_line["resets"] = json!({ "text": "", "at": now - MINUTE, "as": "time", "tone": "muted" });
+            let (week, week_line) = window("seven_day", "Weekly", 0.43, reset, 10080);
+            let (mut fable, mut fable_line) = window("seven_day_fable", "Weekly", 0.0, reset, 10080);
+            fable["title"] = json!("Fable · Weekly");
+            fable["model"] = json!("Fable");
+            fable_line["title"] = json!("Fable · Weekly");
+            fable_line["lead"] = json!("Fable");
+            fable_line["span"] = json!("Weekly");
+            let mut account = row("claude#max", "claude", "Claude Code · Max · sam@example.com", "Max", "Max", vec![
+                (five, five_line),
+                (week, week_line),
+                (fable, fable_line),
+            ], json!({
+                "title": "Claude Code · Max · sam@example.com",
+                "name": "Max · sam@example.com",
+                "freshness": [
+                    { "at": now, "header": "2 of 3 limits current", "current": "Current" },
+                    { "at": now + 28.0 * MINUTE, "header": "No current readings" }
+                ],
+            }));
+            for line in account["card"]["lines"].as_array_mut().unwrap() {
+                if line["stale"] != json!(true) {
+                    line["freshUntil"] = json!(now + 28.0 * MINUTE);
+                }
+            }
+            let rail = json!([single(&account)]);
+            (vec![account], rail)
         }
         _ => {
             let (max, twenty, codex) = (claude_max(), claude_twenty(), codex(true));

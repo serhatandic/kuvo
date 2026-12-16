@@ -94,7 +94,8 @@ struct Line {
     resets: Option<Word>,
     /// Its title in its two parts, where it has them: what leads it, its model or group of models
     /// ("Claude and GPT"), and its span ("5-hour"). A row too narrow for the whole title keeps the
-    /// span and shortens the lead, so two of a group never read alike (#5785).
+    /// name and shortens the span, so the plan or model stays readable; lines sharing a lead go
+    /// under one heading of it, each then its span alone (#5785).
     #[serde(skip_serializing_if = "Option::is_none")]
     lead: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -912,6 +913,30 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     insights.truncate(1);
     let all_current = !lines.is_empty() && lines.len() == total && lines.iter().all(|line| !line.stale);
     let all_stale = !lines.is_empty() && lines.iter().all(|line| line.stale);
+    // A short window that started over is no longer what's left of the account; current windows
+    // still say. A stale reading (it may have grown) or a longer window waiting for a reading
+    // (the week's room is unknown) leaves the account's figure unknown.
+    let current_says_room = lines.len() == total
+        && lines.iter().any(|line| !line.stale)
+        && lines.iter().any(|line| line.stale)
+        && lines.iter().filter(|line| line.stale).all(|line| {
+            entry
+                .trails
+                .get(&line.window)
+                .is_some_and(|trail| {
+                    let window = &trail.current;
+                    window.expired(now)
+                        && window.minutes.is_some_and(|minutes| {
+                            lines.iter().filter(|current| !current.stale).any(|current| {
+                                entry
+                                    .trails
+                                    .get(&current.window)
+                                    .and_then(|trail| trail.current.minutes)
+                                    .is_some_and(|longer| longer > minutes)
+                            })
+                        })
+                })
+        });
     let closest = |include_expired: bool| {
         lines
             .iter()
@@ -924,17 +949,25 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             })
             .min_by(|a, b| a.left.total_cmp(&b.left))
     };
+    let current_closest = || {
+        lines
+            .iter()
+            .filter(|line| !line.stale)
+            .min_by(|a, b| a.left.total_cmp(&b.left))
+    };
     let shown = if danger {
         lines.iter().find(|line| line.window == insights[0].window)
     } else if all_current || all_stale {
         closest(false).or_else(|| closest(true))
+    } else if current_says_room {
+        current_closest()
     } else {
         None
     };
     let shown_line = shown.map(|line| line.window.clone());
     let shown_title = shown.map(|line| line.title.clone());
     let (left, tone) = shown
-        .filter(|_| danger || all_current)
+        .filter(|_| danger || all_current || current_says_room)
         .map_or((None, Tone::Unknown), |line| (Some(line.left), line.tone));
     let as_of = (newest > 0 && all_stale).then(|| {
         vec![Word::time(
