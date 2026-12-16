@@ -32,6 +32,7 @@ mod vault_display;
 mod vault_page;
 mod setup_update;
 mod skill_editor;
+mod skill_import;
 mod stale_lines;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
@@ -315,6 +316,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_page::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
     skill_editor::extend(&mut answers)?;
+    skill_import::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;
     worded_facts::extend(&mut answers)?;
 

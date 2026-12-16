@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Marketplace › Skills can import skills from the Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode folders on this computer, with a choice to keep both or skip when a name is already taken.
+
 - You can now pin, rename, archive or delete chats on your other computers from the sidebar, using the same menus and shortcuts.
 
 - Mac updates are smaller and need less disk space.

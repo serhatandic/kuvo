@@ -2,7 +2,7 @@
 //! skills, free, for the whole setup. The box serves the catalog, its categories and counts, each
 //! item's state and the words of every action; a client draws what it says and sends what you do.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -31,6 +31,79 @@ pub const SIGN_IN_ALL: &str = "marketplace.sign-in-all";
 /// A skill is written and edited on a page of its own, held by the box until it's saved, and an
 /// agent can draft it there (`skill-editor`, `skill-name`).
 pub const SKILL_EDITOR: &str = "marketplace.skills.editor";
+
+/// Skills can be imported from the other coding agents installed on this computer
+/// (`skill-import`).
+pub const SKILL_IMPORT: &str = "marketplace.skills.import";
+
+/// The skills found in the installed agents' own folders on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SkillImport {
+    #[serde(default)]
+    pub agents: Vec<ImportAgent>,
+}
+
+impl SkillImport {
+    pub fn has_skills(&self) -> bool {
+        self.agents.iter().any(|agent| !agent.skills.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportAgent {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub skills: Vec<ImportSkill>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportSkill {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub synced: bool,
+    #[serde(default)]
+    pub clash: bool,
+    #[serde(default)]
+    pub alternative: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ImportPick {
+    pub agent: String,
+    pub skill: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportResult {
+    #[serde(default)]
+    pub copied: Vec<ImportCopied>,
+    #[serde(default)]
+    pub skipped: Vec<ImportSkipped>,
+    #[serde(default)]
+    pub problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportCopied {
+    pub agent: String,
+    pub source: String,
+    pub name: String,
+    #[serde(default)]
+    pub from: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportSkipped {
+    pub agent: String,
+    pub source: String,
+    pub name: String,
+}
 
 /// What the Marketplace shows now: its computers and its three areas (Apps, Agents, Skills).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -1175,6 +1248,17 @@ impl BoxClient {
         let model = json!({ "providerID": add.model.provider_id, "id": add.model.id });
         let body = json!({ "computer": add.computer, "model": model, "version": add.version, "request": add.request, "name": add.name, "routines": add.routines });
         self.value(&Request::post(format!("{ROOT}/agents/{}/add", segment(id)), body))
+    }
+
+    /// The skills found in the installed coding agents' own folders on this computer. Nothing is
+    /// read until this is asked.
+    pub fn skill_import(&self) -> Result<SkillImport> {
+        self.get(&format!("{ROOT}/skill-import"))
+    }
+
+    /// Copies the picked skills into Kuvo's skills on this computer.
+    pub fn import_skills(&self, picks: &[ImportPick]) -> Result<ImportResult> {
+        self.value(&Request::post(format!("{ROOT}/skill-import"), json!({ "picks": picks })))
     }
 
     /// A skill's preview from what was typed or pasted: a GitHub link, or a folder (the box tells
