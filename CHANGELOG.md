@@ -154,7 +154,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Tool lookups show the search once in the conversation. Open a shortened search to read the full query.
 - Kuvo’s browser keeps completed downloads until you delete them. Settings → Storage shows their size on each computer and lets you delete verified downloads.
 
-- The model picker labels Claude’s fallback models and shows the account’s own list as soon as it arrives, even on another computer.
+- The model picker shows Claude’s own models again right after Claude Code updates, keeps its last known list when it can’t read it, and says plainly why when it has none yet instead of labelling its usual aliases “fallback”.
 - Kuvo uses less memory when you scroll through pictures or switch conversations while pictures are loading.
 
 - A used-up plan has a red ring. A missing or old reading stays grey.

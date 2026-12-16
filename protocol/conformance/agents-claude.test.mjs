@@ -376,7 +376,7 @@ test("the picker receives Claude's list before its context checks finish", { tim
 
 for (const interrupted of [false, true]) test(
   interrupted ? "a second Claude account resumes interrupted discovery after restart"
-    : "a second Claude account distinguishes fallback models until its own list arrives",
+    : "a second Claude account shows plain aliases with a state until its own list arrives",
   { timeout: 60000 }, async t => {
     await withClaude(t, {}, async (listener, _home, env, restart) => {
       const add = await request(listener, "POST", "kuvo/agents/api/kuvo/accounts", { provider, label: "Work" }, headers);
@@ -403,7 +403,8 @@ for (const interrupted of [false, true]) test(
         } else {
           const pending = await offered(true);
           assert.deepEqual(rows(pending).map(row => row.id).sort(), ["haiku", "opus", "sonnet"]);
-          assert.ok(rows(pending).every(row => /fallback/i.test(row.name)), JSON.stringify(rows(pending)));
+          assert.ok(rows(pending).every(row => !/fallback/i.test(row.name)), JSON.stringify(rows(pending)));
+          assert.equal(pending.unavailable?.find(row => row.id === work)?.state, "reading", JSON.stringify(pending.unavailable));
           assert.ok(pending.unavailable?.some(row => row.id === work), "an open picker must retry even if it misses the event");
           // A second client has the picker open. Its event stream must tell it to
           // re-read without switching accounts, closing the picker or signing in again.

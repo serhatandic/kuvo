@@ -129,6 +129,8 @@ pub struct ModelAccount {
     pub complete: bool,
     /// Its agent was removed from this computer: none of its models runs until it's added back.
     pub removed: bool,
+    /// Why only its agent's usual aliases are listed (a state code), while no real list is known.
+    pub state: Option<String>,
 }
 
 impl ModelAccount {
@@ -196,6 +198,11 @@ impl AgentCatalog {
             .filter(|account| account.runs() && !self.complete(account))
             .map(|account| account.provider.as_str())
             .collect()
+    }
+
+    /// Why `provider` still lists only its usual aliases, as a state code for clients.
+    pub(crate) fn state_of(&self, provider: &str) -> Option<&str> {
+        self.account(provider)?.state.as_deref()
     }
 
     pub(crate) fn starting(&self, mut wanted: ModelRef) -> Option<ModelRef> {
@@ -430,7 +437,7 @@ mod tests {
     fn a_removed_agents_model_offers_adding_it_back() {
         let account = |removed: bool| ModelAccount {
             provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(), short_name: "Grok".into(),
-            label: None, signed_in_as: None, plan: None, installed: true, signed_in: !removed, complete: true, removed,
+            label: None, signed_in_as: None, plan: None, installed: true, signed_in: !removed, complete: true, removed, state: None,
         };
         let model = || AgentModel {
             provider: "grok-cli".into(), id: "grok-5".into(), name: "Grok 5".into(), aliases: vec![], efforts: vec![],
@@ -459,7 +466,7 @@ mod tests {
     fn the_model_an_agent_picks_itself_runs_once_its_models_are_listed() {
         let account = ModelAccount {
             provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(), short_name: "Grok".into(),
-            label: None, signed_in_as: None, plan: None, installed: true, signed_in: true, complete: true, removed: false,
+            label: None, signed_in_as: None, plan: None, installed: true, signed_in: true, complete: true, removed: false, state: None,
         };
         let listed = AgentModel {
             provider: "grok-cli".into(), id: "grok-5".into(), name: "Grok 5".into(), aliases: vec![], efforts: vec![],

@@ -639,12 +639,12 @@ fn an_open_picker_keeps_the_second_account_when_its_computer_finishes_listing_mo
             "scoped":true,"known":{"engine":true,"agents":true},
             "providers":[account("claude-code","default"),account(work,"work")],
             "models":[model("claude-code","opus","Opus"), if pending {
-                model(work,"opus","Opus (fallback)")
+                model(work,"opus","Opus")
             } else { model(work,"fable","Fable 5.2") }]
         });
         if pending {
             answer["listing"] = json!([work]);
-            answer["unavailable"] = json!([{"id":work}]);
+            answer["unavailable"] = json!([{"id":work,"state":"reading"}]);
         }
         answer
     };
@@ -653,18 +653,32 @@ fn an_open_picker_keeps_the_second_account_when_its_computer_finishes_listing_mo
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now(session, window, cx));
     cx.run_until_parked();
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
     let client = view.read_with(cx, |view, _| view.client().clone());
     let mut found = kuvo::conversation::read_now(&client, session).unwrap();
     click(cx, "model-chip");
     click(cx, "model-account-switch");
     click(cx, "model-account-claude-code@work");
     assert!(shown(cx, "model-row-claude-code@work/opus"));
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_catalog_state(cx)).as_deref(), Some("reading"));
+    assert!(shown(cx, "model-catalog-state"));
+    let mut failed = offered(true);
+    failed["unavailable"] = json!([{"id":"claude-code@work","state":"unreadable"}]);
+    mini.set_offered_answer(failed);
+    found.apply(&json!({"type":"model.updated","data":{"program":"claude"}}));
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_catalog_state(cx)).as_deref(), Some("unreadable"));
+    assert!(shown(cx, "model-catalog-state"));
+    // Its own list replaces the usual aliases and drops the reason.
     mini.set_offered_answer(offered(false));
     found.apply(&json!({"type":"model.updated","data":{"program":"claude"}}));
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found.clone()), cx));
     cx.run_until_parked();
     assert!(shown(cx, "model-row-claude-code@work/fable"));
     assert!(!shown(cx, "model-row-claude-code@work/opus") && !shown(cx, "model-row-claude-code/opus"));
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_catalog_state(cx)), None);
+    assert!(!shown(cx, "model-catalog-state"));
 
     // The laptop sleeps through another update. Reconnecting alone should fetch
     // the new list from the same computer and stay on Work.

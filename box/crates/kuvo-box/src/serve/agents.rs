@@ -314,6 +314,7 @@ impl AgentModelSource for Models {
                     limits.account_display(&provider, Some(&mark))
                 } else { None };
                 let (name, plan) = named.unwrap_or_else(|| (row.account.display_name(status), None));
+                let state = row.models.as_ref().and_then(|models| models.state).map(|state| state.code().to_owned());
                 catalog.accounts.push(ModelAccount {
                     provider: provider.clone(),
                     kind: row.account.kind.name().into(),
@@ -327,6 +328,7 @@ impl AgentModelSource for Models {
                     signed_in: status.is_some_and(|status| status.signed_in),
                     complete: row.models.as_ref().is_some_and(|models| models.complete),
                     removed: self.agents.removed().has(row.account.kind),
+                    state,
                 });
                 let Some(models) = row.models else { continue };
                 if let Some(generation) = models.generation {

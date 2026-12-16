@@ -138,6 +138,7 @@ mod tests {
                 signed_in: signed,
                 complete: true,
                 removed: false,
+                state: None,
             });
             list.models.push(AgentModel {
                 provider: provider.into(),
