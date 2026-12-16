@@ -812,7 +812,8 @@ mod notice_and_peer_tests {
     }
 
     /// Cursor's own checks read its plan's limits but never Grok Bot's, which only a ↻ asks for:
-    /// with a fresh total, the account is still unknown until Grok Bot's limit is read again.
+    /// an unread Grok Bot limit that hasn't started over leaves the account unknown, while one
+    /// that has started over no longer counts and the account follows its current Total.
     #[tokio::test]
     async fn a_cursor_account_is_unknown_while_its_grok_bot_limit_is_unread() {
         let (_there_home, there, antigravity) = ag_fixture().await;
@@ -830,18 +831,18 @@ mod notice_and_peer_tests {
         let reset = START + 2 * HOUR;
         let (late, again) = (reset + HOUR, reset + 2 * HOUR);
         let next = late + 48 * HOUR;
-        for (read, answer, partial, shown) in [
-            (START, vec![total(START), bot(START, 0.5, reset)], false, calm(50.)),
+        for (read, answer, partial, shown, bot_started_over) in [
+            (START, vec![total(START), bot(START, 0.5, reset)], false, calm(50.), false),
             // Recent enough to count, then too old, then reset.
-            (START + 20 * MIN, vec![total(START + 20 * MIN)], true, calm(50.)),
-            (START + 31 * MIN, vec![total(START + 31 * MIN)], true, unknown()),
-            (reset + MIN, vec![total(reset + MIN)], true, unknown()),
-            (late, vec![total(late)], true, unknown()),
-            (late + MIN, vec![total(late + MIN), bot(late + MIN, 0.4, next)], false, calm(60.)),
+            (START + 20 * MIN, vec![total(START + 20 * MIN)], true, calm(50.), false),
+            (START + 31 * MIN, vec![total(START + 31 * MIN)], true, unknown(), false),
+            (reset + MIN, vec![total(reset + MIN)], true, calm(80.), true),
+            (late, vec![total(late)], true, calm(80.), true),
+            (late + MIN, vec![total(late + MIN), bot(late + MIN, 0.4, next)], false, calm(60.), false),
             // Unread again, then a ↻ that says there's no such limit any more.
-            (again, vec![total(again)], true, unknown()),
-            (again + MIN, vec![total(again + MIN)], false, calm(80.)),
-            (again + 2 * MIN, vec![total(again + 2 * MIN)], true, calm(80.)),
+            (again, vec![total(again)], true, unknown(), false),
+            (again + MIN, vec![total(again + MIN)], false, calm(80.), false),
+            (again + 2 * MIN, vec![total(again + 2 * MIN)], true, calm(80.), false),
         ] {
             ag_read(&there, &cursor, answer, partial, read);
             take_mail(&here, &there.peer_snapshot(None, read).wire(), read);
@@ -849,10 +850,15 @@ mod notice_and_peer_tests {
                 assert_eq!(figure(service, read), shown, "{} minutes in", (read - START) / MIN);
                 let answer = service.answer(read);
                 let lines = answer["data"]["rows"][0]["card"]["lines"].as_array().unwrap();
-                assert!(
-                    lines.iter().any(|line| line["window"] == "total" && line["stale"] != true),
-                    "{answer}"
-                );
+                let total_line = lines.iter().find(|line| line["window"] == "total").unwrap();
+                assert!(total_line["stale"] != true, "{answer}");
+                if bot_started_over {
+                    assert_eq!(total_line["tone"], "calm", "{answer}");
+                    let bot_line = lines.iter().find(|line| line["window"] == "grok_bot").unwrap();
+                    assert_eq!(bot_line["stale"], true, "{answer}");
+                    assert_eq!(bot_line["tone"], "unknown", "{answer}");
+                    assert_eq!(bot_line["words"][0]["text"], "Started over, not read since", "{answer}");
+                }
             }
         }
     }

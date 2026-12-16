@@ -1150,10 +1150,10 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::OwnerOrder,
         backup: Backup::Via {
             policy: BackupVia::AcceptedSetup,
-            storage: &[],
+            storage: &[Location::bytes("home/box/marketplace/standalone-v1.json")],
         },
         restore: Restore::Portable,
-        families: &["Signed documents"],
+        families: &["Signed documents", "Custom integration keys"],
         shared: Some(SharedPolicy {
             publish: true,
             ..SharedPolicy::DEFAULT

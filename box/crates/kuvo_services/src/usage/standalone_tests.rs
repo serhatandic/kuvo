@@ -442,8 +442,9 @@ mod cursor_calls {
         assert_eq!(row["card"]["left"], 0.8);
     }
 
-    /// A ↻ whose question about Grok Bot's limit failed hasn't learnt that the limit is gone:
-    /// the account stays unknown until Cursor says what the limit is, or that there's none.
+    /// A ↻ whose question about Grok Bot's limit failed hasn't learnt that the limit is gone: an
+    /// unread Grok Bot limit that hasn't started over keeps the account unknown, while one that has
+    /// started over leaves the account on its current Total.
     #[tokio::test]
     async fn a_refresh_that_could_not_read_grok_bot_keeps_the_account_unknown() {
         let cursor = Cursor::new().await;
@@ -453,14 +454,14 @@ mod cursor_calls {
         let late = reset + HOUR;
         let read = grok_bot(50, reset);
         let gone = json!({"hasNonZeroIncludedLimit":false});
-        for (at, status, body, tone, left) in [
-            (AT, 200, read, "calm", Some(50.)),
-            (AT + HOUR, 503, json!({}), "unknown", None),
-            (late, 503, json!({}), "unknown", None),
-            (late + MINUTE, 200, grok_bot(40, late + 2 * DAY), "calm", Some(60.)),
-            (late + HOUR, 503, json!({}), "unknown", None),
-            (late + 2 * HOUR, 200, gone, "calm", Some(80.)),
-            (late + 3 * HOUR, 503, json!({}), "calm", Some(80.)),
+        for (at, status, body, tone, left, bot_started_over) in [
+            (AT, 200, read, "calm", Some(50.), false),
+            (AT + HOUR, 503, json!({}), "unknown", None, false),
+            (late, 503, json!({}), "calm", Some(80.), true),
+            (late + MINUTE, 200, grok_bot(40, late + 2 * DAY), "calm", Some(60.), false),
+            (late + HOUR, 503, json!({}), "unknown", None, false),
+            (late + 2 * HOUR, 200, gone, "calm", Some(80.), false),
+            (late + 3 * HOUR, 503, json!({}), "calm", Some(80.), false),
         ] {
             cursor.says("GetSandUsageStatus", status, body);
             let (windows, facts) = cursor.read(at).await;
@@ -472,6 +473,16 @@ mod cursor_calls {
             let card = &answer["data"]["rows"][0]["card"];
             assert_eq!(card["tone"], tone, "{answer}");
             assert_eq!(card["left"].as_f64().map(|left| (left * 100.).round()), left, "{answer}");
+            if bot_started_over {
+                let lines = card["lines"].as_array().unwrap();
+                let total = lines.iter().find(|line| line["window"] == "total").unwrap();
+                assert!(total["stale"] != true, "{answer}");
+                assert_eq!(total["tone"], "calm", "{answer}");
+                let bot = lines.iter().find(|line| line["window"] == "grok_bot").unwrap();
+                assert_eq!(bot["stale"], true, "{answer}");
+                assert_eq!(bot["tone"], "unknown", "{answer}");
+                assert_eq!(bot["words"][0]["text"], "Started over, not read since", "{answer}");
+            }
         }
     }
 
