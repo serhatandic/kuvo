@@ -2318,15 +2318,17 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let session = view.read(cx).session().to_owned();
         let show_in_panel = std::rc::Rc::new(move |show: &kuvo_box::shown_files::PanelShow, cx: &mut App| {
-            let kind = if show.folder { Kind::Files } else { Kind::File(show.path.clone()) };
-            let folder = show.folder.then(|| show.path.clone());
             workspace.update(cx, |workspace, cx| {
                 if workspace.panel_session() == Some(session.as_str()) {
-                    workspace.show_panel(kind, cx);
-                    if let Some(folder) = folder {
-                        workspace.panel.update(cx, |panel, cx| panel.reveal_folder(&folder, cx));
+                    if show.folder {
+                        workspace.show_panel(Kind::Files, cx);
+                        workspace.panel.update(cx, |panel, cx| panel.reveal_folder(&show.path, cx));
+                    } else {
+                        workspace.open_panel_file(&show.path, cx);
                     }
                 } else {
+                    let kind = if show.folder { Kind::Files } else { Kind::File(show.path.clone()) };
+                    let folder = show.folder.then(|| show.path.clone());
                     workspace.panel_shown_later.insert(session.clone(), (kind, folder));
                 }
             }).ok();
@@ -3309,7 +3311,17 @@ impl Workspace {
 
     /// Opens `path` in its own tab in the side panel (a file the conversation names or shows).
     pub fn preview_file(&mut self, path: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        self.show_panel(Kind::File(path.to_owned()), cx);
+        self.open_panel_file(path, cx);
+    }
+
+    /// Opens `path` from a conversation in the side panel: a local `.html` or `.htm` page in the
+    /// conversation computer's Browser tab where it has one, any other file in its file tab.
+    fn open_panel_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.place_panel(cx);
+        self.panel.update(cx, |panel, cx| panel.open_file(path, cx));
+        if !self.panel_open {
+            self.set_panel_open(true, cx);
+        }
     }
 
     /// The conversation the panel follows, and the folder it shows: the session's in view (its
@@ -3359,6 +3371,7 @@ impl Workspace {
             panel.set_waking(waking, cx);
             match shown {
                 Some((_, Some(folder))) => panel.reveal_folder(&folder, cx),
+                Some((Kind::File(path), None)) => panel.open_file(&path, cx),
                 Some((kind, None)) => panel.open(kind, cx),
                 None => {}
             }

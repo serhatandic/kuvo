@@ -682,6 +682,21 @@ impl SidePanel {
         self.after_move(cx);
     }
 
+    /// Opens `path` from a conversation: a local `.html` or `.htm` page in the conversation
+    /// computer's Browser tab where it has one, any other file in its file viewer.
+    pub fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
+        if opens_as_page(path, client.advertises(kuvo_box::browser_view::FEATURE)) {
+            let address = kuvo_box::pictures::file_uri(path);
+            self.open(Kind::Browser(0), cx);
+            if let Some(browser) = self.browser() {
+                browser.update(cx, |view, cx| view.open_address(address, cx));
+            }
+            return;
+        }
+        self.open(Kind::File(path.to_owned()), cx);
+    }
+
     /// Shows Files at a folder an agent showed (#5544): opened down to it and selected.
     pub fn reveal_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.open(Kind::Files, cx);
@@ -1317,6 +1332,23 @@ impl SidePanel {
             _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
         }
     }
+}
+
+/// Whether `path` is a local `.html` or `.htm` page that the conversation computer's Browser tab
+/// can show.
+fn opens_as_page(path: &str, has_browser: bool) -> bool {
+    if !has_browser {
+        return false;
+    }
+    let local = path.starts_with('/')
+        || path.starts_with("\\\\")
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    if !local {
+        return false;
+    }
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let Some((stem, extension)) = name.rsplit_once('.') else { return false };
+    !stem.is_empty() && (extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
 }
 
 /// A conversation with no folder, on a tab that shows one's (nothing reaches it there today).

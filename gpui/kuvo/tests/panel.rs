@@ -7,6 +7,7 @@
 //! The views read the box at once here, as the follows would hand them what it says.
 
 use gpui::{AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use kuvo::browser_view::BrowserState;
 use kuvo::panel::Kind;
 use kuvo::panel::changes::CommitSaid;
 use kuvo::panel::files::Shown;
@@ -1330,6 +1331,58 @@ fn a_machines_browser_opens_as_a_tab_named_after_its_page(cx: &mut TestAppContex
     let title = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser().unwrap().read(cx).title());
     assert_eq!(title.as_ref(), "localhost:3000", "its tab is named as the page is");
     assert!(bounds(cx, &format!("panel-tab-{tab}")).is_some());
+}
+
+#[gpui::test]
+fn an_html_file_from_a_conversation_opens_as_a_page_in_the_browser_and_text_stays_in_the_editor(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_pages(json!({
+        "active": "P",
+        "pages": [{ "targetId": "P", "url": "about:blank", "title": "", "loading": false, "canGoBack": false, "canGoForward": false, "working": false }]
+    }));
+    let root = website();
+    let html = format!("{root}/index.html");
+    let htm = format!("{root}/page.HTM");
+    let txt = format!("{root}/notes.txt");
+    stand_in.put_file(&html, b"<!doctype html><title>Page</title><h1>Hello</h1>".to_vec());
+    stand_in.put_file(&htm, b"<!doctype html><title>Page two</title><h1>Hello</h1>".to_vec());
+    stand_in.put_file(&txt, b"plain text\n".to_vec());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&html, window, cx));
+    cx.run_until_parked();
+    assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).is_none());
+    let browser = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser()).expect("the browser tab");
+    assert_eq!(browser.read_with(cx, |view, _| view.state()), BrowserState::Open);
+    let address = kuvo_box::pictures::file_uri(&html);
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go").last().map(|go| go["input"].clone()), Some(json!(address)));
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&htm, window, cx));
+    cx.run_until_parked();
+    assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go").last().map(|go| go["input"].clone()), Some(json!(kuvo_box::pictures::file_uri(&htm))));
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&txt, window, cx));
+    cx.run_until_parked();
+    assert_eq!(showing(&workspace, cx), Some(Kind::File(txt.clone())));
+    let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).expect("the file tab");
+    assert!(matches!(file.read_with(cx, |file, _| file.read().clone()), Load::Ready(Shown::Text { .. })));
+}
+
+#[gpui::test]
+fn an_html_file_stays_in_the_file_viewer_where_the_computer_has_no_browser_view(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let root = website();
+    let html = format!("{root}/index.html");
+    stand_in.put_file(&html, b"<!doctype html><h1>Hello</h1>".to_vec());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&html, window, cx));
+    cx.run_until_parked();
+    assert_eq!(showing(&workspace, cx), Some(Kind::File(html.clone())));
+    let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).expect("the file tab");
+    assert!(matches!(file.read_with(cx, |file, _| file.read().clone()), Load::Ready(Shown::Text { .. })));
+    assert!(stand_in.browser_sent().is_empty());
 }
 
 #[gpui::test]

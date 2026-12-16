@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Local `.html` and `.htm` files opened from a conversation show as a page in the side panel's Browser tab, not as source text.
+
 - On a bot's page, change its avatar from the header; Name, Description and Job sit together in one card in Settings, and the extra model picker and Edit Profile button are gone.
 
 - You can now pin, rename, archive or delete chats on your other computers from the sidebar, using the same menus and shortcuts.
