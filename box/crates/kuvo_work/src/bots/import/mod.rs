@@ -410,6 +410,17 @@ fn pick_look(bots: &Bots, existing: Option<&str>, id: &str) -> Value {
 pub(super) fn register(bots: &Bots, routes: &mut Registry) {
     reminders::register(bots, routes);
     let runs = run::RunManager::load(bots.clone());
+    if runs.has_pending_notice() {
+        let resume = runs.clone();
+        bots.after_notices(move || {
+            let resume = resume.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    resume.resume_notice().await;
+                });
+            }
+        });
+    }
     runs.register(routes);
     let staging: Staging = Default::default();
     let here = bots.clone();

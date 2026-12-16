@@ -51,10 +51,14 @@ async function lab(t) {
     assert.equal(got.status, 200, got.text);
     return got.json;
   };
-  const restart = async () => {
-    await proc.stop();
+  const stop = async () => { await proc.stop(); };
+  const start = async () => {
     proc = lab.start();
     ready = await proc.ready();
+  };
+  const restart = async () => {
+    await stop();
+    await start();
   };
   return {
     ...lab,
@@ -62,6 +66,8 @@ async function lab(t) {
     ask,
     raw,
     restart,
+    stop,
+    start,
     call: (method, route, body) => request(ready, method, route, body, { "x-kuvo-from": "app" }),
     config: (method, body) => request(ready, method, "kuvo/config", body, { "x-kuvo-from": "app" }),
   };
@@ -265,6 +271,60 @@ test("One bot failing leaves the others, and Try Again brings only that bot", { 
   assert.equal(retried.title, "All 2 bots are in Kuvo");
   assert.equal(retried.bots[1].botId, goodId, "the already-finished bot is untouched");
   assert.equal(fs.readdirSync(path.join(home, "bots")).filter(n => n.startsWith("bot_")).length, 2);
+});
+
+test("A box that stopped between a finished import and its notice tells the bell after it starts", { timeout: 90000 }, async t => {
+  const { home, account, ask, call, stop, start } = await lab(t);
+  const root = path.join(account, ".hermes");
+  fs.cpSync(path.join(fixtures, "hermes"), root, { recursive: true });
+  const preview = await ask("POST", "preview", { source: "hermes", path: root });
+  const done = await applyAndWait(ask, options(preview));
+  assert.equal(done.state, "done");
+  const told = async () => {
+    const notices = await call("GET", "kuvo/notices");
+    assert.equal(notices.status, 200, notices.text);
+    return notices.json.notices.filter(n => n.notice.category === "bot-import");
+  };
+  await until(async () => (await told()).length === 1, "the first import should tell the bell", 10000);
+  await stop();
+
+  // Rewind to the stop between saving the finished run and telling the bell.
+  const runFile = path.join(home, "run", "bot-import", "run.json");
+  const saved = JSON.parse(fs.readFileSync(runFile, "utf8"));
+  assert.equal(saved.state, "done");
+  saved.notified = false;
+  saved.seen = false;
+  saved.firstRun = false;
+  write(runFile, JSON.stringify(saved));
+  fs.rmSync(path.join(home, "run", "notices", "told.json"), { force: true });
+  await start();
+
+  let restarted = [];
+  for (let i = 0; i < 400 && restarted.length === 0; i++) {
+    restarted = await told();
+    if (!restarted.length) await new Promise(r => setTimeout(r, 25));
+  }
+  assert.equal(restarted.length, 1, JSON.stringify(restarted));
+  assert.equal(restarted[0].notice.title, done.title);
+  assert.equal(restarted[0].notice.data.open, "bot-import");
+  assert.equal(restarted[0].notice.data.run, saved.id);
+  for (let i = 0; i < 400 && JSON.parse(fs.readFileSync(runFile, "utf8")).notified !== true; i++) {
+    await new Promise(r => setTimeout(r, 25));
+  }
+  assert.equal(JSON.parse(fs.readFileSync(runFile, "utf8")).notified, true, "the restart keeps it told");
+
+  // If it stops after telling the bell but before saving that, starting again doesn't tell it twice.
+  await stop();
+  const again = JSON.parse(fs.readFileSync(runFile, "utf8"));
+  again.notified = false;
+  again.seen = false;
+  write(runFile, JSON.stringify(again));
+  await start();
+  for (let i = 0; i < 400 && JSON.parse(fs.readFileSync(runFile, "utf8")).notified !== true; i++) {
+    await new Promise(r => setTimeout(r, 25));
+  }
+  assert.equal(JSON.parse(fs.readFileSync(runFile, "utf8")).notified, true);
+  assert.equal((await told()).length, 1, "the bell keeps one notice for the run");
 });
 
 test("A second start is refused while a run is going, and opening fresh after seen starts at Choose", { timeout: 90000 }, async t => {

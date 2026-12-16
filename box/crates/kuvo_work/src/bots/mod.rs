@@ -87,6 +87,8 @@ struct Inner {
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
     /// This computer's bell: told once when an import finishes while the user is elsewhere.
     notices: std::sync::OnceLock<crate::notices::Notices>,
+    /// Work to run once the bell is set (a finished import whose notice a restart lost).
+    after_notices: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Where the bots live and how this computer is named.
@@ -149,6 +151,7 @@ impl Bots {
                 group_cleanup: std::sync::OnceLock::new(),
                 vault: std::sync::OnceLock::new(),
                 notices: std::sync::OnceLock::new(),
+                after_notices: std::sync::OnceLock::new(),
                 home,
             }),
         }
@@ -466,6 +469,13 @@ impl Bots {
     /// This computer's bell, for announcing when a background import finishes.
     pub fn set_notices(&self, notices: crate::notices::Notices) {
         let _ = self.inner.notices.set(notices);
+        if let Some(after) = self.inner.after_notices.get() {
+            after();
+        }
+    }
+
+    pub(crate) fn after_notices(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.inner.after_notices.set(Box::new(hook));
     }
 
     pub(crate) fn notices(&self) -> Option<&crate::notices::Notices> {
