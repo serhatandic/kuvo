@@ -180,6 +180,50 @@ async fn a_start_names_its_skills_as_its_agent_knows_them_and_refuses_one_not_he
     assert_eq!(agents.made.lock().unwrap().len(), made, "nothing was started for a refused one");
 }
 
+/// A chat has no project, so a folder alongside `chat: true` is refused; a chat without one starts
+/// in this computer's chats folder.
+#[tokio::test]
+async fn a_chat_with_a_folder_is_refused_and_a_chat_without_one_starts() {
+    let home = tempfile::tempdir().unwrap();
+    for folder in ["box", "run", "chats", "work"] {
+        std::fs::create_dir_all(home.path().join(folder)).unwrap();
+    }
+    std::fs::write(home.path().join("box/kind"), "mac\n").unwrap();
+    let agents = Arc::new(Starts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_session_ownership(Arc::new(MacSetup([5; 32])))
+        .with_agent_sessions(agents.clone());
+    let model = || json!({ "providerID": "claude-code", "id": "one" });
+    let with_folder = json!({
+        "task": "Do it",
+        "chat": true,
+        "folder": home.path().join("work"),
+        "model": model(),
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let refusal = super::create(&engine, &with_folder)
+        .await
+        .err()
+        .expect("a chat with a folder is refused");
+    assert_eq!(refusal.status(), StatusCode::BAD_REQUEST);
+    assert!(agents.made.lock().unwrap().is_empty(), "nothing was started");
+
+    let chat = json!({ "task": "Do it", "chat": true, "model": model() })
+        .as_object()
+        .unwrap()
+        .clone();
+    let started = super::create(&engine, &chat).await.ok().expect("a chat starts");
+    assert!(started["session"].as_str().is_some_and(|id| id.starts_with("ses_")));
+    assert_eq!(
+        std::path::Path::new(started["folder"].as_str().unwrap()),
+        home.path().join("chats")
+    );
+    assert!(started["project"].is_null());
+}
+
 /// A coding agent's records as they are on disk: what's there now, whatever a list read last.
 #[derive(Default)]
 struct Records {

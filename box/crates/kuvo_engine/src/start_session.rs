@@ -323,6 +323,9 @@ async fn create_as(
         None => None,
     };
     let chats = engine.home.join("chats");
+    if flag("chat") && string("folder").is_some() {
+        return Err(bad("A chat has no folder: leave out chat to use a folder."));
+    }
     let mut named = None;
     let mut folder = if let Some(main) = &side {
         PathBuf::from(main.directory())
