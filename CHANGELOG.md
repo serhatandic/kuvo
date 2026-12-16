@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Checking whether a grouped routine message was already delivered no longer reads every saved message in a long conversation, so messages and wake-ups reach busy bots faster.
 - Antigravity shows each model's real context window before the first message, a summary Kuvo starts at the limit is automatic, and usage from a steered prompt still counts after a handover.
 - When a coding agent's turn ends before it reads a message you steered into it, the next message hands it those words under a heading about its own conversation, not as another agent's.
 - An older setup moves a saved old relay address to link.kuvo.run when its box starts; a relay you chose stays as it is.
