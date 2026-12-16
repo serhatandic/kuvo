@@ -59,14 +59,9 @@ aren't, and models.dev has none for Cursor or Antigravity. The engine (opencode)
 single binary, with no provider marks to take. None comes from Zed. Each mark is its owner's trademark, shown only to name its
 service.
 
-**Providers' marks** (`assets/marks/providers/<provider>.svg`, the model picker's): models.dev's
-provider logos (MIT, Copyright (c) 2025 models.dev), unchanged, with their entry in `THIRD_PARTY_LICENSES.txt`. Each is its owner's trademark, shown only to name its provider.
+**Providers' marks** (`assets/marks/providers/<provider>.svg`, used by the model picker, Settings' OpenCode rows and the Add Provider picker): models.dev's provider logos (MIT, Copyright (c) 2025 models.dev), framed to one optical size (`examples/normalize_marks.rs`), with their entry in `THIRD_PARTY_LICENSES.txt`. Each is its owner's trademark, shown only to name its provider. `ai21.svg` is kept by hand because models.dev no longer lists it.
 
-**OpenCode providers in Settings** use the same models.dev licence. Run
-`scripts/refresh-opencode-logos.sh` from the repository root with curl and Python 3 to refresh
-`gpui/assets/marks/opencode/` from the catalogue, including the generic mark. Check the diff and
-commit the SVGs. The app embeds these files at build time. Keeping this set separate preserves
-the model picker's existing artwork and grouping by provider aliases.
+Run `scripts/refresh-opencode-logos.sh` from the repository root with curl, Python 3 and Cargo to refresh `gpui/assets/marks/providers/` from the catalogue, including the generic mark. It leaves kept marks (`ai21.svg`) alone. Check the diff and commit the SVGs. The app embeds these files at build time.
 
 **Adapted code:** parts of `kuvo_ui/src/text_field/` are adapted from GPUI's
 `examples/input.rs` (Copyright 2022 - 2025 Zed Industries, Inc., Apache-2.0), modified; the

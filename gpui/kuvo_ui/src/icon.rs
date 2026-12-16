@@ -226,85 +226,18 @@ const MARKS: &[(&str, &str, &[u8])] = &[
     ("zai", "marks/zai.svg", include_bytes!("../../assets/marks/zai.svg")),
 ];
 
-/// The providers' marks, by models.dev's provider ids (MIT, as Kuvo Code's shared client design
-/// package ships them: `gpui/assets/marks`). One
-/// colour each, drawn as a mask.
-const PROVIDER_MARKS: &[(&str, &str, &[u8])] = &[
-    ("ai21", "marks/providers/ai21.svg", include_bytes!("../../assets/marks/providers/ai21.svg")),
-    ("alibaba", "marks/providers/alibaba.svg", include_bytes!("../../assets/marks/providers/alibaba.svg")),
-    ("amazon-bedrock", "marks/providers/amazon-bedrock.svg", include_bytes!("../../assets/marks/providers/amazon-bedrock.svg")),
-    ("amd", "marks/providers/amd.svg", include_bytes!("../../assets/marks/providers/amd.svg")),
-    ("anthropic", "marks/providers/anthropic.svg", include_bytes!("../../assets/marks/providers/anthropic.svg")),
-    ("arcee", "marks/providers/arcee.svg", include_bytes!("../../assets/marks/providers/arcee.svg")),
-    ("azure", "marks/providers/azure.svg", include_bytes!("../../assets/marks/providers/azure.svg")),
-    ("baseten", "marks/providers/baseten.svg", include_bytes!("../../assets/marks/providers/baseten.svg")),
-    ("cerebras", "marks/providers/cerebras.svg", include_bytes!("../../assets/marks/providers/cerebras.svg")),
-    ("cloudflare-workers-ai", "marks/providers/cloudflare-workers-ai.svg", include_bytes!("../../assets/marks/providers/cloudflare-workers-ai.svg")),
-    ("cohere", "marks/providers/cohere.svg", include_bytes!("../../assets/marks/providers/cohere.svg")),
-    ("databricks", "marks/providers/databricks.svg", include_bytes!("../../assets/marks/providers/databricks.svg")),
-    ("deepinfra", "marks/providers/deepinfra.svg", include_bytes!("../../assets/marks/providers/deepinfra.svg")),
-    ("deepseek", "marks/providers/deepseek.svg", include_bytes!("../../assets/marks/providers/deepseek.svg")),
-    ("digitalocean", "marks/providers/digitalocean.svg", include_bytes!("../../assets/marks/providers/digitalocean.svg")),
-    ("fireworks-ai", "marks/providers/fireworks-ai.svg", include_bytes!("../../assets/marks/providers/fireworks-ai.svg")),
-    ("friendli", "marks/providers/friendli.svg", include_bytes!("../../assets/marks/providers/friendli.svg")),
-    ("github-copilot", "marks/providers/github-copilot.svg", include_bytes!("../../assets/marks/providers/github-copilot.svg")),
-    ("gitlab", "marks/providers/gitlab.svg", include_bytes!("../../assets/marks/providers/gitlab.svg")),
-    ("google", "marks/providers/google.svg", include_bytes!("../../assets/marks/providers/google.svg")),
-    ("google-vertex", "marks/providers/google-vertex.svg", include_bytes!("../../assets/marks/providers/google-vertex.svg")),
-    ("groq", "marks/providers/groq.svg", include_bytes!("../../assets/marks/providers/groq.svg")),
-    ("helicone", "marks/providers/helicone.svg", include_bytes!("../../assets/marks/providers/helicone.svg")),
-    ("huggingface", "marks/providers/huggingface.svg", include_bytes!("../../assets/marks/providers/huggingface.svg")),
-    ("inception", "marks/providers/inception.svg", include_bytes!("../../assets/marks/providers/inception.svg")),
-    ("io-net", "marks/providers/io-net.svg", include_bytes!("../../assets/marks/providers/io-net.svg")),
-    ("kilo", "marks/providers/kilo.svg", include_bytes!("../../assets/marks/providers/kilo.svg")),
-    ("liquid", "marks/providers/liquid.svg", include_bytes!("../../assets/marks/providers/liquid.svg")),
-    ("llmgateway", "marks/providers/llmgateway.svg", include_bytes!("../../assets/marks/providers/llmgateway.svg")),
-    ("lmstudio", "marks/providers/lmstudio.svg", include_bytes!("../../assets/marks/providers/lmstudio.svg")),
-    ("meta", "marks/providers/meta.svg", include_bytes!("../../assets/marks/providers/meta.svg")),
-    ("minimax", "marks/providers/minimax.svg", include_bytes!("../../assets/marks/providers/minimax.svg")),
-    ("mistral", "marks/providers/mistral.svg", include_bytes!("../../assets/marks/providers/mistral.svg")),
-    ("modal", "marks/providers/modal.svg", include_bytes!("../../assets/marks/providers/modal.svg")),
-    ("moonshotai", "marks/providers/moonshotai.svg", include_bytes!("../../assets/marks/providers/moonshotai.svg")),
-    ("nebius", "marks/providers/nebius.svg", include_bytes!("../../assets/marks/providers/nebius.svg")),
-    ("neon", "marks/providers/neon.svg", include_bytes!("../../assets/marks/providers/neon.svg")),
-    ("novita-ai", "marks/providers/novita-ai.svg", include_bytes!("../../assets/marks/providers/novita-ai.svg")),
-    ("nvidia", "marks/providers/nvidia.svg", include_bytes!("../../assets/marks/providers/nvidia.svg")),
-    ("oci", "marks/providers/oci.svg", include_bytes!("../../assets/marks/providers/oci.svg")),
-    ("ollama-cloud", "marks/providers/ollama-cloud.svg", include_bytes!("../../assets/marks/providers/ollama-cloud.svg")),
-    ("openai", "marks/providers/openai.svg", include_bytes!("../../assets/marks/providers/openai.svg")),
-    ("opencode", "marks/providers/opencode.svg", include_bytes!("../../assets/marks/providers/opencode.svg")),
-    ("openrouter", "marks/providers/openrouter.svg", include_bytes!("../../assets/marks/providers/openrouter.svg")),
-    ("ovhcloud", "marks/providers/ovhcloud.svg", include_bytes!("../../assets/marks/providers/ovhcloud.svg")),
-    ("perplexity", "marks/providers/perplexity.svg", include_bytes!("../../assets/marks/providers/perplexity.svg")),
-    ("poe", "marks/providers/poe.svg", include_bytes!("../../assets/marks/providers/poe.svg")),
-    ("scaleway", "marks/providers/scaleway.svg", include_bytes!("../../assets/marks/providers/scaleway.svg")),
-    ("siliconflow", "marks/providers/siliconflow.svg", include_bytes!("../../assets/marks/providers/siliconflow.svg")),
-    ("snowflake-cortex", "marks/providers/snowflake-cortex.svg", include_bytes!("../../assets/marks/providers/snowflake-cortex.svg")),
-    ("stepfun", "marks/providers/stepfun.svg", include_bytes!("../../assets/marks/providers/stepfun.svg")),
-    ("togetherai", "marks/providers/togetherai.svg", include_bytes!("../../assets/marks/providers/togetherai.svg")),
-    ("venice", "marks/providers/venice.svg", include_bytes!("../../assets/marks/providers/venice.svg")),
-    ("vercel", "marks/providers/vercel.svg", include_bytes!("../../assets/marks/providers/vercel.svg")),
-    ("volcengine", "marks/providers/volcengine.svg", include_bytes!("../../assets/marks/providers/volcengine.svg")),
-    ("wandb", "marks/providers/wandb.svg", include_bytes!("../../assets/marks/providers/wandb.svg")),
-    ("watsonx", "marks/providers/watsonx.svg", include_bytes!("../../assets/marks/providers/watsonx.svg")),
-    ("xai", "marks/providers/xai.svg", include_bytes!("../../assets/marks/providers/xai.svg")),
-    ("xiaomi", "marks/providers/xiaomi.svg", include_bytes!("../../assets/marks/providers/xiaomi.svg")),
-    ("zai", "marks/providers/zai.svg", include_bytes!("../../assets/marks/providers/zai.svg")),
-];
-
-// Settings uses the exact OpenCode provider ID, independent of model grouping and agent aliases.
-macro_rules! opencode_marks {
+// Settings uses the exact models.dev ID, while the model picker groups aliases.
+macro_rules! provider_marks {
     ([$($id:literal),*]) => {
-        &[$(($id, concat!("marks/opencode/", $id, ".svg"),
-            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/marks/opencode/", $id, ".svg")))),*]
+        &[$(($id, concat!("marks/providers/", $id, ".svg"),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/marks/providers/", $id, ".svg")))),*]
     };
 }
-const OPENCODE_MARKS: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/opencode.rs"));
+const PROVIDER_MARKS: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/providers.rs"));
 
-fn opencode_mark(id: &str) -> Option<(&'static str, &'static [u8])> {
-    let index = OPENCODE_MARKS.binary_search_by_key(&id, |entry| entry.0).ok()?;
-    let (_, path, bytes) = OPENCODE_MARKS[index];
-    Some((path, bytes))
+fn catalogue_mark(id: &str) -> Option<(&'static str, &'static str, &'static [u8])> {
+    let index = PROVIDER_MARKS.binary_search_by_key(&id, |entry| entry.0).ok()?;
+    Some(PROVIDER_MARKS[index])
 }
 
 /// Providers drawn with another's mark: the same provider in another region or plan, and a coding
@@ -370,7 +303,7 @@ pub fn provider_mark(provider: &str) -> Option<(&'static str, &'static str)> {
         return Some((*id, *path));
     }
     let name = PROVIDER_ALIASES.iter().find(|(id, _)| *id == base).map(|(_, to)| *to).unwrap_or(base.as_str());
-    PROVIDER_MARKS.iter().find(|(id, ..)| *id == name).map(|(id, path, _)| (*id, *path))
+    catalogue_mark(name).map(|(id, path, _)| (id, path))
 }
 
 /// The colour a provider's mark is drawn in, where its maker's has one (Claude Code's orange).
@@ -434,10 +367,10 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        if let Some(id) = path.strip_prefix("marks/opencode/").and_then(|p| p.strip_suffix(".svg")) {
-            return Ok(opencode_mark(id).map(|(_, bytes)| Cow::Borrowed(bytes)));
+        if let Some(id) = path.strip_prefix("marks/providers/").and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(catalogue_mark(id).map(|(_, _, bytes)| Cow::Borrowed(bytes)));
         }
-        if let Some((_, _, bytes)) = MARKS.iter().chain(PROVIDER_MARKS).find(|(_, mark, _)| *mark == path) {
+        if let Some((_, _, bytes)) = MARKS.iter().find(|(_, mark, _)| *mark == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some((icon, size)) = sized(path) {
@@ -453,7 +386,7 @@ impl AssetSource for Assets {
         Ok(IconName::ALL
             .iter()
             .map(|icon| icon.path())
-            .chain(MARKS.iter().chain(PROVIDER_MARKS).chain(OPENCODE_MARKS).map(|(_, mark, _)| *mark))
+            .chain(MARKS.iter().chain(PROVIDER_MARKS).map(|(_, mark, _)| *mark))
             .filter(|p| p.starts_with(path))
             .map(SharedString::from)
             .collect())
@@ -520,9 +453,10 @@ impl Mark {
         Self { path, size: IconSize::Nav.pixels(), color: None }
     }
 
-    /// OpenCode's provider list and Add Provider picker share a text-coloured mark.
+    /// OpenCode's provider list and Add Provider picker use the shared provider catalogue, with a
+    /// generic mark for an unknown ID.
     pub fn opencode_provider(id: &str) -> Self {
-        let path = opencode_mark(id).map_or("marks/opencode/_fallback.svg", |(path, _)| path);
+        let path = catalogue_mark(id).map_or("marks/providers/_fallback.svg", |(_, path, _)| path);
         Self::new(path).icon_size(IconSize::Medium)
     }
 
@@ -571,16 +505,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_picker_and_settings_share_provider_artwork() {
+        let mut shared = 0;
+        for &(id, path, _) in PROVIDER_MARKS {
+            assert_eq!(Mark::opencode_provider(id).path, path, "{id}");
+            let picker = provider_mark(id).unwrap_or_else(|| panic!("missing picker mark for {id}"));
+            if MARKS.iter().any(|(service, ..)| *service == id) || AGENT_MARKS.iter().any(|(agent, _)| *agent == id) {
+                continue;
+            }
+            if let Some(&(_, canonical)) = PROVIDER_ALIASES.iter().find(|&&(alias, _)| alias == id) {
+                assert_eq!(picker.1, Mark::opencode_provider(canonical).path, "{id}");
+            } else {
+                assert_eq!(picker, (id, path), "{id}");
+                shared += 1;
+            }
+        }
+        assert!(shared > 250, "only {shared} provider logos shared with the picker");
+        assert_eq!(provider_mark("gemini-cli@work").map(|(_, path)| path), Some("marks/providers/google.svg"));
+        assert_eq!(provider_mark("ai21").map(|(_, path)| path), Some("marks/providers/ai21.svg"));
+        assert!(provider_mark("custom-provider").is_none());
+        assert_eq!(Mark::opencode_provider("custom-provider").path, "marks/providers/_fallback.svg");
+    }
+
+    #[test]
     fn opencode_settings_use_catalogue_ids_and_a_generic_mark() {
-        let fallback = "marks/opencode/_fallback.svg";
-        for id in ["google", "nvidia", "openai", "opencode-go", "wafer.ai"] {
+        let fallback = "marks/providers/_fallback.svg";
+        for id in ["google", "nvidia", "openai", "opencode-go", "wafer.ai", "ai21"] {
             let mark = Mark::opencode_provider(id);
-            assert_eq!(mark.path, format!("marks/opencode/{id}.svg"));
+            assert_eq!(mark.path, format!("marks/providers/{id}.svg"));
             assert_ne!(Assets.load(mark.path).unwrap().unwrap(), Assets.load(fallback).unwrap().unwrap());
         }
         for id in ["custom-provider", "../claude", ""] {
             assert_eq!(Mark::opencode_provider(id).path, fallback);
         }
+        assert!(Assets.load("marks/opencode/google.svg").unwrap().is_none());
     }
 
     #[test]
@@ -590,7 +548,7 @@ mod tests {
         let side = gpui::DevicePixels(16);
         let size = gpui::SvgSize::Size(gpui::size(side, side));
         let mut invisible = Vec::new();
-        for (id, path, _) in OPENCODE_MARKS {
+        for (id, path, _) in PROVIDER_MARKS {
             let bytes = Assets.load(path).unwrap().unwrap();
             let svg = renderer.parse_svg(&bytes).unwrap_or_else(|err| panic!("{id}: {err}"));
             let image = renderer.render_parsed(&svg, size).unwrap();

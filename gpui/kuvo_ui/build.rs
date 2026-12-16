@@ -2,7 +2,7 @@
 use std::{env, fs, io, path::PathBuf};
 
 fn main() -> io::Result<()> {
-    let folder = "../assets/marks/opencode";
+    let folder = "../assets/marks/providers";
     println!("cargo:rerun-if-changed={folder}");
     let mut ids = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -13,5 +13,5 @@ fn main() -> io::Result<()> {
     }
     ids.sort();
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::write(out.join("opencode.rs"), format!("opencode_marks!({ids:?})"))
+    fs::write(out.join("providers.rs"), format!("provider_marks!({ids:?})"))
 }

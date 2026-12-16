@@ -437,7 +437,7 @@ SOFTWARE.
 
 models.dev (logos)
 https://models.dev
-Providers' logos in gpui/assets/marks/providers and gpui/assets/marks/opencode. Each logo is its owner's trademark, shown only to name its provider.
+Providers' logos in gpui/assets/marks/providers. Each logo is its owner's trademark, shown only to name its provider.
 
 MIT License
 
