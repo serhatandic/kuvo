@@ -196,6 +196,26 @@
       ]
     },
     {
+      "name": "a bot's page carries its memory, who it takes work from, and the bots it can take work from",
+      "steps": [
+        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
+        { "given": { "bot": { "id": "bot_ben", "name": "Ben", "session": "ses_ben" } } },
+        { "given": { "wake": { "session": "ses_ada", "in": 7200, "note": "Morning digest", "letters": "AbC123" } } },
+        {
+          "send": "GET kuvo/bots/bot_ada/page",
+          "headers": { "x-kuvo-from": "app" },
+          "expect": { "status": 200, "json": {
+            "bot": { "id": "bot_ada" },
+            "sections": { "<includes>": [
+              { "id": "memory", "title": "Memory", "rows": { "<includes>": [ { "id": "memory", "kind": "file", "title": "MEMORY.md" } ] } },
+              { "id": "sources", "title": "<string>", "rows": [] },
+              { "id": "choices", "title": "<string>", "rows": { "<includes>": [ { "id": "bot_ben", "kind": "source" } ] } }
+            ] }
+          } }
+        }
+      ]
+    },
+    {
       "name": "a bot has no keys of its own: the routes that kept them are gone",
       "why": "Bots use the integrations of the computer they live on, as every session does (PROTOCOL.md, \"Bots have no keys of their own\"): a client that still asks is told there's no such route, never answered as if a key were kept.",
       "steps": [

@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a coding agent's turn ends before it reads a message you steered into it, the next message hands it those words under a heading about its own conversation, not as another agent's.
 - An older setup moves a saved old relay address to link.kuvo.run when its box starts; a relay you chose stays as it is.
 - On a bot's page, a busy or slow computer keeps the page normal, while a computer that's offline shows its last page read-only with one quiet line saying when it went offline and that changes wait.
+- A bot's page shows its memory and who it takes work from (with Add Bot…) for bots on this computer and on another one, including bots with wake-ups or recent activity.
 - A message you send to a Cursor or Grok bot mid-turn reaches it at its next step, and an Antigravity bot hears one while it waits on a command or subagent, instead of waiting for the turn to end.
 - Claude Code plan usage is read when a window has no percentage yet, instead of showing “Plan not checked”.
 - Any conversation's agent can run a long build, test or command in the background with the new `run_in_background` tool: it shows in Activity and can be stopped there, and wakes the conversation once with its exit status, last output and log path when it ends (or says it was interrupted by a restart); a stopped conversation gets no wake.
