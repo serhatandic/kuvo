@@ -49,6 +49,34 @@ fn legacy_name_matches(name: &str, readme: &SkillFile) -> bool {
     duplicate.is_empty() || duplicate.strip_prefix('-').is_some_and(numbered)
 }
 
+fn valid_stamp(stamp: &str) -> bool {
+    stamp.len() == 64 && stamp.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn safe_relative(relative: &Path) -> bool {
+    !relative.as_os_str().is_empty()
+        && relative.components().all(|c| {
+            matches!(c, Component::Normal(name) if !name.to_string_lossy().starts_with('.'))
+        })
+}
+
+fn manifest_on_disk(folder: &Path, manifest: &Manifest) -> bool {
+    !manifest.files.is_empty()
+        && manifest.files.iter().all(|(relative, expected)| {
+            if !safe_relative(relative) {
+                return false;
+            }
+            let path = folder.join(relative);
+            let Some(parent) = path.parent() else { return false };
+            if !plain_store_root(folder, parent) {
+                return false;
+            }
+            let Ok(handle) = kuvo_os::files::open_payload(&path) else { return false };
+            let Ok(file) = read_open_file(&handle, MAX_BYTES) else { return false };
+            digest(relative, &file) == *expected
+        })
+}
+
 impl Manifest {
     fn publish(&self, dir: &PinnedDirectory, replace: bool) -> io::Result<()> {
         kuvo_store::fence::check()?;
@@ -67,20 +95,32 @@ impl ManagedCopy {
         let dir = PinnedDirectory::open(folder).ok()?;
         let marker = dir.open_file(COPY_MARKER).ok()?;
         let stamp = String::from_utf8(read_open_file(&marker, 64).ok()?.bytes).ok()?;
-        if stamp.len() != 64 || !stamp.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
         let name = folder.file_name()?.to_str()?;
         let manifest = match dir.open_file(MANIFEST) {
             Ok(file) => {
                 let bytes = read_open_file(&file, MAX_BYTES).ok()?.bytes;
                 let manifest: Manifest = serde_json::from_slice(&bytes).ok()?;
-                if manifest.version != 1 || manifest.folder != name || manifest.stamp != stamp {
+                if manifest.version != 1 || manifest.folder != name || !valid_stamp(&manifest.stamp) {
                     return None;
                 }
-                manifest
+                if manifest.stamp == stamp {
+                    manifest
+                } else {
+                    // A stop between publishing the manifest and its marker leaves the new
+                    // manifest over the old marker. Accept it only when every file it lists
+                    // is still exactly what it records, then repair the marker.
+                    if !manifest_on_disk(folder, &manifest) {
+                        return None;
+                    }
+                    kuvo_store::fence::check().ok()?;
+                    dir.publish(COPY_MARKER, manifest.stamp.as_bytes(), true).ok()?;
+                    manifest
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !valid_stamp(&stamp) {
+                    return None;
+                }
                 // Older deliveries stamped the complete set of non-hidden files.
                 // If even one differs we cannot infer which ones were ours.
                 let files = read_files(folder).ok()?;
@@ -112,9 +152,7 @@ impl ManagedCopy {
         for (relative, expected) in &self.manifest.files {
             // A profile can be edited or copied. Never follow a link or use
             // an absolute, parent or hidden path supplied by its manifest.
-            if !relative.components().all(|c| {
-                matches!(c, Component::Normal(name) if !name.to_string_lossy().starts_with('.'))
-            }) {
+            if !safe_relative(relative) {
                 continue;
             }
             let path = folder.join(relative);
@@ -148,8 +186,10 @@ impl ManagedCopy {
                 kuvo_os::files::remove_verified_file(folder, relative, &stamp, |current| {
                     Ok(digest(relative, &read_open_file(current, MAX_BYTES)?) == *expected)
                 });
-            if !matches!(removed, Ok(true)) {
-                continue;
+            match removed {
+                Ok(true) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Err(error),
+                _ => continue,
             }
             // Only empty directories can go. A sibling, even a hidden one,
             // keeps the directory and all its parents in place.
@@ -200,12 +240,27 @@ pub(super) fn deliver(
         for (relative, file) in &source {
             let path = target.join(relative);
             let parent = path.parent().expect("skill file has a parent");
-            if !plain_store_root(&target, parent) || path.symlink_metadata().is_ok() {
+            if !plain_store_root(&target, parent) {
                 continue;
             }
-            fs::create_dir_all(parent)?;
-            files::write_new(&path, &file.bytes)?;
-            fs::set_permissions(&path, file.permissions.clone())?;
+            match path.symlink_metadata() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir_all(parent)?;
+                    files::write_new(&path, &file.bytes)?;
+                    fs::set_permissions(&path, file.permissions.clone())?;
+                }
+                Ok(meta) if real_file(&meta) => {
+                    // A file left by an interrupted update matches what this version writes:
+                    // take it back into the manifest. Anything else is the user's and stays.
+                    let Ok(handle) = kuvo_os::files::open_payload(&path) else { continue };
+                    let Ok(current) = read_open_file(&handle, MAX_BYTES) else { continue };
+                    if digest(relative, &current) != digest(relative, file) {
+                        continue;
+                    }
+                    fs::set_permissions(&path, file.permissions.clone())?;
+                }
+                _ => continue,
+            }
             manifest
                 .files
                 .insert(relative.clone(), digest(relative, file));
