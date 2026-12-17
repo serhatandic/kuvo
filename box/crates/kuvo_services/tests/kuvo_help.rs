@@ -171,6 +171,30 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
         );
     }
 
+    // Questions the guide itself answers don't name a control that only shares
+    // a generic action word.
+    for (question, page, section) in [
+        ("How do I install Kuvo?", "get-started", "install"),
+        ("How do I start a new session on a bot's page?", "bots", "sessions"),
+    ] {
+        for platform in ["mac", "linux", "windows"] {
+            let answer = ask(json!({"question":question,"platform":platform})).await;
+            assert_eq!(answer["isError"], false, "{answer}");
+            let reply: Value =
+                serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(reply["guide"][0]["page"], page, "{platform}: {reply}");
+            assert!(
+                reply["guide"][0]["section"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains(section),
+                "{platform}: {reply}"
+            );
+            assert_eq!(reply["paths"], json!([]), "{platform}: {reply}");
+        }
+    }
+
     assert!(questions.len() >= 48);
     let mut failures = Vec::new();
     for (question, fixture) in questions.iter().flat_map(|fixture| {
