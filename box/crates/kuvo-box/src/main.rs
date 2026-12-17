@@ -41,7 +41,10 @@ use command::BeforeRust;
 use command::{AtHome, Command, Refusal, Rehome};
 use kuvo_store::home::Home;
 
+pub(crate) static PROCESS_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() -> ExitCode {
+    let _ = PROCESS_STARTED.set(std::time::Instant::now());
     kuvo_os::process::raise_open_files();
     match run() {
         Ok(status) => status,

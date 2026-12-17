@@ -98,6 +98,10 @@ pub fn note_check(
     round: Option<&str>,
     outcome: Option<Outcome>,
 ) -> io::Result<()> {
+    let switched = match &outcome {
+        Some(Outcome::Updated { from, to }) => Some((from.clone(), to.to_owned())),
+        _ => None,
+    };
     change(home, |fields| {
         if let Some(latest) = latest {
             fields.insert("latest".into(), latest.into());
@@ -130,7 +134,11 @@ pub fn note_check(
             );
         }
         Ok(())
-    })
+    })?;
+    if let Some((from, to)) = switched {
+        append_step(home, checked, "switched", Some(&from), Some(&to))?;
+    }
+    Ok(())
 }
 
 fn change<T>(home: &Home, apply: impl FnOnce(&mut Fields) -> io::Result<T>) -> io::Result<T> {
@@ -173,6 +181,12 @@ pub fn note_last(home: &Home, at: i64, outcome: Outcome) -> io::Result<()> {
     note_check(home, None, at, None, Some(outcome))
 }
 
+/// A release was staged and is ready to switch to (``from`` is the version it
+/// replaces). Kept in the append-only update steps log for the resident.
+pub fn note_prepared(home: &Home, at: i64, from: &str, to: &str) -> io::Result<()> {
+    append_step(home, at, "prepared", Some(from), Some(to))
+}
+
 /// The shell guard and its foreground resident are separate processes. Remember
 /// the exact selected trial before starting it, then settle only after the
 /// guard removes `previous` and the selected release still matches.
@@ -195,12 +209,12 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
     {
         return Ok(());
     }
-    let event = change(home, |fields| {
+    let (event, switched, rollback) = change(home, |fields| {
         if home.run().join("previous").try_exists()? {
-            return Ok(None);
+            return Ok((None, None, None));
         }
         let Some(trial) = fields.remove("shellTrial") else {
-            return Ok(None);
+            return Ok((None, None, None));
         };
         let (Some(from), Some(to)) = (
             trial["from"]
@@ -210,7 +224,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
                 .as_str()
                 .and_then(|value| value.parse::<Release>().ok()),
         ) else {
-            return Ok(None);
+            return Ok((None, None, None));
         };
         let selected = fleet::selected(home)?;
         let at = kuvo_store::now_ms();
@@ -226,6 +240,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
                     },
                 })?,
             );
+            return Ok((None, Some((at, from.version().to_owned(), to.version().to_owned())), None));
         } else if selected.as_ref() == Some(&from)
             && switch_failure(home).is_some_and(|failed| {
                 to.refusal(0).split_whitespace().skip(1).eq([
@@ -236,10 +251,22 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
         {
             // The shell guard went back on its own, refusing that release. (A switch that never
             // started leaves no refusal, and nothing to report.)
-            return Ok(Some(rolled_back(fields, from.version(), to.version(), at)));
+            return Ok((
+                Some(rolled_back(fields, from.version(), to.version(), at)),
+                None,
+                Some((at, from.version().to_owned(), to.version().to_owned())),
+            ));
         }
-        Ok(None)
+        Ok((None, None, None))
     })?;
+    if let Some((at, from, to)) = switched
+        && let Err(error) = append_step(home, at, "switched", Some(&from), Some(&to))
+    {
+        eprintln!("Recording the switch: {error}");
+    }
+    if let Some((at, from, to)) = rollback {
+        append_rollback_steps(home, at, Some(&from), Some(&to));
+    }
     if let Some(event) = event
         && let Err(error) = append_event(home, &event)
     {
@@ -250,10 +277,20 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
 
 /// Record that `to` didn't come up healthy and the keeper went back to `from` by itself, as the
 /// app shows any rollback.
-pub(crate) fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()> {
+pub fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()> {
     let at = kuvo_store::now_ms();
     let event = change(home, |fields| Ok(rolled_back(fields, from, to, at)))?;
+    append_rollback_steps(home, at, Some(from), Some(to));
     append_event(home, &event)
+}
+
+/// The rollback's two steps: the health check failed, then it went back.
+fn append_rollback_steps(home: &Home, at: i64, from: Option<&str>, to: Option<&str>) {
+    for step in ["health_failed", "rolled_back"] {
+        if let Err(error) = append_step(home, at, step, from, to) {
+            eprintln!("Recording {step}: {error}");
+        }
+    }
 }
 
 /// Put the rollback in `last`, returning its line for the update log.
@@ -371,15 +408,15 @@ pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
     {
         return Ok(());
     }
-    let event = change(home, |fields| {
+    let (event, rollback) = change(home, |fields| {
         if legacy_trial_busy(home) {
-            return Ok(None);
+            return Ok((None, None));
         }
         let Some(trial) = fields.get("trial") else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let Some(to) = trial["to"].as_str().map(str::to_owned) else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let from = trial["from"].as_str().map(str::to_owned);
         let before = from
@@ -401,10 +438,14 @@ pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
             last["from"] = from.into();
         }
         let event = json!({"at":at,"version":to,"step":"rollback","message":message});
+        let logged = (at, from.clone(), to.clone());
         fields.remove("trial");
         fields.insert("last".into(), last);
-        Ok(Some(event))
+        Ok((Some(event), Some(logged)))
     })?;
+    if let Some((at, from, to)) = rollback {
+        append_rollback_steps(home, at, from.as_deref(), Some(&to));
+    }
     if let Some(event) = event
         && let Err(error) = append_event(home, &event)
     {
@@ -413,14 +454,29 @@ pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
     Ok(())
 }
 
+fn append_step(home: &Home, at: i64, step: &str, from: Option<&str>, to: Option<&str>) -> io::Result<()> {
+    let mut event = json!({"at": at, "step": step});
+    if let Some(from) = from {
+        event["from"] = from.into();
+    }
+    if let Some(to) = to {
+        event["to"] = to.into();
+    }
+    append_line(&home.run().join("update-steps.jsonl"), &event, 512_000)
+}
+
 fn append_event(home: &Home, event: &Value) -> io::Result<()> {
-    let path = home.run().join("fleet-update.log");
-    let length = match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() && meta.len() >= 512_000 => {
-            files::replace_synced(&path, &home.run().join("fleet-update.log.1"))?;
+    append_line(&home.run().join("fleet-update.log"), event, 512_000)
+}
+
+fn append_line(path: &Path, event: &Value, limit: u64) -> io::Result<()> {
+    let length = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() >= limit => {
+            let rotated = path.with_file_name(format!("{}.1", path.file_name().unwrap_or_default().to_string_lossy()));
+            files::replace_synced(path, &rotated)?;
             0
         }
-        Ok(meta) if meta.is_file() => files::read(&path)?
+        Ok(meta) if meta.is_file() => files::read(path)?
             .unwrap_or_default()
             .iter()
             .rposition(|byte| *byte == b'\n')
@@ -431,7 +487,7 @@ fn append_event(home: &Home, event: &Value) -> io::Result<()> {
     };
     let mut line = serde_json::to_vec(event)?;
     line.push(b'\n');
-    files::append_staged_line(&path, length, &line)
+    files::append_staged_line(path, length, &line)
 }
 
 /// The release this computer has prepared and waits to switch to with the others, where one

@@ -646,6 +646,9 @@ impl Updater {
             ) {
                 eprintln!("Recording preparation: {error}");
             }
+            if let Err(error) = update_status::note_prepared(home, now, &installed, candidate.version()) {
+                eprintln!("Recording the prepared release: {error}");
+            }
         }
         if let Ok(release) = local.target() {
             // (An updater that just started on a release it knew already: its feed is read in a moment, and

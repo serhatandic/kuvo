@@ -86,12 +86,13 @@ fn pricer(prices: std::path::PathBuf) -> kuvo_telemetry::send::Pricer {
     })
 }
 
-/// How long start-up's steps took, once the box serves.
-pub(super) fn started(analytics: &Analytics, steps: &[(&str, Instant)], began: Instant) {
+/// How long start-up's steps took, once the box serves. `start_ms` is from the process's start,
+/// including work before the box's own start-up steps (`began`).
+pub(super) fn started(analytics: &Analytics, steps: &[(&str, Instant)], began: Instant, process_began: Instant) {
     let since = |at: Instant| Ms::new(at.saturating_duration_since(began).as_millis() as u64);
     let at = |name: &str| steps.iter().find(|(step, _)| *step == name).and_then(|(_, at)| since(*at));
     analytics.record(BoxStarted {
-        start_ms: since(Instant::now()),
+        start_ms: Ms::new(Instant::now().saturating_duration_since(process_began).as_millis() as u64),
         home_ms: at("home"),
         engine_ms: at("engine"),
         link_ms: at("link"),
@@ -137,48 +138,40 @@ fn local(analytics: &Analytics) -> SetupAnalytics {
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(60);
 
-/// What the keeper did since this computer last said: it runs apart, so the next run says it.
+/// What the keeper did since this computer last said: it runs apart, so the next run says it
+/// from the append-only steps log (`run/update-steps.jsonl`).
 pub(super) fn updates(home: &Path, analytics: &Analytics) {
     let run = home.join("run");
     let seen_file = analytics.store().folder().join("update-seen");
-    let seen: i64 = kuvo_store::files::text_of(&seen_file).and_then(|text| text.trim().parse().ok()).unwrap_or(0);
-    let mut newest = seen;
-    let state: serde_json::Value = kuvo_store::files::read(&run.join("update.json"))
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let last = &state["last"];
-    if let Some(at) = last["at"].as_i64().filter(|at| *at > seen) {
-        let version = |key: &str| last[key].as_str().and_then(Version::new);
-        let stage = match last["result"].as_str() {
-            Some("updated") => Some(UpdateStage::Switched),
-            Some("waiting") => Some(UpdateStage::Prepared),
-            // Only a started new version that failed its health check carries `to`
-            // (feed checks, downloads and staging failures write `Outcome::Failed`, without `to`).
-            Some("failed") if version("to").is_some() => Some(UpdateStage::HealthFailed),
-            _ => None,
-        };
-        if let Some(step) = stage {
-            analytics.record(UpdateStep {
-                step: Some(step),
-                from_version: version("from"),
-                to_version: version("to").or_else(|| version("version")),
-            });
+    let journal = kuvo_store::files::read(&run.join("update-steps.jsonl")).ok().flatten().unwrap_or_default();
+    let mut seen: usize = kuvo_store::files::text_of(&seen_file).and_then(|text| text.trim().parse().ok()).unwrap_or(0);
+    if seen > journal.len() {
+        // The log was rotated or replaced: read it from the start.
+        seen = 0;
+    }
+    let version = |step: &serde_json::Value, keys: &[&str]| keys.iter().find_map(|key| step[*key].as_str().and_then(Version::new));
+    let mut at = seen;
+    for line in journal[seen..].split_inclusive(|byte| *byte == b'\n') {
+        if !line.ends_with(b"\n") {
+            break;
         }
-        newest = at;
+        at += line.len();
+        let Ok(step) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        let stage = match step["step"].as_str() {
+            Some("prepared") => UpdateStage::Prepared,
+            Some("switched") => UpdateStage::Switched,
+            Some("health_failed") => UpdateStage::HealthFailed,
+            Some("rolled_back") => UpdateStage::RolledBack,
+            _ => continue,
+        };
+        analytics.record(UpdateStep {
+            step: Some(stage),
+            from_version: version(&step, &["from", "from_version"]),
+            to_version: version(&step, &["to", "to_version", "version"]),
+        });
     }
-    let refused = std::fs::metadata(run.join("update-cannot"))
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|at| at.as_millis() as i64);
-    if let Some(at) = refused.filter(|at| *at > seen) {
-        analytics.record(UpdateStep { step: Some(UpdateStage::RolledBack), ..Default::default() });
-        newest = newest.max(at);
-    }
-    if newest > seen {
-        let _ = kuvo_store::files::write_atomic_unflushed(&seen_file, newest.to_string().as_bytes());
+    if at != seen {
+        let _ = kuvo_store::files::write_atomic_unflushed(&seen_file, at.to_string().as_bytes());
     }
 }
 
@@ -702,7 +695,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_feed_check_and_prepare_do_not_send_health_failed_only_rollback_does() {
+    async fn update_steps_come_once_from_the_keeper_journal_with_all_their_versions() {
+        use kuvo_keeper::update_status::{Outcome, note_check, note_last, note_prepared, note_rollback};
         let (events, url) = capture_server().await;
         let dir = tempfile::tempdir().unwrap();
         let home_path = dir.path().join(".kuvo-code");
@@ -711,35 +705,32 @@ mod tests {
         let (analytics, _) =
             Analytics::start(home_path.join("run/analytics"), test_config(&url));
         analytics.change(None, true).await.unwrap();
+        let steps = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| event["name"] == "update_step")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
 
-        // 1. A failed release feed check writes Outcome::Failed with version: None -> sends nothing.
-        kuvo_keeper::update_status::note_check(
+        // Failed feed checks and failed staging attempts are not update steps.
+        note_check(
             &home,
             None,
             1_700_000_001_000,
             Some("1"),
-            Some(kuvo_keeper::update_status::Outcome::Failed {
+            Some(Outcome::Failed {
                 version: None,
                 message: "Could not reach release feed.".into(),
             }),
         )
         .unwrap();
-        updates(&home_path, &analytics);
-        analytics.flush().await;
-        assert!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|event| event["name"] != "update_step"),
-            "failed feed check must not send update_step"
-        );
-
-        // 2. A failed prepare/stage writes Outcome::Failed with version: Some(...) -> sends nothing.
-        kuvo_keeper::update_status::note_last(
+        note_last(
             &home,
             1_700_000_002_000,
-            kuvo_keeper::update_status::Outcome::Failed {
+            Outcome::Failed {
                 version: Some("0.8.0-beta.62".into()),
                 message: "Staging failed.".into(),
             },
@@ -747,44 +738,77 @@ mod tests {
         .unwrap();
         updates(&home_path, &analytics);
         analytics.flush().await;
-        assert!(
-            events
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|event| event["name"] != "update_step"),
-            "failed staging must not send update_step"
-        );
+        assert!(steps().is_empty(), "failed feed check and staging send nothing");
 
-        // 3. A started version that failed its health check and rolled back carries `to` -> sends health_failed.
-        let rollback = json!({
-            "formatVersion": 1,
-            "last": {
-                "at": 1_700_000_003_000i64,
-                "result": "failed",
-                "from": "0.8.0-beta.61",
-                "to": "0.8.0-beta.62",
-                "message": "0.8.0-beta.62 didn't run well here, so it went back to 0.8.0-beta.61."
-            }
-        });
-        std::fs::write(
-            home_path.join("run/update.json"),
-            serde_json::to_vec(&rollback).unwrap(),
+        // Prepared, switched and rolled back steps are kept even when later feed checks overwrite
+        // `update.json`'s single last outcome; each goes out once.
+        note_prepared(&home, 1_700_000_003_000, "0.8.0-beta.61", "0.8.0-beta.62").unwrap();
+        note_check(
+            &home,
+            Some("0.8.0-beta.62"),
+            1_700_000_004_000,
+            Some("2"),
+            Some(Outcome::Current { version: "0.8.0-beta.62".into() }),
         )
         .unwrap();
+        note_last(
+            &home,
+            1_700_000_005_000,
+            Outcome::Updated { from: "0.8.0-beta.61".into(), to: "0.8.0-beta.62".into() },
+        )
+        .unwrap();
+        note_check(
+            &home,
+            Some("0.8.0-beta.62"),
+            1_700_000_006_000,
+            Some("3"),
+            Some(Outcome::Current { version: "0.8.0-beta.62".into() }),
+        )
+        .unwrap();
+        note_rollback(&home, "0.8.0-beta.62", "0.8.0-beta.63").unwrap();
+        updates(&home_path, &analytics);
         updates(&home_path, &analytics);
         analytics.flush().await;
-        let steps: Vec<_> = events
+        let got = steps();
+        assert_eq!(
+            got.iter()
+                .map(|event| (
+                    event["properties"]["step"].as_str().unwrap().to_owned(),
+                    event["properties"]["from_version"].as_str().unwrap().to_owned(),
+                    event["properties"]["to_version"].as_str().unwrap().to_owned(),
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("prepared".into(), "0.8.0-beta.61".into(), "0.8.0-beta.62".into()),
+                ("switched".into(), "0.8.0-beta.61".into(), "0.8.0-beta.62".into()),
+                ("health_failed".into(), "0.8.0-beta.62".into(), "0.8.0-beta.63".into()),
+                ("rolled_back".into(), "0.8.0-beta.62".into(), "0.8.0-beta.63".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn box_started_measures_total_startup_from_process_start() {
+        let (events, url) = capture_server().await;
+        let home = tempfile::tempdir().unwrap();
+        let (analytics, _) = Analytics::start(home.path().join("run/analytics"), test_config(&url));
+        analytics.change(None, true).await.unwrap();
+        let process_began = Instant::now();
+        let began = process_began + Duration::from_millis(50);
+        let steps = [("home", process_began + Duration::from_millis(60)), ("server", process_began + Duration::from_millis(140))];
+        started(&analytics, &steps, began, process_began);
+        analytics.flush().await;
+        let event = events
             .lock()
             .unwrap()
             .iter()
-            .filter(|event| event["name"] == "update_step")
+            .find(|event| event["name"] == "box_started")
             .cloned()
-            .collect();
-        assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0]["properties"]["step"], "health_failed");
-        assert_eq!(steps[0]["properties"]["from_version"], "0.8.0-beta.61");
-        assert_eq!(steps[0]["properties"]["to_version"], "0.8.0-beta.62");
+            .expect("box_started");
+        assert_eq!(event["properties"]["home_ms"], 10);
+        assert_eq!(event["properties"]["server_ms"], 90);
+        assert!(event["properties"]["start_ms"].as_u64().unwrap() >= 140, "{event}");
+        assert_ne!(event["properties"]["start_ms"], event["properties"]["server_ms"]);
     }
 
     #[tokio::test]

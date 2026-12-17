@@ -1517,7 +1517,8 @@ pub async fn run(
     let finishing = setup.handle();
     if let Some(analytics) = &analytics {
         steps.push(("server", std::time::Instant::now()));
-        analytics::started(analytics, &steps, began);
+        let process_began = *crate::PROCESS_STARTED.get().unwrap_or(&began);
+        analytics::started(analytics, &steps, began, process_began);
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
