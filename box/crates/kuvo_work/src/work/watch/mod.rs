@@ -1030,16 +1030,22 @@ impl Watcher {
             Some(last) => turns::request_of(engine, id, starter, last, &was).await,
             None => None,
         };
+        // A request not answered yet; or, with none of the starter's to be found, a finish that
+        // was already waiting (it isn't left unsaid). Anything else is told nothing.
+        let request = request.filter(|request| {
+            request.reopened.is_some() || !was.answered(&request.id, request.at, waited.is_some())
+        });
         // Its conversation unread (the engine slow), or a turn under way that has its request's
         // message but no end yet: told as that turn ends, and looked at again meanwhile. One
-        // unread for long is told without its report rather than not at all.
+        // unread for long is told without its report rather than not at all. A turn under way
+        // that isn't an unanswered request (self-started or the user's own) has no finish waiting.
         let unread_long = last.is_none()
             && waited
                 .as_ref()
                 .is_some_and(|waited| now().saturating_sub(waited.at) > UNREAD_MOST);
         let under_way = last.as_ref().is_some_and(|last| last.under_way)
             || request.as_ref().is_some_and(|request| !request.ended);
-        if (last.is_none() && !unread_long) || under_way {
+        if (last.is_none() && !unread_long) || (under_way && (request.is_some() || waited.is_some())) {
             if !Self::at_work(engine, id).await || waited.is_some() {
                 let since = waited.as_ref().map_or(now(), |waited| waited.at);
                 let (asked, order) = match (&waited, &request) {
@@ -1057,11 +1063,6 @@ impl Watcher {
         {
             return self.note_told(id, only(reply)).await;
         }
-        // A request not answered yet; or, with none of the starter's to be found, a finish that
-        // was already waiting (it isn't left unsaid). Anything else is told nothing.
-        let request = request.filter(|request| {
-            request.reopened.is_some() || !was.answered(&request.id, request.at, waited.is_some())
-        });
         if request.is_none() && waited.is_none() {
             return self.note_told(id, only(reply)).await;
         }
