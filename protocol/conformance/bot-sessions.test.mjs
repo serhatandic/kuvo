@@ -244,7 +244,7 @@ describe("a bot and the sessions it starts", () => {
     await until(() => said().some(text => text === "Ship it now?\nYes"), () => `The answer never reached it:\n${said().slice(-4).join("\n---\n")}`, 20000, 100);
     const report = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "The report waited for the build.", 20000, 100);
     assert.match(report, /Waiting on the build[.][\s\S]*cargo build --release/);
-    assert.match((await tool("list_sessions", {})).text, /finished .*cargo build --release/);
+    assert.match((await tool("list_sessions", {})).text, /working .*cargo build --release/);
     // Claude now continues on the background completion as its own turn, and asks again there:
     // that reaches the bot at once too.
     claude.script("Claude Code reported these background task notifications:", [
@@ -617,6 +617,11 @@ describe("a bot and the sessions it starts", () => {
     const sent = await tool("send_message", { to: bot.session, text: "A note from the user's session." }, own);
     assert.equal(sent.isError, false, sent.text);
     await until(() => said().some(text => text.includes("A note from the user's session.")), "It never reached the bot.", 20000, 100);
+    // Let the bot's turn on the note end (an invalid send only asks without sending anything).
+    await until(async () => {
+      const probe = await tool("send_message", {}, bot.session);
+      return probe.isError === true && !/hand out work/.test(probe.text);
+    }, "The bot's turn on the note never ended.", 30000, 100);
   });
 
   test("a stop at a usage limit is said as that, not as the user's pause", async () => {
