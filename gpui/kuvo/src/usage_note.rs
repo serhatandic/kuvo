@@ -128,15 +128,11 @@ pub fn launched(launched: Instant, cx: &mut App) {
 }
 
 /// Called only for the usable workspace, after the starting and first-run screens.
-/// Take the times after the frame has drawn. If Sessions isn't visible at startup,
-/// don't count time the user spends elsewhere as time spent loading the list.
+/// Take the times after the frame has drawn. When Sessions is shown at startup, wait for its
+/// list; otherwise the launch is recorded on this frame with the window time alone.
 pub(crate) fn workspace_frame(sessions_visible: bool, list_drawn: bool, cx: &mut App) {
     let Some(start) = cx.try_global::<Startup>() else { return };
-    if !sessions_visible {
-        cx.remove_global::<Startup>();
-        return;
-    }
-    if start.window_ms.is_some() && !list_drawn {
+    if sessions_visible && start.window_ms.is_some() && !list_drawn {
         return;
     }
     cx.defer(move |cx| {
@@ -147,9 +143,12 @@ pub(crate) fn workspace_frame(sessions_visible: bool, list_drawn: bool, cx: &mut
         let start = cx.global_mut::<Startup>();
         let elapsed = now.saturating_duration_since(start.launched).as_millis() as u64;
         let window_ms = *start.window_ms.get_or_insert(elapsed);
-        if list_drawn {
+        if sessions_visible && list_drawn {
             cx.remove_global::<Startup>();
             tell("app_started", serde_json::json!({ "window_ms": window_ms, "first_list_ms": elapsed }), cx);
+        } else if !sessions_visible {
+            cx.remove_global::<Startup>();
+            tell("app_started", serde_json::json!({ "window_ms": window_ms }), cx);
         }
     });
 }
