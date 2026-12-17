@@ -17,8 +17,8 @@ use kuvo_agents::{
     runtime::{AdapterCall, Runtime},
     session::{
         Answer, Decision, Delivery, EventEnvelope, ModelRef, Outcome, PermissionAsk,
-        PermissionMode, Preflight, Prompt, QuestionAsk, SessionContext, Steer, SteerReceipt,
-        TurnEvent, TurnInput, TurnKind, TurnSink, VendorState,
+        PermissionMode, PermissionReply, Preflight, Prompt, QuestionAsk, SessionContext, Steer,
+        SteerReceipt, TurnEvent, TurnInput, TurnKind, TurnSink, VendorState,
     },
 };
 use kuvo_store::home::Home;
@@ -2204,7 +2204,7 @@ impl kuvo_agents::session::AskSink for Sink {
         })
     }
 
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision> {
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
         Box::pin(async move {
             assert!(
                 ask.tool_call_id.as_deref() == Some("tool-approve")
@@ -2218,7 +2218,7 @@ impl kuvo_agents::session::AskSink for Sink {
                 self.decision_started.notify_one();
                 self.complete.notified().await;
             }
-            Ok(Decision::Always)
+            Ok(Decision::Always.into())
         })
     }
 

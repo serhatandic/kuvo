@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
 - When switching to a new release fails, Kuvo says what went wrong instead of stopping silently.
 - Antigravity shows each model's real context window before the first message, a summary Kuvo starts at the limit is automatic, and usage from a steered prompt still counts after a handover.
 - When a coding agent's turn ends before it reads a message you steered into it, the next message hands it those words under a heading about its own conversation, not as another agent's.

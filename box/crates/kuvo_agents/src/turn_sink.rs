@@ -4,8 +4,8 @@ use crate::{
     live_asks::TurnAsks,
     runtime::AdapterCall,
     session::{
-        Answer, AskSink, Decision, EventEnvelope, PermissionAsk, Preflight, QuestionAsk, TurnSink,
-        VendorState,
+        Answer, AskSink, Decision, EventEnvelope, PermissionAsk, PermissionReply, Preflight,
+        QuestionAsk, TurnSink, VendorState,
     },
     session_store::SessionStore,
 };
@@ -253,47 +253,50 @@ impl AskSink for AskPort {
         }
     }
 
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision> {
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
         Box::pin(async move {
             if self.asks.is_ended() {
-                return Ok(Decision::Reject);
+                return Ok(PermissionReply::denied(None));
             }
             let mut approvals = None;
             match self.asks.replay_permission(&ask).await {
-                Ok(Some(decision)) => {
+                Ok(Some(reply)) => {
                     // The saved permission was checked before it was accepted. A
                     // current explicit block still takes precedence on recovery.
-                    if decision == Decision::Reject || self.asks.is_ended() {
-                        return Ok(Decision::Reject);
+                    if reply.decision == Decision::Reject {
+                        return Ok(reply);
+                    }
+                    if self.asks.is_ended() {
+                        return Ok(PermissionReply::denied(None));
                     }
                     let card = self.policy.card(ask).await?;
                     match self.policy.verify_reply(&card).await {
                         Ok(()) => {}
                         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                            return Ok(Decision::Reject);
+                            return Ok(PermissionReply::denied(None));
                         }
                         Err(error) => return Err(error),
                     }
                     if self.asks.is_ended() {
-                        return Ok(Decision::Reject);
+                        return Ok(PermissionReply::denied(None));
                     }
-                    if decision == Decision::Always {
+                    if reply.decision == Decision::Always {
                         self.policy.remember(&card);
                     }
-                    return Ok(decision);
+                    return Ok(reply);
                 }
                 Ok(None) => {
                     let mut watch = self.asks.watch_approvals();
                     let previous = watch.borrow_and_update().len();
                     approvals = Some((watch, previous));
                     if let Some(decision) = self.policy.permission(&ask).await? {
-                        let decision = if self.asks.is_ended() {
-                            Decision::Reject
+                        let reply = if self.asks.is_ended() {
+                            PermissionReply::denied(None)
                         } else {
-                            decision
+                            PermissionReply::new(decision)
                         };
-                        crate::turn_facts::decided(self.asks.session(), decision, false);
-                        return Ok(decision);
+                        crate::turn_facts::decided(self.asks.session(), reply.decision, false);
+                        return Ok(reply);
                     }
                 }
                 // An unreadable answer must not silently become an automatic
@@ -317,21 +320,21 @@ impl AskSink for AskPort {
                     let _ = self.asks.allow_once(&ask.id).await;
                 }
             };
-            let decision = tokio::select! {
+            let reply = tokio::select! {
                 biased;
-                decision = &mut answer => decision,
+                reply = &mut answer => reply,
                 () = recheck => answer.await,
             };
             crate::turn_facts::asked(
                 self.asks.session(),
                 kuvo_telemetry::catalog::AskKind::Permission,
                 asked,
-                decision.is_ok(),
+                reply.is_ok(),
             );
-            if let Ok(decision) = decision {
-                crate::turn_facts::decided(self.asks.session(), decision, true);
+            if let Ok(reply) = &reply {
+                crate::turn_facts::decided(self.asks.session(), reply.decision, true);
             }
-            decision
+            reply
         })
     }
 
@@ -391,8 +394,8 @@ impl AskSink for AfterTurn {
             })
         })
     }
-    fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> {
-        Box::pin(async { Ok(Decision::Reject) })
+    fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+        Box::pin(async { Ok(PermissionReply::denied(None)) })
     }
     fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> {
         Box::pin(async { Ok(Answer::Dismissed { reason: None }) })
@@ -416,7 +419,7 @@ impl AskSink for ResidentSink {
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         self.port.preflight(ask, native_plan)
     }
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision> {
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
         self.port.permission(ask)
     }
     fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {

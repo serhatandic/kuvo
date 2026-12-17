@@ -1,6 +1,6 @@
 //! Ask ownership lives with the resident; vendors keep waiting asynchronously.
 
-use crate::session::{Answer, Decision, PermissionAsk, QuestionAsk};
+use crate::session::{Answer, Decision, PermissionAsk, PermissionReply, QuestionAsk};
 mod posted;
 mod replies;
 use std::{
@@ -63,7 +63,7 @@ pub struct PendingAsk {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reply {
-    Permission(Decision),
+    Permission(PermissionReply),
     Question(Answer),
 }
 
@@ -106,7 +106,7 @@ struct Pending {
 impl Pending {
     fn cancel(self) {
         let answer = match self.ask {
-            Ask::Permission(_) => Reply::Permission(Decision::Reject),
+            Ask::Permission(_) => Reply::Permission(PermissionReply::denied(None)),
             Ask::Question(_) => Reply::Question(Answer::Dismissed { reason: None }),
         };
         if let Some(send) = self.answer {
@@ -279,7 +279,7 @@ impl TurnAsks {
         Ok(())
     }
 
-    pub async fn permission(&self, ask: PermissionAsk) -> io::Result<Decision> {
+    pub async fn permission(&self, ask: PermissionAsk) -> io::Result<PermissionReply> {
         self.permission_with(ask, None, None).await
     }
     pub(crate) fn child(&self, turn: String) -> Self {
@@ -294,13 +294,13 @@ impl TurnAsks {
     pub(crate) async fn replay_permission(
         &self,
         ask: &PermissionAsk,
-    ) -> io::Result<Option<Decision>> {
+    ) -> io::Result<Option<PermissionReply>> {
         match self
             .book
             .call(|reply| Command::Replay(self.key(&ask.id), Ask::Permission(ask.clone()), reply))
             .await?
         {
-            Some(Reply::Permission(decision)) => Ok(Some(decision)),
+            Some(Reply::Permission(reply)) => Ok(Some(reply)),
             None => Ok(None),
             Some(Reply::Question(_)) => Err(io::Error::other("Expected a permission decision.")),
         }
@@ -316,13 +316,13 @@ impl TurnAsks {
         ask: PermissionAsk,
         policy: Arc<dyn crate::turn_sink::TurnPolicy>,
         waiting: oneshot::Sender<()>,
-    ) -> io::Result<Decision> {
+    ) -> io::Result<PermissionReply> {
         self.permission_with(ask, Some(policy), Some(waiting)).await
     }
     /// Let this turn's waiting ask go ahead once, unless it has its answer already.
     pub(crate) async fn allow_once(&self, id: &str) -> io::Result<()> {
         self.book
-            .reply(self.key(id), Reply::Permission(Decision::Once))
+            .reply(self.key(id), Reply::Permission(PermissionReply::new(Decision::Once)))
             .await
     }
     async fn permission_with(
@@ -330,7 +330,7 @@ impl TurnAsks {
         ask: PermissionAsk,
         policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
         waiting: Option<oneshot::Sender<()>>,
-    ) -> io::Result<Decision> {
+    ) -> io::Result<PermissionReply> {
         let key = self.key(&ask.id);
         match self
             .book
@@ -346,7 +346,7 @@ impl TurnAsks {
             })
             .await?
         {
-            Reply::Permission(decision) => Ok(decision),
+            Reply::Permission(reply) => Ok(reply),
             Reply::Question(_) => Err(io::Error::other("Expected a permission decision.")),
         }
     }

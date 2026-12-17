@@ -12,7 +12,8 @@ use crate::{
     resident::ResidentAgents,
     runtime::{AdapterCall, Runtime},
     session::{
-        ActiveTurn, AskSink, Decision, PermissionAsk, Preflight, Thread, TurnInput, TurnSink,
+        ActiveTurn, AskSink, Decision, PermissionAsk, PermissionReply, Preflight, Thread, TurnInput,
+        TurnSink,
     },
     session_runs::SessionRuns,
     session_store::SessionStore,
@@ -91,7 +92,7 @@ impl TurnPolicy for Held {
 struct Call {
     key: AskKey,
     held: Arc<Held>,
-    answer: JoinHandle<io::Result<Decision>>,
+    answer: JoinHandle<io::Result<PermissionReply>>,
 }
 
 impl Call {
@@ -110,7 +111,7 @@ impl Call {
             .unwrap();
     }
 
-    async fn answered(self) -> Decision {
+    async fn answered(self) -> PermissionReply {
         soon(self.answer).await.unwrap().unwrap()
     }
 }

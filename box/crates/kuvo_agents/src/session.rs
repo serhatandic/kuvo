@@ -768,6 +768,75 @@ pub enum Decision {
     Reject,
 }
 
+/// A permission ask's answer: what to do, and the words a denial carries to the agent.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PermissionReply {
+    pub decision: Decision,
+    pub message: Option<String>,
+}
+
+impl std::fmt::Debug for PermissionReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.message {
+            Some(words) => write!(f, "{:?}({words:?})", self.decision),
+            None => write!(f, "{:?}", self.decision),
+        }
+    }
+}
+
+impl PermissionReply {
+    pub fn new(decision: Decision) -> Self {
+        Self { decision, message: None }
+    }
+
+    /// A denial with the words the agent should hear, if any.
+    pub fn denied(message: Option<String>) -> Self {
+        Self {
+            decision: Decision::Reject,
+            message: message
+                .map(|words| words.trim().to_owned())
+                .filter(|words| !words.is_empty()),
+        }
+    }
+
+    /// The denial's words, when there are any.
+    pub fn words(&self) -> Option<&str> {
+        self.message.as_deref().filter(|words| !words.trim().is_empty())
+    }
+}
+
+impl From<Decision> for PermissionReply {
+    fn from(decision: Decision) -> Self {
+        Self::new(decision)
+    }
+}
+
+impl PartialEq<Decision> for PermissionReply {
+    fn eq(&self, other: &Decision) -> bool {
+        self.decision == *other
+    }
+}
+
+impl PartialEq<PermissionReply> for Decision {
+    fn eq(&self, other: &PermissionReply) -> bool {
+        *self == other.decision
+    }
+}
+
+// Saved ask replies keep the v1 shape (`{"permission":"reject"}`); replies.rs carries the words
+// beside it in the additive `permissionMessage` field.
+impl serde::Serialize for PermissionReply {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.decision, serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PermissionReply {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::new(<Decision as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Preflight {
     /// The resident has no policy that should override the adapter here.
@@ -890,7 +959,7 @@ pub trait AskSink: Send + Sync {
     /// replay after a resident update shows the same ask, once. An `Err`
     /// means the resident is going away: leave the native request unanswered
     /// for the next resident, which asks again.
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision>;
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply>;
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
     /// Release a native question after the card is stored. Other forms still wait.
     fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {

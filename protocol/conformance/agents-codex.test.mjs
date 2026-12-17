@@ -1961,6 +1961,14 @@ describe("Codex in the session's modes, and MCP asks", () => {
     await box.codex.idles(id);
   });
 
+  test("Ask First: a denied MCP tool hears the lead's reason in its decline content", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([mcpAsk("reason1", "docs", "write_page")], { ask: true });
+    const card = await until(async () => (await box.codex.permissions(id))[0], "No card for the MCP tool.");
+    await box.codex.replyPermission(id, card.id, "reject", "Lead: Not now.");
+    assertMatch((await box.codex.answeredFor("reason1")).result, { action: "decline", content: "Lead: Not now." });
+    await box.codex.idles(id);
+  });
+
   test("Ask First still asks about an integration call on Kuvo's shared MCP server", { timeout: 60000 }, async () => {
     const { id } = await box.begin([
       mcpAsk("integration-named", "kuvo", "integration_docs__write_page"),

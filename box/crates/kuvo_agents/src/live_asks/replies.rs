@@ -19,6 +19,29 @@ const VERSION: u32 = 1;
 struct Saved {
     format_version: u32,
     reply: Reply,
+    /// A denial's words for the agent, additive beside the v1 reply so older readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_message: Option<String>,
+}
+
+impl Saved {
+    fn of(reply: &Reply) -> Self {
+        Self {
+            format_version: VERSION,
+            reply: reply.clone(),
+            permission_message: match reply {
+                Reply::Permission(permission) => permission.message.clone(),
+                Reply::Question(_) => None,
+            },
+        }
+    }
+
+    fn into_reply(mut self) -> Reply {
+        if let Reply::Permission(permission) = &mut self.reply {
+            permission.message = self.permission_message.take();
+        }
+        self.reply
+    }
 }
 
 fn location(sessions: &Path, key: &AskKey, question: bool) -> io::Result<(PathBuf, PathBuf)> {
@@ -50,7 +73,7 @@ fn load(path: &Path) -> io::Result<Option<Reply>> {
         ));
     }
     let saved: Saved = serde_json::from_value(value)?;
-    Ok(Some(saved.reply))
+    Ok(Some(saved.into_reply()))
 }
 
 pub(super) async fn read(
@@ -166,10 +189,7 @@ async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Resul
         }
         // The first accepted answer wins. No writer, including a rollback,
         // may replace a record it does not understand.
-        let saved = Saved {
-            format_version: VERSION,
-            reply,
-        };
+        let saved = Saved::of(&reply);
         let bytes = serde_json::to_vec(&saved)?;
         let _ = load(&path)?;
         match files::write_new(&path, &bytes) {
@@ -185,4 +205,31 @@ async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Resul
         }
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Decision, PermissionReply};
+
+    #[test]
+    fn a_permission_reason_is_stored_beside_the_v1_decision() {
+        let reply = Reply::Permission(PermissionReply::denied(Some("Lead: Not now.".into())));
+        let written = serde_json::to_value(Saved::of(&reply)).unwrap();
+        assert_eq!(written["formatVersion"], 1);
+        assert_eq!(written["reply"], serde_json::json!({"permission": "reject"}));
+        assert_eq!(written["permissionMessage"], "Lead: Not now.");
+        let restored: Saved = serde_json::from_value(written).unwrap();
+        assert!(matches!(restored.into_reply(),
+            Reply::Permission(reply) if reply == PermissionReply::denied(Some("Lead: Not now.".into()))));
+
+        // An older reply file had only the v1 decision and still reads with no words.
+        let old: Saved = serde_json::from_value(serde_json::json!({
+            "formatVersion": 1,
+            "reply": {"permission": "reject"},
+        }))
+        .unwrap();
+        assert!(matches!(old.into_reply(),
+            Reply::Permission(reply) if reply == PermissionReply::new(Decision::Reject)));
+    }
 }
