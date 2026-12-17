@@ -180,18 +180,18 @@ impl Inner {
 impl Work {
     /// Lines for conversations from outside the watcher (a stop), each kept until it's sent with
     /// what else waits for it, as one message.
-    pub fn tell_starters(&self, told: &[(String, String)]) {
+    pub async fn tell_starters(&self, told: &[(String, String)]) {
         if told.is_empty() {
             return;
         }
-        for starter in Kept::new(&self.home.join("run")).add_lines(told) {
+        for starter in Kept::new(&self.home.join("run")).add_lines(told).await {
             let _ = self.wakes.send(starter);
         }
     }
 
     /// What `starter` was still to hear of its sessions, dropped (Stop All).
-    pub fn forget_wakes(&self, starter: &str) {
-        Kept::new(&self.home.join("run")).forget_wakes(starter);
+    pub async fn forget_wakes(&self, starter: &str) {
+        Kept::new(&self.home.join("run")).forget_wakes(starter).await;
     }
 }
 
@@ -229,29 +229,30 @@ impl Watcher {
         let engine = self.work().list.engine().clone();
         // (What the coding agents' conversations do, in the engine's words.)
         let mut events = engine.agent_events();
-        let before = self.kept().told();
-        if before.is_some() {
-            self.kept().reconcile_ask_news();
-        }
-        for starter in self.kept().waiting().keys() {
-            self.soon(starter, GATHER);
-        }
-        let listening = events.as_ref().map(kuvo_engine::AgentEvents::heard_until);
-        if let Some(listening) = listening {
-            self.kept().hearing.lock().expect("hearing").begin(listening.sequence);
-        }
-        // A box with nothing told yet has heard of everything until now.
-        if before.is_none() {
-            let heard = |told: &mut Value| {
-                if let Some(listening) = listening {
-                    told["heard"] = json!(listening.sequence);
-                }
-            };
-            self.kept().change_told(heard, Some(ENGINE), now());
-        }
-        let look_again = self.catch_up(before);
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
+            let before = self.kept().told().await;
+            if before.is_some() {
+                self.kept().reconcile_ask_news().await;
+            }
+            let waiting = self.kept().waiting().await;
+            for starter in waiting.keys() {
+                self.soon(starter, GATHER);
+            }
+            let listening = events.as_ref().map(kuvo_engine::AgentEvents::heard_until);
+            if let Some(listening) = listening {
+                self.kept().hearing.lock().expect("hearing").begin(listening.sequence);
+            }
+            // A box with nothing told yet has heard of everything until now.
+            if before.is_none() {
+                let heard = move |told: &mut Value| {
+                    if let Some(listening) = listening {
+                        told["heard"] = json!(listening.sequence);
+                    }
+                };
+                self.kept().change_told(heard, Some(ENGINE), now()).await;
+            }
+            let look_again = self.catch_up(before);
             loop {
                 tokio::select! {
                     starter = added.recv() => match starter {
@@ -285,7 +286,7 @@ impl Watcher {
                             let heard = events.as_ref().map(kuvo_engine::AgentEvents::heard_until).unwrap_or_default();
                             self.kept().hearing.lock().expect("hearing").missed(heard.sequence);
                             self.inner.caught.store(false, Ordering::Relaxed);
-                            let _ = look_again.try_send(catchup::from_heard(self.kept().told(), heard));
+                            let _ = look_again.try_send(catchup::from_heard(self.kept().told().await, heard));
                         }
                         Err(kuvo_engine::NotHeard::Closed) => events = None,
                     },
@@ -328,10 +329,11 @@ impl Watcher {
         self.inner.sending.lock().expect("sending").remove(starter);
     }
 
-    fn put_back(&self, starter: &str, waiting: Waiting) {
-        self.kept().change_waiting(|all| {
+    async fn put_back(&self, starter: &str, waiting: Waiting) {
+        let starter_owned = starter.to_owned();
+        self.kept().change_waiting(move |all| {
             let now: Option<Waiting> = all
-                .get(starter)
+                .get(&starter_owned)
                 .and_then(|now| serde_json::from_value(now.clone()).ok());
             let mut lines = waiting.lines;
             lines.extend(
@@ -351,12 +353,12 @@ impl Watcher {
                 tried: waiting.tried,
                 ask_lines,
             };
-            all.insert(starter.to_owned(), json!(back));
-        });
+            all.insert(starter_owned, json!(back));
+        }).await;
     }
 
     async fn send_now(&self, starter: &str) {
-        let taken = self.kept().take_waiting(starter);
+        let taken = self.kept().take_waiting(starter).await;
         let Some(mut waiting) =
             taken.and_then(|taken| serde_json::from_value::<Waiting>(taken).ok())
         else {
@@ -368,7 +370,7 @@ impl Watcher {
             .tried
             .clone()
             .filter(|tried| tried.lines > 0 && tried.lines <= waiting.lines.len());
-        let stopped = self.kept().stopped();
+        let stopped = self.kept().stopped().await;
         let unstopped = |lines: &[String]| -> Vec<String> {
             let shown = |line: &&String| {
                 line.starts_with(STOPPED_OPENING)
@@ -395,7 +397,7 @@ impl Watcher {
                 .iter()
                 .filter(|(line, _)| !lines.contains(line) && !rest.contains(line))
                 .map(|(_, ask)| ask.clone()),
-        );
+        ).await;
         if lines.is_empty() {
             return;
         }
@@ -415,7 +417,7 @@ impl Watcher {
         let since = now().saturating_sub(waiting.since);
         if matches!(place, Some(None)) && since > NOTE_MEMORY {
             self.kept()
-                .discard_ask_news(waiting.ask_lines.into_values());
+                .discard_ask_news(waiting.ask_lines.into_values()).await;
             self.inner
                 .failures
                 .lock()
@@ -429,7 +431,7 @@ impl Watcher {
             .is_some_and(is_archived);
         if archived && now().saturating_sub(waiting.since) > ARCHIVED_FOR {
             self.kept()
-                .discard_ask_news(waiting.ask_lines.into_values());
+                .discard_ask_news(waiting.ask_lines.into_values()).await;
             return;
         }
         // The news sent before that still waits there unread goes with these, as one message in
@@ -492,7 +494,7 @@ impl Watcher {
                         .iter()
                         .filter_map(|line| waiting.ask_lines.get(line).cloned()),
                     &id,
-                );
+                ).await;
                 let told = engine.tell(starter, message).await;
                 if told.is_ok() {
                     let ask_lines = lines.iter().filter_map(|line| {
@@ -506,14 +508,14 @@ impl Watcher {
                     };
                     // Noted first: one not taken back now is with the next news, its lines not
                     // said again. (One being read already is read twice rather than not at all.)
-                    self.kept().note_unread(starter, sent.clone());
+                    self.kept().note_unread(starter, sent.clone()).await;
                     for earlier in &replaces {
                         if matches!(engine.withdraw(starter, earlier).await, Ok(true)) {
                             sent.replaces.retain(|each| each != earlier);
                         }
                     }
                     if sent.replaces != replaces {
-                        self.kept().note_unread(starter, sent);
+                        self.kept().note_unread(starter, sent).await;
                     }
                 }
                 told.map(drop).map_err(|_| Some(id))
@@ -538,7 +540,7 @@ impl Watcher {
                     tried,
                     ask_lines: waiting.ask_lines,
                 };
-                self.put_back(starter, back);
+                self.put_back(starter, back).await;
                 let tries = {
                     let mut failures = self.inner.failures.lock().expect("failures");
                     let tries = failures.entry(starter.to_owned()).or_default();
@@ -573,41 +575,51 @@ impl Watcher {
                 since: waiting.since,
                 tried: None,
             },
-        );
+        ).await;
         self.soon(starter, GATHER);
     }
 
     /// The news sent to `starter` before that still waits there unread, to go with its next; none
     /// where that can't be read now (its own next time).
     async fn fold_unread(&self, engine: &WakeEngine, starter: &str) -> Folded {
-        let unread = self.kept().unread_by(starter);
+        let unread = self.kept().unread_by(starter).await;
         if unread.is_empty() {
             return Folded::default();
         }
         let Ok(waits) = engine.waiting(starter).await else {
             return Folded::default();
         };
-        let open = |ask: &AskLine| self.kept().session_told(&ask.session).told_ask(Some(&ask.ask));
-        let folded = Folded::of(unread, &waits, open);
-        self.kept().forget_unread(starter, &folded.read);
+        let mut open = std::collections::HashSet::new();
+        for sent in &unread {
+            for ask in sent.ask_lines.values() {
+                let told = self.kept().session_told(&ask.session).await;
+                if told.told_ask(Some(&ask.ask)) {
+                    open.insert((ask.session.clone(), ask.ask.clone()));
+                }
+            }
+        }
+        let is_open = |ask: &AskLine| open.contains(&(ask.session.clone(), ask.ask.clone()));
+        let folded = Folded::of(unread, &waits, is_open);
+        self.kept().forget_unread(starter, &folded.read).await;
         folded
     }
 
     /// A line for `starter`, kept until it's sent.
-    fn tell(&self, starter: &str, line: String, asks: bool) {
+    async fn tell(&self, starter: &str, line: String, asks: bool) {
         let urgent = asks || !line.starts_with("[Session finished]");
-        self.kept().change_waiting(|all| {
+        let (starter_owned, queued) = (starter.to_owned(), line.clone());
+        self.kept().change_waiting(move |all| {
             let kept = all
-                .get(starter)
+                .get(&starter_owned)
                 .and_then(|kept| serde_json::from_value(kept.clone()).ok());
             let mut kept: Waiting = kept.unwrap_or(Waiting {
                 since: now(),
                 ..Waiting::default()
             });
-            kept.lines.push(line);
+            kept.lines.push(queued);
             kept.asks |= asks;
-            all.insert(starter.to_owned(), json!(kept));
-        });
+            all.insert(starter_owned, json!(kept));
+        }).await;
         if urgent {
             let (watcher, starter) = (self.clone(), starter.to_owned());
             tokio::spawn(async move { watcher.send(&starter).await; });
@@ -616,17 +628,17 @@ impl Watcher {
         }
     }
 
-    fn note_told(&self, session: &str, note: Note) {
+    async fn note_told(&self, session: &str, note: Note) {
         let caught = self.inner.caught.load(Ordering::Relaxed) && !self.inner.over();
         self.kept()
-            .note_told(session, note, caught.then_some(ENGINE));
+            .note_told(session, note, caught.then_some(ENGINE)).await;
     }
 
     /// Whether a session stopped hasn't been set going since, so nothing of it is news. What it
     /// left running ending, or the box's own word, doesn't set it going; anything else written
     /// since does, and it's noted that it isn't stopped any more.
-    fn stays_stopped(&self, session: &str, last: Option<&LastReply>) -> bool {
-        let Some(at) = self.kept().stopped().get(session).and_then(Value::as_u64) else {
+    async fn stays_stopped(&self, session: &str, last: Option<&LastReply>) -> bool {
+        let Some(at) = self.kept().stopped().await.get(session).and_then(Value::as_u64) else {
             return false;
         };
         let Some(last) = last else {
@@ -637,7 +649,7 @@ impl Watcher {
         {
             return true;
         }
-        self.kept().forget_stopped(session);
+        self.kept().forget_stopped(session).await;
         false
     }
 
@@ -648,14 +660,14 @@ impl Watcher {
     /// (A finish is judged the other way where its turn can't be read, by `stays_stopped`: a turn
     /// ends after a stop too, but an ask comes only from a turn under way, and a stop ends that.)
     async fn asks_anew(&self, engine: &BotEngine, session: &str) -> bool {
-        let Some(stop) = self.kept().stopped().get(session).and_then(Value::as_u64) else {
+        let Some(stop) = self.kept().stopped().await.get(session).and_then(Value::as_u64) else {
             return true;
         };
         let last = turns::last_reply(engine, session).await;
         if last.is_some_and(|last| last.began.ask_went_with_stop(stop)) {
             return false;
         }
-        self.kept().forget_stopped(session);
+        self.kept().forget_stopped(session).await;
         true
     }
 
@@ -705,7 +717,7 @@ impl Watcher {
         }
         let session_id = session["id"].as_str().unwrap_or_default().to_owned();
         let (starter, wakes) = (started_by(&session).map(str::to_owned), wakes_of(&session));
-        let stopped = self.kept().stopped().contains_key(&session_id);
+        let stopped = self.kept().stopped().await.contains_key(&session_id);
         if kind == "session.inbox.delivered" {
             self.work().report_letter_refusal(&session, data).await;
             return self
@@ -721,7 +733,7 @@ impl Watcher {
             "permission.replied" | "form.replied" | "form.cancelled"
         ) {
             if let Some(ask) = data["requestID"].as_str().or(data["id"].as_str()) {
-                self.kept().forget_ask(&session_id, ask);
+                self.kept().forget_ask(&session_id, ask).await;
             }
             return;
         }
@@ -743,7 +755,7 @@ impl Watcher {
                             &session,
                             error.as_ref().map(|error| error.message.as_str()),
                         );
-                        self.tell(starter, line, false);
+                        self.tell(starter, line, false).await;
                     }
                     let _ = self.settle(&session_id).await;
                     return;
@@ -792,7 +804,7 @@ impl Watcher {
                         data["id"].as_str()
                     };
                     self.kept()
-                        .suppress_ask_news(&session_id, ask.map(str::to_owned).into_iter());
+                        .suppress_ask_news(&session_id, ask.map(str::to_owned).into_iter()).await;
                     return;
                 }
                 let (line, ask) = match kind {
@@ -809,18 +821,18 @@ impl Watcher {
                         data["id"].as_str(),
                     ),
                 };
-                self.tell_asks_once(&session_id, &starter, vec![(ask.map(str::to_owned), line)]);
+                self.tell_asks_once(&session_id, &starter, vec![(ask.map(str::to_owned), line)]).await;
             }
         }
     }
 
     /// Each of `asks` (its id, and its line) of `session` that `starter` hasn't been told, told
     /// (`Kept::tell_asks`).
-    fn tell_asks_once(&self, session: &str, starter: &str, asks: Vec<(Option<String>, String)>) {
+    async fn tell_asks_once(&self, session: &str, starter: &str, asks: Vec<(Option<String>, String)>) {
         let caught = self.inner.caught.load(Ordering::Relaxed) && !self.inner.over();
         if self
             .kept()
-            .tell_asks(session, starter, asks, caught.then_some(ENGINE))
+            .tell_asks(session, starter, asks, caught.then_some(ENGINE)).await
         {
             let (watcher, starter) = (self.clone(), starter.to_owned());
             tokio::spawn(async move { watcher.send(&starter).await; });
@@ -841,7 +853,7 @@ impl Watcher {
         else {
             return;
         };
-        if stopped && !self.stays_stopped(id, Some(&began)) {
+        if stopped && !self.stays_stopped(id, Some(&began)).await {
             return;
         }
         if began.began.kind == BeganBy::Left || (stopped && began.began.kind == BeganBy::Word) {
@@ -945,10 +957,10 @@ impl Watcher {
             Some(known) => Some(known),
             None => turns::last_reply(engine, id).await,
         };
-        if is_archived(session) || self.stays_stopped(id, last.as_ref()) {
+        if is_archived(session) || self.stays_stopped(id, last.as_ref()).await {
             return false;
         }
-        let was = self.kept().session_told(id);
+        let was = self.kept().session_told(id).await;
         let Some(last) = last else {
             return false;
         };
@@ -961,7 +973,7 @@ impl Watcher {
             return false;
         }
         // A finish already waiting on a continuation belongs to the earlier request.
-        let held_then = self.kept().waited(id).is_some()
+        let held_then = self.kept().waited(id).await.is_some()
             && !earlier.turns.first().is_some_and(|turn| turn.left);
         if held_then {
             return false;
@@ -969,13 +981,13 @@ impl Watcher {
         if self.own_wake_holds(id, earlier.at).await {
             return false;
         }
-        self.kept().let_go_of(id);
+        self.kept().let_go_of(id).await;
         let running = background::Running::left_by(engine, id)
             .await
             .map(|work| work.words())
             .unwrap_or_default();
         let line = self.work().finished_line(session, earlier.report(), &running);
-        self.tell(starter, line, false);
+        self.tell(starter, line, false).await;
         if let Some(bot) = works_for(session) {
             self.work().records.note_oversight(bot, id, "finished");
         }
@@ -987,7 +999,7 @@ impl Watcher {
                 failure: Some(String::new()),
                 ..Note::answering(Some(*earlier))
             },
-        );
+        ).await;
         true
     }
 
@@ -1008,12 +1020,12 @@ impl Watcher {
             reply,
             ..Note::default()
         };
-        if is_archived(session) || self.stays_stopped(id, last.as_ref()) {
-            self.kept().let_go_of(id);
-            return self.note_told(id, only(reply));
+        if is_archived(session) || self.stays_stopped(id, last.as_ref()).await {
+            self.kept().let_go_of(id).await;
+            return self.note_told(id, only(reply)).await;
         }
-        let waited = self.kept().waited(id);
-        let was = self.kept().session_told(id);
+        let waited = self.kept().waited(id).await;
+        let was = self.kept().session_told(id).await;
         let request = match &last {
             Some(last) => turns::request_of(engine, id, starter, last, &was).await,
             None => None,
@@ -1035,7 +1047,7 @@ impl Watcher {
                     (None, Some(request)) => (request.at, request.order.clone()),
                     (None, None) => (None, None),
                 };
-                self.wait_for(id, since, asked, order);
+                self.wait_for(id, since, asked, order).await;
             }
             return;
         }
@@ -1043,7 +1055,7 @@ impl Watcher {
         if was.failure.as_deref() == Some(LIMIT_PAUSE)
             && last.as_ref().is_some_and(|last| last.began.kind == BeganBy::Left)
         {
-            return self.note_told(id, only(reply));
+            return self.note_told(id, only(reply)).await;
         }
         // A request not answered yet; or, with none of the starter's to be found, a finish that
         // was already waiting (it isn't left unsaid). Anything else is told nothing.
@@ -1051,7 +1063,7 @@ impl Watcher {
             request.reopened.is_some() || !was.answered(&request.id, request.at, waited.is_some())
         });
         if request.is_none() && waited.is_none() {
-            return self.note_told(id, only(reply));
+            return self.note_told(id, only(reply)).await;
         }
         // A turn the user had with it is theirs: nothing to tell, unless a finish of the request
         // is still pending. That one keeps its own report.
@@ -1059,7 +1071,7 @@ impl Watcher {
             .as_ref()
             .is_some_and(|last| last.began.kind == BeganBy::You);
         if yours && waited.is_none() {
-            return self.note_told(id, only(reply));
+            return self.note_told(id, only(reply)).await;
         }
         let (asked, order) = match (&waited, &request) {
             (Some(waited), _) => (waited.asked, waited.asked_order.clone()),
@@ -1070,9 +1082,9 @@ impl Watcher {
         // reported alongside the reply, even if they never end.
         if !unread_long && self.own_wake_holds(id, asked).await {
             let since = waited.as_ref().map_or(now(), |waited| waited.at);
-            return self.wait_for(id, since, asked, order);
+            return self.wait_for(id, since, asked, order).await;
         }
-        self.kept().let_go_of(id);
+        self.kept().let_go_of(id).await;
         let running = background::Running::left_by(engine, id)
             .await
             .map(|work| work.words())
@@ -1085,7 +1097,7 @@ impl Watcher {
         };
         let line = self.work().finished_line(session, report, &running);
         // (Its starter hears of it only this way: send_message doesn't reach it.)
-        self.tell(starter, line, false);
+        self.tell(starter, line, false).await;
         // One of a bot's sessions done: for clients to show it seeing that, once, as it's told.
         if let Some(bot) = works_for(session) {
             self.work().records.note_oversight(bot, id, "finished");
@@ -1098,7 +1110,7 @@ impl Watcher {
                 failure: Some(String::new()),
                 ..Note::answering(request)
             },
-        );
+        ).await;
     }
 
     /// Whether a wake-up `session` scheduled for itself within its request, asked at `asked`, holds
@@ -1139,15 +1151,15 @@ impl Watcher {
             turn,
             ..Note::default()
         };
-        if is_archived(session) || self.stays_stopped(id, last) {
-            self.kept().let_go_of(id);
-            return self.note_told(id, noted(reply, turn));
+        if is_archived(session) || self.stays_stopped(id, last).await {
+            self.kept().let_go_of(id).await;
+            return self.note_told(id, noted(reply, turn)).await;
         }
         // (One the user started, writing to it: theirs to see, as its answer would be.)
         if last
             .is_some_and(|last| last.began.kind == BeganBy::You)
         {
-            return self.note_told(id, noted(reply, turn));
+            return self.note_told(id, noted(reply, turn)).await;
         }
         // The same failure again, in a turn no one asked for (a timer's), or at the same limit
         // whoever asked (tried again at it, #5748): told once. What it was asked is answered by it.
@@ -1165,24 +1177,24 @@ impl Watcher {
             .is_some_and(|last| last.began.kind != BeganBy::Asked);
         if !failure.is_empty()
             && (unasked || limit || resume.is_some())
-            && self.kept().session_told(id).failure.as_deref() == Some(failure.as_str())
+            && self.kept().session_told(id).await.failure.as_deref() == Some(failure.as_str())
         {
             if resume.is_some() {
-                return self.note_told(id, noted(reply, turn));
+                return self.note_told(id, noted(reply, turn)).await;
             }
             let request = self.request_now(engine, id, starter, last).await;
-            return self.note_told(id, Note { reply, turn, ..Note::answering(request) });
+            return self.note_told(id, Note { reply, turn, ..Note::answering(request) }).await;
         }
         // (A request of the starter's before the one that failed, done before it began: its own
         // report first.)
         self.finish_earlier_before_failure(engine, session, starter, last)
             .await;
         let line = self.failure_line_of(engine, session, error, resume.as_ref()).await;
-        self.kept().let_go_of(id);
-        self.tell(starter, line, false);
+        self.kept().let_go_of(id).await;
+        self.tell(starter, line, false).await;
         if resume.is_some() {
             // Neither a request ID nor a finish time: even a first request stays unanswered.
-            return self.note_told(id, Note { failure: Some(failure), ..noted(reply, turn) });
+            return self.note_told(id, Note { failure: Some(failure), ..noted(reply, turn) }).await;
         }
         // (Its failure answers the request it worked on: what it does by itself after that isn't
         // told as its finish.)
@@ -1196,7 +1208,7 @@ impl Watcher {
                 failure: Some(failure),
                 ..Note::answering(request)
             },
-        );
+        ).await;
     }
 
     /// The id of the request of `starter`'s that `session` works on now, as its conversation
@@ -1208,7 +1220,7 @@ impl Watcher {
         starter: &str,
         last: Option<&LastReply>,
     ) -> Option<turns::Request> {
-        let was = self.kept().session_told(session);
+        let was = self.kept().session_told(session).await;
         turns::request_of(engine, session, starter, last?, &was).await
     }
 

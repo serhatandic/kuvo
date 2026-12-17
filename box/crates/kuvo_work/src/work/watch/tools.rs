@@ -218,7 +218,7 @@ impl Work {
             data["outcome"].clone()
         };
         // Stopped at rest (#428): its last turn, before the stop, isn't how it stands.
-        let stopped_at = self.kept().stopped().get(id).and_then(Value::as_f64);
+        let stopped_at = self.kept().stopped().await.get(id).and_then(Value::as_f64);
         let ended_at = last_turn_end(&page)
             .and_then(|end| end["time"]["created"].as_f64())
             .or_else(|| data["time"]["idle"].as_f64())
@@ -765,7 +765,7 @@ impl Work {
         // Record the settlement here as well as on the feed: the answering
         // lead may be on another computer and miss the reply event.
         if let Some(ask) = kept["ask"].as_str() {
-            self.kept().forget_ask(id, ask);
+            self.kept().forget_ask(id, ask).await;
         }
         let _ = engine
             .rewrite(id, |now| {

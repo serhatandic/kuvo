@@ -129,7 +129,7 @@ impl Watcher {
         let mut tries = 0;
         loop {
             let caught = self.catch_up_once(before.as_ref(), &mut tries).await;
-            for (id, waited) in self.kept().all_waited() {
+            for (id, waited) in self.kept().all_waited().await {
                 if waited.from == ENGINE {
                     self.look_while_waiting(&id, FIRST_LOOK);
                 }
@@ -192,7 +192,7 @@ impl Watcher {
                 let _ = self.settle(&id).await;
             }
         }
-        let told = self.kept().told().unwrap_or_default();
+        let told = self.kept().told().await.unwrap_or_default();
         let mut unread = Vec::new();
         for data in &followed {
             if self
@@ -222,6 +222,7 @@ impl Watcher {
         let starts = self
             .kept()
             .told()
+            .await
             .map(|told| told["unread"].clone())
             .unwrap_or_default();
         let count = |data: &Value| {
@@ -247,17 +248,28 @@ impl Watcher {
         };
         let heard = heard_after(heard_of(before), looked_at, &held.iter().map(ended).collect::<Vec<_>>());
         let holding = self.inner.holding.lock().expect("holding").clone();
+        let followed_ids: Vec<String> = followed
+            .iter()
+            .map(|data| data["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        let held_counts: Vec<(String, u64)> = held
+            .iter()
+            .map(|data| {
+                (
+                    data["id"].as_str().unwrap_or_default().to_owned(),
+                    count(data) + 1,
+                )
+            })
+            .collect();
+        let working = working.to_vec();
         self.kept().change_told(
-            |told| {
+            move |told| {
                 let mut counts = told["unread"].as_object().cloned().unwrap_or_default();
-                for data in &followed {
-                    counts.shift_remove(data["id"].as_str().unwrap_or_default());
+                for id in &followed_ids {
+                    counts.shift_remove(id);
                 }
-                for data in &held {
-                    counts.insert(
-                        data["id"].as_str().unwrap_or_default().to_owned(),
-                        json!(count(data) + 1),
-                    );
+                for (id, count) in &held_counts {
+                    counts.insert(id.clone(), json!(count));
                 }
                 let told = told.as_object_mut().expect("told");
                 if counts.is_empty() {
@@ -274,7 +286,7 @@ impl Watcher {
                     for id in &was_held {
                         let again = holding.contains(id)
                             || working.contains(id)
-                            || held.iter().any(|data| data["id"] == id.as_str());
+                            || held_counts.iter().any(|(held_id, _)| held_id == id);
                         if !again {
                             kept.shift_remove(id);
                         }
@@ -286,7 +298,7 @@ impl Watcher {
             },
             Some(ENGINE),
             until,
-        );
+        ).await;
         held.is_empty()
     }
 
@@ -328,9 +340,9 @@ impl Watcher {
         // (One stopped tells only what didn't go with its stop, as while the box runs.)
         if !asks.is_empty() {
             if self.asks_anew(engine, id).await {
-                self.tell_asks_once(id, starter, asks);
+                self.tell_asks_once(id, starter, asks).await;
             } else {
-                self.kept().suppress_ask_news(id, asks.into_iter().filter_map(|(ask, _)| ask));
+                self.kept().suppress_ask_news(id, asks.into_iter().filter_map(|(ask, _)| ask)).await;
             }
         }
         whole
@@ -349,12 +361,13 @@ impl Watcher {
         if !wakes_of(data).contains(&"finished") || working.iter().any(|each| each == id) {
             return Ok(());
         }
-        let was = self.kept().session_told(id);
+        let was = self.kept().session_told(id).await;
         let last = turns::last_reply(engine, id).await.ok_or(())?;
         // Its finish was waiting as the box stopped: looked at as it would have been.
         if self
             .kept()
             .waited(id)
+            .await
             .is_some_and(|waited| waited.from == ENGINE)
         {
             self.finish(engine, data, starter, Some(last)).await;
@@ -390,12 +403,12 @@ impl Watcher {
             .or(data["time"]["updated"].as_f64().map(|at| at as u64))
             .unwrap_or(u64::MAX);
         if reply.is_some() && was.at.is_some_and(|at| written <= at) {
-            self.note_told(id, noted(reply, None));
+            self.note_told(id, noted(reply, None)).await;
             return Ok(());
         }
         // Stopped (by you, or cut short): nothing to tell, as while the box runs.
         if outcome == "interrupted" {
-            self.note_told(id, noted(reply, None));
+            self.note_told(id, noted(reply, None)).await;
             return Ok(());
         }
         if !failed {
