@@ -42,6 +42,8 @@ pub enum SharedKind {
     SetupSubagents,
     /// Releases whose What’s New has been seen anywhere in the setup.
     SetupWhatsNewSeen,
+    /// The setup's once-only Chief: its bot id, or settled when it was already deleted.
+    SetupPrimaryBot,
 }
 
 impl SharedKind {

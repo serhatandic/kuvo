@@ -646,6 +646,7 @@ impl Owner {
                         && (!carries("setupUsageNotices") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_USAGE_NOTICES))
                         && (!carries("setupSubagents") || self.knows_feature(&peer.key, super::subagents::FEATURE))
                         && (!carries("setupWhatsNewSeen") || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
+                        && (!carries("setupPrimaryBot") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
                 })
             {
                 self.send_doc(&peer, doc.envelope).await;
@@ -915,6 +916,7 @@ impl Owner {
             .filter(|(kind, _)| **kind != SharedKind::SetupUsageNotices || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_USAGE_NOTICES))
             .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
             .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
+            .filter(|(kind, _)| **kind != SharedKind::SetupPrimaryBot || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
             .map(|(kind, value)| (*kind, value.clone()))
             .chain(library)
             .collect();

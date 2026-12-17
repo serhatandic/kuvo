@@ -103,8 +103,8 @@ impl PreparedSetup {
             .then(|| Some((origin["id"].as_str()?.to_owned(), setup.position.id.clone()))).flatten()
     }
 
-    /// An existing setup that finished its first run before Chief existed gets Chief once, ready
-    /// past the getting-started steps. None when it already had Chief, was deleted, or settled.
+    /// This computer seeded Chief for an existing setup on update and holds the local intent to
+    /// ensure it (retried until its receipt): the setup-wide decision is the signed shared entry.
     pub fn primary_bot_adoption(&self) -> Option<(String, String)> {
         let setup = self.link.setup.as_ref()?;
         let adoption = self.link.extra.get("primaryBotAdoption")?;
@@ -409,8 +409,15 @@ pub(super) fn open(
         let id = new_primary_bot_id()?;
         let setup_id = link.setup()?.position.id.clone();
         link.extra.insert("primaryBotOrigin".into(), json!({
-            "setup": setup_id, "id": id,
+            "setup": setup_id, "id": id.clone(),
         }));
+        link.put(
+            &own,
+            SharedKind::SetupPrimaryBot,
+            json!({ "setup": setup_id, "id": id }),
+            None,
+            None,
+        )?;
     } else {
         seed_primary_adoption(files, &mut link, &own, home)?;
     }
@@ -423,12 +430,10 @@ fn new_primary_bot_id() -> Result<String, Error> {
 }
 
 /// An existing setup that finished its first run gets Chief once, as the main computer and never
-/// on a guest, a set-aside setup or a sandbox. The marker remembers the chosen id (or that an
-/// earlier deletion or receipt settles it) so a restart, deletion or rename never makes another.
+/// on a guest, a set-aside setup or a sandbox. The signed shared entry records the decision once
+/// for the whole setup (the chosen id, or settled when an earlier deletion or receipt says none),
+/// and the local intent on this computer ensures it; a later main or restart skips it.
 fn seed_primary_adoption(files: &Files, link: &mut Link, own: &Identity, home: &Path) -> Result<bool, Error> {
-    if !read_welcome(files)? {
-        return Ok(false);
-    }
     let Some(setup) = link
         .setup
         .as_ref()
@@ -440,18 +445,26 @@ fn seed_primary_adoption(files: &Files, link: &mut Link, own: &Identity, home: &
         return Ok(false);
     }
     let setup_id = setup.position.id.clone();
-    if link
-        .extra
-        .get("primaryBotOrigin")
-        .is_some_and(|origin| origin["setup"].as_str() == Some(&setup_id))
-    {
+    if link.value(SharedKind::SetupPrimaryBot).is_some() {
         return Ok(false);
     }
-    if link
+    if let Some(origin) = link
         .extra
-        .get("primaryBotAdoption")
-        .is_some_and(|adoption| adoption["setup"].as_str() == Some(&setup_id))
+        .get("primaryBotOrigin")
+        .filter(|origin| origin["setup"].as_str() == Some(&setup_id))
+        .and_then(|origin| origin["id"].as_str())
+        .filter(|id| kuvo_peers::directory::is_primary_bot(id))
     {
+        link.put(
+            own,
+            SharedKind::SetupPrimaryBot,
+            json!({ "setup": setup_id, "id": origin }),
+            None,
+            None,
+        )?;
+        return Ok(true);
+    }
+    if !read_welcome(files)? {
         return Ok(false);
     }
     let existing = files
@@ -471,14 +484,20 @@ fn seed_primary_adoption(files: &Files, link: &mut Link, own: &Identity, home: &
                 .and_then(|rows| rows.iter().filter_map(Value::as_str).find(|id| kuvo_peers::directory::is_primary_bot(id)))
                 .map(str::to_owned)
         });
-    let adoption = if let Some(id) = existing.or(receipt) {
-        json!({ "setup": setup_id, "id": id })
-    } else if deleted.is_some() {
-        json!({ "setup": setup_id, "settled": true })
+    let (entry, id) = if let Some(id) = existing {
+        (json!({ "setup": setup_id, "id": id }), Some(id))
+    } else if receipt.is_some() || deleted.is_some() {
+        (json!({ "setup": setup_id, "settled": true }), None)
     } else {
-        json!({ "setup": setup_id, "id": new_primary_bot_id()? })
+        let id = new_primary_bot_id()?;
+        (json!({ "setup": setup_id, "id": id }), Some(id))
     };
-    link.extra.insert("primaryBotAdoption".into(), adoption);
+    link.put(own, SharedKind::SetupPrimaryBot, entry, None, None)?;
+    if let Some(id) = id {
+        link.extra.insert("primaryBotAdoption".into(), json!({ "setup": setup_id, "id": id }));
+    } else {
+        link.extra.shift_remove("primaryBotAdoption");
+    }
     Ok(true)
 }
 

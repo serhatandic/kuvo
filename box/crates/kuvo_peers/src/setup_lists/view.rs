@@ -13,7 +13,8 @@ pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
 pub const SETUP_SUBAGENTS: &str = "subagents";
 pub const SETUP_WHATS_NEW: &str = "help.setup-seen";
 pub const SETUP_USAGE_NOTICES: &str = "usage.shared-notices";
-const SETUP_VALUES: [&str; 6] = [SETUP_USAGE_NOTICES, SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_WHATS_NEW, SETUP_SUBAGENTS];
+pub const SETUP_PRIMARY_BOT: &str = "primaryBot";
+const SETUP_VALUES: [&str; 7] = [SETUP_USAGE_NOTICES, SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_WHATS_NEW, SETUP_SUBAGENTS, SETUP_PRIMARY_BOT];
 /// What this computer's `kuvo/info` serves but doesn't tell the others: no computer or app has
 /// ever read it of another. Releases up to 0.8.0-beta.60 read only 300 names of a computer's list
 /// and take a longer one as cut (#5590): without these, a box's list fits. (`vault.system-key`,

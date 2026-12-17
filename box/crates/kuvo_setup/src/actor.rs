@@ -168,7 +168,48 @@ impl SetupHandle {
 
     pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
         let _ = self.heard.set(peers.clone());
-        self.peers = Some(peers);
+        self.peers = Some(peers.clone());
+        let inbox = self.inbox.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let mut peers = peers;
+                let mut supported = std::collections::BTreeMap::new();
+                loop {
+                    let view = peers.view();
+                    let now: std::collections::BTreeMap<_, _> = view
+                        .roster
+                        .members
+                        .iter()
+                        .map(|member| {
+                            (
+                                member.key,
+                                view.advertises(&member.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT),
+                            )
+                        })
+                        .collect();
+                    let gained = now
+                        .iter()
+                        .any(|(key, reads)| *reads && supported.get(key) != Some(&true));
+                    supported = now;
+                    if gained {
+                        let (reply, _) = tokio::sync::oneshot::channel();
+                        if inbox
+                            .send(Request {
+                                command: Command::PeersHeard,
+                                reply,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    if peers.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         self
     }
 
@@ -581,6 +622,8 @@ pub(crate) enum Command {
     Panic,
     MaySwitchFleet,
     Welcome(bool),
+    /// A peer was heard to read a setup value it hadn't answered for before.
+    PeersHeard,
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
     Analytics {
         set: Option<bool>,
@@ -1237,6 +1280,12 @@ impl Owner {
             Command::MarketplaceAccept(snapshot) => self.accept_marketplace_snapshot(snapshot).await,
             Command::MarketplaceSave { expected, value } => {
                 self.save_marketplace_installations(expected, value).await
+            }
+            Command::PeersHeard => {
+                if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) {
+                    self.next = Some(Instant::now());
+                }
+                Ok(Response::ok(json!({})))
             }
             Command::Handover { .. }
             | Command::DeviceChange(_)

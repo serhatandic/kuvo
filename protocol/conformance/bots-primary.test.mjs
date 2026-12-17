@@ -168,10 +168,13 @@ test("an existing setup gets one Chief on update, ready past getting started", {
   assert.equal(checklist.agentSignedIn, true);
   assert.equal(checklist.firstSessionRun, true);
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around/);
-  assert.equal(readJSON(path.join(a.home, "run/link.json")).primaryBotOrigin, undefined);
-  const adoption = readJSON(path.join(a.home, "run/link.json")).primaryBotAdoption;
+  const link = readJSON(path.join(a.home, "run/link.json"));
+  const setup = (await ask("GET", "kuvo/setup")).json.setup;
+  assert.equal(link.primaryBotOrigin, undefined);
+  assert.deepEqual(link.shared.setupPrimaryBot.value, { setup, id: bot.id });
+  const adoption = link.primaryBotAdoption;
   assert.equal(adoption.id, bot.id);
-  assert.equal(adoption.setup, (await ask("GET", "kuvo/setup")).json.setup);
+  assert.equal(adoption.setup, setup);
 });
 
 test("restarting an updated setup keeps its single Chief", { timeout: 180000 }, async t => {
@@ -264,6 +267,100 @@ test("a crash between making the update Chief and its receipt recovers without a
   assert.equal(again.id, bot.id);
   assert.deepEqual((await ask("GET", "kuvo/bots")).json.bots.map(row => row.id), [bot.id]);
   assert.ok(fs.existsSync(receipt));
+});
+
+async function joinAndWait(b, main, bot, leases, welcomed) {
+  const setup = (await main("GET", "kuvo/setup")).json;
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main did not claim its relay lease.");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  if (welcomed) write(path.join(b.home, "run/welcomed.json"), '{"formatVersion":1}\n');
+  const process = b.start();
+  const ask = b.connect(await process.ready());
+  await until(() => {
+    const link = readJSON(path.join(b.home, "run/link.json"));
+    return link.leadership?.[setup.epoch] && link.shared?.setupPrimaryBot?.value?.id === bot.id;
+  }, "The Chief entry never reached the other computer.", 30000, 100);
+  return { process, ask };
+}
+
+async function handOver(from, to) {
+  const current = (await from("GET", "kuvo/setup")).json;
+  const next = (await to("GET", "kuvo/setup")).json.you.key;
+  const sent = await from("POST", "kuvo/setup/handover", { primary: next, epoch: current.epoch }, { "x-kuvo-from": "mac" }, 30000);
+  assert.equal(sent.status, 202, sent.text);
+  for (const ask of [from, to]) {
+    await until(async () => (await ask("GET", "kuvo/setup")).json?.primary?.key === next, "The main did not move.", 30000);
+  }
+}
+
+test("the new main does not make a second Chief after the main moves", { timeout: 180000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true, handover: true });
+  const a = await computer("Studio");
+  const b = await computer("Lab");
+  updated(a);
+  updated(b);
+  const mainProcess = a.start();
+  const main = a.connect(await mainProcess.ready());
+  const bot = await primary(main);
+  const joined = await joinAndWait(b, main, bot, leases, true);
+  await handOver(main, joined.ask);
+  await joined.process.stop();
+  const process = b.start();
+  const ask = b.connect(await process.ready());
+  await until(async () => {
+    const listed = (await ask("GET", "kuvo/bots")).json;
+    return listed?.primaryBot === bot.id && listed.bots.length === 0;
+  }, "The new main made a second Chief.", 30000, 150);
+  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
+  assert.deepEqual(readJSON(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
+});
+
+test("a fresh-install Chief is not made again after the main moves", { timeout: 180000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true, handover: true });
+  const a = await computer("Studio");
+  const b = await computer("Lab");
+  installKit(a, true);
+  installKit(b, true);
+  const mainProcess = a.start();
+  const main = a.connect(await mainProcess.ready());
+  const bot = await primary(main);
+  assert.deepEqual(readJSON(path.join(a.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
+  const joined = await joinAndWait(b, main, bot, leases, true);
+  await handOver(main, joined.ask);
+  await joined.process.stop();
+  const process = b.start();
+  const ask = b.connect(await process.ready());
+  await until(async () => {
+    const listed = (await ask("GET", "kuvo/bots")).json;
+    return listed?.primaryBot === bot.id && listed.bots.length === 0;
+  }, "The fresh-install Chief was made again on the other computer.", 30000, 150);
+  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
+});
+
+test("a deleted Chief is not made again after the main moves", { timeout: 180000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true, handover: true });
+  const a = await computer("Studio");
+  const b = await computer("Lab");
+  installKit(a, true);
+  installKit(b, true);
+  const mainProcess = a.start();
+  const main = a.connect(await mainProcess.ready());
+  const bot = await primary(main);
+  const joined = await joinAndWait(b, main, bot, leases, true);
+  const removed = await main("DELETE", `kuvo/bots/${bot.id}`, undefined, headers);
+  assert.equal(removed.status, 200, removed.text);
+  await handOver(main, joined.ask);
+  await joined.process.stop();
+  const process = b.start();
+  const ask = b.connect(await process.ready());
+  const listed = (await ask("GET", "kuvo/bots")).json;
+  assert.deepEqual(listed.bots, []);
+  assert.ok(listed.primaryBot === undefined || listed.primaryBot === bot.id);
+  assert.ok(!fs.existsSync(path.join(b.home, "bots", bot.id)));
+  assert.deepEqual(readJSON(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
 });
 
 test("an existing bot named Chief is kept and a new one is made on update", { timeout: 180000 }, async t => {
