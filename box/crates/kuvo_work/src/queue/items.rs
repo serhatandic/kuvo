@@ -36,6 +36,7 @@ use super::{
     told, view,
 };
 use fences::{Compaction, Fence};
+pub(crate) use fences::fenced_reply;
 use http::{HeaderMap, StatusCode};
 use kuvo_engine::{Engine, LocalSessions};
 use kuvo_peers::{

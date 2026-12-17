@@ -139,7 +139,31 @@ pub(super) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Opt
             return Ok(Some((answer.clone(), item.id.clone())));
         }
     }
-    Ok(None)
+    crate::queue::items::fenced_reply(store, operation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::super::{RECEIPT, fences::Fence};
+
+    #[test]
+    fn a_tool_reply_kept_in_a_deleted_fence_answers_a_late_retry() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
+        let path = Fence::Deleted.path(&store, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let reply = json!({"isError": false, "text": "Added #11 \"Old item\" as Todo."});
+        let record = Fields::from_iter([
+            ("id".into(), id.into()),
+            ("queue".into(), "usr_you".into()),
+            ("at".into(), json!(1)),
+            ("toolReplies".into(), json!({"expired-add-retry": reply.clone()})),
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&RECEIPT.encode(record)).unwrap()).unwrap();
+        assert_eq!(kept(&store, &[], "expired-add-retry").ok().flatten(), Some((reply, id.to_owned())));
+    }
 }
 
 fn data(store: &Store) -> PathBuf {

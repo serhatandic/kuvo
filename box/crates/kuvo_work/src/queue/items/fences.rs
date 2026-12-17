@@ -59,6 +59,34 @@ impl Compaction {
     }
 }
 
+/// A tool call's saved result on an item whose deleted or departed row has been compacted.
+pub(crate) fn fenced_reply(
+    store: &Store,
+    operation: &str,
+) -> Result<Option<(Value, String)>, Refusal> {
+    let root = store.root.parent().expect("Work Queue under run").join("owned-data");
+    for family in ["edit-deletions", "edit-departures"] {
+        let folder = root.join(family);
+        let Ok(entries) = fs::read_dir(&folder) else { continue };
+        let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("json")).collect();
+        paths.sort();
+        for path in paths {
+            let Some(record) = RECEIPT.read(&path).map_err(Error::from).map_err(storage_refusal)? else {
+                continue;
+            };
+            let Some(reply) = record.fields.get("toolReplies").and_then(|replies| replies.get(operation)) else {
+                continue;
+            };
+            let Some(id) = record.fields.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            files::seal_file(&path).map_err(Error::from).map_err(storage_refusal)?;
+            return Ok(Some((reply.clone(), id.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
 impl Writer {
     pub(super) fn fence(&self, family: Fence, id: &str) -> Result<Option<Fields>, Refusal> {
         RECEIPT
@@ -87,6 +115,10 @@ impl Writer {
             ]);
             if let Some(receipt) = item.saved.get("creationReceipt") {
                 record.insert("creationReceipt".into(), receipt.clone());
+            }
+            // A tool result stays replayable after the deleted item's row is compacted away.
+            if let Some(replies) = item.saved.get("toolReplies") {
+                record.insert("toolReplies".into(), replies.clone());
             }
             // Validate any existing fence before replacing it. Retain the fence even if the mutation is refused.
             self.fence(Fence::Deleted, &item.id)?;
@@ -246,6 +278,25 @@ mod scenarios {
             items.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
         }
         items
+    }
+
+    #[test]
+    fn a_compacted_deleted_items_tool_reply_is_found_by_its_operation() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
+        let path = Fence::Deleted.path(&store, id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let reply = json!({"isError": false, "text": "Added #11 \"Old item\" as Todo."});
+        let record = Fields::from_iter([
+            ("id".into(), id.into()),
+            ("queue".into(), "usr_you".into()),
+            ("at".into(), json!(1)),
+            ("toolReplies".into(), json!({"expired-add": reply.clone()})),
+        ]);
+        fs::write(&path, serde_json::to_vec(&RECEIPT.encode(record)).unwrap()).unwrap();
+        assert_eq!(fenced_reply(&store, "expired-add").ok().flatten(), Some((reply, id.to_owned())));
+        assert_eq!(fenced_reply(&store, "another-operation").ok().flatten(), None);
     }
 
     #[test]

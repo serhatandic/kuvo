@@ -2465,7 +2465,8 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(file, JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [
     { id: dead, owner: "usr_you", title: "Old item", status: "todo", created: old, updated: old, removed: old, number: 11,
-      files: [{ name: "old.txt", size: 8, type: "text/plain", at: old.at }] },
+      files: [{ name: "old.txt", size: 8, type: "text/plain", at: old.at }],
+      toolReplies: { "expired-add-retry": { isError: false, text: "Added #11 \"Old item\" as Todo." } } },
     { id: live, owner: "usr_you", title: "New item", status: "todo", created: fresh, updated: fresh, number: 12,
       relations: [{ item: dead, kind: "blocks" }] },
   ] }));
@@ -2485,7 +2486,10 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   assert.equal(existsSync(expiredFiles), false);
   const key = createHash("sha256").update(JSON.stringify([dead])).digest("base64url");
   const fence = path.join(queue, "..", "owned-data", "edit-deletions", key + ".json");
-  assert.deepEqual(JSON.parse(readFileSync(fence, "utf8")), { formatVersion: 1, id: dead, queue: "usr_you", at: old.at });
+  assert.deepEqual(JSON.parse(readFileSync(fence, "utf8")), {
+    formatVersion: 1, id: dead, queue: "usr_you", at: old.at,
+    toolReplies: { "expired-add-retry": { isError: false, text: "Added #11 \"Old item\" as Todo." } },
+  });
   const recover = await ask("POST", "kuvo/data/edits", {
     ref: { kind: "queueItems", id: dead, queue: "usr_you", computer: setup.json.you.key },
     operation: "expired-delete-fence", baseRevision: null, create: true, fields: { title: "Do not recreate" },
