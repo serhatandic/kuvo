@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a question card can't be saved, the agent is told and its turn continues instead of hanging.
 - If an integration's key is saved but turning it on for this computer fails, the key field clears and the failure is shown beside the added integration.
 - When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
 - Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
