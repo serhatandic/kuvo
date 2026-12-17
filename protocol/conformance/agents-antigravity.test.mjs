@@ -632,6 +632,14 @@ describe("A command Antigravity leaves running", () => {
         { type: "PLANNER_RESPONSE", content: "Waiting for the reviewer." },
       ];
       record(native, steps);
+      record(child, [
+        { type: "USER_INPUT", created_at: at, content: "Check it with a reviewer" },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: '"echo reviewed"' } }] },
+      ]);
+      // A GENERIC subagent start is followed like an INVOKE_SUBAGENT one: its transcript links.
+      const session = await until(async () => toolCalls(await acp.rows(id)).find((tool) => tool.name === "subagent")?.state?.metadata?.sessionID, "The subagent was never linked.", 20000);
+      const reviewed = await until(async () => toolCalls(await acp.rows(session)).find((tool) => tool.name === "shell"), "The subagent's transcript was never followed.", 20000);
+      assert.equal(reviewed.state.input.command, "echo reviewed");
       const agy = acp.started("agy")[0].pid;
       await new Promise((done) => setTimeout(done, 4000));
       assert.equal(idles(await acp.rows(id)).length, 0, "The turn ended with the subagent at work.");
