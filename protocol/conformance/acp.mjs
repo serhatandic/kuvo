@@ -615,10 +615,11 @@ export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = 
     async replyForm(id, form, answers) {
       return request(listener, "POST", `${acp.route(id)}/form/${form}/reply`, { answer: answers }, headers);
     },
-    /** The box's answer to the stand-in's ask, by its method. */
-    answered: (method) => until(() => {
+    /** The box's answer to the stand-in's ask, by its method. With `after`, the answer to the ask after the first `after` asks of that method. */
+    answered: (method, after) => until(() => {
       const heard = acp.heard();
-      const asked = heard.filter((line) => line.asked?.method === method).at(-1);
+      const asks = heard.filter((line) => line.asked?.method === method);
+      const asked = after === undefined ? asks.at(-1) : asks[after];
       return asked && heard.find((line) => line.pid === asked.pid && line.answer?.id === asked.asked.id)?.answer;
     }, `The box never answered ${method}.`),
     async work() {

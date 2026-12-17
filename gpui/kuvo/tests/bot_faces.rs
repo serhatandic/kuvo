@@ -16,6 +16,9 @@ use kuvo_ui::bot::State;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
+mod support;
+use support::until;
+
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -227,6 +230,9 @@ fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
 /// it comes, with nothing read again by hand.
 #[gpui::test]
 fn the_faces_follow_the_box_live(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -249,6 +255,9 @@ fn the_faces_follow_the_box_live(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_failed_sessions_list_leaves_each_bots_source_independent(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -300,6 +309,9 @@ fn a_failed_sessions_list_leaves_each_bots_source_independent(cx: &mut TestAppCo
 /// its box says the computer answers again, the row is live with no step of yours.
 #[gpui::test]
 fn a_bot_on_a_computer_that_comes_back_goes_live_as_its_box_says(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -331,6 +343,9 @@ fn a_bot_on_a_computer_that_comes_back_goes_live_as_its_box_says(cx: &mut TestAp
 /// "Updating…", never greyed or "seen now" (the user, 11-23, beta.45 to 46).
 #[gpui::test]
 fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -350,28 +365,4 @@ fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx:
     until(cx, &workspace, |cx| bounds(cx, "elsewhere-bot_release").is_some() && drawn(cx, "bot_release").is_some());
     assert_ne!(drawn(cx, "bot_release"), Some(State::Offline), "not greyed as away");
     assert!(bounds(cx, "bot-said-bot_release-Updating…").is_some(), "says it's updating");
-}
-
-/// Waits, as the live follows hand on what they read, until `done`.
-fn until<T: 'static>(cx: &mut VisualTestContext, view: &Entity<T>, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    use futures::StreamExt as _;
-    cx.executor().allow_parking();
-    let mut told = cx.notifications(view);
-    // A guard, not a clock the test leans on: a follow that never hands anything on would leave it
-    // waiting for good, so the run ends, saying so, rather than hanging unseen.
-    let (finished, guard) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if guard.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!("the live follow handed nothing on for a minute: the test stops here");
-            std::process::exit(101);
-        }
-    });
-    let _finished = finished;
-    loop {
-        cx.run_until_parked();
-        if done(cx) {
-            return;
-        }
-        cx.foreground_executor().block_test(told.next());
-    }
 }
