@@ -1443,6 +1443,38 @@ mod live {
     }
 
     #[gpui::test]
+    fn a_profile_draft_survives_a_held_edit_refused_by_the_new_computer(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let local = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        local.move_bot("bot_docs", "studio-mini");
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text("New description", cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored: Value = serde_json::from_slice(&std::fs::read(folder.path().join("unsent.json")).unwrap()).unwrap();
+        assert_eq!(stored["sent-edit:bot:bot_docs:jobLine"]["words"], "New description");
+        // The new computer refuses the held change later: the draft stays, unsent.
+        local.refuse_bot_edit("bot_docs", "studio-mini", "The description is too long.");
+        page.update(cx, |page, cx| {
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored: Value = serde_json::from_slice(&std::fs::read(folder.path().join("unsent.json")).unwrap()).unwrap();
+        assert_eq!(stored["sent-edit:bot:bot_docs:jobLine"]["words"], "New description");
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+    }
+
+    #[gpui::test]
     fn a_queued_profile_field_is_not_lost_without_warning_on_reopen(app: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));

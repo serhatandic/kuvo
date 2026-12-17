@@ -1570,6 +1570,10 @@ impl BotsView {
                 && let Some(sent) = state.pending.take()
             {
                 match &outcome {
+                    // The change is held for the bot's computer, not saved there yet. Keep the
+                    // local draft, so a later refusal doesn't lose the user's words; it is not
+                    // sent again by itself.
+                    Ok(Outcome::Held(_)) => {}
                     Ok(answer) => {
                         let saved = match answer {
                             Outcome::Done(Some(bot)) => match field {
