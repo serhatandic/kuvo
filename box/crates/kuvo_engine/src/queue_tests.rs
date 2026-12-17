@@ -851,6 +851,44 @@ async fn a_delete_given_up_on_leaves_the_queue_open() {
     keep(&engine, SESSION, "msg_after").await;
 }
 
+/// A slow save of a limit stop still decides the resume, instead of a timeout calling it a failure.
+#[tokio::test(start_paused = true)]
+async fn automatic_resume_waits_for_a_limit_stop_queued_after_five_seconds() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let reset = 2_000_000_000_000u64;
+    let error = json!({
+        "type":"limit","message":"Usage limit reached.",
+        "limit":{"scope":"provider","resetsAt":reset}
+    });
+    let queues = engine.queues.clone();
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        queues
+            .put(SESSION, |state| {
+                state.paused = true;
+                state.limit_stop = Some(super::LimitStop {
+                    message: "Usage limit reached.".into(),
+                    cap: None,
+                    resets_at: Some(reset),
+                    stopped_at: Some(1),
+                    model_scoped: false,
+                    releasing: false,
+                    provider: Some("provider".into()),
+                    model: Some("model".into()),
+                    account: None,
+                    pays: false,
+                    tries: 0,
+                });
+            })
+            .await
+            .unwrap();
+    });
+    let resume = super::limit::automatic_resume(&engine, SESSION, &error).await;
+    writer.await.unwrap();
+    assert!(matches!(resume, Some(crate::LimitResume::Reset(at)) if at == reset));
+}
+
 /// A conversation whose saved header changes when its archive flag is written.
 struct Archivable(std::sync::Mutex<Map<String, Value>>);
 
