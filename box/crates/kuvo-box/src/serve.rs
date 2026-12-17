@@ -239,6 +239,7 @@ pub async fn run(
         bridge,
         &served,
         resident_agents.is_some(),
+        true,
     )
     .await?;
     stamp("peers started");

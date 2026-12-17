@@ -3037,3 +3037,51 @@ mod reconnect {
         }).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_resident_holds_its_announcement_until_its_routes_are_dispatched() {
+    use kuvo_peers::{directory::{Member, Roster}, setup_lists::ResidentPeers};
+    use kuvo_server::{LineTiming, Registry};
+    use std::sync::Arc;
+    let home = tempfile::tempdir().unwrap();
+    let here = public(RUST_KEY);
+    let peer = public(PEER_KEY);
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+    let resident = ResidentPeers::start_with_bridge(
+        home.path(),
+        Roster {
+            here: Some(here),
+            main: Some(here),
+            name: "Main".into(),
+            members: vec![Member {
+                id: None,
+                key: peer,
+                address: Some(PEER_ADDRESS),
+                name: "Peer".into(),
+                kind: ComputerKind::Machine,
+            }],
+        },
+        Some(relay),
+        None,
+        Arc::new(|| 12),
+        None,
+        &["account.plans"],
+        false,
+        true,
+    ).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if resident.reader().view().relay_connected { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wire.frame()).await.is_err(),
+        "the resident announced itself before its routes were ready"
+    );
+    let dispatcher = Registry::new().build(LineTiming::default());
+    resident.dispatch_with(dispatcher).await;
+    let announced = tokio::time::timeout(Duration::from_secs(5), wire.mailed("agents")).await.unwrap();
+    let features = announced["features"].as_array().unwrap();
+    assert!(features.contains(&json!("account.plans")), "{announced}");
+}
