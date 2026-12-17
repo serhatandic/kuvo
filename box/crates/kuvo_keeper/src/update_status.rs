@@ -434,8 +434,8 @@ pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
         };
         let at = kuvo_store::now_ms();
         let mut last = json!({"at":at,"result":"failed","to":to,"message":message});
-        if let Some(from) = from {
-            last["from"] = from.into();
+        if let Some(from) = &from {
+            last["from"] = from.as_str().into();
         }
         let event = json!({"at":at,"version":to,"step":"rollback","message":message});
         let logged = (at, from.clone(), to.clone());
