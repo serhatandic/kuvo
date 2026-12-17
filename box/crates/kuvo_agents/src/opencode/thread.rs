@@ -2087,7 +2087,8 @@ impl Listener {
         };
         self.asks.spawn(async move {
             let at = format!("api/session/{session}/form/{id}");
-            let answer = if ask.metadata.get("kind").is_some_and(|kind| kind == "question") {
+            let ask_is_question = ask.metadata.get("kind").is_some_and(|kind| kind == "question");
+            let answer = if ask_is_question {
                 sink.post_question(ask).await
             } else {
                 sink.question(ask).await
@@ -2109,6 +2110,15 @@ impl Listener {
                         Some(words) => format!("{at}?message={}", server::encode(&words)),
                         None => at,
                     };
+                    let _ = turn.caller.call(Method::DELETE, &at, None, None).await;
+                }
+                // (The resident is going away: leave the form for the next one to ask again.)
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {}
+                // (Saving the card failed: release the form with the failure so the agent
+                // sees it and its turn goes on.)
+                Err(error) if ask_is_question => {
+                    let words = format!("Kuvo couldn't show your question: {error}");
+                    let at = format!("{at}?message={}", server::encode(&words));
                     let _ = turn.caller.call(Method::DELETE, &at, None, None).await;
                 }
                 Ok(Answer::Queued { .. }) | Err(_) => {}
@@ -2867,6 +2877,112 @@ mod tests {
             ("Small", Some("A little"))
         );
         assert!(matches!(fields[1].kind, FieldKind::MultiSelect { .. }));
+    }
+
+    // A question card that can't be saved must not leave OpenCode's native question form waiting:
+    // the form is released with the failure, while a resident going away leaves it for the next one.
+    #[tokio::test]
+    async fn a_question_that_cannot_be_saved_is_released_with_its_failure_but_handover_keeps_it() {
+        use http_body_util::Full;
+        use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
+        use std::{convert::Infallible, sync::Mutex as Plain};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let heard = Arc::new(Plain::new(Vec::<String>::new()));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let said = heard.clone();
+        let http = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let said = said.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let said = said.clone();
+                        async move {
+                            said.lock().unwrap().push(format!("{} {}", request.method().as_str(), request.uri()));
+                            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from("{}"))))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                        .await;
+                });
+            }
+        });
+        struct Failing;
+        impl AskSink for Failing {
+            fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
+            fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
+            fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
+            fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
+                Box::pin(async move {
+                    if ask.id == "frm_handover" {
+                        Err(io::Error::new(io::ErrorKind::BrokenPipe, "The coding agents are stopping."))
+                    } else {
+                        Err(io::Error::new(io::ErrorKind::NotADirectory, "open-questions-v1 is not a folder"))
+                    }
+                })
+            }
+            fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
+        }
+        impl TurnSink for Failing {
+            fn event(&self, _: EventEnvelope) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+            fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+        }
+        let server = Server::new(
+            home,
+            super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
+        );
+        let used = Use::test_http(server, port);
+        let (control, _controls) = mpsc::unbounded_channel();
+        let turn = Arc::new(Live { caller: used.caller(), native: "ses_run".into(), directory: project.clone(), control, own: None });
+        let mut reader = Listener {
+            session: "ses_run".into(),
+            carried: Arc::new(Carried::load(home)),
+            _used: used,
+            after: Box::pin(async {}),
+            sink: Arc::new(Failing),
+            native: "ses_run".into(),
+            model: ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None },
+            projection: Projection::default(),
+            children: HashMap::new(),
+            pending_children: HashMap::new(),
+            delivered: HashSet::new(),
+            sent: HashSet::new(),
+            submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
+            pending_success: false,
+            first: String::new(),
+            compact: false,
+            asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: None,
+            turn: turn.clone(),
+        };
+        let form = |id: &str| json!({"id": id, "sessionID": "ses_run", "title": "Pick", "fields": [], "metadata": {"kind": "question"}});
+        reader.question(form("frm_storage"));
+        reader.question(form("frm_handover"));
+        let mut released = None;
+        for _ in 0..250 {
+            released = heard.lock().unwrap().iter().find(|line| line.starts_with("DELETE ") && line.contains("frm_storage")).cloned();
+            if released.is_some() { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let released = released.expect("the failed card's native form is released");
+        let query = released.split_once("?message=").expect("with the failure's words").1;
+        let words = percent_encoding::percent_decode_str(query).decode_utf8_lossy();
+        assert!(words.contains("couldn't show your question") && words.contains("open-questions-v1 is not a folder"), "{words}");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(heard.lock().unwrap().iter().all(|line| !line.contains("frm_handover")), "handover leaves the form for the next resident");
+        http.abort();
     }
 
     #[test]

@@ -122,6 +122,10 @@ impl Engine {
 }
 
 pub(crate) fn clear_stale(home: &Path) {
+    clear_stale_judging(home, |folder| stale(folder, NOTE_STALE));
+}
+
+fn clear_stale_judging(home: &Path, is_stale: impl Fn(&fs::Metadata) -> bool) {
     let Ok(locks) = fs::read_dir(home.join("run/notes")) else {
         return;
     };
@@ -132,9 +136,11 @@ pub(crate) fn clear_stale(home: &Path) {
             .is_some_and(|extension| extension == "lock")
             && entry
                 .metadata()
-                .is_ok_and(|metadata| metadata.is_dir() && stale(&metadata, NOTE_STALE))
+                .is_ok_and(|metadata| metadata.is_dir() && is_stale(&metadata))
         {
-            let _ = fs::remove_dir(path);
+            let _ = kuvo_os::files::remove_dir_if(&path, |folder| {
+                folder.is_dir() && is_stale(folder)
+            });
         }
     }
 }
@@ -164,5 +170,31 @@ mod tests {
         let began = tokio::time::Instant::now();
         let _turn = engine.note_turn("ses_noted").await;
         assert!(began.elapsed() < Duration::from_secs(1), "waited {:?}", began.elapsed());
+    }
+
+    /// The sweep judges an old note lock stale, another box takes it over before it's removed:
+    /// the sweep removes only the folder it judged, leaving the new holder's lock.
+    #[test]
+    fn the_sweep_leaves_a_note_lock_made_after_the_one_it_judged() {
+        use super::clear_stale_judging;
+        let home = tempfile::tempdir().unwrap();
+        let notes = home.path().join("run/notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let lock = notes.join("abc.lock");
+        std::fs::create_dir(&lock).unwrap();
+        let judged = notes.join("abc.old");
+        let calls = std::cell::Cell::new(0);
+        clear_stale_judging(home.path(), |_| {
+            let call = calls.get();
+            calls.set(call + 1);
+            if call == 0 {
+                std::fs::rename(&lock, &judged).unwrap();
+                std::fs::create_dir(&lock).unwrap();
+                return true;
+            }
+            false
+        });
+        assert!(lock.is_dir(), "the new holder's lock was removed");
+        assert_eq!(calls.get(), 2, "the lock to remove wasn't judged again");
     }
 }

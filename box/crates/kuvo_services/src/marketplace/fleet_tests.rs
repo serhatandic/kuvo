@@ -3714,6 +3714,39 @@ async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_i
 }
 
 #[tokio::test]
+async fn marketplace_vault_header_enable_failure_returns_the_saved_key_and_keeps_the_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let secret = "fixture-enable-failure-key";
+    provider.issued.lock().unwrap().push(secret.into());
+    // Clearing the local removal marker fails when its folder cannot be traversed.
+    let dir = root.path().join("Studio/box/marketplace");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("removed-here-v1"), b"not a directory").unwrap();
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    assert_eq!((added["id"].as_str(), added["kind"].as_str()), (Some("stats"), Some("web")));
+    assert!(added["enableError"].as_str().is_some_and(|s| !s.is_empty()), "{added}");
+    let saved = &added["savedKey"];
+    let id = saved["id"].as_str().unwrap();
+    let app = a.require_app("stats").unwrap();
+    assert_eq!(app.vault_header.as_ref().unwrap().item, id);
+    let (status, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "the key was saved once");
+    assert_eq!(list["items"][0]["id"], id);
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_tools_projection_that_waited_for_the_lock_uses_the_installed_apps_at_that_time() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {

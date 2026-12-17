@@ -1796,6 +1796,26 @@ fn a_keyed_link_has_four_fields_and_no_header_settings(cx: &mut TestAppContext) 
     assert!(shown(cx, "market-item-stats-example-com"));
 }
 
+/// The installation and key saved, but turning it on here failed: the sheet closes as added,
+/// the key is cleared, and the failure is said beside the new integration.
+#[gpui::test]
+fn an_enable_failure_after_saving_a_key_clears_the_key_and_says_why(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_enable_fails(true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-api-key");
+    cx.simulate_input("fake-secret");
+    click(cx, "market-add-submit");
+    assert!(!shown(cx, "market-add-sheet"), "the integration was added");
+    assert!(shown(cx, "market-problem") && shown(cx, "market-item-stats-example-com"));
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let adds: Vec<_> = sent.iter().filter(|body| body["check"] == false).collect();
+    assert_eq!(adds.len(), 1, "the save wasn't repeated");
+}
+
 /// Both usual headers refused: the form asks for Header name and another header, adds nothing
 /// until a header works, then sends that header and the extra fixed header.
 #[gpui::test]

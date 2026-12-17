@@ -151,9 +151,13 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// What's sent to its sessions waits: it was never here yet, or it's being brought up to date.
+    /// What's sent to its sessions waits: it was never here yet and is still being got ready,
+    /// or it's being brought up to date. One that stopped or failed no longer holds them: they
+    /// go on rather than wait forever, and a retry holds new ones again until it's ready.
     pub fn holds(&self) -> bool {
-        self.placed.is_none() || self.state.busy()
+        self.state.busy()
+            || (self.placed.is_none()
+                && !matches!(self.state, State::Failed | State::Cancelled | State::Ready))
     }
 }
 

@@ -227,6 +227,7 @@ async fn help_reports_actual_installed_apps_without_connection_details() {
     assert!(apps.iter().any(|app| app["name"] == "Docs MCP" && app["connection"] == "ready"));
     assert!(apps.iter().any(|app| app["name"] == "GitHub" && app["connection"] == "sign-in"));
     assert!(apps.iter().all(|app| app.as_object().unwrap().len() == 2));
+    assert_eq!(reply["setup"]["addedAppsMayBeMissing"], false);
     skills.stop();
     mp.stop().await;
 }

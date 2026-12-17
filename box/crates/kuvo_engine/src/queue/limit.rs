@@ -503,9 +503,10 @@ async fn may_go(engine: &Engine, target: super::Target<'_>, session: &str) -> io
 
 impl Engine {
     /// Account and same-account ancestors of a lead, for a start on another computer.
-    /// No credentials or readings are sent.
+    /// No credentials or readings are sent. Waits for a slow record rather than dropping the
+    /// lead's cap; a record that can't be read still says nothing of it.
     pub async fn plan_cap_lead(&self, session: &str) -> Option<Value> {
-        let context = cap_reading(self, session, CAP_READ).await.context?;
+        let context = cap_reading(self, session, None).await.context?;
         Some(serde_json::json!({"account":context.identity?, "conversations":context.conversations}))
     }
 }

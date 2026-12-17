@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 use kuvo_peers::{directory::AgentKind, memory_read::{self, Handle, Read, Kind}, setup_lists::Reader};
 use kuvo_services::marketplace::{
     bots::AgentBotRef,
-    routes::{MarketplaceComputer, MarketplacePeers, PeerAct, PeerActFuture},
+    routes::{MarketplaceComputer, MarketplacePeers, PeerAct, PeerActFuture, PeerChangeFuture},
 };
 use kuvo_wire::keys::{decode_exact, encode};
 use kuvo_work::queue::MarketplaceForward;
@@ -61,6 +61,15 @@ impl MarketplacePeers for PeerBridge {
             });
         }
         list
+    }
+
+    fn changed(&self) -> PeerChangeFuture<'_> {
+        let mut peers = self.peers.clone();
+        Box::pin(async move {
+            if peers.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> {

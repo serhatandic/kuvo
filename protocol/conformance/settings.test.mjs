@@ -2687,12 +2687,12 @@ const permissionsBox=async(t,name)=>{
   const ask=box.connect(record);
   const page=async()=>{const r=await ask("GET","kuvo/settings/permissions");assert.equal(r.status,200,r.text);return r.json;};
   const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/permissions",{row:r.id,value,was});
+  // (Atomically, as an editor saves: a reader following the page never sees a half-written file.)
   const rules=value=>{
     if(value===undefined)return JSON.parse(readFileSync(file,"utf8")).permissions;
-    // Replace atomically so the followed page never sees a half-written settings file.
-    const next=file+".next";
-    write(next,JSON.stringify({permissions:value}));
-    renameSync(next,file);
+    const temporary=`${file}.tmp-${process.pid}`;
+    write(temporary,JSON.stringify({permissions:value}));
+    renameSync(temporary,file);
   };
   const approval=path.join(box.home,"box/approval.json");
   const kept=()=>existsSync(approval)?readFileSync(approval,"utf8"):null;

@@ -1536,6 +1536,11 @@ impl StandIn {
         self.state().marketplace.key_refused = refused;
     }
 
+    /// Add Integration saves the integration and its key, but fails to turn it on here.
+    pub fn marketplace_enable_fails(&self, fails: bool) {
+        self.state().marketplace.enable_fails = fails;
+    }
+
     /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
     pub fn marketplace_skill_draft(&self, held: marketplace::SkillDraft) {
         self.state().marketplace.hold_skill_draft(held);

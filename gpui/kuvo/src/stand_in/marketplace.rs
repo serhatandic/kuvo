@@ -72,6 +72,8 @@ pub struct Market {
     pub add_words: Option<[String; 4]>,
     /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
     pub key_refused: bool,
+    /// Add Integration saves the integration but cannot turn it on for this computer.
+    pub enable_fails: bool,
     /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
@@ -109,6 +111,7 @@ impl Default for Market {
             filtered_words: None,
             add_words: None,
             key_refused: false,
+            enable_fails: false,
             list_state: None,
             catalog_check: CatalogCheck::default(),
             fleet: None,
@@ -294,6 +297,10 @@ impl Market {
             }
             self.apps.push((app, vault));
             let mut answer = json!({ "id": id, "kind": "web", "problems": [] });
+            if self.enable_fails && vault {
+                answer["savedKey"] = json!({"id": format!("v_{id}"), "name": title, "changed": 1, "shared": false});
+                answer["enableError"] = json!("The integration was added, but couldn’t be turned on here. Try again.");
+            }
             // (Asked to sign in everywhere: the checklist and Sign In on All do it, not this answer.)
             let leads = body["signInAll"] != json!(true);
             if leads && host.contains("broken") {

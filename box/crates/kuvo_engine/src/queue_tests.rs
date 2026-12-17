@@ -610,6 +610,57 @@ async fn a_sessions_plan_meter_counts_its_leads_caps_and_names_the_bot() {
     assert!(late.plan_meters("ses_child").await.is_none());
 }
 
+/// A start on another computer waits for the lead's slowly loaded record, and carries its cap
+/// rather than dropping it after the ordinary cap read's deadline.
+#[tokio::test(start_paused = true)]
+async fn a_slow_lead_record_still_carries_its_cap_to_a_remote_start() {
+    struct SlowLeadContext {
+        began: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+    impl AgentSessionSource for SlowLeadContext {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn plan_limit_context<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<crate::PlanLimitContext>> {
+            let began = self.began.lock().unwrap().take();
+            let gate = self.gate.clone();
+            Box::pin(async move {
+                if id != "ses_lead" {
+                    return Ok(None);
+                }
+                if let Some(began) = began {
+                    let _ = began.send(());
+                }
+                gate.acquire().await.unwrap().forget();
+                Ok(Some(crate::PlanLimitContext {
+                    provider: "claude-max".into(),
+                    model: "opus".into(),
+                    ended_at: None,
+                    bot: Some("bot_mira".into()),
+                    started_by: None,
+                    cap_lead: None,
+                }))
+            })
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let plans = Arc::new(Metered::default());
+    let (began_tx, began_rx) = tokio::sync::oneshot::channel();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let source = Arc::new(SlowLeadContext { began: std::sync::Mutex::new(Some(began_tx)), gate: gate.clone() });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(source).with_agent_model_source(plans);
+    let task = tokio::spawn(async move { engine.plan_cap_lead("ses_lead").await });
+    began_rx.await.unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished(), "plan_cap_lead gave up while the record was still loading");
+    gate.add_permits(1);
+    let cap = task.await.unwrap().expect("the lead's cap");
+    assert_eq!(cap, json!({"account":"claude#max","conversations":["ses_lead","bot_mira"]}));
+}
+
 /// `ses_mira`'s saved state never comes; the one she started is read as ever.
 struct LateLead(MirasSessions);
 
