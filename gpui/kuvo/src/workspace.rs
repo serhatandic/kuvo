@@ -2735,22 +2735,14 @@ impl Workspace {
         let (view, bot) = (chat.view.clone(), chat.bot.clone());
         let said = self.area_view(Area::Bots).and_then(|area| {
             let Reading::Ready(bots) = area.read(cx).bots() else { return None };
-            let primary = bots.primary.clone().filter(|primary| primary.bot == bot)?;
-            let (name, look) = match bots.bots.iter().find(|each| each.id == bot) {
-                Some(here) => (here.name.clone(), Some(here.look.clone())),
-                None => bots.elsewhere.iter().find(|each| each.id == bot).map_or_else(|| ("Chief".to_owned(), None), |there| (there.name.clone().unwrap_or_else(|| "Chief".to_owned()), there.look.clone())),
-            };
-            Some((primary.guide, name, look))
+            bots.primary.clone().filter(|primary| primary.bot == bot).map(|primary| primary.guide)
         });
-        let shown = said.map(|(mut guide, name, look)| {
+        let shown = said.map(|mut guide| {
             if self.chief_dismissed.contains(&bot) {
                 guide.checklist = None;
             }
             let this = cx.entity().downgrade();
             crate::chief::Shown {
-                bot: bot.clone(),
-                name,
-                look,
                 guide,
                 on_act: std::rc::Rc::new(move |act, window, cx| {
                     this.update(cx, |this, cx| this.chief_act(act, window, cx)).ok();

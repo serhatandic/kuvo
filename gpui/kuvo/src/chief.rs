@@ -1,6 +1,6 @@
 //! What Chief's conversation shows around its messages, all as its box says it (`primaryGuide` in
-//! `kuvo/bots`, PROTOCOL.md "Chief"): its greeting as a message of its own, its face and name over
-//! it, and the getting-started checklist right under it (a step to do a click away, one under way
+//! `kuvo/bots`, PROTOCOL.md "Chief"): its greeting as a message of its own, and the
+//! getting-started checklist right under it (a step to do a click away, one under way
 //! turning, Dismiss putting it away for good); before any coding agent is signed in, the sign-in
 //! in the composer's place (an agent's button opens its Settings › Accounts sign-in); once one is,
 //! a few quiet starters over the composer until you've written. The app decides nothing here but
@@ -9,7 +9,6 @@
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
-use kuvo_box::areas::Look;
 use kuvo_box::bots::{Checklist, Guide, GuideSignIn, StepState};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Card, IconName, IconSize, StyledType, TypeSize,
@@ -19,8 +18,6 @@ use kuvo_ui::{
 
 use crate::checklist;
 
-/// How far Chief's words sit in from its face, so they line up under its name (as a group chat's).
-const INDENT: f32 = 34.;
 /// The checklist's widest: its steps' words close to their marks.
 const CHECKLIST_WIDTH: f32 = 440.;
 
@@ -44,9 +41,6 @@ pub type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 /// Chief and its guide, as its conversation draws them.
 #[derive(Clone)]
 pub struct Shown {
-    pub bot: String,
-    pub name: String,
-    pub look: Option<Look>,
     pub guide: Guide,
     pub on_act: OnAct,
 }
@@ -63,27 +57,17 @@ impl Shown {
     }
 }
 
-/// Chief's greeting, its first message: its face and name over its words (`body`), and the
-/// checklist right under them.
+/// Chief's greeting, its first message: its words (`body`), and the checklist right under them.
 pub fn greeting(shown: &Shown, body: AnyElement, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let face = crate::groups::chat::face(&shown.bot, shown.look.as_ref(), px(24.));
-    let head = div()
-        .debug_selector(|| "chief-greeting-head".into())
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .h(px(24.))
-        .child(face)
-        .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child(shown.name.clone()));
     div()
         .debug_selector(|| "chief-greeting".into())
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(space::S1_5)
-        .child(head)
-        .child(div().pl(px(INDENT)).child(body))
-        .children(shown.checklist().map(|said| div().pl(px(INDENT)).pt(space::S2).child(self::checklist(said, &shown.on_act, cx))))
+        .child(body)
+        .children(shown.checklist().map(|said| div().pt(space::S2).child(self::checklist(said, &shown.on_act, cx))))
         .into_any_element()
 }
 

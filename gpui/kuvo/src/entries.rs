@@ -473,7 +473,7 @@ pub fn render(
 }
 
 /// The agent's words of row `entry`, without its frame, for a view that draws more around them
-/// (Chief's greeting, with its face and name over them); none for any other row.
+/// (Chief's greeting, with its checklist under them); none for any other row.
 pub fn agent_words(entry: &Entry, selection: &SelectionState, looks: &Looks) -> Option<AnyElement> {
     let Entry::Words { key, step, parts, error, .. } = entry else { return None };
     let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
@@ -1281,7 +1281,9 @@ fn words(step: &Step, parts: &[usize], error: bool, sel: &dyn Fn(&[u32]) -> Sele
         Content::Text(text) => Some(words_block(step, *n, text, sel, looks)),
         _ => None,
     });
+    let selector = format!("words-{}", step.id);
     div()
+        .debug_selector(move || selector)
         .w_full()
         .min_w_0()
         .flex()

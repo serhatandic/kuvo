@@ -2748,8 +2748,8 @@ impl Render for ConversationView {
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });
-                // Chief's greeting, its first words: as a message of its own, its face and name
-                // over it and its checklist right under it.
+                // Chief's greeting, its first words: as a message of its own, with its checklist
+                // right under them.
                 let greeting = this.chief.as_ref().filter(|_| ix == 0).and_then(|chief| Some((chief, entries::agent_words(entry, &this.selection, &looks)?)));
                 let row = match greeting {
                     Some((chief, words)) => {

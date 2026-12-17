@@ -1,6 +1,7 @@
 //! Chief, the setup's main bot, as a new user meets it, against the stand-in box (nothing real is
 //! reached, no key is real): the first run lands in its conversation; its greeting is a message of
-//! its own with the getting-started checklist right under it; before any coding agent is signed
+//! its own with no avatar or name header, in the composer's column, with the getting-started
+//! checklist right under it; before any coding agent is signed
 //! in, the sign-in has the composer's place; once one is, starters; each step's mark follows what
 //! the box says (to do, under way, done), "Ready to go" once the steps the setup needs are done;
 //! × puts it away for good (told once); it's pinned first in Bots as Main; the rail and ⇧⌘C open
@@ -89,18 +90,40 @@ fn the_first_run_lands_in_chiefs_conversation(cx: &mut TestAppContext) {
     click(cx, "first-run-no-project");
     click(cx, "first-run-next");
     assert!(stand_in.welcomed());
-    // Not an empty landing view: Chief's greeting, its face and name over it, the checklist right
-    // under it, and what you might ask it first.
+    // Not an empty landing view: Chief's greeting without an avatar or name header, its words in
+    // the composer's column, the checklist right under it, and what you might ask it first.
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
-    let head = bounds(cx, "chief-greeting-head").expect("Chief's face and name");
+    assert!(!shown(cx, "chief-greeting-head"));
+    let words = bounds(cx, "words-msg_chief").expect("Chief's greeting words");
+    let composer = bounds(cx, "composer-card").expect("the composer");
+    assert_eq!((words.left(), words.size.width), (composer.left(), composer.size.width), "Chief's words share the composer's column");
     let checklist = bounds(cx, "chief-checklist").expect("the checklist");
-    assert!(head.bottom() <= checklist.top(), "the checklist sits under the greeting");
+    assert_eq!(checklist.left(), composer.left(), "the checklist shares the composer's column");
+    assert!(words.bottom() <= checklist.top(), "the checklist sits under the greeting");
     assert!(shown(cx, "chief-starters") && shown(cx, "composer-card"));
     assert!(!shown(cx, "chief-sign-in"));
     // Its title is just its name: what it's for is on its page.
     let title = workspace.read_with(cx, |workspace, cx| workspace.title(cx));
     assert_eq!(title, (Some("Chief".into()), None));
+}
+
+#[gpui::test]
+fn chief_lines_up_like_any_bot_conversation(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, with_chief(true));
+    click(cx, "rail-bots");
+    assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
+    assert!(!shown(cx, "chief-greeting-head"));
+    let chief = bounds(cx, "words-msg_chief").expect("Chief's greeting words");
+    let chief_composer = bounds(cx, "composer-card").expect("Chief's composer");
+    assert_eq!((chief.left(), chief.size.width), (chief_composer.left(), chief_composer.size.width), "Chief's words share the composer's column");
+
+    click(cx, "bot-bot_mira");
+    assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_mira"));
+    let mira = bounds(cx, "words-msg_m2").expect("Mira's words");
+    let mira_composer = bounds(cx, "composer-card").expect("Mira's composer");
+    assert_eq!((mira.left(), mira.size.width), (mira_composer.left(), mira_composer.size.width), "any bot's words share its composer's column");
+    assert_eq!((chief.left(), chief.size.width), (mira.left(), mira.size.width), "Chief's column is any bot's");
 }
 
 #[gpui::test]
