@@ -404,6 +404,8 @@ pub struct Workspace {
     /// The window's width as last drawn: whether its buttons have room to open the Activity column
     /// and the side panel side by side.
     last_wide: Pixels,
+    /// The layout widths last measured for the window, read by what's drawn.
+    layout: LayoutWidths,
     /// Where the conversations open were read up to as last kept (`keep_place`), by session, and
     /// what follows their scrolling to keep it again as it moves on.
     reading_kept: std::collections::BTreeMap<String, crate::yours::ReadAt>,
@@ -786,6 +788,7 @@ impl Workspace {
             activity: None,
             activity_cards: Vec::new(),
             last_wide: px(0.),
+            layout: LayoutWidths::default(),
             reading_kept: Default::default(),
             _open_reading: None,
             _bot_reading: None,
@@ -3314,7 +3317,7 @@ impl Workspace {
     /// it was. In a window without room for it beside the Activity column, opening it closes Activity.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         self.place_panel(cx);
-        if !self.panel_open && self.activity.is_some() && !self.panel_docks(self.last_wide, cx) {
+        if !self.panel_open && self.activity.is_some() && !self.layout_widths(self.last_wide, cx).docks {
             self.activity_open = false;
             self.show_activity(cx);
         }
@@ -3408,7 +3411,7 @@ impl Workspace {
         if !self.activity_open {
             self.activity_cards.clear();
         }
-        if self.activity.is_some() && self.panel_shown(cx) && !self.panel_docks(self.last_wide, cx) {
+        if self.activity.is_some() && self.panel_shown(cx) && !self.layout_widths(self.last_wide, cx).docks {
             self.set_panel_open(false, cx);
         }
         cx.notify();
@@ -3462,15 +3465,43 @@ impl Workspace {
         wide - activity < NARROW
     }
 
-    /// The Activity column's width in a window `wide`, while it shows: as wide as it's made, giving
-    /// way before the chat goes under its own narrowest, down to its smallest (the side panel gives
-    /// way first).
-    fn activity_width(&self, wide: Pixels, cx: &App) -> Option<Pixels> {
-        self.activity.as_ref()?;
-        let sidebar = self.visible_sidebar_width(wide, cx).unwrap_or(px(0.));
-        let panel = if self.panel_shown(cx) && self.panel_docks(wide, cx) { panel::NARROWEST + CARD_EDGE } else { px(0.) };
-        let room = wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - panel;
-        Some(room.clamp(crate::work_bars::COLUMN_SMALLEST, crate::work_bars::COLUMN_WIDTH))
+    /// Every width the window's layout is made from, worked out together for a window `wide`.
+    fn layout_widths(&self, wide: Pixels, cx: &App) -> LayoutWidths {
+        let activity_narrow = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
+        let shows_sidebar = self.sidebar_here(cx) && self.sidebar_shown();
+        let panel_shown = self.panel_shown(cx);
+        let docks_sidebar = if shows_sidebar {
+            self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE - activity_narrow, cx)
+        } else {
+            px(0.)
+        };
+        let docks = wide - rail::WIDTH - CARD_EDGE - docks_sidebar - panel::CONVERSATION_NARROWEST - activity_narrow - CARD_EDGE >= panel::NARROWEST;
+        let sidebar_viewport = if panel_shown && docks {
+            wide - panel::NARROWEST - CARD_EDGE - activity_narrow
+        } else {
+            wide - activity_narrow
+        };
+        let sidebar = shows_sidebar.then(|| self.sidebar_width_within(sidebar_viewport, cx));
+        let sidebar_width = sidebar.unwrap_or(px(0.));
+        let activity = self.activity.is_some().then(|| {
+            let panel = if panel_shown && docks { panel::NARROWEST + CARD_EDGE } else { px(0.) };
+            let room = wide - rail::WIDTH - CARD_EDGE - sidebar_width - panel::CONVERSATION_NARROWEST - panel;
+            room.clamp(crate::work_bars::COLUMN_SMALLEST, crate::work_bars::COLUMN_WIDTH)
+        });
+        let widest_panel = {
+            let room = wide - rail::WIDTH - CARD_EDGE - sidebar_width - panel::CONVERSATION_NARROWEST - activity.unwrap_or(px(0.)) - CARD_EDGE;
+            // Keep the conversation and left sidebar at their minimums. At the smallest
+            // window sizes the right panel can render below its usual minimum.
+            room.clamp(px(0.), panel::WIDEST)
+        };
+        LayoutWidths {
+            docks,
+            sidebar,
+            sidebar_viewport,
+            activity,
+            widest_panel,
+            compact: sidebar.is_some_and(sidebar::compact_bots),
+        }
     }
 
     /// Opens the side panel on what the conversation sent you to (from its Outputs).
@@ -3567,7 +3598,7 @@ impl Workspace {
     /// bounds, never leaving the conversation narrower than its narrowest.
     pub fn resize_to(&mut self, x: Pixels, wide: Pixels, cx: &mut Context<Self>) {
         let Some((from, width)) = self.resizing else { return };
-        let widest = self.widest_panel(wide, cx);
+        let widest = self.layout_widths(wide, cx).widest_panel;
         if widest >= panel::NARROWEST {
             self.panel_width = (width + (from - x)).clamp(panel::NARROWEST, widest);
         }
@@ -3644,11 +3675,11 @@ impl Workspace {
     }
 
     /// The side panel, in the raised panel beside the conversation, with its edge to drag.
-    fn panel_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         // In a window narrower than it was made for, the panel gives way before the conversation
         // does; its width is kept for a wider one.
-        let width = self.panel_width.min(self.widest_panel(window.viewport_size().width, cx));
+        let width = self.panel_width.min(self.layout.widest_panel);
         let resizing = self.resizing.is_some();
         div()
             .relative()
@@ -5809,10 +5840,6 @@ impl Workspace {
         }
     }
 
-    fn sidebar_width(&self, viewport: Pixels, cx: &App) -> Pixels {
-        self.sidebar_width_within(self.sidebar_viewport(viewport, cx), cx)
-    }
-
     /// The sidebar's width with `room` for it and the conversation.
     fn sidebar_width_within(&self, room: Pixels, cx: &App) -> Pixels {
         let preferred = self.sidebar_drag.as_ref().map_or_else(
@@ -5835,37 +5862,13 @@ impl Workspace {
         self.area != Area::Insights && self.sidebar_available(cx)
     }
 
-    fn visible_sidebar_width(&self, viewport: Pixels, cx: &App) -> Option<Pixels> {
-        (self.sidebar_here(cx) && self.sidebar_shown()).then(|| self.sidebar_width(viewport, cx))
-    }
-
-    fn compact_sidebar_visible(&self, viewport: Pixels, cx: &App) -> bool {
-        self.visible_sidebar_width(viewport, cx).is_some_and(sidebar::compact_bots)
-    }
-
     fn panel_shown(&self, cx: &App) -> bool {
         self.panel_here(cx) && self.panel_open && !self.client.gate().is_held()
             && self.sidebar_available(cx)
     }
 
-    fn sidebar_viewport(&self, viewport: Pixels, cx: &App) -> Pixels {
-        let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
-        if self.panel_shown(cx) && self.panel_docks(viewport, cx) {
-            viewport - panel::NARROWEST - CARD_EDGE - activity
-        } else {
-            viewport - activity
-        }
-    }
-
-    /// Whether a window `wide` has room for the side panel beside the conversation, each at its
-    /// narrowest (the sidebar fit beside them); in one that hasn't, it slides over the conversation.
-    /// The Activity column, where it shows, counts at its narrowest: where the two don't fit side
-    /// by side, the panel slides over them (a header button opening one closes the other instead).
-    pub fn panel_docks(&self, wide: Pixels, cx: &App) -> bool {
-        let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
-        let shows_sidebar = self.sidebar_here(cx) && self.sidebar_shown();
-        let sidebar = if shows_sidebar { self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE - activity, cx) } else { px(0.) };
-        wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - activity - CARD_EDGE >= panel::NARROWEST
+    fn compact_sidebar_visible(&self, viewport: Pixels, cx: &App) -> bool {
+        self.layout_widths(viewport, cx).compact
     }
 
     fn can_show_bot_strip(&self) -> bool {
@@ -5910,16 +5913,31 @@ impl Workspace {
                 .child(div().w(px(2.)).h_full().when(dragging, |d| d.bg(c.accent)).hover(|s| s.bg(c.border_strong))),
         ).into_any_element()
     }
+}
 
-    /// The widest the side panel goes in a window `wide`: never leaving the conversation narrower
-    /// than its narrowest (the rail, the area's sidebar and the panel's edge apart).
-    fn widest_panel(&self, wide: Pixels, cx: &App) -> Pixels {
-        let sidebar = self.visible_sidebar_width(wide, cx).unwrap_or(px(0.));
-        let activity = self.activity_width(wide, cx).unwrap_or(px(0.));
-        let room = wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - activity - CARD_EDGE;
-        // Keep the conversation and left sidebar at their minimums. At the smallest
-        // window sizes the right panel can render below its usual minimum.
-        room.clamp(px(0.), panel::WIDEST)
+/// The widths the window's layout is made from, measured together: whether the side panel docks,
+/// the visible sidebar's width, the room its drag fits in, the Activity column's width, the widest
+/// the side panel goes and whether the sidebar is compact.
+#[derive(Clone, Copy)]
+struct LayoutWidths {
+    docks: bool,
+    sidebar: Option<Pixels>,
+    sidebar_viewport: Pixels,
+    activity: Option<Pixels>,
+    widest_panel: Pixels,
+    compact: bool,
+}
+
+impl Default for LayoutWidths {
+    fn default() -> Self {
+        Self {
+            docks: false,
+            sidebar: None,
+            sidebar_viewport: px(0.),
+            activity: None,
+            widest_panel: px(0.),
+            compact: false,
+        }
     }
 }
 
@@ -5960,7 +5978,9 @@ impl Render for Workspace {
             self.shown_narrow = false;
         }
         self.narrow = narrow;
-        let compact = self.compact_sidebar_visible(viewport, cx);
+        self.layout = self.layout_widths(viewport, cx);
+        let layout = self.layout;
+        let compact = layout.compact;
         if !compact {
             self.dismiss_hidden_quick_search(window, cx);
         }
@@ -6108,7 +6128,7 @@ impl Render for Workspace {
             _ if self.restoring.session.is_some() => div().debug_selector(|| "restoring".into()).size_full().into_any_element(),
             _ => landing::render(self, window, cx),
         } };
-        let width = self.visible_sidebar_width(viewport, cx);
+        let width = layout.sidebar;
         let sidebar_area = if compact && !in_library && !in_market { Area::Bots } else { self.area };
         let area_view = self.area_view(sidebar_area).cloned();
         if let Some(view) = &area_view {
@@ -6167,9 +6187,9 @@ impl Render for Workspace {
                 .child(self.sidebar_handle(width, cx))
         });
         let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
-        let docks = self.panel_docks(viewport, cx);
-        let activity = self.activity.as_ref().zip(self.activity_width(viewport, cx)).map(|((_, card), width)| crate::work_bars::column(card, width));
-        let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(window, cx));
+        let docks = layout.docks;
+        let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
+        let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(cx));
         let sheet = (self.panel_shown(cx) && !docks).then(|| self.panel_sheet(viewport, cx));
         div()
             .relative()
@@ -6237,7 +6257,7 @@ impl Render for Workspace {
                             this.end_sidebar_resize(cx);
                         } else {
                             let bots = this.can_show_bot_strip();
-                            let viewport = this.sidebar_viewport(window.viewport_size().width, cx);
+                            let viewport = this.layout_widths(window.viewport_size().width, cx).sidebar_viewport;
                             let Some(drag) = &mut this.sidebar_drag else { return };
                             let width = drag.initial + event.position.x - drag.from;
                             drag.width = sidebar::fit_width(width, viewport, bots);
