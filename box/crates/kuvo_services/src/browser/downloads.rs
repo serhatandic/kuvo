@@ -221,14 +221,24 @@ impl Partial {
         guid: &str,
         previous: Option<&mut Self>,
         received: Option<f64>,
+        began: std::time::SystemTime,
     ) -> Option<Self> {
         if previous.as_ref().is_some_and(|first| first.reservation.is_none()) || !valid_guid(guid) {
             return None;
         }
         let folder = folder(home).ok()?;
         let (file, temporary) = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && previous.is_some() => {
-                (open_payload_in(&folder, guid).ok()?, false)
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let file = open_payload_in(&folder, guid).ok()?;
+                if previous.is_none() {
+                    // A small download Chrome finished before its first progress event is
+                    // accepted only when the file was born after the announcement arrived.
+                    let born = file.metadata().ok()?.created().ok()?;
+                    if born < began {
+                        return None;
+                    }
+                }
+                (file, false)
             }
             Err(_) => return None,
             result => (result.ok()?, true),

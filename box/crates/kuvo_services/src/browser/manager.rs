@@ -95,6 +95,7 @@ struct Tabs {
     // Only an address we opened or a link we saw followed can be restored.
     restore_urls: HashMap<String, String>,
     ready: bool,
+    ready_at: Option<std::time::SystemTime>,
     active: Option<String>,
     attached: HashMap<String, String>,
     frame_sessions: HashMap<String, String>,
@@ -133,7 +134,7 @@ struct Tabs {
     uploads: HashMap<String, Vec<tempfile::TempDir>>,
     frames: HashMap<String, String>,
     notes: HashMap<String, Vec<String>>,
-    downloads: HashMap<String, (String, Option<String>)>,
+    downloads: HashMap<String, Download>,
     partials: HashMap<String, downloads::Partial>,
     download_notes: HashMap<String, Vec<String>>,
 }
@@ -191,6 +192,12 @@ impl Tabs {
             .or_else(|| newest(&|_| true))
     }
 }
+struct Download {
+    name: String,
+    session: Option<String>,
+    began: std::time::SystemTime,
+}
+
 struct Living {
     pipe: Pipe,
     passkey_event: String,
@@ -1556,6 +1563,12 @@ impl Living {
                     event.params["suggestedFilename"].as_str(),
                 ) {
                     let mut tabs = self.tabs.lock().await;
+                    // Downloads Chrome reports during startup (before the browser is ready)
+                    // are older than the event's wait in the pipe queue.
+                    let began = match tabs.ready_at {
+                        Some(ready) if event.received >= ready => event.received,
+                        _ => self.started,
+                    };
                     let target = event.params["frameId"]
                         .as_str()
                         .and_then(|frame| tabs.frames.get(frame).cloned());
@@ -1592,8 +1605,14 @@ impl Living {
                             )
                         })
                     });
-                    tabs.downloads
-                        .insert(guid.into(), (name.into(), session.clone()));
+                    tabs.downloads.insert(
+                        guid.into(),
+                        Download {
+                            name: name.into(),
+                            session: session.clone(),
+                            began,
+                        },
+                    );
                     self.tell(
                         "Kuvo.downloading",
                         download_params(name, session.as_deref()),
@@ -1604,12 +1623,13 @@ impl Living {
                 if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
                     if event.params["state"] == "inProgress" {
-                        if tabs.downloads.contains_key(guid)
+                        if let Some(began) = tabs.downloads.get(guid).map(|download| download.began)
                             && let Some(partial) = downloads::Partial::observe(
                                 &self.home,
                                 guid,
                                 tabs.partials.get_mut(guid),
                                 event.params["receivedBytes"].as_f64(),
+                                began,
                             )
                         {
                             tabs.partials.insert(guid.into(), partial);
@@ -1619,7 +1639,7 @@ impl Living {
                     // A canceled progress event does not prove Chrome has abandoned
                     // a closed partial. Only Chrome can safely discard its temporary file.
                     let partial = tabs.partials.remove(guid);
-                    if let Some((name, session)) = tabs.downloads.remove(guid) {
+                    if let Some(Download { name, session, .. }) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
                             .then(|| finish_download(
                                 &self.home, guid, &name, self.started, partial,
@@ -1895,7 +1915,10 @@ impl Living {
         }
         drop(tabs);
         let _ = self.refresh_targets().await;
-        self.tabs.lock().await.ready = true;
+        let mut tabs = self.tabs.lock().await;
+        tabs.ready = true;
+        tabs.ready_at = Some(std::time::SystemTime::now());
+        drop(tabs);
         self.publish().await;
     }
     async fn tidy_tabs(&self, age: Duration) {

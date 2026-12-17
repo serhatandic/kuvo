@@ -26,6 +26,11 @@ pub(super) struct Event {
     #[serde(default)]
     pub params: Value,
     pub session_id: Option<String>,
+    #[serde(skip, default = "received_now")]
+    pub received: std::time::SystemTime,
+}
+fn received_now() -> std::time::SystemTime {
+    std::time::SystemTime::now()
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

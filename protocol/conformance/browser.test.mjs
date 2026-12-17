@@ -3178,3 +3178,28 @@ test("an unrelated file already under a download's GUID name before progress is 
     },{guid:true,named:false,contents:"mine",receipts:0});
   } finally {await tabs.close();}
 });
+
+test("a small download finished before its first progress event is still named and verified",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const fs=await import("node:fs");
+  const tabs=await watchTabs(record);
+  const file=name=>path.join(box.home,"browser","downloads",name);
+  const tell=(method,params)=>chrome.step("tell",{method,params});
+  try {
+    const {targetId:id}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    const guid="12345678-1234-4123-8123-123456789008", name="quick.txt";
+    await tell("Browser.downloadWillBegin",{guid,suggestedFilename:name});
+    // A later event proves the box has handled the announcement before the file's birth time.
+    await chrome.step("tell",{id,method:"Page.frameStartedLoading",params:{frameId:id}});
+    await tabs.told(f=>tabs.page(f,id)?.loading===true);
+    fs.writeFileSync(file(guid),"quick");
+    await tell("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes:5});
+    await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:5,totalBytes:5});
+    const event=await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+    assert.equal(event.method,"Kuvo.downloaded",JSON.stringify(event));
+    assert.equal(fs.readFileSync(file(name),"utf8"),"quick");
+    assert.ok(!fs.existsSync(file(guid)));
+    const ledger=path.join(box.home,"browser","completed-downloads-v1.json");
+    assert.equal(JSON.parse(fs.readFileSync(ledger)).length,1);
+  } finally {await tabs.close();}
+});
