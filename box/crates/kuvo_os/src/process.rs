@@ -383,7 +383,10 @@ pub fn process_table() -> io::Result<Vec<ProcessInfo>> {
 /// from the current table when their parent's identity matched.
 pub fn stop_processes(identities: &[ProcessIdentity], grace: Duration) -> io::Result<()> {
     if identities.is_empty() {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no process identity was given to stop",
+        ));
     }
     let mut all = identities.to_vec();
     if let Ok(table) = process_table() {
@@ -420,10 +423,26 @@ pub fn stop_processes(identities: &[ProcessIdentity], grace: Duration) -> io::Re
             opened.push((identity.clone(), process));
         }
     }
+    if opened.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "none of the command's processes was open or running",
+        ));
+    }
     #[cfg(unix)]
     {
+        let mut signalled = false;
+        let mut last_error = None;
         for (_, process) in &opened {
-            let _ = process.terminate();
+            match process.terminate() {
+                Ok(()) => signalled = true,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !signalled {
+            return Err(last_error.unwrap_or_else(|| {
+                io::Error::other("none of the command's processes could be signalled")
+            }));
         }
         let until = std::time::Instant::now() + grace;
         while std::time::Instant::now() < until
@@ -439,8 +458,18 @@ pub fn stop_processes(identities: &[ProcessIdentity], grace: Duration) -> io::Re
     }
     #[cfg(not(unix))]
     {
+        let mut last_error = None;
+        let mut stopped = false;
         for (_, mut process) in opened {
-            let _ = process.stop(grace);
+            match process.stop(grace) {
+                Ok(()) => stopped = true,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !stopped {
+            return Err(last_error.unwrap_or_else(|| {
+                io::Error::other("none of the command's processes could be stopped")
+            }));
         }
     }
     Ok(())

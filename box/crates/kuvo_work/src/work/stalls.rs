@@ -1,11 +1,11 @@
-//! A stuck session check: a running turn's command that prints nothing while using almost no
+//! A stuck session check: a running turn's command that prints nothing while using little
 //! CPU, a command far past ordinary length, or an agent that produces nothing at all for a long
 //! time. Samples stay local while a turn runs; only when a stall begins (or grows a lot) does
 //! Kuvo wake the session's overseer (its starter, or the bot it reports to), or tell the user if
 //! the user started it, with the facts and a way to stop just that command.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::notices::{Notice, Notices};
 
-/// A command with no new output for this long, using almost no CPU, is stalled.
+/// A command with no new output for this long, using little CPU, is stalled.
 pub const NO_OUTPUT_STALL: Duration = Duration::from_secs(10 * 60);
 /// Across its process tree, this much CPU (percent of one core) is almost none.
 pub const ALMOST_NO_CPU_PERCENT: f64 = 2.0;
@@ -31,8 +31,17 @@ pub const LONG_COMMAND: Duration = Duration::from_secs(60 * 60);
 pub const SILENT_TURN: Duration = Duration::from_secs(10 * 60);
 /// How often a running turn is sampled locally.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(15);
+/// CPU must stay almost idle across this much of the silent stretch, not one sample window.
+pub const CPU_LOW_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// Samples taken closer than this to the previous one are skipped.
+pub const MIN_SAMPLE_GAP: Duration = Duration::from_secs(10);
 /// Tell the overseer again only once the stall's age has grown by this factor.
 pub const REPEAT_GROWTH: u64 = 4;
+/// Remember a notified stall's key this long after it was last seen, so a stall that clears and
+/// returns for the same output and command isn't announced again.
+const NOTIFIED_STALL_KEEP: Duration = Duration::from_secs(60 * 60);
+/// How far before a command's start its process may appear in the table (clock/sampling slack).
+const STARTED_SLACK_MS: u64 = 500;
 /// How much of the command's output the wake note carries.
 const OUTPUT_TAIL_CHARS: usize = 1_200;
 /// How long the stop tool waits between asking a command's tree to stop and killing it.
@@ -100,8 +109,8 @@ struct StallState {
     command: Option<String>,
     output: String,
     output_total: u64,
-    cpu_ms: u64,
-    cpu_percent: f64,
+    cpu_ms: Option<u64>,
+    cpu_percent: Option<f64>,
     /// The stall's age when last told; none until told.
     notified_age: Option<u64>,
     /// How many times it was told, and the occurrence for the next note.
@@ -118,8 +127,8 @@ impl StallState {
         command: Option<String>,
         output: String,
         output_total: u64,
-        cpu_ms: u64,
-        cpu_percent: f64,
+        cpu_ms: Option<u64>,
+        cpu_percent: Option<f64>,
     ) -> Self {
         Self {
             key,
@@ -149,17 +158,27 @@ impl StallState {
     }
 }
 
+#[derive(Clone)]
+struct CpuSample {
+    at: u64,
+    cpu_ms: u64,
+    tree: Vec<ProcessIdentity>,
+}
+
 struct CommandState {
     session: String,
-    command: String,
     started: u64,
     last_output_at: u64,
     last_output: String,
     last_output_total: u64,
-    observed_output: bool,
-    cpu_ms: u64,
-    cpu_percent: f64,
-    last_sample_at: u64,
+    /// Whether any output content has ever been observed for this command.
+    seen_output: bool,
+    cpu_ms: Option<u64>,
+    cpu_percent: Option<f64>,
+    /// Whether CPU was low across the last window, judged from several samples.
+    low_cpu: bool,
+    samples: VecDeque<CpuSample>,
+    last_sample_at: Option<u64>,
     tree: Vec<ProcessIdentity>,
     stopped: bool,
     stall: Option<StallState>,
@@ -167,22 +186,23 @@ struct CommandState {
 
 impl CommandState {
     fn new(command: &kuvo_agents::background::Command, output: Option<&Printed>, now: u64) -> Self {
-        let observed = output.is_some();
         let (text, total) = output
             .map(|printed| (printed.output.clone(), printed.total))
             .unwrap_or_default();
-        let last_output_at = if observed && !text.is_empty() { now } else { command.started };
+        let seen = total > 0 || !text.is_empty();
+        let last_output_at = if seen { now } else { command.started };
         Self {
             session: command.session.clone(),
-            command: command.command.clone(),
             started: command.started,
             last_output_at,
             last_output: text,
             last_output_total: total,
-            observed_output: observed,
-            cpu_ms: 0,
-            cpu_percent: 0.0,
-            last_sample_at: now,
+            seen_output: seen,
+            cpu_ms: None,
+            cpu_percent: None,
+            low_cpu: false,
+            samples: VecDeque::new(),
+            last_sample_at: None,
             tree: Vec::new(),
             stopped: false,
             stall: None,
@@ -190,17 +210,14 @@ impl CommandState {
     }
 
     fn observe_output(&mut self, printed: &Printed, now: u64) {
-        if !self.observed_output {
-            self.observed_output = true;
-            self.last_output = printed.output.clone();
-            self.last_output_total = printed.total;
-            if !printed.output.is_empty() {
-                self.last_output_at = now;
-            }
-            return;
+        let seen = printed.total > 0 || !printed.output.is_empty();
+        if seen {
+            self.seen_output = true;
         }
         if printed.total != self.last_output_total || printed.output != self.last_output {
-            self.last_output_at = now;
+            if seen {
+                self.last_output_at = now;
+            }
             self.last_output = printed.output.clone();
             self.last_output_total = printed.total;
         }
@@ -221,10 +238,31 @@ struct SessionState {
 }
 
 #[derive(Default)]
+struct SessionActivity {
+    at: u64,
+    open_tools: HashSet<String>,
+    anonymous_tools: usize,
+}
+
+impl SessionActivity {
+    fn has_open_tool(&self) -> bool {
+        !self.open_tools.is_empty() || self.anonymous_tools > 0
+    }
+}
+
+#[derive(Clone)]
+struct NotifiedStall {
+    age: u64,
+    rounds: u32,
+    seen_at: u64,
+}
+
+#[derive(Default)]
 struct Tracker {
     commands: HashMap<String, CommandState>,
     sessions: HashMap<String, SessionState>,
-    activity: HashMap<String, u64>,
+    activity: HashMap<String, SessionActivity>,
+    notified: HashMap<String, NotifiedStall>,
     written: Option<String>,
 }
 
@@ -259,8 +297,8 @@ struct PendingNotice {
     command: Option<String>,
     output: String,
     output_total: u64,
-    cpu_ms: u64,
-    cpu_percent: f64,
+    cpu_ms: Option<u64>,
+    cpu_percent: Option<f64>,
     key: String,
     round: u32,
     age_ms: u64,
@@ -352,7 +390,9 @@ impl Stalls {
                             None => std::future::pending().await,
                         }
                     } => match event {
-                        Ok(event) => stalls.note_event(&event.session, event.kind, now_ms_u64()),
+                        Ok(event) => {
+                            stalls.note_agent_event(&event.session, event.kind, &event.data, now_ms_u64())
+                        }
                         Err(kuvo_engine::NotHeard::Missed) => stalls.clear_activity(now_ms_u64()),
                         Err(kuvo_engine::NotHeard::Closed) => events = None,
                     },
@@ -428,11 +468,50 @@ impl Stalls {
 
     /// Called for each agent event (in tests and by the resident's follower).
     pub fn note_event(&self, session: &str, kind: &str, now: u64) {
+        self.note_agent_event(session, kind, &Value::Null, now);
+    }
+
+    /// As [`Stalls::note_event`], with the event's data (a tool call's id, for one).
+    pub fn note_agent_event(&self, session: &str, kind: &str, data: &Value, now: u64) {
         if !produces_work(kind) {
+            if matches!(
+                kind,
+                "session.execution.succeeded"
+                    | "session.execution.failed"
+                    | "session.execution.interrupted"
+            ) {
+                let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+                if let Some(activity) = tracker.activity.get_mut(session) {
+                    activity.open_tools.clear();
+                    activity.anonymous_tools = 0;
+                }
+            }
             return;
         }
         let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-        tracker.activity.insert(session.to_owned(), now);
+        let activity = tracker
+            .activity
+            .entry(session.to_owned())
+            .or_insert_with(|| SessionActivity {
+                at: now,
+                ..Default::default()
+            });
+        match kind {
+            "session.tool.called" => match tool_call_id(data) {
+                Some(id) => {
+                    activity.open_tools.insert(id);
+                }
+                None => activity.anonymous_tools = activity.anonymous_tools.saturating_add(1),
+            },
+            "session.tool.success" | "session.tool.failed" => match tool_call_id(data) {
+                Some(id) => {
+                    activity.open_tools.remove(&id);
+                }
+                None => activity.anonymous_tools = activity.anonymous_tools.saturating_sub(1),
+            },
+            _ => {}
+        }
+        activity.at = activity.at.max(now);
         if let Some(state) = tracker.sessions.get_mut(session) {
             if now >= state.last_activity {
                 state.last_activity = now;
@@ -443,6 +522,11 @@ impl Stalls {
 
     fn clear_activity(&self, now: u64) {
         let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        for activity in tracker.activity.values_mut() {
+            activity.at = now;
+            activity.open_tools.clear();
+            activity.anonymous_tools = 0;
+        }
         for state in tracker.sessions.values_mut() {
             state.last_activity = now;
             state.stall = None;
@@ -461,9 +545,13 @@ impl Stalls {
             .filter(|command| command.running && command.foreground)
             .collect();
         let mut outputs = HashMap::new();
+        let mut roots = HashMap::new();
         for command in &commands {
             if let Some(printed) = background.printed(&command.id).await {
                 outputs.insert(command.id.clone(), printed);
+            }
+            if let Some(root) = background.root_pid(&command.id).await {
+                roots.insert(command.id.clone(), root);
             }
         }
         let probe = self.inner.probe.clone();
@@ -481,6 +569,7 @@ impl Stalls {
                 asking.insert(session.clone());
             }
         }
+        let busy_work = background.work(false);
         let current: HashSet<String> = commands.iter().map(|command| command.id.clone()).collect();
         let mut pending = Vec::new();
         let mut visible = BTreeMap::new();
@@ -497,10 +586,15 @@ impl Stalls {
                         &command.id == id && command.session == state.session
                     })
             });
-            tracker
-                .activity
-                .retain(|_, at| now.saturating_sub(*at) < 86_400_000);
+            tracker.activity.retain(|_, activity| {
+                activity.has_open_tool() || now.saturating_sub(activity.at) < 86_400_000
+            });
+            tracker.notified.retain(|_, remembered| {
+                now.saturating_sub(remembered.seen_at) < NOTIFIED_STALL_KEEP.as_millis() as u64
+            });
+            let notified_snapshot = tracker.notified.clone();
             for command in &commands {
+                let root = roots.get(&command.id).copied();
                 let entry = tracker
                     .commands
                     .entry(command.id.clone())
@@ -508,33 +602,27 @@ impl Stalls {
                 if let Some(printed) = outputs.get(&command.id) {
                     entry.observe_output(printed, now);
                 }
-                let tree = locate_tree(
-                    &self.inner.home,
-                    &command.session,
-                    &command.command,
-                    command.started,
-                    &entry.tree,
-                    &table,
-                );
-                let cpu_ms = cpu_of(&tree, &table);
-                let wall = now.saturating_sub(entry.last_sample_at);
-                let cpu_percent = if tree.is_empty() {
-                    0.0
-                } else if wall > 0 && !entry.tree.is_empty() && cpu_ms >= entry.cpu_ms {
-                    ((cpu_ms - entry.cpu_ms) as f64 / wall as f64) * 100.0
-                } else {
-                    entry.cpu_percent
-                };
-                entry.tree = tree;
-                entry.cpu_ms = cpu_ms;
-                entry.cpu_percent = cpu_percent;
-                entry.last_sample_at = now;
+                let due_sample = entry.last_sample_at.is_none_or(|last| {
+                    now >= last.saturating_add(MIN_SAMPLE_GAP.as_millis() as u64)
+                });
+                if due_sample {
+                    let tree = locate_tree(
+                        &self.inner.home,
+                        &command.session,
+                        command.started,
+                        root,
+                        &entry.tree,
+                        &table,
+                    );
+                    update_cpu(entry, tree, &table, now);
+                }
                 let age = now.saturating_sub(command.started);
                 let silent = now.saturating_sub(entry.last_output_at);
                 let condition = if entry.stopped {
                     None
-                } else if silent >= NO_OUTPUT_STALL.as_millis() as u64
-                    && entry.cpu_percent <= ALMOST_NO_CPU_PERCENT
+                } else if entry.seen_output
+                    && silent >= NO_OUTPUT_STALL.as_millis() as u64
+                    && entry.low_cpu
                 {
                     Some((StallReason::NoOutput, entry.last_output_at))
                 } else if age >= LONG_COMMAND.as_millis() as u64 {
@@ -549,7 +637,8 @@ impl Stalls {
                         let (cpu, percent) = (entry.cpu_ms, entry.cpu_percent);
                         if entry.stall.is_none() {
                             let key = entry.stall_key(&command.id, since);
-                            entry.stall = Some(StallState::new(
+                            let remembered = notified_snapshot.get(&key).cloned();
+                            let mut stall = StallState::new(
                                 key,
                                 reason,
                                 since,
@@ -560,7 +649,12 @@ impl Stalls {
                                 total,
                                 cpu,
                                 percent,
-                            ));
+                            );
+                            if let Some(remembered) = remembered {
+                                stall.notified_age = Some(remembered.age);
+                                stall.rounds = remembered.rounds;
+                            }
+                            entry.stall = Some(stall);
                         } else if let Some(stall) = &mut entry.stall {
                             stall.reason = reason;
                             stall.output = tail;
@@ -573,7 +667,11 @@ impl Stalls {
                 }
             }
             for session in running.iter() {
-                let session_activity = tracker.activity.get(session).copied();
+                let session_activity = tracker.activity.get(session).map(|activity| activity.at);
+                let open_tool = tracker
+                    .activity
+                    .get(session)
+                    .is_some_and(SessionActivity::has_open_tool);
                 let state = tracker
                     .sessions
                     .entry(session.clone())
@@ -585,7 +683,13 @@ impl Stalls {
                     state.last_activity = state.last_activity.max(at);
                 }
                 let has_command = commands.iter().any(|command| &command.session == session);
-                if has_command || asking.contains(session) {
+                let has_work = busy_work.get(session).is_some_and(|work| {
+                    !work.subagents.is_empty()
+                        || !work.tasks.is_empty()
+                        || !work.processes.is_empty()
+                        || !work.commands.is_empty()
+                });
+                if has_command || asking.contains(session) || open_tool || has_work {
                     state.stall = None;
                     continue;
                 }
@@ -594,7 +698,8 @@ impl Stalls {
                     let since = state.last_activity;
                     if state.stall.as_ref().is_none_or(|stall| stall.since != since) {
                         let key = format!("silent:{session}:{since}");
-                        state.stall = Some(StallState::new(
+                        let remembered = notified_snapshot.get(&key).cloned();
+                        let mut stall = StallState::new(
                             key,
                             StallReason::Silent,
                             since,
@@ -603,9 +708,14 @@ impl Stalls {
                             None,
                             String::new(),
                             0,
-                            0,
-                            0.0,
-                        ));
+                            None,
+                            None,
+                        );
+                        if let Some(remembered) = remembered {
+                            stall.notified_age = Some(remembered.age);
+                            stall.rounds = remembered.rounds;
+                        }
+                        state.stall = Some(stall);
                     }
                 } else {
                     state.stall = None;
@@ -625,6 +735,9 @@ impl Stalls {
                 }
             }
             for (session, stall) in &stalls {
+                if let Some(remembered) = tracker.notified.get_mut(&stall.key) {
+                    remembered.seen_at = now;
+                }
                 visible.insert(session.clone(), stall.view());
                 let age = now.saturating_sub(stall.since);
                 let due = match stall.notified_age {
@@ -691,6 +804,7 @@ impl Stalls {
     fn mark_notified(&self, notice: &PendingNotice, now: u64) {
         let age = now.saturating_sub(notice.since);
         let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut rounds = notice.round.saturating_add(1);
         if let Some(command_id) = &notice.command_id
             && let Some(command) = tracker.commands.get_mut(command_id)
             && let Some(stall) = command.stall.as_mut()
@@ -698,15 +812,23 @@ impl Stalls {
         {
             stall.notified_age = Some(age);
             stall.rounds = stall.rounds.saturating_add(1);
-            return;
-        }
-        if let Some(state) = tracker.sessions.get_mut(&notice.session)
+            rounds = stall.rounds;
+        } else if let Some(state) = tracker.sessions.get_mut(&notice.session)
             && let Some(stall) = state.stall.as_mut()
             && stall.key == notice.key
         {
             stall.notified_age = Some(age);
             stall.rounds = stall.rounds.saturating_add(1);
+            rounds = stall.rounds;
         }
+        tracker.notified.insert(
+            notice.key.clone(),
+            NotifiedStall {
+                age,
+                rounds,
+                seen_at: now,
+            },
+        );
     }
 
     async fn deliver(&self, notice: &PendingNotice) -> bool {
@@ -741,7 +863,7 @@ impl Stalls {
             }
         }
         let reason = match notice.reason {
-            StallReason::NoOutput => "No new output and almost no CPU",
+            StallReason::NoOutput => "No new output and little CPU",
             StallReason::LongRunning => "Running far too long",
             StallReason::Silent => "No tokens or tool calls",
         };
@@ -749,6 +871,11 @@ impl Stalls {
         let body = match (notice.reason, notice.command.as_deref()) {
             (StallReason::Silent, _) => format!(
                 "Its agent has produced nothing for {age_minutes} min with no command running."
+            ),
+            (StallReason::LongRunning, Some(command)) => format!(
+                "Command for {age_minutes} min (CPU {}): {}. It may be legitimate, for example a long build.",
+                cpu_words(notice.cpu_ms, notice.cpu_percent),
+                first_line(command)
             ),
             (_, Some(command)) => format!(
                 "Command for {age_minutes} min (CPU {}): {}",
@@ -799,16 +926,15 @@ impl Stalls {
                 choices.retain(|command| {
                     command.id == selector || command.command.trim() == selector
                 });
-            } else if let Some(stalled) = tracker
-                .commands
-                .values()
-                .find(|state| state.session == session && state.stall.is_some())
-                .and_then(|state| {
-                    choices
-                        .iter()
-                        .find(|command| command.command == state.command && command.started == state.started)
-                        .cloned()
+            } else if let Some(stalled) = choices
+                .iter()
+                .find(|command| {
+                    tracker
+                        .commands
+                        .get(&command.id)
+                        .is_some_and(|state| state.stall.is_some())
                 })
+                .cloned()
             {
                 choices = vec![stalled];
             }
@@ -841,6 +967,7 @@ impl Stalls {
                 .map(|state| state.tree.clone())
                 .unwrap_or_default()
         };
+        let root = background.root_pid(&command.id).await;
         let probe = self.inner.probe.clone();
         let table = {
             let probe = probe.clone();
@@ -848,32 +975,30 @@ impl Stalls {
                 .await
                 .unwrap_or_default()
         };
-        let mut tree = locate_tree(
+        let tree = locate_tree(
             &self.inner.home,
             session,
-            &command.command,
             command.started,
+            root,
             &known,
             &table,
         );
         if tree.is_empty() {
-            // (The process snapshot may lag a just-started command; keep only if nothing found.)
-            if known.is_empty() {
-                return Err(format!(
-                    "Couldn’t find the command’s process in “{title}”. It may have ended already."
-                ));
-            }
-            tree = known;
+            return Err(format!(
+                "Couldn’t find the command’s process in “{title}”. It may have ended already."
+            ));
         }
         let identities = tree;
         let stopped = {
             let identities = identities.clone();
             tokio::task::spawn_blocking(move || probe.stop(&identities, STOP_GRACE))
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|error| format!("Kuvo couldn’t stop the command in “{title}”: {error}"))?
         };
-        if stopped.is_err() && identities.iter().any(|id| id.state() == process::ProcessState::Live) {
-            return Err(format!("Kuvo couldn’t stop the command in “{title}”."));
+        if let Err(error) = stopped {
+            return Err(format!(
+                "Kuvo couldn’t stop the command in “{title}”: {error}"
+            ));
         }
         let started = command.started;
         let elapsed = now_ms_u64().saturating_sub(started);
@@ -943,6 +1068,15 @@ fn visible_text(visible: &BTreeMap<String, StallView>) -> String {
     text
 }
 
+fn tool_call_id(data: &Value) -> Option<String> {
+    data.get("id")
+        .or_else(|| data.get("callID"))
+        .or_else(|| data.get("toolCallId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
 fn produces_work(kind: &str) -> bool {
     matches!(
         kind,
@@ -981,11 +1115,18 @@ fn first_line(command: &str) -> &str {
     command.lines().find(|line| !line.trim().is_empty()).map(str::trim).unwrap_or(command.trim())
 }
 
-fn cpu_words(cpu_ms: u64, percent: f64) -> String {
-    if cpu_ms >= 60_000 {
-        format!("{:.1} min across its process tree, {:.1}% now", cpu_ms as f64 / 60_000.0, percent)
+fn cpu_words(cpu_ms: Option<u64>, percent: Option<f64>) -> String {
+    let Some(cpu_ms) = cpu_ms else {
+        return "unknown (the command’s process tree wasn’t found)".to_owned();
+    };
+    let total = if cpu_ms >= 60_000 {
+        format!("{:.1} min across its process tree", cpu_ms as f64 / 60_000.0)
     } else {
-        format!("{:.1} s across its process tree, {:.1}% now", cpu_ms as f64 / 1000.0, percent)
+        format!("{:.1} s across its process tree", cpu_ms as f64 / 1000.0)
+    };
+    match percent {
+        Some(percent) => format!("{total}, {percent:.1}% now"),
+        None => format!("{total}; current use not known yet"),
     }
 }
 
@@ -1001,10 +1142,11 @@ fn note_text(notice: &PendingNotice, title: &str) -> String {
             let id = notice.command_id.as_deref().unwrap_or("");
             let how = match notice.reason {
                 StallReason::NoOutput => format!(
-                    "its command has produced no new output for {age_minutes} min and its process tree is using almost no CPU."
+                    "its command has produced no new output for {age_minutes} min and its process tree has used little CPU over the last {} min.",
+                    CPU_LOW_WINDOW.as_secs() / 60
                 ),
                 _ => format!(
-                    "its command has been running for {age_minutes} min, far past ordinary length, even if still busy."
+                    "its command has been running for {age_minutes} min, far past ordinary length, even if still busy. This may be legitimate, for example a long build, so check what it is doing before stopping it."
                 ),
             };
             let output = if notice.output.trim().is_empty() {
@@ -1062,14 +1204,83 @@ fn cpu_of(tree: &[ProcessIdentity], table: &[ProcessInfo]) -> u64 {
         .sum()
 }
 
+fn update_cpu(entry: &mut CommandState, tree: Vec<ProcessIdentity>, table: &[ProcessInfo], now: u64) {
+    let previous = entry.samples.back().cloned();
+    if tree.is_empty() {
+        entry.tree.clear();
+        entry.cpu_ms = None;
+        entry.cpu_percent = None;
+        entry.low_cpu = false;
+        entry.samples.clear();
+        entry.last_sample_at = Some(now);
+        return;
+    }
+    let cpu_ms = cpu_of(&tree, table);
+    let same_tree = previous.as_ref().is_some_and(|sample| sample.tree == tree);
+    if previous.is_some() && !same_tree {
+        entry.samples.clear();
+    }
+    entry.cpu_percent = match &previous {
+        Some(previous) if same_tree && now > previous.at && cpu_ms >= previous.cpu_ms => Some(
+            ((cpu_ms - previous.cpu_ms) as f64 / (now - previous.at) as f64) * 100.0,
+        ),
+        _ => None,
+    };
+    entry.samples.push_back(CpuSample {
+        at: now,
+        cpu_ms,
+        tree: tree.clone(),
+    });
+    let window = CPU_LOW_WINDOW.as_millis() as u64;
+    while entry.samples.len() > 2 {
+        let second = &entry.samples[1];
+        if second.at <= now.saturating_sub(window) {
+            entry.samples.pop_front();
+        } else {
+            break;
+        }
+    }
+    entry.tree = tree;
+    entry.cpu_ms = Some(cpu_ms);
+    entry.last_sample_at = Some(now);
+    entry.low_cpu = low_cpu_over_window(&entry.samples, now, ALMOST_NO_CPU_PERCENT);
+}
+
+/// Whether every interval covering the last `CPU_LOW_WINDOW` stayed under `threshold` (percent of
+/// one core). Unknown or changed trees, and too little history, are not low.
+fn low_cpu_over_window(samples: &VecDeque<CpuSample>, now: u64, threshold: f64) -> bool {
+    let window_start = now.saturating_sub(CPU_LOW_WINDOW.as_millis() as u64);
+    let Some(start) = samples.iter().rposition(|sample| sample.at <= window_start) else {
+        return false;
+    };
+    let covering: Vec<&CpuSample> = samples.iter().skip(start).collect();
+    if covering.len() < 2 {
+        return false;
+    }
+    for pair in covering.windows(2) {
+        let (before, after) = (pair[0], pair[1]);
+        if before.tree != after.tree || after.at <= before.at || after.cpu_ms < before.cpu_ms {
+            return false;
+        }
+        let percent = (after.cpu_ms - before.cpu_ms) as f64
+            / (after.at - before.at) as f64
+            * 100.0;
+        if percent > threshold {
+            return false;
+        }
+    }
+    true
+}
+
 /// The processes of `command` as they are now. `known` are the identities seen before; while
-/// they remain live, their current descendants are included. Otherwise a new matching process
-/// under the session's agent process is found by its command text and start time.
+/// they remain live, their current descendants are included. Otherwise the tree starts from the
+/// command's own reported shell process, or from descendants of this session's own agent process
+/// (or pty daemon) that started at or after the command; it is never found by command text.
 fn locate_tree(
     home: &Path,
     session: &str,
-    command: &str,
     started: u64,
+    shell_pid: Option<u32>,
     known: &[ProcessIdentity],
     table: &[ProcessInfo],
 ) -> Vec<ProcessIdentity> {
@@ -1081,94 +1292,119 @@ fn locate_tree(
         }
         map
     };
-    let includes = |pid: u32| by_pid.contains_key(&pid);
-    let mut roots: Vec<u32> = Vec::new();
     if !known.is_empty() {
-        for row in table {
-            if known.iter().any(|identity| identity == &row.identity) {
-                roots.push(row.pid);
-            }
-        }
+        let roots: Vec<u32> = table
+            .iter()
+            .filter(|row| known.contains(&row.identity))
+            .map(|row| row.pid)
+            .collect();
         if roots.is_empty() {
             return Vec::new();
         }
-    } else {
-        let agent_roots = agent_root_pids(home, session);
-        let present: Vec<u32> = agent_roots.into_iter().filter(|pid| includes(*pid)).collect();
-        let text = command.trim();
-        if text.is_empty() {
+        return expand_identities(&roots, &by_pid, &children);
+    }
+    if let Some(pid) = shell_pid {
+        if !by_pid.contains_key(&pid) {
             return Vec::new();
         }
-        let matching = |row: &&ProcessInfo| {
-            row.pid != std::process::id()
-                && !present.contains(&row.pid)
-                && row.command.contains(text)
-                && row
-                    .started_ms
-                    .is_none_or(|at| at.saturating_add(2_000) >= started)
-        };
-        let under_root = |row: &&ProcessInfo| {
-            if present.is_empty() {
-                return true;
-            }
-            let mut at = Some(row.ppid);
-            for _ in 0..64 {
-                let Some(pid) = at else { return false };
-                if present.contains(&pid) {
-                    return true;
-                }
-                if pid == 0 || pid == row.pid {
-                    return false;
-                }
-                at = by_pid.get(&pid).map(|parent| parent.ppid);
-            }
-            false
-        };
-        let choose = |only_under_root: bool| -> Option<u32> {
-            let mut candidates: Vec<(u32, u64)> = table
-                .iter()
-                .filter(|row| matching(row))
-                .filter(|row| !only_under_root || under_root(row))
-                .map(|row| {
-                    let distance = row
-                        .started_ms
-                        .map(|at| at.abs_diff(started))
-                        .unwrap_or(u64::MAX);
-                    (row.pid, distance)
-                })
-                .collect();
-            candidates.sort_by_key(|(_, distance)| *distance);
-            candidates.first().map(|(pid, _)| *pid)
-        };
-        let found = choose(true).or_else(|| {
-            if present.is_empty() {
-                None
-            } else {
-                choose(false)
-            }
-        });
-        if let Some(pid) = found {
-            roots.push(pid);
+        return expand_identities(&[pid], &by_pid, &children);
+    }
+    let threshold = started.saturating_sub(STARTED_SLACK_MS);
+    let holders: HashSet<u32> = agent_root_pids(home, session)
+        .into_iter()
+        .filter(|pid| by_pid.contains_key(pid))
+        .collect();
+    let base: HashSet<u32> = if holders.is_empty() {
+        table
+            .iter()
+            .filter(|row| is_pty_daemon(row))
+            .map(|row| row.pid)
+            .collect()
+    } else {
+        holders
+    };
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    for row in table {
+        if base.contains(&row.pid) {
+            continue;
+        }
+        if row.started_ms.is_none_or(|at| at < threshold) {
+            continue;
+        }
+        if descends_from(row.pid, &base, &by_pid) {
+            roots.push(row.pid);
         }
     }
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    expand_identities(&roots, &by_pid, &children)
+}
+
+fn expand_identities(
+    roots: &[u32],
+    by_pid: &HashMap<u32, &ProcessInfo>,
+    children: &HashMap<u32, Vec<u32>>,
+) -> Vec<ProcessIdentity> {
     let mut pids = Vec::new();
-    let mut queue = roots;
+    let mut queue: Vec<u32> = roots.to_vec();
     let mut seen = HashSet::new();
     while let Some(pid) = queue.pop() {
         if !seen.insert(pid) {
             continue;
         }
         pids.push(pid);
-        if let Some(children) = children.get(&pid) {
-            queue.extend(children.iter().copied());
+        if let Some(kids) = children.get(&pid) {
+            queue.extend(kids.iter().copied());
         }
     }
+    pids.sort_unstable();
     pids.into_iter()
         .filter_map(|pid| by_pid.get(&pid).map(|row| row.identity.clone()))
         .collect()
 }
 
-/// The agent processes running `session`: its holders' child processes, and the shared server's.
+fn descends_from(
+    pid: u32,
+    base: &HashSet<u32>,
+    by_pid: &HashMap<u32, &ProcessInfo>,
+) -> bool {
+    let Some(row) = by_pid.get(&pid) else {
+        return false;
+    };
+    let mut parent = row.ppid;
+    for _ in 0..256 {
+        if base.contains(&parent) {
+            return true;
+        }
+        if parent == 0 || parent == pid {
+            return false;
+        }
+        let Some(parent_row) = by_pid.get(&parent) else {
+            return false;
+        };
+        if parent_row.ppid == parent {
+            return false;
+        }
+        parent = parent_row.ppid;
+    }
+    false
+}
+
+fn is_pty_daemon(row: &ProcessInfo) -> bool {
+    let mut words = row.command.split_whitespace();
+    let Some(program) = words.next() else {
+        return false;
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    name.ends_with("-pty") && words.any(|word| word == "daemon")
+}
+
+/// The agent processes running `session`, from its holder records (never a shared server).
 fn agent_root_pids(home: &Path, session: &str) -> Vec<u32> {
     let mut roots = Vec::new();
     let holders = home.join("run/agents/hold");
@@ -1214,12 +1450,6 @@ fn agent_root_pids(home: &Path, session: &str) -> Vec<u32> {
                 }
             }
         }
-    }
-    if let Ok(bytes) = std::fs::read(home.join("run/agents/opencode/server.json"))
-        && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
-        && let Some(pid) = record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())
-    {
-        roots.push(pid);
     }
     roots.sort_unstable();
     roots.dedup();
