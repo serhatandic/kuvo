@@ -48,15 +48,83 @@ pub fn prepare(home: &Path) -> io::Result<PathBuf> {
     let staging = staging(home)?;
     kuvo_store::files::create_private_dirs(&downloads)?;
     kuvo_store::files::create_private_dirs(&staging)?;
+    // Chrome renames a completed download to its GUID before the box moves it
+    // into `downloads`. Rescue those before clearing partials and leftovers.
+    let mut kept = BTreeSet::new();
     for entry in fs::read_dir(&staging)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !valid_guid(&name) || open_payload_in(&staging, &name).is_err() {
+            continue;
+        }
+        let source = staging.join(&name);
+        if let Err(error) = kuvo_store::files::seal_file(&source) {
+            eprintln!("Couldn't seal a completed browser download from the last run: {error}");
+            kept.insert(name);
+            continue;
+        }
+        match place_named(&source, &downloads, &name) {
+            Ok(Some(target)) => {
+                if let Err(error) = kuvo_store::files::sync_parent(&target) {
+                    eprintln!("Couldn't verify a recovered browser download: {error}");
+                }
+            }
+            Ok(None) => {
+                kept.insert(name);
+            }
+            Err(error) => {
+                eprintln!("Couldn't keep a completed browser download from the last run: {error}");
+                kept.insert(name);
+            }
         }
     }
+    for entry in fs::read_dir(&staging)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|name| kept.contains(name)) {
+            continue;
+        }
+        kuvo_os::files::remove_tree(&entry.path())?;
+    }
     Ok(staging)
+}
+
+/// Move `source` into `folder` under `name`, adding ` 2`, ` 3`… beside existing files.
+pub(crate) fn place_named(source: &Path, folder: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    let path = Path::new(name);
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let (stem, extension) = if extension.len() > 20 {
+        (name, String::new())
+    } else {
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            return Ok(None);
+        };
+        (stem, extension)
+    };
+    let mut stem = stem.chars().take(200).collect::<String>();
+    while stem.len() + extension.len() > 200 {
+        stem.pop();
+    }
+    let safe = format!("{stem}{extension}");
+    for n in 1..10000 {
+        let target = folder.join(if n == 1 {
+            safe.clone()
+        } else {
+            format!("{stem} {n}{extension}")
+        });
+        kuvo_store::fence::check()?;
+        match kuvo_os::files::place_exclusive(source, &target) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+            Ok(()) => return Ok(Some(target)),
+        }
+    }
+    Ok(None)
 }
 
 fn fingerprint(name: &str, stamp: &FileStamp) -> String {
@@ -251,12 +319,8 @@ impl Partial {
     /// before the completion event, with no later progress event to observe it.
     fn handed_off(&self, stamp: &FileStamp, received: Option<f64>) -> Option<bool> {
         let reservation = self.reservation.as_ref()?;
-        let reserved = self.stamp.created_ns?;
         Some(
             !self.claimed_empty
-                && stamp.device == self.stamp.device
-                && stamp.created_ns? < reserved
-                && stamp.changed_ns >= reserved
                 && stamp.size > 0
                 && received == Some(stamp.size as f64)
                 && reservation.metadata().ok()?.len() == 0,
@@ -293,15 +357,12 @@ impl Partial {
                 // Consume the one possible handoff even on rejection. An
                 // empty replacement cannot earn a receipt by growing later.
                 let empty = first.reservation.take()?;
-                let reserved = first.stamp.created_ns?;
-                // Chrome creates the payload before the reservation and
-                // renames it afterwards. Both Chrome and the file must
-                // already show data during progress, before completion.
-                if stamp.device != first.stamp.device
-                    || stamp.created_ns? >= reserved
-                    || stamp.changed_ns < reserved
+                // Chrome replaces its empty reservation with the payload.
+                // The staging folder belongs to Kuvo, so its creation order
+                // says nothing; the payload must have all the bytes reported.
+                if first.claimed_empty
                     || stamp.size == 0
-                    || !received.is_some_and(|bytes| bytes > 0.)
+                    || received != Some(stamp.size as f64)
                     || empty.metadata().ok()?.len() != 0
                 {
                     return None;
@@ -348,5 +409,93 @@ impl Partial {
             file,
             verified: verified.then_some(stamp),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GUID: &str = "12345678-1234-4123-8123-12345678900a";
+
+    fn scratch() -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("browser/in-progress");
+        fs::create_dir_all(&folder).unwrap();
+        (home, folder)
+    }
+
+    fn payload(folder: &Path) -> FileStamp {
+        let path = folder.join(format!("{GUID}.crdownload"));
+        fs::write(&path, b"data").unwrap();
+        let file = open_payload_in(folder, &format!("{GUID}.crdownload")).unwrap();
+        opened_file_stamp(&file).unwrap()
+    }
+
+    fn reservation(folder: &Path, name: &str) -> fs::File {
+        let path = folder.join(name);
+        fs::write(&path, []).unwrap();
+        open_payload_in(folder, name).unwrap()
+    }
+
+    fn partial(folder: &Path, stamp: &FileStamp, reservation_name: &str, created_ns: Option<i128>) -> Partial {
+        Partial {
+            stamp: FileStamp {
+                device: stamp.device,
+                file: stamp.file.wrapping_add(1),
+                created_ns,
+                modified_ns: stamp.modified_ns,
+                changed_ns: stamp.changed_ns,
+                size: 0,
+            },
+            reservation: Some(reservation(folder, reservation_name)),
+            claimed_empty: false,
+        }
+    }
+
+    #[test]
+    fn a_handoff_accepts_equal_creation_times() {
+        let (home, folder) = scratch();
+        let stamp = payload(&folder);
+        let first = partial(&folder, &stamp, "reservation-a", stamp.created_ns);
+        assert_eq!(first.handed_off(&stamp, Some(4.0)), Some(true));
+        let mut observed = partial(&folder, &stamp, "reservation-b", stamp.created_ns);
+        let next = Partial::observe(home.path(), GUID, Some(&mut observed), Some(4.0))
+            .expect("an equal creation time is accepted");
+        assert!(next.matches(&stamp));
+    }
+
+    #[test]
+    fn a_handoff_accepts_missing_birth_time() {
+        let (home, folder) = scratch();
+        let stamp = payload(&folder);
+        let first = partial(&folder, &stamp, "reservation-a", None);
+        assert_eq!(first.handed_off(&stamp, Some(4.0)), Some(true));
+        let mut observed = partial(&folder, &stamp, "reservation-b", None);
+        let next = Partial::observe(home.path(), GUID, Some(&mut observed), Some(4.0))
+            .expect("a missing birth time is accepted");
+        assert!(next.matches(&stamp));
+    }
+
+    #[test]
+    fn prepare_rescues_completed_downloads_and_clears_leftovers() {
+        let home = tempfile::tempdir().unwrap();
+        let browser = home.path().join("browser");
+        let staging = browser.join("in-progress");
+        let downloads = browser.join("downloads");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join(GUID), "finished").unwrap();
+        fs::write(staging.join(format!("{GUID}.crdownload")), "partial").unwrap();
+        fs::write(staging.join("leftover"), "temp").unwrap();
+        prepare(home.path()).unwrap();
+        assert_eq!(fs::read_to_string(downloads.join(GUID)).unwrap(), "finished");
+        assert!(!staging.join(GUID).exists());
+        assert!(!staging.join(format!("{GUID}.crdownload")).exists());
+        assert!(!staging.join("leftover").exists());
+        // A second completed file under the same GUID gets a distinct name.
+        fs::write(staging.join(GUID), "second").unwrap();
+        prepare(home.path()).unwrap();
+        assert_eq!(fs::read_to_string(downloads.join(GUID)).unwrap(), "finished");
+        assert_eq!(fs::read_to_string(downloads.join(format!("{GUID} 2"))).unwrap(), "second");
     }
 }

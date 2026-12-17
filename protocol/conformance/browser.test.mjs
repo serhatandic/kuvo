@@ -1823,12 +1823,14 @@ test("Browser downloads distinguish Chrome's empty reservation from a replaced p
       fs.renameSync(partial,raw(guid));
       await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
       const event=await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
-      const kept=kind==="reserve";
+      // Both a payload created before the empty reservation ("reserve") and one
+      // created after it ("newer") are valid handoffs into Kuvo's staging folder.
+      const kept=kind==="reserve"||kind==="newer";
       assert.equal(event.method,kept?"Kuvo.downloaded":"Kuvo.downloadFailed",kind);
       assert.equal(fs.readFileSync(kept?file(name):raw(guid),"utf8"),"data");
       assert.equal(fs.existsSync(kept?raw(guid):file(name)),false);
     }
-    assert.equal(JSON.parse(fs.readFileSync(path.join(box.home,"browser","completed-downloads-v1.json"))).length,1);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(box.home,"browser","completed-downloads-v1.json"))).length,2);
   } finally {await tabs.close();}
 });
 
@@ -1955,6 +1957,27 @@ test("Browser downloads keep an active partial across cleanup, interruption and 
   await navigate("/interrupt");
   await navigate("/resume");
   assert.equal(fs.readFileSync(partial,"utf8"),"datamore");
+});
+
+test("a completed download left in progress is rescued into downloads at the next launch",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t,"1");
+  const fs=await import("node:fs");
+  const downloads=path.join(box.home,"browser","downloads"),staging=path.join(box.home,"browser","in-progress");
+  const guid="12345678-1234-4123-8123-12345678900a";
+  const first=await watchTabs(record);
+  try {
+    await first.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    await first.close();
+    await chrome.stopped();
+    fs.mkdirSync(staging,{recursive:true});
+    fs.writeFileSync(path.join(staging,guid),"finished");
+    const second=await watchTabs(record);
+    try {
+      await second.ask("Kuvo.newPanelTab",{panel:"",tab:"after"});
+      assert.equal(fs.readFileSync(path.join(downloads,guid),"utf8"),"finished");
+      assert.ok(!fs.existsSync(path.join(staging,guid)));
+    } finally { await second.close(); }
+  } finally { await first.close(); }
 });
 
 test("Browser downloads leave an older unrelated GUID file in downloads alone while naming Chrome's",onMac,async t=>{

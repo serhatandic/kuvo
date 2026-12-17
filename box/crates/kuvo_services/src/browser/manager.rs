@@ -2061,51 +2061,25 @@ fn finish_download(
         .to_str()?
         .trim_start_matches('.');
     let name = if name.is_empty() { "download" } else { name };
-    let path = Path::new(name);
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-    let (stem, extension) = if extension.len() > 20 {
-        (name, String::new())
-    } else {
-        (path.file_stem()?.to_str()?, extension)
-    };
-    let mut stem = stem.chars().take(200).collect::<String>();
-    while stem.len() + extension.len() > 200 {
-        stem.pop();
-    }
     let folder = downloads::folder(home).ok()?;
     let staging = downloads::staging(home).ok()?;
     let source = staging.join(guid);
     let completion = downloads::Partial::completed(&staging, guid, partial, received)?;
     files::seal_file(&source).ok()?;
-    let safe = format!("{stem}{extension}");
-    for n in 1..10000 {
-        let target = folder.join(if n == 1 {
-            safe.clone()
-        } else {
-            format!("{stem} {n}{extension}")
-        });
-        kuvo_store::fence::check().ok()?;
-        match kuvo_os::files::place_exclusive(&source, &target) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                eprintln!("Couldn't keep a completed browser download: {error}");
-                return None;
-            }
-            Ok(()) => {
-                if let Err(error) = files::sync_parent(&target)
-                    .and_then(|()| completion.record(home, &target))
-                {
-                    eprintln!("Couldn't verify a completed browser download: {error}");
-                }
-                return Some(target);
-            }
+    let target = match downloads::place_named(&source, &folder, name) {
+        Ok(Some(target)) => target,
+        Ok(None) => return None,
+        Err(error) => {
+            eprintln!("Couldn't keep a completed browser download: {error}");
+            return None;
         }
+    };
+    if let Err(error) = files::sync_parent(&target)
+        .and_then(|()| completion.record(home, &target))
+    {
+        eprintln!("Couldn't verify a completed browser download: {error}");
     }
-    None
+    Some(target)
 }
 struct Lease {
     live: Arc<Living>,
