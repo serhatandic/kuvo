@@ -1700,11 +1700,15 @@ fn stop_when_replaced() {
                 analytics::replaced().await;
                 std::process::exit(0);
             }
-            if beat.elapsed() >= std::time::Duration::from_secs(15)
+            if beat.elapsed() >= std::time::Duration::from_secs(60)
                 && let Some(analytics) = kuvo_telemetry::send::current()
             {
                 beat = std::time::Instant::now();
-                analytics.heartbeat(crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs()));
+                let uptime_s = crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs());
+                let analytics = analytics.clone();
+                if let Err(error) = tokio::task::spawn_blocking(move || analytics.heartbeat(uptime_s)).await {
+                    eprintln!("analytics: heartbeat task: {error}");
+                }
             }
             // (The watch is the prompt way; the poll covers a file system that can't be watched.)
             tokio::select! {

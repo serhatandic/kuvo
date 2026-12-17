@@ -486,6 +486,9 @@ impl Sender {
                 }
                 Some(Msg::Event(event, pricing)) => self.take(event, pricing),
                 Some(Msg::Pause(length)) => {
+                    if !self.sending() {
+                        continue;
+                    }
                     let bucket = [100, 500, 2000, 10_000]
                         .iter()
                         .rposition(|ms| length >= Duration::from_millis(*ms));
@@ -528,6 +531,7 @@ impl Sender {
 
     fn refresh(&mut self) {
         self.settle_pending_off();
+        let was_sending = self.sending();
         let mut status = status(&self.config, &self.local, &self.setup, self.identity.as_ref());
         if status.sending && self.identity.is_none() {
             match self.begin() {
@@ -536,6 +540,17 @@ impl Sender {
                     eprintln!("analytics: couldn't start: {error}");
                     status.sending = false;
                 }
+            }
+        } else if status.sending && !was_sending && self.identity.is_some() {
+            // Sharing came back on in this run: forget() ended the run and cleared its daily
+            // state, so mark this run as going again and start a fresh day.
+            let uptime_s = self.config.process_started.map_or(0, |at| at.elapsed().as_secs());
+            if let Err(error) = self.store.began(&self.config.version, uptime_s) {
+                eprintln!("analytics: couldn't mark this run as going again: {error}");
+            }
+            if self.daily.last == 0 {
+                self.daily.last = now_ms();
+                let _ = self.store.keep_daily(&self.daily);
             }
         }
         if let (Some(identity), SetupSwitch::Kept { setup_id, .. }) = (&mut self.identity, &self.setup)
@@ -622,7 +637,6 @@ impl Sender {
             let phase = mark.phase.as_deref().and_then(|phase| phase.parse().ok());
             let uptime_s = mark.uptime_s.and_then(Seconds::new);
             events.push(catalog::SystemCrashed { commit, phase, uptime_s }.into());
-            self.store.clear_crash();
         }
         if let Some((previous, uptime_s)) = previous {
             let previous_version = Version::new(previous.trim());
@@ -647,6 +661,10 @@ impl Sender {
         crate::routines::forget(&self.store);
         crate::tasks::forget(&self.store);
         let _ = self.store.remove_named("update-seen");
+        self.store.ended();
+        self.store.clear_crash();
+        let _ = self.store.remove_named("daily.json");
+        self.daily = store::Daily::default();
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {
@@ -692,10 +710,16 @@ impl Sender {
         }
         self.count(&event);
         if DURABLE.contains(&event.name.as_str()) {
+            let crash = event.name == "system_crashed";
             self.queue.push(event);
             store::trim_queue(&mut self.queue, now_ms());
-            if let Err(error) = self.store.keep_queue(&self.queue) {
-                eprintln!("analytics: keeping a failure to send: {error}");
+            match self.store.keep_queue(&self.queue) {
+                Ok(()) => {
+                    if crash {
+                        self.store.clear_crash();
+                    }
+                }
+                Err(error) => eprintln!("analytics: keeping a failure to send: {error}"),
             }
         } else {
             self.pending.push(event);

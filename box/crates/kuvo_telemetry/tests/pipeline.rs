@@ -223,6 +223,69 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
 }
 
 #[tokio::test]
+async fn turning_sharing_off_clears_run_state_and_turning_it_on_marks_a_fresh_run() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, _ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
+    assert!(folder.join("running").exists() && folder.join("daily.json").exists());
+    analytics.store().keep_crash(&store::CrashMark {
+        commit: Some("45240f21b".into()),
+        phase: Some("turn".into()),
+        uptime_s: Some(5),
+    }).unwrap();
+    std::fs::write(folder.join("daily.json"), br#"{"last":1}"#).unwrap();
+
+    analytics.change(Some(false), false).await.unwrap();
+    assert!(!folder.join("running").exists(), "off ends the run");
+    assert!(!folder.join("crashed").exists(), "off clears the crash fallback");
+    assert!(!folder.join("daily.json").exists(), "off clears the day's state");
+    analytics.heartbeat(999);
+    analytics.pause(Duration::from_secs(3));
+    assert!(!folder.join("running").exists(), "a heartbeat while off writes nothing");
+
+    analytics.change(Some(true), false).await.unwrap();
+    assert!(folder.join("running").exists(), "turning on marks a fresh run");
+    let running: Value = serde_json::from_slice(&std::fs::read(folder.join("running")).unwrap()).unwrap();
+    assert_eq!(running["version"], "0.8.1");
+    assert!(!folder.join("crashed").exists());
+    analytics.flush().await;
+    assert!(capture.events().iter().all(|event| event["name"] != "system_crashed" && event["name"] != "system_unclean_exit"));
+}
+
+#[tokio::test]
+async fn a_persisted_crash_clears_its_fallback_mark_and_is_sent_once() {
+    let (_down, url) = Capture::start(&[500; 20]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(None, true, None).unwrap();
+    store.keep_crash(&store::CrashMark {
+        commit: Some("45240f21b".into()),
+        phase: Some("turn".into()),
+        uptime_s: Some(12),
+    }).unwrap();
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    until(|| !folder.join("crashed").exists()).await;
+    assert!(store::Store::new(folder.clone()).queue(now_ms()).iter().any(|event| event.name == "system_crashed"), "the fallback mark goes once the crash is queued");
+    drop(analytics);
+    ended.wait().await;
+    assert!(folder.join("running").exists(), "the first run stopped without ending cleanly");
+
+    // The next run sends the queued crash once, with no second crash from the cleared mark.
+    let (up, url) = Capture::start(&[]).await;
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.flush().await;
+    let events = up.events();
+    let crashes: Vec<_> = events.iter().filter(|event| event["name"] == "system_crashed").collect();
+    assert_eq!(crashes.len(), 1, "{events:?}");
+    assert_eq!(crashes[0]["properties"]["phase"], "turn");
+    assert!(events.iter().any(|event| event["name"] == "system_unclean_exit"));
+}
+
+#[tokio::test]
 async fn update_steps_wait_on_disk_and_survive_a_restart() {
     let (_down, url) = Capture::start(&[500; 20]).await;
     let home = tempfile::tempdir().unwrap();
@@ -640,8 +703,8 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
-    make_due(&folder);
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    make_due(&folder);
     analytics.setup_switch(SetupSwitch::Kept {
         enabled: true,
         noted: true,
@@ -658,8 +721,8 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
 
     // 2. Setup with a date 28 days ago -> setup_weeks == 4 on daily_summary (and nowhere else).
     let (capture, url) = Capture::start(&[]).await;
-    make_due(&folder);
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    make_due(&folder);
     analytics.setup_switch(SetupSwitch::Kept {
         enabled: true,
         noted: true,
@@ -677,8 +740,8 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
 
     // 3. Joining another setup (14 days old): the joined setup's date holds (setup_weeks == 2).
     let (capture, url) = Capture::start(&[]).await;
-    make_due(&folder);
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    make_due(&folder);
     analytics.setup_switch(SetupSwitch::Kept {
         enabled: true,
         noted: true,
@@ -697,8 +760,9 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let (capture, url) = Capture::start(&[]).await;
     let solo = tempfile::tempdir().unwrap();
     let solo_folder = solo.path().join("analytics");
+    let (analytics, _) = Analytics::start(solo_folder.clone(), config(&url, 0));
     make_due(&solo_folder);
-    let analytics = noted(solo_folder, config(&url, 0)).await;
+    analytics.change(None, true).await.unwrap();
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
     assert_eq!(summary["properties"]["setup_weeks"], 0);
