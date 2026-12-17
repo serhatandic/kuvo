@@ -1006,6 +1006,22 @@ pub async fn run(
             bots.ensure_primary(&id, &setup_id, true).await?;
         }
     }
+    let primary_bot_watch = {
+        let bots = bots.clone();
+        let mut setup = setup.handle();
+        tokio::spawn(async move {
+            loop {
+                if let Some((id, setup_id)) = setup.primary_bot_adoption()
+                    && let Err(error) = bots.ensure_primary(&id, &setup_id, true).await
+                {
+                    eprintln!("Kuvo could not make its welcome bot: {error}");
+                }
+                if setup.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
     // Bots are told again what their personality is when you change one, here or elsewhere.

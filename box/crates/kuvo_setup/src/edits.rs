@@ -29,6 +29,8 @@ impl Target {
                 | SharedKind::SetupTimeZone
                 | SharedKind::SetupPersonalities
                 | SharedKind::QueueLabels
+                | SharedKind::SetupPrimaryBot
+                | SharedKind::SetupPrimaryBotReports
         ) {
             return Err(Error::Invalid("setup preference"));
         }
@@ -499,6 +501,10 @@ fn normalize(
             .ok()
             .map(|choice| json!(choice.zone)),
         SetupUsageDisplay => checked_usage(key, value),
+        SetupPrimaryBot if key == "value" => crate::actor::primary_bot::checked_decision(value),
+        SetupPrimaryBotReports if fields.contains_key(key) => {
+            crate::actor::primary_bot::checked_report(value)
+        }
         SetupUsageNotices if crate::usage_notices::is_field(key) => {
             crate::usage_notices::Delivery::read(value).map(|_| value.clone())
         }
@@ -549,6 +555,20 @@ fn project(files: &Files, link: &Link, kind: SharedKind) -> Result<Map<String, V
         }
         SetupUsageNotices => {
             fields = value.as_object().cloned().unwrap_or_default();
+        }
+        SetupPrimaryBot => {
+            fields.insert(
+                "value".into(),
+                if value.is_null() { Value::Null } else { value.clone() },
+            );
+        }
+        SetupPrimaryBotReports => {
+            for peer in link.member_list()?.boxes {
+                fields.insert(
+                    peer.key.clone(),
+                    value.get(&peer.key).cloned().unwrap_or(Value::Null),
+                );
+            }
         }
         SetupNames => {
             for peer in link.member_list()?.boxes {
@@ -625,6 +645,26 @@ fn new_value(
         }
         SetupNames | SetupUsageNotices => {
             let mut fields = current.clone();
+            fields.extend(changed.clone());
+            Ok(json!(fields))
+        }
+        SetupPrimaryBot => {
+            let Some(value) = changed.get("value") else {
+                return Ok(link.value(kind).cloned().unwrap_or(Value::Null));
+            };
+            let checked = crate::actor::primary_bot::checked_decision(value)
+                .ok_or(Error::Invalid("setup primary bot"))?;
+            if checked["setup"].as_str() != Some(&link.setup()?.position.id) {
+                return Err(Error::Invalid("setup primary bot"));
+            }
+            Ok(checked)
+        }
+        SetupPrimaryBotReports => {
+            let mut fields = link
+                .value(kind)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
             fields.extend(changed.clone());
             Ok(json!(fields))
         }

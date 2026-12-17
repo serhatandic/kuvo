@@ -56,6 +56,9 @@ impl Owner {
             if let Err(error) = self.publish(false).await {
                 eprintln!("publishing accepted setup edit: {error}");
             }
+            if let Err(error) = self.try_primary_bot().await {
+                eprintln!("deciding Chief after a setup edit: {error}");
+            }
         }
         Ok(Some(receipt))
     }

@@ -44,6 +44,8 @@ pub enum SharedKind {
     SetupWhatsNewSeen,
     /// The setup's once-only Chief: its bot id, or settled when it was already deleted.
     SetupPrimaryBot,
+    /// What each computer found on its disk about Chief and whether its person was welcomed.
+    SetupPrimaryBotReports,
 }
 
 impl SharedKind {

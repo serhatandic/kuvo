@@ -37,6 +37,7 @@ impl Owner {
                     && old.queue_use_revision == view.queue_use_revision
                     && old.subagents_revision == view.subagents_revision
                     && old.whats_new_seen == view.whats_new_seen
+                    && old.primary_bot_adoption == view.primary_bot_adoption
                     && old.ownership.id == view.ownership.id
                     && old.ownership.replacements == view.ownership.replacements
                     && old.ownership.grants_current == view.ownership.grants_current
@@ -61,6 +62,14 @@ pub(super) fn make_view(
     welcomed: bool,
 ) -> Result<View, Error> {
     let setup = link.setup().ok().filter(|_| own.is_some());
+    let primary_bot_adoption = setup
+        .filter(|setup| setup.role == Role::Primary && !setup.aside)
+        .and_then(|setup| {
+            let adoption = link.extra.get("primaryBotAdoption")?;
+            (adoption["setup"].as_str() == Some(&setup.position.id))
+                .then(|| Some((adoption["id"].as_str()?.to_owned(), setup.position.id.clone())))
+                .flatten()
+        });
     let mut view = json!({
         "setup": null, "epoch": null, "primary": null,
         "you": { "key": own.map(|own| &own.public), "role": null },
@@ -167,6 +176,7 @@ pub(super) fn make_view(
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
         whats_new_seen: super::whats_new::kept(link),
+        primary_bot_adoption,
         model_stars: link
             .value(SharedKind::SetupStarredModels)
             .map(|value| model_stars::list(Some(value))),

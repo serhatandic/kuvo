@@ -41,6 +41,7 @@ mod edit_delivery;
 mod handover;
 mod manage_facts;
 mod marketplace;
+pub(crate) mod primary_bot;
 mod vault_catalog;
 mod model_stars;
 mod predecessor;
@@ -166,6 +167,14 @@ impl SetupHandle {
         self
     }
 
+    pub fn primary_bot_adoption(&self) -> Option<(String, String)> {
+        self.views.borrow().primary_bot_adoption.clone()
+    }
+
+    pub async fn changed(&mut self) -> Result<(), tokio::sync::watch::error::RecvError> {
+        self.views.changed().await
+    }
+
     pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
         let _ = self.heard.set(peers.clone());
         self.peers = Some(peers.clone());
@@ -187,11 +196,9 @@ impl SetupHandle {
                             )
                         })
                         .collect();
-                    let gained = now
-                        .iter()
-                        .any(|(key, reads)| *reads && supported.get(key) != Some(&true));
+                    let changed = now != supported;
                     supported = now;
-                    if gained {
+                    if changed {
                         let (reply, _) = tokio::sync::oneshot::channel();
                         if inbox
                             .send(Request {
@@ -609,6 +616,7 @@ pub(crate) struct View {
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
     whats_new_seen: std::collections::BTreeSet<String>,
+    primary_bot_adoption: Option<(String, String)>,
 }
 
 pub(crate) struct Request {
@@ -622,7 +630,7 @@ pub(crate) enum Command {
     Panic,
     MaySwitchFleet,
     Welcome(bool),
-    /// A peer was heard to read a setup value it hadn't answered for before.
+    /// A peer's roster entry or the setup values it reads changed.
     PeersHeard,
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
     Analytics {
@@ -929,6 +937,10 @@ impl Owner {
             self.rosters
                 .send_replace(peer_roster(&self.link, self.identity.as_ref()).map(Arc::new));
         }
+        if position_changed || membership_changed {
+            self.next = Some(Instant::now());
+            self.next_edits = Some(Instant::now());
+        }
         if let (Some(network), Some(own), Ok(roster)) =
             (&self.network, &self.identity, self.roster())
         {
@@ -1146,6 +1158,9 @@ impl Owner {
                     }
                     self.welcomed = value;
                     self.refresh();
+                    if let Err(error) = self.primary_bot_work().await {
+                        eprintln!("sharing the setup's welcome: {error}");
+                    }
                 }
                 Ok(Response::ok(json!({"welcomed": value})))
             }
@@ -1282,8 +1297,10 @@ impl Owner {
                 self.save_marketplace_installations(expected, value).await
             }
             Command::PeersHeard => {
-                if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) {
-                    self.next = Some(Instant::now());
+                self.next = Some(Instant::now());
+                self.next_edits = Some(Instant::now());
+                if let Err(error) = self.primary_bot_work().await {
+                    eprintln!("checking Chief after computers changed: {error}");
                 }
                 Ok(Response::ok(json!({})))
             }

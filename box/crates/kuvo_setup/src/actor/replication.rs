@@ -102,10 +102,12 @@ impl Owner {
         }
         self.offer_subagent_import().await?;
         if !self.lease_needed() {
+            self.primary_bot_work().await?;
             if !self.subagents_dirty { self.next = None; }
             return Ok(());
         }
-        self.observe_lease().await
+        self.observe_lease().await?;
+        self.primary_bot_work().await
     }
 
     pub(super) async fn tick_for_add(&mut self) -> Result<(), Error> {
@@ -647,6 +649,7 @@ impl Owner {
                         && (!carries("setupSubagents") || self.knows_feature(&peer.key, super::subagents::FEATURE))
                         && (!carries("setupWhatsNewSeen") || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
                         && (!carries("setupPrimaryBot") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
+                        && (!carries("setupPrimaryBotReports") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
                 })
             {
                 self.send_doc(&peer, doc.envelope).await;
@@ -916,7 +919,8 @@ impl Owner {
             .filter(|(kind, _)| **kind != SharedKind::SetupUsageNotices || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_USAGE_NOTICES))
             .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
             .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
-            .filter(|(kind, _)| **kind != SharedKind::SetupPrimaryBot || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
+            .filter(|(kind, _)| !matches!(kind, SharedKind::SetupPrimaryBot | SharedKind::SetupPrimaryBotReports)
+                || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
             .map(|(kind, value)| (*kind, value.clone()))
             .chain(library)
             .collect();
