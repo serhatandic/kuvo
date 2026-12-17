@@ -44,6 +44,17 @@ pub(super) const TWO_COLUMNS: f32 = 980.;
 /// Where both columns start under the page's buttons: its title's first line and "Properties" level.
 const COLUMNS_TOP: gpui::Pixels = space::S2;
 
+/// Words of an item's field that couldn't be saved, kept until that item is shown again.
+struct KeptField {
+    text: String,
+    /// Its attached files with their draft keys, for a body.
+    files: Vec<(usize, std::path::PathBuf)>,
+    /// Refused because the item changed meanwhile.
+    meanwhile: bool,
+    /// Why it couldn't be saved, said on its own item's page.
+    problem: Option<String>,
+}
+
 /// The page's own state, beside the title and description fields it shares with New Item.
 #[derive(Default)]
 pub(super) struct Page {
@@ -58,6 +69,8 @@ pub(super) struct Page {
     pub meanwhile: Option<Spot>,
     /// Which field's words are on their way to be saved, or couldn't be: they stay in it.
     pub held: Option<Spot>,
+    /// A save's answer arrived for another item: its words stay for that item's page.
+    kept: HashMap<(String, Spot), KeptField>,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
     /// Comments being sent, by their box ("comment", or a reply's key).
@@ -74,7 +87,7 @@ pub(super) struct Page {
 }
 
 /// A field written in place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Spot {
     Title,
     Body,
@@ -178,12 +191,41 @@ impl QueueView {
         if new {
             // (The last item's next read for its ages isn't this one's.)
             self.tasks.remove("ages");
-            self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment: self.page.comment.take(), ..Page::default() };
+            let kept = std::mem::take(&mut self.page.kept);
+            self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment: self.page.comment.take(), kept, ..Page::default() };
             if let Some(comment) = &self.page.comment {
                 comment.update(cx, |composer, cx| {
                     composer.clear_attachments(cx);
                     composer.field().update(cx, |field, cx| field.set_text("", cx));
                 });
+            }
+        }
+        // Words that couldn't be saved for this item are put back in its fields, to save again.
+        for spot in [Spot::Title, Spot::Body] {
+            let Some(kept) = self.page.kept.remove(&(id.clone(), spot)) else { continue };
+            let KeptField { text, files, meanwhile, problem } = kept;
+            match spot {
+                Spot::Title => {
+                    self.title.update(cx, |field, cx| field.set_text(text, cx));
+                }
+                Spot::Body => {
+                    self.body.update(cx, |field, cx| field.set_text_at_start(text, cx));
+                    let attach = self.whole().is_some_and(|whole| whole.item.can.attach);
+                    let (keys, paths): (Vec<usize>, Vec<std::path::PathBuf>) = files.into_iter().unzip();
+                    self.body_composer.update(cx, |composer, cx| {
+                        composer.clear_attachments(cx);
+                        composer.set_attaching(attach, cx);
+                        composer.restore_item_attachments(keys, paths, cx);
+                    });
+                    self.page.editing_body = true;
+                }
+            }
+            self.page.held = Some(spot);
+            if meanwhile {
+                self.page.meanwhile = Some(spot);
+            }
+            if let Some(problem) = problem {
+                self.problem = Some(problem);
             }
         }
         let title = self.item(&id).map(|item| item.title.clone());
@@ -269,9 +311,13 @@ impl QueueView {
         let id = whole.item.id.clone();
         let mut change = ItemChange { if_updated: base, ..ItemChange::default() };
         let mut paths = Vec::new();
+        let kept_text;
+        let kept_files;
         match spot {
             Spot::Title => {
-                let title = self.title.read(cx).text().trim().to_owned();
+                kept_text = self.title.read(cx).text().to_owned();
+                kept_files = Vec::new();
+                let title = kept_text.trim().to_owned();
                 if title == whole.item.title.trim() {
                     self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
                     self.page.held = self.page.held.filter(|kept| *kept != spot);
@@ -280,8 +326,10 @@ impl QueueView {
                 change.title = Some(title);
             }
             Spot::Body => {
-                let files = self.body_composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect();
-                let (body, carried) = attachments::for_save(self.body.read(cx).text().trim(), files);
+                kept_text = self.body.read(cx).text().to_owned();
+                let files: Vec<(usize, std::path::PathBuf)> = self.body_composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect();
+                kept_files = files.clone();
+                let (body, carried) = attachments::for_save(kept_text.trim(), files);
                 self.page.editing_body = self.page.meanwhile == Some(Spot::Body);
                 if body == whole.body.trim() && carried.is_empty() {
                     self.page.editing_body = false;
@@ -298,6 +346,7 @@ impl QueueView {
         let pasted = crate::pasted::folder(cx);
         let remote = whole.item.computer.is_some() || whole.told;
         let guarded = base.is_some();
+        let target = id.clone();
         self.busy.push(id.clone());
         self.run(
             format!("write-{id}"),
@@ -306,38 +355,50 @@ impl QueueView {
                 client.change_work_item(&id, &change)
             },
             move |this, answer, cx| {
-                this.busy.retain(|busy| busy != &whole.item.id);
+                this.busy.retain(|busy| busy != &target);
+                let showing = matches!(&this.shown, Shown::Item(shown) if shown == &target)
+                    && this.page.filled.as_deref() == Some(target.as_str());
                 match answer {
                     Ok(item) => {
-                        this.page.meanwhile = None;
-                        this.page.held = None;
-                        if spot == Spot::Body {
-                            this.page.editing_body = false;
-                            this.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
-                        }
-                        // (Shown as saved until it's read again, not as it was.)
-                        if let (Some(body), Reading::Ready(shown)) = (saved, &mut this.whole)
-                            && shown.item.id == item.id
-                        {
-                            shown.body = body;
+                        if showing {
+                            this.page.meanwhile = None;
+                            this.page.held = None;
+                            if spot == Spot::Body {
+                                this.page.editing_body = false;
+                                this.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+                            }
+                            // (Shown as saved until it's read again, not as it was.)
+                            if let (Some(body), Reading::Ready(shown)) = (saved, &mut this.whole)
+                                && shown.item.id == item.id
+                            {
+                                shown.body = body;
+                            }
                         }
                         this.took(item, cx);
                     }
                     // Changed meanwhile: said in a line, and what was written stays to save again.
                     Err(kuvo_box::Error::Refused(refusal)) if guarded && refusal.reason.as_deref() == Some("changed-meanwhile") => {
-                        this.page.meanwhile = Some(spot);
-                        this.page.held = None;
-                        if spot == Spot::Body {
-                            this.page.editing_body = true;
+                        if showing {
+                            this.page.meanwhile = Some(spot);
+                            this.page.held = None;
+                            if spot == Spot::Body {
+                                this.page.editing_body = true;
+                            }
+                            this.read_newest(cx);
+                        } else {
+                            this.page.kept.insert((target, spot), KeptField { text: kept_text, files: kept_files, meanwhile: true, problem: None });
                         }
-                        this.read_newest(cx);
                     }
                     // Not saved: why is said, and what was written stays in its field.
                     Err(error) => {
-                        if spot == Spot::Body && this.page.held == Some(spot) {
-                            this.page.editing_body = true;
+                        if showing {
+                            if spot == Spot::Body && this.page.held == Some(spot) {
+                                this.page.editing_body = true;
+                            }
+                            this.problem = Some(said(&error));
+                        } else {
+                            this.page.kept.insert((target, spot), KeptField { text: kept_text, files: kept_files, meanwhile: false, problem: Some(said(&error)) });
                         }
-                        this.problem = Some(said(&error));
                     }
                 }
             },

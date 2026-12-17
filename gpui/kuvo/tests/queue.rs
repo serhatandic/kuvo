@@ -2030,6 +2030,40 @@ mod live {
         assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/labels"), vec![json!({ "add": "Infra" })]);
         assert!(!shown(cx, "queue-sheet"));
     }
+
+    /// A description being saved as another item opens keeps its words for the item it was written
+    /// for, and a refusal or error lands on that item's page only.
+    #[gpui::test]
+    fn a_save_answered_after_another_item_opened_keeps_its_words_for_its_own_item(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        page.update(cx, |page, cx| page.show(Some("item:wqi_234"), cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        cx.simulate_input("My plan for it.");
+        let written = page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned());
+        // Changed elsewhere meanwhile, so the save is refused as changed meanwhile.
+        BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { priority: Some("high".into()), ..ItemChange::default() }).expect("changed meanwhile");
+        // Sent, and another item opened before the box answers (without parking the save first).
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        });
+        cx.run_until_parked();
+        // Nothing of the refused save touches the page now shown.
+        assert!(!shown(cx, "item-meanwhile") && !shown(cx, "queue-problem"));
+        assert_ne!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), written);
+        // Back on its own item, the words it couldn't save are there, offered to save over it.
+        page.update(cx, |page, cx| page.show(Some("item:wqi_234"), cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "item-meanwhile") && page.read_with(cx, |page, _| page.changed_meanwhile()));
+        assert_eq!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), written);
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "");
+        click(cx, "item-save-anyway");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], written.trim());
+        assert!(!shown(cx, "item-meanwhile"));
+    }
 }
 
 #[gpui::test]
