@@ -184,7 +184,7 @@ impl Store {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     }
 
-    pub(crate) fn write_named<T: Serialize>(&self, name: &str, value: &T) -> io::Result<()> {
+    pub(crate) fn write_named<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> io::Result<()> {
         files::write_atomic_unflushed(&self.path(name), &serde_json::to_vec(value)?)
     }
 

@@ -33,7 +33,7 @@ fn with_waiting<T>(apply: impl FnOnce(&mut BTreeMap<String, (Option<Agent>, u64)
             && let Some(kept) = store.read_named::<Vec<Pending>>("tasks.json")
         {
             for entry in kept {
-                let agent = entry.agent.as_deref().and_then(|name| name.parse().ok());
+                let agent: Option<Agent> = entry.agent.as_deref().and_then(|name| name.parse().ok());
                 loaded.insert(entry.key, (agent, entry.at));
             }
         }

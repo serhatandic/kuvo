@@ -37,7 +37,7 @@ fn with_waiting<T>(apply: impl FnOnce(&mut BTreeMap<String, (RoutineKind, u64)>)
             && let Some(kept) = store.read_named::<Vec<Pending>>("routines.json")
         {
             for entry in kept {
-                let Ok(kind) = entry.kind.parse() else { continue };
+                let Ok(kind) = entry.kind.parse::<RoutineKind>() else { continue };
                 loaded.insert(entry.session, (kind, entry.at));
             }
         }
