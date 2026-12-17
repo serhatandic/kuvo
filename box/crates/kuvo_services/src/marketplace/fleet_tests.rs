@@ -2818,6 +2818,43 @@ async fn restore_notes_keeps_the_other_computers_edits_in_recently_deleted() {
 }
 
 #[tokio::test]
+async fn deleting_a_restored_shared_skill_again_keeps_another_computers_conflict_in_recently_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, client, None).await;
+    let skill = install_notes(&studio).await;
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let folder = desk.skills.skills_dir.join(&skill.name);
+    std::fs::write(folder.join("desk.txt"), "desk").unwrap();
+    let edits = tree(&folder);
+    let first = remove_notes(&studio, &skill).await;
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let conflict = desk.skills.skill_trash_entries()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(restore_notes(&studio, &first).await, 200);
+    for _ in 0..2 {
+        assert!(delivered(&studio, &desk).await.is_empty());
+        assert_deleted(&desk, &conflict).await;
+        assert_eq!(tree(&desk.skills.trash_dir.join(&conflict)), edits);
+        assert_eq!(restore_notes(&desk, &conflict).await, 409);
+    }
+    let path = "kuvo/marketplace/skills/kept-notes";
+    let (_, page) = ask_at(&studio, http::Method::GET, path, None).await;
+    let (status, answer) = ask_at(&studio, http::Method::DELETE, path, Some(json!({"was": page["revision"]}))).await;
+    assert_eq!(status, 200, "{answer}");
+    for _ in 0..2 {
+        assert!(delivered(&studio, &desk).await.is_empty());
+        assert_deleted(&desk, &conflict).await;
+        assert_eq!(tree(&desk.skills.trash_dir.join(&conflict)), edits);
+        assert_eq!(restore_notes(&desk, &conflict).await, 409);
+    }
+    a.stop().await;
+    b.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn restore_notes_without_a_library_entry_keeps_the_only_marked_copy() {
     let root = tempfile::tempdir().unwrap();
     let network = network(false);
