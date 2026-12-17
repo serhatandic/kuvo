@@ -119,7 +119,10 @@ impl View {
             .iter()
             .map(|peer| {
                 let said = self.announced.get(&encode(&peer.key)).and_then(|said| said.computer.as_ref());
-                (peer.key, said.and_then(|facts| facts.version.as_deref()))
+                // What it runs, as this computer's own `running_version` is read (not its app's
+                // version, which a Mac from before the app had one doesn't say at all).
+                let version = said.and_then(|facts| facts.kuvo.as_deref().or(facts.version.as_deref()));
+                (peer.key, version)
             })
             .collect()
     }

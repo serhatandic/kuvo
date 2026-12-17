@@ -1462,6 +1462,45 @@ mod announced_tests {
     use super::*;
 
     #[test]
+    fn a_members_version_is_the_kuvo_that_runs_not_its_apps_version() {
+        let run = tempfile::tempdir().unwrap();
+        let roster = Roster {
+            here: Some([1; 32]),
+            main: Some([1; 32]),
+            name: "Here".into(),
+            members: vec![crate::directory::Member {
+                id: None,
+                key: [7; 32],
+                address: Some([8; 16]),
+                name: "Other".into(),
+                kind: crate::session::ComputerKind::Machine,
+            }],
+        };
+        let mut view = Resident::load(run.path().to_owned(), roster, None).view;
+        let peer = view.roster.members[0].clone();
+        let told = view
+            .incoming_announcement(
+                &peer,
+                json!({"at": 1_000, "list": [], "computer": {"kuvo": "0.8.0-beta.66", "version": "0.7.9"}}),
+                1_000,
+            )
+            .expect("a newer announcement");
+        Arc::make_mut(&mut view.announced).insert(encode(&peer.key), told);
+        assert_eq!(view.member_versions(), vec![(peer.key, Some("0.8.0-beta.66"))]);
+
+        // A computer from before it said `kuvo` runs the version it names.
+        let told = view
+            .incoming_announcement(
+                &peer,
+                json!({"at": 2_000, "list": [], "computer": {"version": "0.8.0-beta.65"}}),
+                2_000,
+            )
+            .expect("a newer announcement");
+        Arc::make_mut(&mut view.announced).insert(encode(&peer.key), told);
+        assert_eq!(view.member_versions(), vec![(peer.key, Some("0.8.0-beta.65"))]);
+    }
+
+    #[test]
     fn one_computer_this_box_cant_read_leaves_the_others_bots() {
         let run = tempfile::tempdir().unwrap();
         let bot = json!({"session": "ses_one", "name": "Helper", "kind": "bot", "id": "bot_one"});
