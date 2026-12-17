@@ -647,6 +647,9 @@ pub struct IntegrationAdded {
     pub sign_in: Option<SignIn>,
     #[serde(default, rename = "signInError")]
     pub sign_in_error: Option<String>,
+    /// The integration was saved, but turning it on for this computer failed.
+    #[serde(default, rename = "enableError")]
+    pub enable_error: Option<String>,
     /// Checked: the name is taken there already (a newer box says so beside its kind; an older
     /// one refused the check instead).
     #[serde(default, rename = "nameTaken")]

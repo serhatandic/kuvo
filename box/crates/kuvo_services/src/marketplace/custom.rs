@@ -301,7 +301,7 @@ impl MarketplaceService {
             }
         } else { None };
         let (status, mut value) = self.save_web_app(&app,&duplicates,&unchecked,new_flow && !reuse).await;
-        if status != 200 && let Some(item) = saved_key {
+        if status != 200 && let Some(item) = saved_key.as_ref() {
             // A failed acknowledgement is not proof of a failed write. Never delete
             // an item that another computer may already have installed.
             if self.require_app(&id).is_ok_and(|kept| kept == app) {
@@ -315,7 +315,12 @@ impl MarketplaceService {
         if status == 200 && new_flow {
             value["kind"] = json!("web");
             if let Ok(kept) = self.require_app(&id) && (kept.auth == "open" || kept.vault_header.is_some()) {
-                if let Err(e) = self.connections.enable_here(&kept).await { return conn_pair(e); }
+                // The installation and its key are saved; a local enable failure is
+                // reported beside them, never as a failed add that invites a second save.
+                if let Err(e) = self.connections.enable_here(&kept).await {
+                    if let Some(item) = saved_key.clone() { value["savedKey"] = item; }
+                    value["enableError"] = json!(e.message);
+                }
             }
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {
                 // COMPAT(2027-03-11): Older clients expect a local OAuth attempt whose callback and status they

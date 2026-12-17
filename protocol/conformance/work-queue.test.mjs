@@ -2131,11 +2131,55 @@ test("a waiting Work Queue change the main refuses is kept locally and reported 
     ?.find(entry => entry.notice?.category === "work-queue"), "Lab did not tell of the refused change.", 15000, 100);
   assert.equal(notice.notice.title, "Studio didn't take a Work Queue change");
   assert.equal(notice.notice.data?.session, editor.id);
+  assert.equal(notice.notice.data?.recovery, path.join(queueRoot(lab), "refused", file));
   assert.match(notice.notice.body, /^Studio didn't take a Work Queue change made while it was away: ./);
   await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo Code] Studio didn't take a Work Queue change")),
     () => `The conversation was never told: ${JSON.stringify(lab.agents.prompts())}`, 30000, 100);
   assert.equal(queueRows(ownQueues(studio)).some(row => row.id === id
     || (row.notes ?? []).some(note => note.text === "Checked on Lab.")), false);
+});
+
+test("an oversized queued comment is refused locally and a later edit still arrives once", {
+  timeout: 180000,
+}, async t => {
+  const { studio, lab, main, member } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const first = (await main("POST", items, { operation: "oversize-first", title: "First" }, app)).json.item.id;
+  const second = (await main("POST", items, { operation: "oversize-second", title: "Second" }, app)).json.item.id;
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === second), "Lab didn't get both items.", 15000, 100);
+  const ledger = path.join(queueRoot(studio), "acted.json");
+  write(ledger, JSON.stringify({ formatVersion: 99 }));
+  // A small comment waits while Studio isn't taking acts.
+  const small = await member("PATCH", items + "/" + first, { comment: { text: "Small" } }, app);
+  assert.equal(small.status, 200, small.text);
+  assert.equal(toMain(lab).length, 1);
+  const file = toMain(lab)[0];
+  const original = readJSON(path.join(queueRoot(lab), "to-main", file));
+  // A new oversized comment is refused at once, never staged behind it.
+  const huge = "x".repeat(6_100_000);
+  const refusedNew = await member("PATCH", items + "/" + first, { comment: { text: huge } }, app);
+  assert.equal(refusedNew.status, 413, refusedNew.text);
+  assert.equal(toMain(lab).length, 1);
+  // An oversized entry staged by an older version is permanently refused once delivery
+  // returns, with its recovery copy and a notice.
+  const oversized = { ...original, act: { ...original.act, body: { ...original.act.body, comment: { text: huge } } } };
+  const large = JSON.stringify(oversized);
+  write(path.join(queueRoot(lab), "to-main", file), large);
+  rmSync(ledger);
+  const notice = await until(() => readIf(path.join(lab.home, "run", "notices", "told.json"))
+    ?.find(entry => entry.notice?.category === "work-queue"), "Lab did not tell of the refused oversized change.", 30000, 100);
+  assert.match(notice.notice.body, /too big to send to/);
+  assert.equal(notice.notice.data?.recovery, path.join(queueRoot(lab), "refused", file));
+  assert.equal(readFileSync(path.join(queueRoot(lab), "refused", file), "utf8"), large);
+  await until(() => toMain(lab).length === 0, "Lab kept the oversized entry queued.", 15000, 100);
+  // A later edit to another item still arrives, once.
+  const later = await member("PATCH", items + "/" + second, { comment: { text: "After" } }, app);
+  assert.equal(later.status, 200, later.text);
+  await until(() => queueRows(copyQueues(lab)).find(row => row.id === second)?.notes?.filter(note => note.text === "After").length === 1,
+    "The later edit never reached Lab's copy.", 30000, 100);
+  assert.equal(savedItem(ownQueues(studio), "usr_you", second).notes.filter(note => note.text === "After").length, 1);
+  assert.equal(savedItem(ownQueues(studio), "usr_you", first).notes.length, 0);
 });
 
 test("ordinary revision-aware queue routes and the outbox replay the same decisions", { timeout: 60000 }, async t => {
@@ -2465,7 +2509,8 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(file, JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [
     { id: dead, owner: "usr_you", title: "Old item", status: "todo", created: old, updated: old, removed: old, number: 11,
-      files: [{ name: "old.txt", size: 8, type: "text/plain", at: old.at }] },
+      files: [{ name: "old.txt", size: 8, type: "text/plain", at: old.at }],
+      toolReplies: { "expired-add-retry": { isError: false, text: "Added #11 \"Old item\" as Todo." } } },
     { id: live, owner: "usr_you", title: "New item", status: "todo", created: fresh, updated: fresh, number: 12,
       relations: [{ item: dead, kind: "blocks" }] },
   ] }));
@@ -2485,7 +2530,10 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   assert.equal(existsSync(expiredFiles), false);
   const key = createHash("sha256").update(JSON.stringify([dead])).digest("base64url");
   const fence = path.join(queue, "..", "owned-data", "edit-deletions", key + ".json");
-  assert.deepEqual(JSON.parse(readFileSync(fence, "utf8")), { formatVersion: 1, id: dead, queue: "usr_you", at: old.at });
+  assert.deepEqual(JSON.parse(readFileSync(fence, "utf8")), {
+    formatVersion: 1, id: dead, queue: "usr_you", at: old.at,
+    toolReplies: { "expired-add-retry": { isError: false, text: "Added #11 \"Old item\" as Todo." } },
+  });
   const recover = await ask("POST", "kuvo/data/edits", {
     ref: { kind: "queueItems", id: dead, queue: "usr_you", computer: setup.json.you.key },
     operation: "expired-delete-fence", baseRevision: null, create: true, fields: { title: "Do not recreate" },

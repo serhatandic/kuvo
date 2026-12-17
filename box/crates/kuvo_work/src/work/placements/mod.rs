@@ -52,6 +52,8 @@ const CHUNK_TRIES: u32 = 4;
 /// coding agent isn't there yet.
 const RELEASE_TRIES: u32 = 120;
 const RELEASE_AGAIN: Duration = Duration::from_secs(5);
+/// A first clone or copy may only touch the folder it reserved while it is still empty.
+const FOLDER_HAS_WORK: &str = "the folder has work in it now, so nothing was changed there";
 
 /// Why a placement can't be asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -229,9 +231,13 @@ impl Placements {
         if sessions.is_empty() { return; }
         // (Each on its own: one whose agent isn't there yet never keeps the others waiting.)
         for session in sessions {
-            let engine = engine.clone();
+            let (engine, places) = (engine.clone(), self.clone());
             tokio::spawn(async move {
                 for _ in 0..RELEASE_TRIES {
+                    use kuvo_engine::ProjectPlaces as _;
+                    // A retry took the placement again: it holds the messages until it ends,
+                    // and that later end releases them.
+                    if places.holds(&session) { break; }
                     if matches!(engine.project_ready(&session).await, Ok(true)) { break; }
                     tokio::time::sleep(RELEASE_AGAIN).await;
                 }
@@ -251,6 +257,15 @@ impl Placements {
         let shown = folder.to_string_lossy().into_owned();
         self.update(id, |p| p.directory = Some(shown));
         Some(folder)
+    }
+
+    /// Whether `folder` is empty or not there yet.
+    fn empty(folder: &Path) -> bool {
+        match std::fs::read_dir(folder) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        }
     }
 
     /// Empties `folder` after a first try that failed, keeping it for the sessions in it.
@@ -541,6 +556,11 @@ impl Placements {
     async fn clone_here(&self, placement: &Placement, remote: &str) -> Result<(), String> {
         let reserved = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
         let folder = reserved.clone().unwrap_or_else(|| self.new_folder(&placement.name));
+        // (Anything in the reserved folder now is the person's or an agent's: never empty it.)
+        let started_empty = Self::empty(&folder);
+        if !started_empty {
+            return Err(FOLDER_HAS_WORK.into());
+        }
         self.update(&placement.id, |p| { p.state = State::Cloning; p.how = Some(How::Clone); p.directory = Some(folder.to_string_lossy().into_owned()); });
         let mut given = Map::new();
         given.insert("name".into(), json!(placement.name));
@@ -560,7 +580,11 @@ impl Placements {
             }
             Err((_, why)) => {
                 match reserved {
-                    Some(folder) => { Self::emptied(&folder); self.update(&placement.id, |p| p.how = None); }
+                    Some(folder) => {
+                        // This attempt started with an empty folder: only its own partial work goes.
+                        if started_empty { Self::emptied(&folder); }
+                        self.update(&placement.id, |p| p.how = None);
+                    }
                     None => { self.update(&placement.id, |p| { p.directory = None; p.how = None; }); }
                 }
                 Err(why)
@@ -652,13 +676,17 @@ impl Placements {
     /// first time, then only what's changed since it was last placed here.
     async fn copy_here(&self, placement: &Placement) {
         let id = placement.id.as_str();
+        let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
+        let first = here.is_none() || placement.placed.is_none();
+        let folder = here.unwrap_or_else(|| self.new_folder(&placement.name));
+        // (Anything in the reserved folder now is the person's or an agent's: never overwrite it.)
+        if first && !Self::empty(&folder) {
+            return self.copy_failed(id, FOLDER_HAS_WORK.into());
+        }
         let (Some(link), Some(key)) = (self.link.get().cloned(), decode_exact::<32>(&placement.from)) else {
             self.wait_away(id);
             return;
         };
-        let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
-        let first = here.is_none() || placement.placed.is_none();
-        let folder = here.unwrap_or_else(|| self.new_folder(&placement.name));
         let made_here = !folder.exists();
         let shown = folder.to_string_lossy().into_owned();
         self.update(id, |p| {
@@ -696,6 +724,13 @@ impl Placements {
             }
         };
         let staging = self.staging(id);
+        // (The pull took time: never apply into a folder that gained work meanwhile.)
+        let started_empty = !first || Self::empty(&folder);
+        if first && !started_empty {
+            let _ = std::fs::remove_dir_all(&staging);
+            self.update(id, |p| p.pulling = None);
+            return self.copy_failed(id, FOLDER_HAS_WORK.into());
+        }
         let applied = pack::apply(&part, &staging, &folder, placed.as_ref(), placement.remote.as_deref()).await;
         let applied = match applied {
             Ok(Some(applied)) => applied,
@@ -706,8 +741,9 @@ impl Placements {
                 return;
             }
             Err(why) => {
-                // (A first copy leaves nothing behind; a folder its sessions are in stays, empty.)
-                if first && made_here { let _ = std::fs::remove_dir_all(&folder); } else if first { Self::emptied(&folder); }
+                // (A first copy leaves nothing behind; a folder its sessions are in stays, empty.
+                // Only a folder this attempt started empty, or made, is ever emptied.)
+                if first && made_here { let _ = std::fs::remove_dir_all(&folder); } else if first && started_empty { Self::emptied(&folder); }
                 let _ = std::fs::remove_dir_all(&staging);
                 self.update(id, |p| { p.pulling = None; if first { p.how = None; if made_here { p.directory = None; } } });
                 return self.copy_failed(id, why);
@@ -1118,6 +1154,93 @@ mod tests {
         assert!(looks_again(&waiting, || true) && !looks_again(&waiting, || false));
         waiting.waiting = Some(Waiting { computer: waiting.from.clone(), reason: WaitReason::NoKey });
         assert!(!looks_again(&waiting, || true));
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_cancelled_placement_no_longer_holds_its_sessions() {
+        for state in [State::Failed, State::Cancelled] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("box")).unwrap();
+            let from = encode(&[7u8; 32]);
+            let placement = json!({
+                "id": "plc_holds", "from": from, "source": "/Users/someone/app", "name": "app",
+                "state": state, "sessions": ["ses_held"],
+            });
+            let kept = json!({"formatVersion": 1, "placements": [placement]});
+            std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+            assert!(held_sessions(home.path()).is_empty(), "{state:?}");
+            let here = placements(home.path());
+            use kuvo_engine::ProjectPlaces as _;
+            assert!(!here.holds("ses_held"), "{state:?}");
+            assert!(here.placed("ses_held"));
+        }
+        // Still being got ready (or waiting) holds them.
+        for state in [State::Checking, State::Cloning, State::Waiting] {
+            let mut placement = Placement {
+                id: "plc_holds".into(), from: encode(&[7u8; 32]), source: "/Users/someone/app".into(),
+                name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
+                waiting: None, from_checked: false, current: None, behind_reason: None,
+                env: Env::default(), error: None, placed: None, env_only: false, pulling: None,
+                sessions: vec!["ses_held".into()], bringing: None, brought: None, bring_back: None,
+            };
+            assert!(placement.holds(), "{state:?}");
+            placement.state = State::Ready;
+            assert!(!placement.holds(), "ready");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_keeps_a_folder_with_work_and_holds_its_messages_again() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let folder = home.path().join("reserved");
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("notes.txt");
+        std::fs::write(&note, "agent work\n").unwrap();
+        let placement = json!({
+            "id": "plc_retry", "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
+            "remote": "https://example.invalid/app.git", "directory": folder, "state": "failed",
+            "error": {"code": "clone_failed", "message": "Couldn't clone."}, "sessions": ["ses_held"],
+        });
+        let kept = json!({"formatVersion": 1, "placements": [placement]});
+        std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let here = placements(home.path());
+        use kuvo_engine::ProjectPlaces as _;
+        assert!(!here.holds("ses_held"));
+        let retried = here.retry("plc_retry").unwrap();
+        assert_eq!(retried.state, State::Checking);
+        assert!(here.holds("ses_held"), "a retry holds messages again while it runs");
+        let ended = settled(&here, "plc_retry").await;
+        assert_eq!(ended.state, State::Failed);
+        let error = ended.error.as_ref().expect("a reason");
+        assert_eq!(error.code, FailCode::CloneFailed);
+        assert!(error.message.contains("the folder has work in it now"), "{}", error.message);
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "agent work\n");
+    }
+
+    #[tokio::test]
+    async fn a_first_copy_never_overwrites_a_folder_with_work() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let folder = home.path().join("reserved");
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("notes.txt");
+        std::fs::write(&note, "agent work\n").unwrap();
+        let placement = json!({
+            "id": "plc_copy", "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
+            "directory": folder, "state": "failed", "sessions": ["ses_held"],
+        });
+        let kept = json!({"formatVersion": 1, "placements": [placement]});
+        std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let here = placements(home.path());
+        let failed = here.get("plc_copy").unwrap();
+        here.copy_here(&failed).await;
+        let ended = here.get("plc_copy").unwrap();
+        assert_eq!(ended.state, State::Failed);
+        let error = ended.error.as_ref().expect("a reason");
+        assert_eq!(error.code, FailCode::CopyFailed);
+        assert!(error.message.contains("the folder has work in it now"), "{}", error.message);
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "agent work\n");
     }
 
     #[tokio::test]

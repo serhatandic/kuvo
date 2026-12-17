@@ -1136,7 +1136,7 @@ impl MarketplaceView {
         self.run(
             move |client| client.add_integration(&add, false),
             |this, added, window, cx| match added {
-                Ok(added) if added.saved_key.is_some() => {
+                Ok(added) if added.saved_key.is_some() && added.enable_error.is_none() => {
                     if let Some(Sheet::Add(sheet)) = &mut this.sheet {
                         sheet.chosen = added.saved_key;
                         sheet.key.update(cx, |field,cx| field.set_text(String::new(),cx));
@@ -1156,7 +1156,7 @@ impl MarketplaceView {
                 Ok(added) => {
                     this.close_sheet(cx);
                     this.read_now(cx);
-                    if let Some(why) = &added.sign_in_error {
+                    if let Some(why) = added.sign_in_error.as_ref().or(added.enable_error.as_ref()) {
                         this.problem = Some(why.clone());
                     }
                     // (Where each computer signs in on its own: the sheet of its computers, to sign in on

@@ -103,6 +103,23 @@ impl Acts {
         .await
     }
 
+    /// Whether one of the main's deferred writes fits in peer mail. The same envelope
+    /// `main_call` would send, checked before it is staged.
+    pub(crate) fn main_write_fits_mail(&self, item: &str, body: &Value, id: &str, at: i64) -> bool {
+        let act = Act {
+            id: id.to_owned(),
+            at,
+            item: item.to_owned(),
+            method: Method::Post,
+            action: None,
+            name: None,
+            area: Some(super::items::MAIN_AREA.into()),
+            body: Some(body.clone()),
+            operation: None,
+        };
+        work_queue_mails(json!({"act": act}), at).is_some()
+    }
+
     /// A write made on the main (#5340): the app's request or an agent's tool call (`item`), with
     /// its id kept for each resend. The main's answer, whatever it says.
     pub(crate) async fn main_call(
