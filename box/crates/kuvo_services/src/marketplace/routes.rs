@@ -1247,7 +1247,7 @@ fn install_skill(state: &mut Installations, skill: InstalledSkill) {
 // identify this installation, even when Restore brought back identical bytes.
 fn installation_revision(state: &Installations, skill: &InstalledSkill) -> String {
     let revision = skill_revision(skill);
-    match state.removed_skills.iter().flatten().find(|r| r.name == skill.name && r.restored == Some(true)) {
+    match state.removed_skills.iter().flat_map(|list| list.iter().rev()).find(|r| r.name == skill.name && r.restored == Some(true)) {
         Some(r) => sha256_hex(format!("{revision}:{}", r.key).as_bytes()),
         None => revision,
     }
