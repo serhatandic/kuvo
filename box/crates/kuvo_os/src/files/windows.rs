@@ -630,7 +630,7 @@ pub fn remove_idle_file(
     relative: &Path,
     expected: &super::FileStamp,
 ) -> io::Result<bool> {
-    remove_checked_file(anchor, relative, expected, 0, |_| Ok(true))
+    remove_checked_file(anchor, relative, expected, 0, false, |_| Ok(true))
 }
 
 /// Verify the contents on the same exclusive handle marked for deletion.
@@ -641,7 +641,7 @@ pub fn remove_verified_file(
     verify: impl FnOnce(&File) -> io::Result<bool>,
 ) -> io::Result<bool> {
     use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
-    remove_checked_file(anchor, relative, expected, FILE_READ_DATA, verify)
+    remove_checked_file(anchor, relative, expected, FILE_READ_DATA, true, verify)
 }
 
 fn remove_checked_file(
@@ -649,6 +649,7 @@ fn remove_checked_file(
     relative: &Path,
     expected: &super::FileStamp,
     access: u32,
+    retryable: bool,
     verify: impl FnOnce(&File) -> io::Result<bool>,
 ) -> io::Result<bool> {
     use std::path::Component;
@@ -674,7 +675,15 @@ fn remove_checked_file(
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
     {
-        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+            if retryable {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "The file is in use by another program.",
+                ));
+            }
+            return Ok(false);
+        }
         result => result?,
     };
     let file = single_file(file)?;
