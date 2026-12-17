@@ -1480,6 +1480,84 @@ mod live {
     }
 
     #[gpui::test]
+    fn reverting_a_held_profile_edit_sends_the_saved_text(cx: &mut TestAppContext) {
+        let local = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        let saved = page.read_with(cx, |page, _| page.bot().unwrap().job.clone());
+        local.move_bot("bot_docs", "studio-mini");
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text("New description", cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        // Typing the saved text back replaces the held edit at the box; it is not
+        // skipped just because it matches what is saved there.
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text(&saved, cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![
+            json!({"jobLine":"New description"}),
+            json!({"jobLine":saved}),
+        ]);
+    }
+
+    #[gpui::test]
+    fn a_refused_held_profile_edit_stays_unsent_on_blur_and_retries_on_enter(cx: &mut TestAppContext) {
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text("New description", cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        // The list catches up: the bot lives on devbox and the box holds the edit for it.
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| {
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        // Blurring does not send the held edit again.
+        click(cx, "bot-tab-job");
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        assert!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").is_empty());
+        // devbox refuses it: the words stay, marked unsaved, so blur doesn't resend but Enter retries.
+        local.refuse_bot_edit("bot_docs", "devbox", "The description is too long.");
+        page.update(cx, |page, cx| {
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        cx.run_until_parked();
+        assert!(shown(cx, "bot-edit-error"));
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        assert!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").is_empty());
+        click(cx, "bot-job-line");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        assert!(!shown(cx, "bot-edit-error"));
+    }
+
+    #[gpui::test]
     fn a_queued_profile_field_is_not_lost_without_warning_on_reopen(app: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));

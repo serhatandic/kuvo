@@ -224,13 +224,16 @@ impl ProfileField {
 
     // Like an inline message edit, a bot field can intentionally be cleared.
     // Each field has its own slot so one save can't retire another draft.
-    fn slot(self, bot: &str) -> SentEdit {
-        let key = match self {
+    fn key(self) -> &'static str {
+        match self {
             Self::Name => "name",
             Self::Job => "jobLine",
             Self::Instructions => "jobDetails",
-        };
-        SentEdit::new(&format!("bot:{bot}:{key}"))
+        }
+    }
+
+    fn slot(self, bot: &str) -> SentEdit {
+        SentEdit::new(&format!("bot:{bot}:{}", self.key()))
     }
 
     fn unsaved(self, generation: u64) -> FieldError {
@@ -1390,12 +1393,24 @@ impl BotsView {
             [Some(name), None, None]
         };
         let confirmed = self.bot().is_some() && !self.read_only();
+        let box_holds = self.held(&id).and_then(|held| held.change.as_ref())
+            .map(|change| ProfileField::ALL.map(|key| change.contains_key(key.key())))
+            .unwrap_or([false; 3]);
         let draft = self.profiles.entry(id.clone()).or_insert_with(|| ProfileField::ALL.map(|key| {
             let Some(edit) = key.slot(&id).read(cx) else { return FieldDraft::default() };
             // Restore as a draft, never a request to send on navigation.
             FieldDraft { text: edit.words, generation: 1, error: Some(key.unsaved(1)), ..Default::default() }
         }));
-        for ((key, field), saved) in ProfileField::ALL.into_iter().zip(draft).zip(values) {
+        for (((key, field), saved), box_holds) in ProfileField::ALL.into_iter().zip(draft).zip(values).zip(box_holds) {
+            // Once the box no longer holds the edit, its computer either took it or refused
+            // it. Keep the words unsent and marked unsaved, so a blur doesn't send them again
+            // while Enter or Save can retry.
+            if field.pending.is_none() && field.queued.is_none() && !box_holds
+                && let Some(held) = field.held.take()
+                && saved.as_deref() != Some(held.as_str())
+            {
+                field.error = Some(key.unsaved(field.generation));
+            }
             // The window may have closed while the computer was accepting the edit.
             if confirmed && field.pending.is_none() && field.queued.is_none()
                 && field.generation != field.clean_generation && saved.as_ref() == Some(&field.text)
@@ -1455,6 +1470,7 @@ impl BotsView {
                     draft.saved.clone().unwrap_or_default()
                 };
                 draft.queued = None;
+                draft.held = None;
                 draft.error = None;
                 self.draw_profile_fields(cx);
                 cx.notify();
@@ -1554,7 +1570,7 @@ impl BotsView {
         // Save one field at a time so a refusal leaves other fields free to save.
         let Some((field, state, save)) = ProfileField::ALL.into_iter().zip(draft).find_map(|(field, state)| {
             let save = state.queued.take()?;
-            if state.saved.as_deref() == Some(&save.text) {
+            if state.held.is_none() && state.saved.as_deref() == Some(&save.text) {
                 if state.generation == save.generation {
                     field.forget(id, &state.text, cx);
                     state.clean_generation = state.generation;
