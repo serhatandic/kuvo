@@ -997,14 +997,14 @@ impl Writer {
             published.commit();
             document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
-            Ok(answer)
+            Ok::<_, Refusal>(answer)
         })
         .await
-        .map_err(internal)?;
+        .map_err(internal)??;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
             feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
         });
-        answer
+        Ok(answer)
     }
 
     fn new_row(

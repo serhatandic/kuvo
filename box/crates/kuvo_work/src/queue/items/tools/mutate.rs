@@ -560,12 +560,12 @@ impl Writer {
             published.commit();
             document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
-            Ok((answer, item.id))
-        }).await.map_err(internal)?;
+            Ok::<_, Refusal>((answer, item.id))
+        }).await.map_err(internal)??;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
             feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
         });
-        added
+        Ok(added)
     }
 }
 
