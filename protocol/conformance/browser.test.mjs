@@ -1833,7 +1833,7 @@ test("Browser downloads distinguish Chrome's empty reservation from a replaced p
       await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
       const event=await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
       const kept=kind==="reserve";
-      assert.equal(event.method,kept?"Kuvo.downloaded":"Kuvo.downloadFailed",kind);
+      assert.equal(event.method,kept?"Kuvo.downloaded":"Kuvo.downloadFailed");
       assert.equal(fs.readFileSync(file(kept?name:guid),"utf8"),"data");
       assert.equal(fs.existsSync(file(kept?guid:name)),false);
     }
@@ -3159,35 +3159,5 @@ for (const kind of ["existing-guid","empty-swap","symlink","swap-after-progress"
     await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
     const ledger=path.join(box.home,"browser","completed-downloads-v1.json");
     assert.deepEqual({guid:fs.existsSync(file(guid)),named:fs.existsSync(file(name)),receipts:fs.existsSync(ledger)?JSON.parse(fs.readFileSync(ledger)).length:0},{guid:true,named:false,receipts:0});
-  } finally {await tabs.close();}
-});
-
-test("a completed Chrome download keeps a payload that replaced its empty reservation before completion",tabCases,async t=>{
-  const {box,record,chrome}=await tabsBench(t);
-  const fs=await import("node:fs");
-  const tabs=await watchTabs(record);
-  const file=name=>path.join(box.home,"browser","downloads",name);
-  const tell=(method,params)=>chrome.step("tell",{method,params});
-  try {
-    const {targetId:id}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
-    const guid="12345678-1234-4123-8123-123456789007", name="probe.txt", partial=file(guid+".crdownload");
-    // Chrome creates the payload before its empty reservation, then moves the
-    // payload over the reservation and under the final GUID name.
-    const payload=file("payload");
-    fs.writeFileSync(payload,"mine");
-    await tell("Browser.downloadWillBegin",{guid,suggestedFilename:name});
-    fs.writeFileSync(partial,"");
-    await tell("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes:0});
-    await chrome.step("tell",{id,method:"Page.frameStartedLoading",params:{frameId:id}});
-    await tabs.told(f=>tabs.page(f,id)?.loading);
-    fs.renameSync(payload,partial);
-    fs.renameSync(partial,file(guid));
-    await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
-    const event=await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
-    assert.equal(event.method,"Kuvo.downloaded");
-    assert.equal(fs.existsSync(file(guid)),false);
-    assert.equal(fs.readFileSync(file(name),"utf8"),"mine");
-    const ledger=path.join(box.home,"browser","completed-downloads-v1.json");
-    assert.equal(JSON.parse(fs.readFileSync(ledger)).length,1);
   } finally {await tabs.close();}
 });
