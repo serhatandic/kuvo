@@ -593,7 +593,10 @@ pub async fn run(
         },
     )
     .await?;
+    // (Sign-ins under way, as Chief's getting-started checklist shows them.)
+    let signing_in = kuvo_work::accounts::SigningIn::default();
     kuvo_work::accounts::SignIn::new(&home.join("run"), &work_queue)
+        .with_signing_in(signing_in.clone())
         .with_engine(engine.clone())
         .with_limits(limits.clone())
         .with_name({
@@ -860,6 +863,7 @@ pub async fn run(
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
     );
     bots.set_vault(vault.clone());
+    bots.set_signing_in(signing_in);
     bots.register(&mut routes, Some(resident_marketplace.service.clone()));
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
