@@ -303,6 +303,23 @@ fn a_browser_that_isnt_running_says_so_and_is_tried_again(cx: &mut TestAppContex
     assert_eq!(address(&view, cx), "example.com/agent");
 }
 
+/// Its box says why its browser couldn't start (Kuvo.error): the panel shows that failure, as it
+/// shows any it couldn't reach, and the closed socket doesn't turn it into a plain disconnect.
+#[gpui::test]
+fn a_browser_that_fails_to_start_shows_the_boxes_error_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    let said = "Chrome couldn’t start.";
+    stand_in.browser_says("Kuvo.error", json!({ "kind": "failed", "message": said }));
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Failed(said.into()));
+    assert!(cx.debug_bounds("browser-failed").is_some());
+    assert!(cx.debug_bounds("browser-bar").is_none());
+    assert!(cx.debug_bounds("browser-disconnected").is_none());
+    assert_eq!(stand_in.browser_opened().0, 1, "a failed start isn't reopened on its own");
+}
+
 /// A box that answered the live view's request plainly (a way that didn't carry its socket, as
 /// another computer's did, #5240): its computer's browser can't be shown, said plainly with its name,
 /// never in the route's own words; Try Again opens it once its box takes the socket.
