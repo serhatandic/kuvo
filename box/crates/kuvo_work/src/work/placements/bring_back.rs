@@ -184,7 +184,7 @@ impl Placements {
             if let Ok(mut running) = placements.running.lock() { running.remove(&record.back.id); }
         });
         if let Ok(mut running) = self.running.lock() {
-            running.insert(id.clone(), Running { abort: task.abort_handle(), cancel: Arc::new(AtomicBool::new(false)) });
+            running.insert(id.clone(), Running { abort: task.abort_handle(), cancel: Arc::new(AtomicBool::new(false)), writing: Arc::new(AtomicBool::new(false)) });
         }
         Ok(self.bring_back_record(&id).unwrap_or_else(|| fresh_record(computer, directory, id)))
     }

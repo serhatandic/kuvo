@@ -452,17 +452,42 @@ fn put_file(from: &Path, to: &Path, exec: bool) -> io::Result<()> {
 /// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
 /// working files. `staging` is this placement's own folder to unpack in. None where `folder`
 /// changed here since it was placed (while the pack came, say): it's left as it is.
-pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>) -> Result<Option<Applied>, String> {
+#[cfg(test)]
+type ApplyHold = (PathBuf, tokio::sync::mpsc::UnboundedSender<()>, tokio::sync::oneshot::Receiver<()>);
+
+#[cfg(test)]
+static APPLY_HOLD: std::sync::Mutex<Option<ApplyHold>> = std::sync::Mutex::new(None);
+
+/// Test-only: pauses the next `apply` for `folder` right after commits are checked out.
+#[cfg(test)]
+pub(super) fn hold_apply_at(folder: &Path) -> (tokio::sync::mpsc::UnboundedReceiver<()>, tokio::sync::oneshot::Sender<()>) {
+    let (reached, reached_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    if let Ok(mut slot) = APPLY_HOLD.lock() {
+        *slot = Some((folder.to_owned(), reached, release_rx));
+    }
+    (reached_rx, release)
+}
+
+pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
+    let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
     let unpacked = staging.join("unpacked");
     let (pack_, unpacked_, unpack_cancel) = (pack.to_owned(), unpacked.clone(), cancel.clone());
     let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-    if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
+    if cancelled(&cancel) {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return Err("The placement was cancelled.".into());
+    }
     // (Looked at again just before anything here is written: a session's edits since stay.)
     if let Some(placed) = placed && own_changes(folder, placed).await {
         let _ = std::fs::remove_dir_all(&unpacked);
         return Ok(None);
+    }
+    if cancelled(&cancel) {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return Err("The placement was cancelled.".into());
     }
     let previous = placed.map(|placed| &placed.files);
     let first = previous.is_none() && !folder.join(".git").exists();
@@ -476,6 +501,14 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
             return Err("The placement was cancelled.".into());
         }
         put_file(&folder.join(path), &keep.join(path), entry.exec).map_err(|_| format!("{path} isn't here as it was: copy it again."))?;
+    }
+    if !staged_target && let Some(writing) = &writing {
+        writing.store(true, Ordering::SeqCst);
+        if cancelled(&cancel) {
+            let _ = std::fs::remove_dir_all(&unpacked);
+            let _ = std::fs::remove_dir_all(&keep);
+            return Err("The placement was cancelled.".into());
+        }
     }
     let bundle = unpacked.join("bundle").to_string_lossy().into_owned();
     if manifest.git {
@@ -503,17 +536,26 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     } else {
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
+    #[cfg(test)]
+    {
+        let hold = match APPLY_HOLD.lock() {
+            Ok(mut slot) => match slot.take() {
+                Some((at, reached, release)) if at == folder => Some((reached, release)),
+                other => { *slot = other; None }
+            },
+            Err(_) => None,
+        };
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            let _ = release.await;
+        }
+    }
     // Put back as the commit has it (or take away) what's no longer changed there.
     let mut back: BTreeSet<&str> = manifest.files.iter().filter(|(_, entry)| entry.digest == DELETED).map(|(path, _)| path.as_str()).collect();
     for path in previous.into_iter().flat_map(BTreeMap::keys) {
         if manifest.files.get(path).is_none_or(|entry| entry.digest == DELETED) { back.insert(path); }
     }
     for path in back.into_iter().filter(|path| safe_path(path)) {
-        if cancelled(&cancel) {
-            let _ = std::fs::remove_dir_all(&unpacked);
-            let _ = std::fs::remove_dir_all(&keep);
-            return Err("The placement was cancelled.".into());
-        }
         let tracked = match manifest.head.as_deref().filter(|_| manifest.git) {
             Some(head) => git(folder, &["cat-file", "-e", &format!("{head}:{path}")], &[]).await.is_some(),
             None => false,
@@ -524,31 +566,14 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
             let _ = std::fs::remove_file(folder.join(path));
         }
     }
-    let staged_target = folder.starts_with(staging);
-    let (folder_, keep_, unpacked_, files, cancel_) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone(), cancel.clone());
+    let (folder_, keep_, unpacked_, files) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone());
     tokio::task::spawn_blocking(move || -> io::Result<()> {
         for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
-            if cancelled(&cancel_) {
-                if staged_target {
-                    let _ = std::fs::remove_dir_all(&folder_);
-                    if let Some(parent) = folder_.parent()
-                        && parent.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".kuvo-placing-"))
-                    {
-                        let _ = std::fs::remove_dir(parent);
-                    }
-                }
-                return Err(stopped());
-            }
             let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
             put_file(&from, &folder_.join(path), entry.exec)?;
         }
         Ok(())
     }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-    if cancelled(&cancel) {
-        let _ = std::fs::remove_dir_all(&unpacked);
-        let _ = std::fs::remove_dir_all(&keep);
-        return Err("The placement was cancelled.".into());
-    }
     let _ = std::fs::remove_dir_all(&unpacked);
     let _ = std::fs::remove_dir_all(&keep);
     Ok(Some(Applied {
@@ -622,7 +647,7 @@ mod tests {
         let source = mac.to_str().unwrap();
 
         let first = build(&home, source, "x", &Ask::default()).await.unwrap();
-        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false))).await.unwrap().unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false)), None).await.unwrap().unwrap();
         let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
 
         // The Mac edits; a refresh is packed, and meanwhile a session here edits the same file.
@@ -630,13 +655,13 @@ mod tests {
         let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
         let refresh = build(&home, source, "x", &ask).await.unwrap();
         std::fs::write(there.join("README.md"), "the session's edit\n").unwrap();
-        let kept = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false))).await.unwrap();
+        let kept = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await.unwrap();
         assert!(kept.is_none());
         assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the session's edit\n");
 
         // Nothing changed here: it goes.
         std::fs::write(there.join("README.md"), "app\n").unwrap();
-        let went = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false))).await.unwrap();
+        let went = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await.unwrap();
         assert!(went.is_some());
         assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the mac's edit\n");
     }
@@ -689,7 +714,7 @@ mod tests {
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
         let source = mac.to_str().unwrap();
         let first = build(&home, source, "x", &Ask::default()).await.unwrap();
-        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false))).await.unwrap().unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false)), None).await.unwrap().unwrap();
         let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
 
         // A session here edits the committed .env; the Mac commits something else.
@@ -699,7 +724,7 @@ mod tests {
         git(&["commit", "-qam", "second"]);
         let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
         let refresh = build(&home, source, "x", &ask).await.unwrap();
-        let _ = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false))).await;
+        let _ = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await;
         assert_eq!(std::fs::read_to_string(there.join(".env")).unwrap(), "MODE=sandbox\n");
     }
 }
