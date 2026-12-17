@@ -152,16 +152,22 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
-        let path = Fence::Deleted.path(&store, id);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let reply = json!({"isError": false, "text": "Added #11 \"Old item\" as Todo."});
+        let run = store.root.parent().unwrap();
         let record = Fields::from_iter([
             ("id".into(), id.into()),
             ("queue".into(), "usr_you".into()),
             ("at".into(), json!(1)),
             ("toolReplies".into(), json!({"expired-add-retry": reply.clone()})),
         ]);
-        std::fs::write(&path, serde_json::to_vec(&RECEIPT.encode(record)).unwrap()).unwrap();
+        let path = Fence::Deleted.path(&store, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&RECEIPT.encode(record.clone())).unwrap()).unwrap();
+        assert!(super::super::super::fences::write_tool_replies(&store, id, &record["toolReplies"]).is_ok());
+        assert_eq!(kept(&store, &[], "expired-add-retry").ok().flatten(), Some((reply.clone(), id.to_owned())));
+        // A damaged fence file in a fence folder does not refuse the retry.
+        std::fs::write(run.join("owned-data/edit-deletions/!damaged.json"), b"broken").unwrap();
+        std::fs::write(run.join("owned-data/edit-departures/!damaged.json"), b"broken").ok();
         assert_eq!(kept(&store, &[], "expired-add-retry").ok().flatten(), Some((reply, id.to_owned())));
     }
 }
