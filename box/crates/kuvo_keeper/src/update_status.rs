@@ -472,8 +472,9 @@ fn append_event(home: &Home, event: &Value) -> io::Result<()> {
 fn append_line(path: &Path, event: &Value, limit: u64) -> io::Result<()> {
     let length = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && meta.len() >= limit => {
-            let rotated = path.with_file_name(format!("{}.1", path.file_name().unwrap_or_default().to_string_lossy()));
-            files::replace_synced(path, &rotated)?;
+            let mut rotated = path.as_os_str().to_os_string();
+            rotated.push(".1");
+            files::replace_synced(path, &std::path::PathBuf::from(rotated))?;
             0
         }
         Ok(meta) if meta.is_file() => files::read(path)?
