@@ -141,10 +141,18 @@ const LAST_RETRY: Duration = Duration::from_secs(60);
 /// What the keeper did since this computer last said: it runs apart, so the next run says it
 /// from the append-only steps log (`run/update-steps.jsonl`).
 pub(super) fn updates(home: &Path, analytics: &Analytics) {
+    if !analytics.status().sending {
+        return;
+    }
     let run = home.join("run");
     let seen_file = analytics.store().folder().join("update-seen");
     let journal = kuvo_store::files::read(&run.join("update-steps.jsonl")).ok().flatten().unwrap_or_default();
-    let mut seen: usize = kuvo_store::files::text_of(&seen_file).and_then(|text| text.trim().parse().ok()).unwrap_or(0);
+    // No offset yet (a fresh start, or sharing was off): what is already in the log was written
+    // while sharing wasn't on, so start from its end and skip it.
+    let Some(mut seen) = kuvo_store::files::text_of(&seen_file).and_then(|text| text.trim().parse::<usize>().ok()) else {
+        let _ = kuvo_store::files::write_atomic_unflushed(&seen_file, journal.len().to_string().as_bytes());
+        return;
+    };
     if seen > journal.len() {
         // The log was rotated or replaced: read it from the start.
         seen = 0;
@@ -704,7 +712,6 @@ mod tests {
         let home = kuvo_store::home::Home::new(home_path.clone()).unwrap();
         let (analytics, _) =
             Analytics::start(home_path.join("run/analytics"), test_config(&url));
-        analytics.change(None, true).await.unwrap();
         let steps = || {
             events
                 .lock()
@@ -714,6 +721,21 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
+        let seen_file = home_path.join("run/analytics/update-seen");
+
+        // While sharing is off nothing is read or written, even when update steps wait.
+        note_prepared(&home, 1_700_000_000_000, "0.8.0-beta.60", "0.8.0-beta.61").unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        assert!(steps().is_empty());
+        assert!(!seen_file.exists(), "nothing written while sharing is off");
+
+        // Turning sharing on skips lines written while it was off, then reads new ones.
+        analytics.change(None, true).await.unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        assert!(steps().is_empty(), "lines from while sharing was off are not sent");
+        assert_eq!(std::fs::read_to_string(&seen_file).unwrap().trim(), std::fs::metadata(home_path.join("run/update-steps.jsonl")).unwrap().len().to_string());
 
         // Failed feed checks and failed staging attempts are not update steps.
         note_check(
@@ -784,6 +806,28 @@ mod tests {
                 ("health_failed".into(), "0.8.0-beta.62".into(), "0.8.0-beta.63".into()),
                 ("rolled_back".into(), "0.8.0-beta.62".into(), "0.8.0-beta.63".into()),
             ]
+        );
+
+        // Turning sharing off clears the offset, and lines added while it's off are skipped when
+        // it comes back on; only lines appended after that are sent.
+        analytics.change(Some(false), false).await.unwrap();
+        assert!(!seen_file.exists(), "turning sharing off clears update-seen");
+        note_prepared(&home, 1_700_000_007_000, "0.8.0-beta.63", "0.8.0-beta.64").unwrap();
+        updates(&home_path, &analytics);
+        assert!(!seen_file.exists(), "nothing written while sharing is off");
+        analytics.change(Some(true), false).await.unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        assert_eq!(steps().len(), 4, "a line written while off is not sent later");
+        note_prepared(&home, 1_700_000_008_000, "0.8.0-beta.64", "0.8.0-beta.65").unwrap();
+        updates(&home_path, &analytics);
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        let got = steps();
+        assert_eq!(got.len(), 5);
+        assert_eq!(
+            (&got[4]["properties"]["step"], &got[4]["properties"]["from_version"], &got[4]["properties"]["to_version"]),
+            (&json!("prepared"), &json!("0.8.0-beta.64"), &json!("0.8.0-beta.65"))
         );
     }
 

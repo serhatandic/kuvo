@@ -35,6 +35,7 @@ const DURABLE: &[&str] = &[
     "system_operation_failed",
     "system_stalled",
     "agent_crashed",
+    "update_step",
 ];
 
 /// Why a computer doesn't send.
@@ -598,9 +599,10 @@ impl Sender {
         self.queue.clear();
         self.due = None;
         let _ = self.store.keep_queue(&[]);
-        let _ = self.store.keep_limits(&[]);
+        crate::limits::forget(&self.store);
         crate::routines::forget(&self.store);
         crate::tasks::forget(&self.store);
+        let _ = self.store.remove_named("update-seen");
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {

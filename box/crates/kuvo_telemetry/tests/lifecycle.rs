@@ -117,17 +117,40 @@ async fn routine_and_task_finishes_survive_a_restart_and_are_cleared_when_off() 
     assert_eq!(since(&events, "routine_finished")[0]["properties"]["status"], "failed");
     assert_eq!(since(&events, "agent_task_finished")[0]["properties"]["status"], "failed");
 
-    // Turning sharing off clears state that waited for a finish.
+    // Pending limits store only the fixed agent word and a hash of the model id, never the raw
+    // model or provider.
+    const MODEL_MARKER: &str = "zq7-own-model";
+    kuvo_telemetry::limits::limited("ses_pending_limit", Some(Agent::Claude), MODEL_MARKER);
+    let kept_limits = std::fs::read_to_string(folder.join("limits.json")).unwrap();
+    assert!(!kept_limits.contains(MODEL_MARKER), "{kept_limits}");
+    assert!(!kept_limits.contains("claude-code"), "{kept_limits}");
+    let parsed: Value = serde_json::from_str(&kept_limits).unwrap();
+    assert_eq!(parsed[0]["agent"], "claude");
+    assert!(parsed[0]["model_hash"].as_str().is_some_and(|hash| !hash.is_empty()));
+
+    // Turning sharing off clears state that waited for a finish, and pending limits in memory
+    // and on disk together.
     kuvo_telemetry::routines::started("ses_pending", RoutineKind::Repeating, None);
     kuvo_telemetry::tasks::started("ses_pending_task", Some(Agent::Codex));
     analytics.change(Some(false), false).await.unwrap();
     assert!(!folder.join("routines.json").exists() && !folder.join("tasks.json").exists());
+    assert!(!folder.join("limits.json").exists());
     analytics.flush().await;
     let count = events.lock().unwrap().len();
     kuvo_telemetry::routines::ended("ses_pending", true);
     kuvo_telemetry::tasks::finished("ses_pending_task", Some(Agent::Codex), TaskStatus::Completed, 0);
+    assert!(kuvo_telemetry::limits::followed("ses_pending_limit", Some(Agent::Claude), MODEL_MARKER).is_none());
     analytics.flush().await;
     assert_eq!(events.lock().unwrap().len(), count);
+
+    // Back on: the cleared pending limit is gone, and a new one writes only its own entry (not the
+    // old in-memory one back to disk).
+    analytics.change(Some(true), false).await.unwrap();
+    analytics.flush().await;
+    assert!(since(&events, "limit_followed").is_empty());
+    kuvo_telemetry::limits::limited("ses_new_limit", Some(Agent::Codex), "gpt-x");
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(folder.join("limits.json")).unwrap()).unwrap();
+    assert!(kept.as_array().unwrap().iter().all(|entry| entry["session"] != "ses_pending_limit"), "{kept}");
 
     // Give the sender a moment to finish its last flush before the folder is removed.
     tokio::time::sleep(Duration::from_millis(20)).await;

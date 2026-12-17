@@ -45,16 +45,6 @@ pub fn random_id() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// A turn that stopped at a limit, waiting to see how the next turn you start follows it; kept
-/// across restarts while analytics are on, never sent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingLimit {
-    pub session: String,
-    pub provider: String,
-    pub model: String,
-    pub at: u64,
-}
-
 /// The switch as this computer keeps it for itself: whether it's on (never set: on), whether
 /// the first-launch note was shown here, and an "off" made here that the setup hasn't taken yet
 /// (`pending_off`); or there but unreadable, which is off.
@@ -159,22 +149,6 @@ impl Store {
             switch.insert("pendingOff".into(), serde_json::to_value(pending)?);
         }
         files::write_atomic(&self.path("switch.json"), &serde_json::to_vec(&switch)?)
-    }
-
-    /// The turns waiting after a limit to report how it was followed.
-    pub fn limits(&self) -> Vec<PendingLimit> {
-        files::read(&self.path("limits.json"))
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn keep_limits(&self, limits: &[PendingLimit]) -> io::Result<()> {
-        if limits.is_empty() {
-            return self.remove_named("limits.json");
-        }
-        self.write_named("limits.json", limits)
     }
 
     pub(crate) fn read_named<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {

@@ -23,13 +23,9 @@ use crate::{
     session::{FinishedTool, LimitScope, ModelRef, Outcome, TextKind, TurnEvent, TurnInput, TurnKind, Usage},
 };
 
-/// What the last turn of a conversation that stopped at a limit ran on, and when (kept on disk
-/// across restarts while analytics are on); and when each agent's program last ended under a turn.
-static AFTER: std::sync::Mutex<Afters> = std::sync::Mutex::new(Afters {
-    limits: BTreeMap::new(),
-    crashes: BTreeMap::new(),
-    limits_loaded: false,
-});
+/// When each agent's program last ended under a turn.
+static AFTER: std::sync::Mutex<Afters> =
+    std::sync::Mutex::new(Afters { crashes: BTreeMap::new() });
 
 /// Each conversation's agent, as its last turn ran it, for what's counted outside a turn's
 /// events (its asks, approvals and reverts).
@@ -45,52 +41,8 @@ pub(crate) fn agent_in(session: &str) -> Option<catalog::Agent> {
     AGENTS.lock().ok()?.get(session).copied()
 }
 
-struct LimitAfter {
-    model: ModelRef,
-    at: u64,
-}
-
 struct Afters {
-    limits: BTreeMap<String, LimitAfter>,
     crashes: BTreeMap<&'static str, Instant>,
-    limits_loaded: bool,
-}
-
-fn telemetry_store() -> Option<&'static kuvo_telemetry::store::Store> {
-    let analytics = kuvo_telemetry::send::current()?;
-    analytics.status().sending.then(|| analytics.store())
-}
-
-fn load_limits(after: &mut Afters) {
-    if after.limits_loaded {
-        return;
-    }
-    let Some(store) = telemetry_store() else { return };
-    after.limits_loaded = true;
-    for pending in store.limits() {
-        after.limits.insert(
-            pending.session,
-            LimitAfter {
-                model: ModelRef { provider: pending.provider, id: pending.model, variant: None },
-                at: pending.at,
-            },
-        );
-    }
-}
-
-fn save_limits(after: &Afters) {
-    let Some(store) = telemetry_store() else { return };
-    let limits: Vec<_> = after
-        .limits
-        .iter()
-        .map(|(session, limit)| kuvo_telemetry::store::PendingLimit {
-            session: session.clone(),
-            provider: limit.model.provider.clone(),
-            model: limit.model.id.clone(),
-            at: limit.at,
-        })
-        .collect();
-    let _ = store.keep_limits(&limits);
 }
 
 pub(crate) struct TurnFacts {
@@ -385,34 +337,17 @@ impl TurnFacts {
     fn after(&self, agent: Option<catalog::Agent>, outcome: Option<&Outcome>) {
         let Ok(mut after) = AFTER.lock() else { return };
         let limited = matches!(outcome, Some(Outcome::Failed(error)) if error.limit.is_some());
-        if kuvo_telemetry::send::sending() {
-            load_limits(&mut after);
-            if limited {
-                after.limits.insert(
-                    self.session.clone(),
-                    LimitAfter { model: self.model.clone(), at: kuvo_telemetry::send::now_ms() },
-                );
-                if after.limits.len() > 256 {
-                    after.limits.pop_first();
-                }
-                save_limits(&after);
-            } else if self.started_by == Some(StartedBy::User)
-                && let Some(limit) = after.limits.remove(&self.session)
-            {
-                let choice = if who(&limit.model).0 != agent {
-                    catalog::LimitChoice::SwitchedAgent
-                } else if limit.model.id != self.model.id {
-                    catalog::LimitChoice::SwitchedModel
-                } else {
-                    catalog::LimitChoice::Waited
-                };
-                kuvo_telemetry::record(catalog::LimitFollowed {
-                    agent,
-                    choice: Some(choice),
-                    after_ms: Ms::new(kuvo_telemetry::send::now_ms().saturating_sub(limit.at)),
-                });
-                save_limits(&after);
-            }
+        if limited {
+            kuvo_telemetry::limits::limited(&self.session, agent, &self.model.id);
+        } else if self.started_by == Some(StartedBy::User)
+            && let Some((choice, after_ms)) =
+                kuvo_telemetry::limits::followed(&self.session, agent, &self.model.id)
+        {
+            kuvo_telemetry::record(catalog::LimitFollowed {
+                agent,
+                choice: Some(choice),
+                after_ms: Ms::new(after_ms),
+            });
         }
         let Some(name) = agent.map(kuvo_telemetry::values::Word::text) else { return };
         match outcome {
@@ -538,10 +473,9 @@ pub(crate) fn provider_changed(kind: AgentKind, connected: bool) {
 
 #[cfg(test)]
 pub(crate) fn reload_limits_for_test() {
+    kuvo_telemetry::limits::reload();
     if let Ok(mut after) = AFTER.lock() {
-        after.limits.clear();
         after.crashes.clear();
-        after.limits_loaded = false;
     }
 }
 
@@ -1116,7 +1050,12 @@ mod tests {
         TurnFacts::new(session, &first).finish(Some(&limited), false);
         h.analytics.flush().await;
         assert!(h.events.lock().unwrap().iter().any(|e| e["name"] == "limit_hit"));
-        assert_eq!(h.analytics.store().limits().len(), 1, "the pending limit is kept for the next start");
+        let limits_file = h.analytics.store().folder().join("limits.json");
+        let kept = std::fs::read_to_string(&limits_file).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap().as_array().unwrap().len(), 1, "the pending limit is kept for the next start");
+        assert!(kept.contains("\"agent\":\"claude\""), "{kept}");
+        assert!(kept.contains("\"model_hash\":\""), "{kept}");
+        assert!(!kept.contains("claude-opus-5-5") && !kept.contains("claude-code"), "never the raw model or provider: {kept}");
 
         // A new box run finds the pending limit on disk and counts the model switch once.
         reload_limits_for_test();
@@ -1136,7 +1075,7 @@ mod tests {
         assert_eq!(followed[0]["properties"]["choice"], "switched_model");
         assert_eq!(followed[0]["properties"]["agent"], "claude");
         assert!(followed[0]["properties"]["after_ms"].is_u64());
-        assert!(h.analytics.store().limits().is_empty());
+        assert!(!limits_file.exists());
 
         // A second turn without a limit adds nothing.
         h.events.lock().unwrap().clear();

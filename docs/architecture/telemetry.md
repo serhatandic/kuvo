@@ -157,19 +157,20 @@ Neither includes IDs, addresses or other details.
   "off". Turning it on here ends a pending "off" here. An "off" made outside a setup stays
   pending, and when the computer joins a setup it's passed on there: off for all its computers.
 - **Sending:** one task. Events wait in memory for 3 minutes (or until 100 are waiting) and go
-  in one batch; failures and crashes also wait on disk (`run/analytics/queue.jsonl`: 1,000
-  events or 1 MiB, 7 days), backing off from 1 second to 5 minutes. At shutdown, what waits gets
-  3 seconds. Only 200 and 202 count as sent. What went is appended to `run/analytics/sent.log`
-  (a week, at most 1 MiB). While sending is on, `run/analytics/{limits,routines,tasks}.json` keep
-  the few open lifecycles (a turn after a limit, a routine run, an agent task) so their follow-up
-  or finish survives a restart; turning sharing off deletes them.
-- **Lifecycles across restarts:** a turn that stopped at a limit keeps its conversation, model and
-  time in `limits.json`; the next turn you start in that conversation reports `limit_followed`
-  from it, even after a restart. A routine start and an agent task start are kept until their
-  turn/task ends; a resumed child turn closes the same task rather than starting a second one.
-  The task's duration runs from the saved start when one is found. `turn_finished.retries_exhausted`
-  is `true` only when the turn ended after its bounded process restarts were used up, otherwise
-  `false`.
+  in one batch; failures, crashes and update steps also wait on disk (`run/analytics/queue.jsonl`:
+  1,000 events or 1 MiB, 7 days), backing off from 1 second to 5 minutes. At shutdown, what waits
+  gets 3 seconds. Only 200 and 202 count as sent. What went is appended to
+  `run/analytics/sent.log` (a week, at most 1 MiB). While sending is on,
+  `run/analytics/{limits,routines,tasks}.json` keep the few open lifecycles (a turn after a
+  limit, a routine run, an agent task) so their follow-up or finish survives a restart; turning
+  sharing off deletes them and clears their in-memory state.
+- **Lifecycles across restarts:** a turn that stopped at a limit keeps its conversation, the
+  agent's fixed word, a hash of the model id and time in `limits.json` (never the raw model or
+  provider); the next turn you start in that conversation reports `limit_followed` from it, even
+  after a restart. A routine start and an agent task start are kept until their turn/task ends; a
+  resumed child turn closes the same task rather than starting a second one. The task's duration
+  runs from the saved start when one is found. `turn_finished.retries_exhausted` is `true` only
+  when the turn ended after its bounded process restarts were used up, otherwise `false`.
 - **Idle:** no timer runs while nothing waits, except the day's summary. Memory and processor
   use are sampled only when the sender is awake anyway, at most every 10 minutes. The stall
   watch ticks four times a second only while an agent's turn runs.
@@ -177,6 +178,9 @@ Neither includes IDs, addresses or other details.
   version and commit, never the message; a run that didn't end cleanly says so next start.
 - **Updates:** the keeper runs apart, so it appends each real transition to its own small log
   (`run/update-steps.jsonl`: `prepared` with both versions, `switched`, `health_failed`, and
-  `rolled_back`). The resident reads the lines after the last byte it read at start and sends one
-  `update_step` for each, so later feed checks overwriting `update.json`'s single `last` record
-  don't erase steps. Failed release feed checks, downloads and staging attempts send nothing.
+  `rolled_back`). The resident reads the lines after the last byte it read at start
+  (`run/analytics/update-seen`) and sends one `update_step` for each, so later feed checks
+  overwriting `update.json`'s single `last` record don't erase steps. Each `update_step` waits in
+  the durable queue until sent. Nothing is read or written while sharing is off; turning it off
+  clears `update-seen`, and a line already in the log when sharing comes on is skipped rather
+  than sent. Failed release feed checks, downloads and staging attempts send nothing.

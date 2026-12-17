@@ -645,7 +645,6 @@ pub async fn run(
     };
     let analytics_follow = analytics.as_ref().map(|analytics| {
         analytics::register(analytics.clone(), setup_routes.clone(), &mut routes);
-        analytics::updates(home, analytics);
         analytics::inventory(analytics, &setup_routes, home, agent_shutdown.clone());
         analytics::follow_computers(analytics.clone(), peers.reader());
         analytics::follow(analytics.clone(), setup_routes.clone())

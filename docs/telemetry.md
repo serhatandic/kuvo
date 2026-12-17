@@ -47,10 +47,11 @@ which keeps the last 7 days.
 Events go straight from the computer where they happen, in small batches every few minutes,
 over HTTPS to our own server, which runs [OpenPanel](https://openpanel.dev). No other company's
 analytics code is in Kuvo. Most events are kept in memory until they're sent and may be lost if
-Kuvo stops; only failures and crashes wait on disk (at most 1,000 events or 1 MiB, for 7 days).
-While sharing is on, a little local state in the same folder remembers a turn that stopped at a
-limit, a routine that is running and an agent task that is open, so their follow-up or finish can
-be sent after a restart; turning sharing off deletes it.
+Kuvo stops; only failures, crashes and update steps wait on disk (at most 1,000 events or 1 MiB,
+for 7 days). While sharing is on, a little local state in the same folder remembers a turn that
+stopped at a limit (only the agent's fixed word and a hash of the model id), a routine that is
+running and an agent task that is open, so their follow-up or finish can be sent after a restart;
+turning sharing off deletes it.
 
 <!-- retention:start -->
 Cloudflare sees your full IP address as it passes the request to our server. We never store or
