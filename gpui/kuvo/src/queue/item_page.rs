@@ -44,10 +44,6 @@ pub(super) const TWO_COLUMNS: f32 = 980.;
 /// Where both columns start under the page's buttons: its title's first line and "Properties" level.
 const COLUMNS_TOP: gpui::Pixels = space::S2;
 
-/// The page's rule: unsaved words are never dropped, and never land on another item. A save
-/// answer may touch the live fields only for the page visit that sent it; otherwise its words
-/// wait in `kept` for their own item's page (or are restored there through `restore_kept`).
-///
 /// Words of an item's field that couldn't be saved, kept until that item is shown again.
 struct KeptField {
     text: String,
@@ -64,10 +60,8 @@ struct KeptField {
 pub(super) struct Page {
     /// The list it was opened from, in that list's order: what Up and Down walk.
     pub walk: Vec<String>,
-    /// The item the fields were filled for, and which visit of its page this is: a save's answer
-    /// touches the live fields only when both still match the visit that sent it.
+    /// The item the fields were filled for.
     pub filled: Option<String>,
-    visit: u64,
     /// Which field has the keyboard, and the item as it was when the writing began (`updated.at`).
     pub writing: Option<(Spot, f64)>,
     pub editing_body: bool,
@@ -75,8 +69,7 @@ pub(super) struct Page {
     pub meanwhile: Option<Spot>,
     /// Which field's words are on their way to be saved, or couldn't be: they stay in it.
     pub held: Option<Spot>,
-    /// Unsaved words for their own item, kept across page visits until that item is shown again or
-    /// the save that carried them succeeds.
+    /// A save's answer arrived for another item: its words stay for that item's page.
     kept: HashMap<(String, Spot), KeptField>,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
@@ -197,10 +190,9 @@ impl QueueView {
         let new = self.page.filled.as_deref() != Some(&id);
         if new {
             // (The last item's next read for its ages isn't this one's.)
-            self.leave_live_page(cx);
-            let visit = self.page.visit;
+            self.tasks.remove("ages");
             let kept = std::mem::take(&mut self.page.kept);
-            self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), visit, comment: self.page.comment.take(), kept, ..Page::default() };
+            self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment: self.page.comment.take(), kept, ..Page::default() };
             if let Some(comment) = &self.page.comment {
                 comment.update(cx, |composer, cx| {
                     composer.clear_attachments(cx);
@@ -209,73 +201,8 @@ impl QueueView {
             }
         }
         // Words that couldn't be saved for this item are put back in its fields, to save again.
-        self.restore_kept(&id, cx);
-        let title = self.item(&id).map(|item| item.title.clone());
-        let writing = self.page.writing.map(|(spot, _)| spot);
-        let (meanwhile, held) = (self.page.meanwhile, self.page.held);
-        let keeps = |spot: Spot| [writing, meanwhile, held].contains(&Some(spot));
-        if let Some(title) = title.filter(|_| !keeps(Spot::Title))
-            && self.title.read(cx).text() != title
-        {
-            self.title.update(cx, |field, cx| field.set_text(title, cx));
-        }
-        let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach));
-        if let Some((body, attach)) = whole.filter(|_| !keeps(Spot::Body)) {
-            if new || !self.page.editing_body {
-                self.body_composer.update(cx, |composer, cx| {
-                    composer.clear_attachments(cx);
-                    composer.set_attaching(attach, cx);
-                });
-            }
-            if self.body.read(cx).text() != body {
-                // (Opened to read, from its start: not scrolled to its end.)
-                self.body.update(cx, |field, cx| field.set_text_at_start(body, cx));
-            }
-        }
-    }
-
-    /// Keeps words that aren't saved and are on the live page for their own item before the page
-    /// moves on. (Unsaved words are never dropped, and never land on another item.)
-    fn keep_live_unsaved(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.page.filled.clone() else { return };
-        let (meanwhile, held) = (self.page.meanwhile, self.page.held);
         for spot in [Spot::Title, Spot::Body] {
-            let refused = meanwhile == Some(spot);
-            if !refused && held != Some(spot) {
-                continue;
-            }
-            let text = match spot {
-                Spot::Title => self.title.read(cx).text().to_owned(),
-                Spot::Body => self.body.read(cx).text().to_owned(),
-            };
-            let files = match spot {
-                Spot::Title => Vec::new(),
-                Spot::Body => self.body_composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect(),
-            };
-            let problem = if refused { None } else { self.problem.clone() };
-            self.page.kept.insert((id.clone(), spot), KeptField { text, files, meanwhile: refused, problem });
-        }
-    }
-
-    /// Leaves the live item page, whether for the list, New Item or another item: its unsaved
-    /// words stay kept for their own item, and the visit changes so a late save answer can't
-    /// touch whatever is on screen now.
-    pub(super) fn leave_live_page(&mut self, cx: &mut Context<Self>) {
-        self.keep_live_unsaved(cx);
-        self.page.filled = None;
-        self.page.writing = None;
-        self.page.editing_body = false;
-        self.page.meanwhile = None;
-        self.page.held = None;
-        self.page.visit = self.page.visit.wrapping_add(1);
-        self.tasks.remove("ages");
-    }
-
-    /// Puts kept words back in their item's fields, to save again. Once live, the page keeps
-    /// them again if it's left before they're saved.
-    fn restore_kept(&mut self, id: &str, cx: &mut Context<Self>) {
-        for spot in [Spot::Title, Spot::Body] {
-            let Some(kept) = self.page.kept.remove(&(id.to_owned(), spot)) else { continue };
+            let Some(kept) = self.page.kept.remove(&(id.clone(), spot)) else { continue };
             let KeptField { text, files, meanwhile, problem } = kept;
             match spot {
                 Spot::Title => {
@@ -299,6 +226,28 @@ impl QueueView {
             }
             if let Some(problem) = problem {
                 self.problem = Some(problem);
+            }
+        }
+        let title = self.item(&id).map(|item| item.title.clone());
+        let writing = self.page.writing.map(|(spot, _)| spot);
+        let (meanwhile, held) = (self.page.meanwhile, self.page.held);
+        let keeps = |spot: Spot| [writing, meanwhile, held].contains(&Some(spot));
+        if let Some(title) = title.filter(|_| !keeps(Spot::Title))
+            && self.title.read(cx).text() != title
+        {
+            self.title.update(cx, |field, cx| field.set_text(title, cx));
+        }
+        let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach));
+        if let Some((body, attach)) = whole.filter(|_| !keeps(Spot::Body)) {
+            if new || !self.page.editing_body {
+                self.body_composer.update(cx, |composer, cx| {
+                    composer.clear_attachments(cx);
+                    composer.set_attaching(attach, cx);
+                });
+            }
+            if self.body.read(cx).text() != body {
+                // (Opened to read, from its start: not scrolled to its end.)
+                self.body.update(cx, |field, cx| field.set_text_at_start(body, cx));
             }
         }
     }
@@ -398,7 +347,6 @@ impl QueueView {
         let remote = whole.item.computer.is_some() || whole.told;
         let guarded = base.is_some();
         let target = id.clone();
-        let visit = self.page.visit;
         self.busy.push(id.clone());
         self.run(
             format!("write-{id}"),
@@ -408,13 +356,11 @@ impl QueueView {
             },
             move |this, answer, cx| {
                 this.busy.retain(|busy| busy != &target);
-                let on_item = matches!(&this.shown, Shown::Item(shown) if shown == &target)
+                let showing = matches!(&this.shown, Shown::Item(shown) if shown == &target)
                     && this.page.filled.as_deref() == Some(target.as_str());
-                let same_visit = on_item && this.page.visit == visit;
                 match answer {
                     Ok(item) => {
-                        this.page.kept.remove(&(target.clone(), spot));
-                        if same_visit {
+                        if showing {
                             this.page.meanwhile = None;
                             this.page.held = None;
                             if spot == Spot::Body {
@@ -427,27 +373,12 @@ impl QueueView {
                             {
                                 shown.body = body;
                             }
-                        } else if on_item && this.page.meanwhile != Some(spot) && this.page.held == Some(spot) {
-                            // The same item came back in a newer visit while its save was in flight:
-                            // settle the live field as saved if it still holds those words.
-                            let current = match spot {
-                                Spot::Title => this.title.read(cx).text().to_owned(),
-                                Spot::Body => this.body.read(cx).text().to_owned(),
-                            };
-                            if current == kept_text {
-                                this.page.held = None;
-                                if spot == Spot::Body {
-                                    this.page.editing_body = false;
-                                    this.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
-                                }
-                            }
                         }
                         this.took(item, cx);
                     }
                     // Changed meanwhile: said in a line, and what was written stays to save again.
                     Err(kuvo_box::Error::Refused(refusal)) if guarded && refusal.reason.as_deref() == Some("changed-meanwhile") => {
-                        if same_visit {
-                            this.page.kept.remove(&(target.clone(), spot));
+                        if showing {
                             this.page.meanwhile = Some(spot);
                             this.page.held = None;
                             if spot == Spot::Body {
@@ -455,26 +386,18 @@ impl QueueView {
                             }
                             this.read_newest(cx);
                         } else {
-                            this.page.kept.insert((target.clone(), spot), KeptField { text: kept_text, files: kept_files, meanwhile: true, problem: None });
-                            if on_item {
-                                this.restore_kept(&target, cx);
-                            }
+                            this.page.kept.insert((target, spot), KeptField { text: kept_text, files: kept_files, meanwhile: true, problem: None });
                         }
                     }
                     // Not saved: why is said, and what was written stays in its field.
                     Err(error) => {
-                        let why = said(&error);
-                        if same_visit {
-                            this.page.kept.remove(&(target.clone(), spot));
+                        if showing {
                             if spot == Spot::Body && this.page.held == Some(spot) {
                                 this.page.editing_body = true;
                             }
-                            this.problem = Some(why);
+                            this.problem = Some(said(&error));
                         } else {
-                            this.page.kept.insert((target.clone(), spot), KeptField { text: kept_text, files: kept_files, meanwhile: false, problem: Some(why) });
-                            if on_item {
-                                this.restore_kept(&target, cx);
-                            }
+                            this.page.kept.insert((target, spot), KeptField { text: kept_text, files: kept_files, meanwhile: false, problem: Some(said(&error)) });
                         }
                     }
                 }
