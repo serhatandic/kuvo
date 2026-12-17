@@ -62,7 +62,6 @@ pub async fn run(
     };
     // (Released as this returns, after every stop write below.)
     let _home_lock = resident.keep_lock();
-    stop_when_replaced();
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
     let home_for_recovery = home.to_owned();
@@ -73,6 +72,7 @@ pub async fn run(
         eprintln!("Settling what an earlier box left: {error}");
     }
     let analytics = analytics::start(home);
+    stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
     let generation = resident.record().generation;
     stamp("Tidying saved projects");
@@ -647,6 +647,11 @@ pub async fn run(
         analytics::register(analytics.clone(), setup_routes.clone(), &mut routes);
         analytics::inventory(analytics, &setup_routes, home, agent_shutdown.clone());
         analytics::follow_computers(analytics.clone(), peers.reader());
+        analytics::follow_relay(
+            analytics.clone(),
+            peers.relay_handle(),
+            peers.reader().view().relay_connected,
+        );
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
     setup_routes.register_with_record_edits(&mut routes, Some(work_queue.record_edits()));
@@ -1518,6 +1523,9 @@ pub async fn run(
         steps.push(("server", std::time::Instant::now()));
         let process_began = *crate::PROCESS_STARTED.get().unwrap_or(&began);
         analytics::started(analytics, &steps, began, process_began);
+        if kuvo_telemetry::send::phase() == kuvo_telemetry::catalog::CrashPhase::Startup {
+            kuvo_telemetry::send::set_phase(kuvo_telemetry::catalog::CrashPhase::Idle);
+        }
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
@@ -1553,7 +1561,7 @@ pub async fn run(
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
-        analytics::finish(analytics).await;
+        analytics::finish(analytics, home).await;
     }
     analytics_follow.inspect(tokio::task::JoinHandle::abort);
     if let Some((runs, runtime)) = agent_handover {
@@ -1685,10 +1693,18 @@ fn stop_when_replaced() {
     tokio::spawn(async move {
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         files.set_files(vec![epoch]);
+        let mut beat = std::time::Instant::now();
         loop {
             if kuvo_store::fence::superseded() {
                 eprintln!("kuvo-box: a newer box took over this computer; this one stops.");
+                analytics::replaced().await;
                 std::process::exit(0);
+            }
+            if beat.elapsed() >= std::time::Duration::from_secs(15)
+                && let Some(analytics) = kuvo_telemetry::send::current()
+            {
+                beat = std::time::Instant::now();
+                analytics.heartbeat(crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs()));
             }
             // (The watch is the prompt way; the poll covers a file system that can't be watched.)
             tokio::select! {

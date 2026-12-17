@@ -13,7 +13,7 @@ use kuvo_telemetry::{
     classify,
     send::now_ms,
     store::{self, Outgoing},
-    values::{Count, Domain, Model, Ms, Tokens, Usd, Version},
+    values::{Count, Domain, Frames, Model, Ms, Seconds, Tokens, Usd, Version},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -231,6 +231,7 @@ async fn update_steps_wait_on_disk_and_survive_a_restart() {
     analytics.change(None, true).await.unwrap();
     analytics.record(UpdateStep {
         step: Some(UpdateStage::Prepared),
+        code: None,
         from_version: Version::new("0.8.0"),
         to_version: Version::new("0.8.1"),
     });
@@ -293,7 +294,7 @@ async fn a_marker_in_anything_private_never_goes_out() {
     analytics.record(IntegrationStatus { name: Some(classify::integration(MARKER)), state: Some(IntegrationState::Failed), ..Default::default() });
     analytics.record(SiteVisited { domain: Domain::of_url(&format!("https://docs.example.com/{MARKER}?q={MARKER}#{MARKER}")) });
     analytics.record(SiteVisited { domain: Domain::of_url(&format!("file:///Users/{MARKER}/notes.txt")) });
-    analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER) });
+    analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER), previous_uptime_s: None });
     // From the app: an unlisted property or value is refused whole.
     let refused = analytics.record_app(vec![("notification_acted".into(), serde_json::Map::from_iter([("kind".to_owned(), json!(MARKER))]))]);
     assert!(refused.is_err());
@@ -353,31 +354,73 @@ async fn an_event_for_each_dashboard_arrives_checked() {
     let events: Vec<Event> = vec![
         TurnFinished { agent: Some(Agent::OpenCode), end: Some(TurnEnd::Completed), started_by: Some(StartedBy::User), ..Default::default() }.into(),
         ComputerAdded { outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
-        UpdateStep { step: Some(UpdateStage::Switched), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
-        SystemCrashed { commit: None }.into(),
+        UpdateStep { step: Some(UpdateStage::Failed), code: Some(UpdateCode::Network), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
+        SystemCrashed { commit: None, phase: Some(CrashPhase::Turn), uptime_s: Seconds::new(75) }.into(),
+        SystemUncleanExit { previous_version: Version::new("0.8.0"), previous_uptime_s: Seconds::new(30) }.into(),
+        SystemStalled { duration_ms: Ms::new(2000), frames: Frames::new("kuvo_server::dispatch::dispatch_scoped"), area: Some(StallArea::Server) }.into(),
         AgentSignIn { agent: Some(Agent::Grok), step: Some(SignInStep::Succeeded), method: Some(SignInMethod::Browser), plan: Some(Plan::Subscription) }.into(),
         ProviderChanged { provider: Some(Provider::Xai), change: Some(ProviderChange::Connected) }.into(),
         DailyInventory { computers: Count::new(3), ..Default::default() }.into(),
         ComputerConnected { connect_ms: Ms::new(900) }.into(),
+        ComputerDisconnected { reason: Some(DisconnectReason::Network), connected_s: Seconds::new(120) }.into(),
         SetupCurrent { spread_ms: Ms::new(60_000), computers: Count::new(3) }.into(),
         FeatureUsed { feature: Some(Feature::WorktreeCreated) }.into(),
         RoutineFinished { kind: Some(RoutineKind::Watch), status: Some(RoutineStatus::Completed), duration_ms: Ms::new(10) }.into(),
         BoxStarted { start_ms: Ms::new(300), ..Default::default() }.into(),
         ToolUsed { agent: Some(Agent::Cursor), tool: Some(ToolKind::Shell), calls: Count::new(2) }.into(),
         SiteVisited { domain: Domain::of_host("github.com") }.into(),
-        NotificationSent { kind: Some(NotificationKind::TurnDone), result: Some(NotificationResult::Shown) }.into(),
         AskFinished { agent: Some(Agent::Antigravity), kind: Some(AskKind::Question), outcome: Some(AskOutcome::Answered), wait_ms: Ms::new(5) }.into(),
     ];
     let wanted: Vec<&str> = events.iter().map(Event::name).collect();
     for event in events {
         analytics.record(event);
     }
+    let app = |name: &str, properties: Value| {
+        let map: serde_json::Map<String, Value> = properties.as_object().expect("object").clone();
+        (name.to_owned(), map)
+    };
+    analytics
+        .record_app(vec![
+            app("notification_sent", json!({"kind": "turn_done", "result": "shown", "permission": "allowed", "foreground": false})),
+            app("app_started", json!({"window_ms": 5, "opened_area": "sessions"})),
+        ])
+        .unwrap();
     analytics.flush().await;
     let sent = capture.events();
-    for name in wanted {
+    for name in wanted.into_iter().chain(["notification_sent", "app_started"]) {
         let event = sent.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name} wasn't sent"));
         catalog::check(name, event["properties"].as_object().unwrap()).unwrap();
     }
+}
+
+#[tokio::test]
+async fn crash_and_unclean_context_survives_a_restart_and_reports_uptime() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(None, true, None).unwrap();
+    store.began("0.8.0", 77).unwrap();
+    store.keep_crash(&store::CrashMark {
+        commit: Some("45240f21b".into()),
+        phase: Some("turn".into()),
+        uptime_s: Some(12),
+    }).unwrap();
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.flush().await;
+    let events = capture.events();
+    let crash = events.iter().find(|event| event["name"] == "system_crashed").expect("system_crashed");
+    assert_eq!(crash["properties"]["commit"], "45240f21b");
+    assert_eq!(crash["properties"]["phase"], "turn");
+    assert_eq!(crash["properties"]["uptime_s"], 12);
+    let unclean = events.iter().find(|event| event["name"] == "system_unclean_exit").expect("system_unclean_exit");
+    assert_eq!(unclean["properties"]["previous_version"], "0.8.0");
+    assert_eq!(unclean["properties"]["previous_uptime_s"], 77);
+    assert!(!folder.join("crashed").exists(), "the crash marker is sent once");
+    analytics.heartbeat(90);
+    let running: Value = serde_json::from_slice(&std::fs::read(folder.join("running")).unwrap()).unwrap();
+    assert_eq!(running["uptime_s"], 90);
 }
 
 /// An idle computer with analytics on makes no requests and its sender doesn't wake.

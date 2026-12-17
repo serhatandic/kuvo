@@ -11,7 +11,8 @@ event or a property that isn't here.
   folder or file names, project names, paths, or web addresses. A site goes only as its
   registrable domain (`example.co.uk`, never a page on it).
 - **Error text:** no error messages and no crash messages. A failure goes as one of the fixed
-  codes listed below; a crash goes as the version and commit Kuvo was built from.
+  codes listed below; a crash goes as the version and commit Kuvo was built from, with its fixed
+  phase and how long it had been running.
 - **Other tools' files or accounts:** Kuvo never reads another program's files for this: not the
   sign-in, settings or account files of Claude Code, Codex, Antigravity, Grok, Cursor or anything
   else, and no account IDs of any kind, hashed or not.
@@ -105,19 +106,22 @@ Each time Kuvo starts: how long from process start until it serves, and how long
 
 ### `system_unclean_exit`
 
-When Kuvo starts and finds its last run ended without stopping cleanly.
+When Kuvo starts and finds its last run ended without stopping cleanly, with how long that run had been up.
 
 | Property | Values |
 |---|---|
 | `previous_version` | a Kuvo version |
+| `previous_uptime_s` | seconds, 0 to 31536000 |
 
 ### `system_crashed`
 
-After Kuvo stopped on an internal error, sent when it next can. Never the error's text.
+After Kuvo stopped on an internal error, sent when it next can: what it was doing and how long it had run. Never the error's text.
 
 | Property | Values |
 |---|---|
 | `commit` | the commit Kuvo was built from |
+| `phase` | one of `startup`, `turn`, `idle`, `update`, `other` |
+| `uptime_s` | seconds, 0 to 31536000 |
 
 ### `system_operation_failed`
 
@@ -136,6 +140,7 @@ When Kuvo was unresponsive for 2 seconds or more, with where it was in its own c
 |---|---|
 | `duration_ms` | milliseconds, 0 to 604800000 |
 | `frames` | up to 16 names of Kuvo's own functions |
+| `area` | one of `server`, `agents`, `work`, `setup`, `browser`, `update`, `other` |
 
 ### `daily_summary`
 
@@ -390,13 +395,23 @@ The first time each run another of your computers is heard, and how long after K
 |---|---|
 | `connect_ms` | milliseconds, 0 to 604800000 |
 
+### `computer_disconnected`
+
+When this computer's link to the relay drops, with how long it had been connected and a fixed reason.
+
+| Property | Values |
+|---|---|
+| `reason` | one of `network`, `sleep`, `quit`, `update`, `kicked`, `other` |
+| `connected_s` | seconds, 0 to 31536000 |
+
 ### `update_step`
 
 Each step of an update on a computer.
 
 | Property | Values |
 |---|---|
-| `step` | one of `prepared`, `switched`, `health_failed`, `rolled_back` |
+| `step` | one of `prepared`, `switched`, `health_failed`, `rolled_back`, `failed` |
+| `code` | one of `network`, `signature`, `disk_full`, `stage`, `health_check`, `start_failed`, `other` |
 | `from_version` | a Kuvo version |
 | `to_version` | a Kuvo version |
 
@@ -408,15 +423,6 @@ Sent by the main computer when all your computers run a new version, with how lo
 |---|---|
 | `spread_ms` | milliseconds, 0 to 604800000 |
 | `computers` | a count, 0 to 10000000 |
-
-### `notification_sent`
-
-When Kuvo records a notification to hand to its clients, or fails to keep it.
-
-| Property | Values |
-|---|---|
-| `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `bot`, `other` |
-| `result` | one of `shown`, `failed` |
 
 ### `analytics_preference_changed`
 
@@ -430,12 +436,24 @@ When the analytics switch changes; turning it off sends this last, then nothing.
 
 ### `app_started`
 
-When the app opens, time from launch to a usable window and, when the Sessions list is shown then, to the first list drawn.
+When the app opens, time from launch to a usable window and, when the Sessions list is shown then, to the first list drawn, with the area that opened first.
 
 | Property | Values |
 |---|---|
 | `window_ms` | milliseconds, 0 to 604800000 |
 | `first_list_ms` | milliseconds, 0 to 604800000 |
+| `opened_area` | one of `sessions`, `home`, `settings`, `library`, `marketplace`, `other` |
+
+### `notification_sent`
+
+When the app hands a notification to the system or the system refuses to show it, never its words.
+
+| Property | Values |
+|---|---|
+| `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `bot`, `other` |
+| `result` | one of `shown`, `failed` |
+| `permission` | one of `allowed`, `denied`, `unavailable`, `unknown` |
+| `foreground` | `true` or `false` |
 
 ### `update_now_shown`
 

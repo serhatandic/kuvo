@@ -163,6 +163,8 @@ numbers! {
     Mb(u64) "megabytes" 1_048_576;
     /// Processor time, where 100 is one core.
     Percent(f64) "percent of one core" 25_600.0;
+    /// A span of time in whole seconds.
+    Seconds(u64) "seconds" 31_536_000;
     /// How long Kuvo had been running.
     Minutes(u64) "minutes" 527_040;
     /// Whole weeks since the setup's random ID was made.

@@ -95,7 +95,10 @@ Neither includes IDs, addresses or other details.
   while sharing is on (so turning sharing on later never reports the wait for the note as
   `connect_ms`). On the main computer, `setup_current` watches the version each computer says it
   runs (`kuvo`, falling back to `version` for older computers) and sends once when all of them
-  reach a version different from the last one they all ran together.
+  reach a version different from the last one they all ran together. `follow_relay` watches this
+  computer's relay link and sends `computer_disconnected` when it drops, with `connected_s` since
+  it came up and a fixed `reason` (`sleep` when the computer resumed, `network` for a socket or
+  timeout, `quit`, `update` or `kicked` at shutdown, else `other`).
 - **The note comes first:** nothing is recorded before the app has shown the first-launch note
   and told the box (`PUT kuvo/analytics` with `noted`), once per setup. Before it the sender keeps
   nothing and writes nothing: the computer's IDs, the queue, the log and the markers are made when
@@ -110,22 +113,27 @@ Neither includes IDs, addresses or other details.
 - **The app's events** go through its own box. `app_started` measures from entry to `main` to the
   first usable workspace frame after startup and onboarding (`window_ms`), and where the Sessions
   list is shown then, also to the first frame showing that list (including a confirmed empty list)
-  (`first_list_ms`). Both times can be equal. When another view opens first, the launch is recorded
-  on that first usable frame with `window_ms` alone and showing Sessions later adds nothing.
-  The app sends `update_now_shown` when the update card shows Update Now, and
-  `notification_acted` when a notification is clicked, its `kind` the word the box
-  put in the notice (`data.analyticsKind`, from `classify::notification`), left out where none.
+  (`first_list_ms`), with `opened_area` naming the first screen: the Sessions landing view is
+  `home`, an open session is `sessions`, and Settings, Library and Marketplace keep their names
+  (other areas and views are `other`). Both times can be equal. The app sends `update_now_shown`
+  when the update card shows Update Now, and `notification_acted` when a notification is clicked,
+  its `kind` the word the box put in the notice (`data.analyticsKind`, from
+  `classify::notification`), left out where none. When the app asks the system to show a
+  notification, it records `notification_sent` with `kind`, `result` (`shown`, or `failed` when
+  the system refuses it), `permission` (`allowed`, `denied`, `unavailable`, `unknown`) and
+  `foreground` (whether Kuvo was in front).
 - **Inventory and notifications:** `daily_inventory` is sent by each computer for itself: `computers`
   counts the setup's computers, while `bots`, `wake_ups`, `agent_accounts` and `changed_settings`
-  are that computer's own (settings that have a saved file there). `notification_sent` records
-  that the box kept a notice for its clients (`shown`) or failed to keep it (`failed`), not
-  whether the operating system displayed it.
+  are that computer's own (settings that have a saved file there). `notification_sent` is the
+  app's report of handing a notification to the operating system, never its words.
 - **Who started a turn** is said where its message is handed over (a wake-up, a bot's group, an
   agent's letter, a start another computer's agent asked for, a turn taken up again): the
   hand-over marks the conversation and the turn takes the mark (`kuvo_telemetry::origins`);
   else it's yours.
 - **Stalls** name Kuvo's own steps under way (`kuvo_telemetry::steps`): handling a route,
-  starting a turn, taking its snapshot, the setup's owner, a round of wake-ups.
+  starting a turn, taking its snapshot, the setup's owner, a round of wake-ups. `area` comes from
+  those steps' module prefixes (`server`, `agents`, `work`, `setup`, `browser`, `update`), or the
+  watcher's own stage (`agents`) when none is named.
 - **The switch** is the setup's (`setupAnalytics`: on or off, the note shown, the setup's random ID,
   and the UTC date `setupSince` that ID was made — date only, never a time), kept
   the way the time zone is. Any computer can change it: a member passes the change to the main
@@ -174,13 +182,19 @@ Neither includes IDs, addresses or other details.
 - **Idle:** no timer runs while nothing waits, except the day's summary. Memory and processor
   use are sampled only when the sender is awake anyway, at most every 10 minutes. The stall
   watch ticks four times a second only while an agent's turn runs.
-- **Crashes:** a panic marks `run/analytics/crashed` and records `system_crashed` with the
-  version and commit, never the message; a run that didn't end cleanly says so next start.
+- **Crashes:** a panic marks `run/analytics/crashed` with the version, commit, fixed `phase`
+  (`startup`, `turn`, `idle`, `update`, `other`) and `uptime_s`, and records `system_crashed`,
+  never the message; a run that didn't end cleanly says so next start with `previous_uptime_s`
+  from the last known uptime in `run/analytics/running` (kept while running). A run that panics
+  during an update's own markers is `update`; otherwise it is what the box last set while
+  starting, serving or running turns.
 - **Updates:** the keeper runs apart, so it appends each real transition to its own small log
-  (`run/update-steps.jsonl`: `prepared` with both versions, `switched`, `health_failed`, and
-  `rolled_back`). The resident reads the lines after the last byte it read at start
-  (`run/analytics/update-seen`) and sends one `update_step` for each, so later feed checks
-  overwriting `update.json`'s single `last` record don't erase steps. Each `update_step` waits in
-  the durable queue until sent. Nothing is read or written while sharing is off; turning it off
-  clears `update-seen`, and a line already in the log when sharing comes on is skipped rather
-  than sent. Failed release feed checks, downloads and staging attempts send nothing.
+  (`run/update-steps.jsonl`: `prepared` with both versions, `switched`, `health_failed`,
+  `rolled_back`, and `failed` with a fixed `code`: `network`, `signature`, `disk_full`, `stage`,
+  `health_check`, `start_failed`, `other`). The resident reads the lines after the last byte it
+  read at start (`run/analytics/update-seen`) and sends one `update_step` for each, so later feed
+  checks overwriting `update.json`'s single `last` record don't erase steps. Each `update_step`
+  waits in the durable queue until sent. Nothing is read or written while sharing is off; turning
+  it off clears `update-seen`, and a line already in the log when sharing comes on is skipped
+  rather than sent. Successful `prepared` and `switched` steps carry no `code`; health failures
+  and rollbacks carry `health_check`.

@@ -15,7 +15,7 @@ use tokio::{
 use crate::{
     catalog::{self, AnalyticsPreferenceChanged, BOX_SCHEMA, DESKTOP_SCHEMA, Event, Surface},
     store::{self, DAY_MS, Identity, Local, Outgoing, PendingOff, Store, Taken},
-    values::Word,
+    values::{Commit, Seconds, Version, Word},
 };
 
 /// Where batches go: our own ingest, which holds OpenPanel's secret (docs/architecture/telemetry.md).
@@ -116,6 +116,8 @@ pub struct Config {
     pub version: String,
     /// The commit a release was built from, for crash reports.
     pub commit: Option<String>,
+    /// When this process started, for the uptime of a crash or a run that didn't stop cleanly.
+    pub process_started: Option<std::time::Instant>,
     pub endpoint: Result<String, Why>,
     pub batch: Duration,
 }
@@ -139,7 +141,33 @@ impl Config {
             .filter(|_| cfg!(debug_assertions))
             .and_then(|ms| ms.parse().ok())
             .map_or(BATCH, Duration::from_millis);
-        Self { version: version.into(), commit: None, endpoint, batch }
+        Self { version: version.into(), commit: None, process_started: None, endpoint, batch }
+    }
+}
+
+static PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// What this process is doing now, for a crash report's fixed `phase` word.
+pub fn set_phase(phase: catalog::CrashPhase) {
+    use catalog::CrashPhase;
+    let value = match phase {
+        CrashPhase::Other => 0,
+        CrashPhase::Startup => 1,
+        CrashPhase::Turn => 2,
+        CrashPhase::Idle => 3,
+        CrashPhase::Update => 4,
+    };
+    PHASE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn phase() -> catalog::CrashPhase {
+    use catalog::CrashPhase;
+    match PHASE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => CrashPhase::Startup,
+        2 => CrashPhase::Turn,
+        3 => CrashPhase::Idle,
+        4 => CrashPhase::Update,
+        _ => CrashPhase::Other,
     }
 }
 
@@ -346,6 +374,14 @@ impl Analytics {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Keeps the current uptime in `run/analytics/running` while sharing is on, so an unclean
+    /// exit can say how long the previous run had been up.
+    pub fn heartbeat(&self, uptime_s: u64) {
+        if self.status.borrow().sending {
+            self.store.heartbeat(uptime_s);
+        }
     }
 }
 
@@ -570,20 +606,28 @@ impl Sender {
             self.daily.last = now_ms();
             self.store.keep_daily(&self.daily)?;
         }
-        let previous = self.store.began(&self.config.version)?;
-        let crashed = self.store.folder().join("crashed");
+        let uptime_s = self.config.process_started.map_or(0, |at| at.elapsed().as_secs());
+        let previous = self.store.began(&self.config.version, uptime_s)?;
+        let crashed = self.store.crash_mark();
         let mut events: Vec<Event> = Vec::new();
         if new {
             events.push(catalog::BoxInstalled {}.into());
         }
-        if crashed.exists() {
-            let commit = self.config.commit.as_deref().and_then(crate::values::Commit::new);
-            events.push(catalog::SystemCrashed { commit }.into());
-            let _ = std::fs::remove_file(&crashed);
+        if let Some(mark) = crashed {
+            let commit = mark
+                .commit
+                .as_deref()
+                .and_then(Commit::new)
+                .or_else(|| self.config.commit.as_deref().and_then(Commit::new));
+            let phase = mark.phase.as_deref().and_then(|phase| phase.parse().ok());
+            let uptime_s = mark.uptime_s.and_then(Seconds::new);
+            events.push(catalog::SystemCrashed { commit, phase, uptime_s }.into());
+            self.store.clear_crash();
         }
-        if let Some(previous) = previous {
-            let previous_version = crate::values::Version::new(previous.trim());
-            events.push(catalog::SystemUncleanExit { previous_version }.into());
+        if let Some((previous, uptime_s)) = previous {
+            let previous_version = Version::new(previous.trim());
+            let previous_uptime_s = uptime_s.and_then(Seconds::new);
+            events.push(catalog::SystemUncleanExit { previous_version, previous_uptime_s }.into());
         }
         // Taken once the status says it sends.
         self.held = events

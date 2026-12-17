@@ -11,9 +11,12 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_setup::{AnalyticsChanged, SetupAnalytics, SetupHandle, SharedAnalytics};
 use kuvo_telemetry::{
     Analytics, Config, OffTaken, PendingOff, SetupSwitch,
-    catalog::{BoxStarted, DailyInventory, SystemCrashed, UpdateStage, UpdateStep},
+    catalog::{
+        BoxStarted, ComputerDisconnected, CrashPhase, DailyInventory, DisconnectReason,
+        SystemCrashed, UpdateCode, UpdateStage, UpdateStep,
+    },
     send::now_ms,
-    values::{Commit, Count, Ms, Version},
+    values::{Commit, Count, Ms, Seconds, Version, Word as _},
 };
 use serde_json::{Map, json};
 
@@ -42,17 +45,30 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
         .unwrap_or_else(|| "0.0.0-dev".into());
     let mut config = Config::from_env(&version, |name| std::env::var(name).ok());
     config.commit = COMMIT.map(str::to_owned);
+    config.process_started = crate::PROCESS_STARTED.get().copied();
     let (analytics, _ended) = Analytics::start(home.join("run/analytics"), config);
     analytics.install();
+    kuvo_telemetry::send::set_phase(CrashPhase::Startup);
     analytics.price_with(pricer(home.join("agents/usage/pricing")));
-    let crashed = analytics.store().folder().join("crashed");
+    let crash_home = home.to_owned();
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Never the message: only that it happened, sent with the version and commit; and only
+        // Never the message: only that it happened, with its fixed phase and run time, and only
         // once sending started.
-        if kuvo_telemetry::send::current().is_some_and(|analytics| analytics.status().sending) {
-            let _ = std::fs::write(&crashed, b"");
-            kuvo_telemetry::record(SystemCrashed { commit: COMMIT.and_then(Commit::new) });
+        if let Some(analytics) = kuvo_telemetry::send::current().filter(|analytics| analytics.status().sending) {
+            let phase = crash_phase(&crash_home);
+            let uptime_s = crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs());
+            let mark = kuvo_telemetry::store::CrashMark {
+                commit: COMMIT.map(str::to_owned),
+                phase: Some(phase.text().to_owned()),
+                uptime_s: Some(uptime_s),
+            };
+            let _ = analytics.store().keep_crash(&mark);
+            kuvo_telemetry::record(SystemCrashed {
+                commit: COMMIT.and_then(Commit::new),
+                phase: Some(phase),
+                uptime_s: Seconds::new(uptime_s),
+            });
         }
         earlier(info);
     }));
@@ -63,6 +79,19 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
         updates(&home, &reading);
     });
     Some(analytics)
+}
+
+/// What this process was doing when a panic hit: an update's own markers win, then what the
+/// phases set while serving and running turns say.
+fn crash_phase(home: &Path) -> CrashPhase {
+    let run = home.join("run");
+    if run.join("previous").exists()
+        || run.join("keeper-update-step").exists()
+        || run.join("update-trial").exists()
+    {
+        return CrashPhase::Update;
+    }
+    kuvo_telemetry::send::phase()
 }
 
 /// Price-list lookup for telemetry: reported names may go through hand-written alias rules to an
@@ -170,10 +199,13 @@ pub(super) fn updates(home: &Path, analytics: &Analytics) {
             Some("switched") => UpdateStage::Switched,
             Some("health_failed") => UpdateStage::HealthFailed,
             Some("rolled_back") => UpdateStage::RolledBack,
+            Some("failed") => UpdateStage::Failed,
             _ => continue,
         };
+        let code = step["code"].as_str().and_then(|code| code.parse::<UpdateCode>().ok());
         analytics.record(UpdateStep {
             step: Some(stage),
+            code,
             from_version: version(&step, &["from", "from_version"]),
             to_version: version(&step, &["to", "to_version", "version"]),
         });
@@ -408,24 +440,111 @@ pub(super) fn register(analytics: Analytics, setup: SetupHandle, routes: &mut Re
     });
 }
 
+/// When this computer's relay link was up, for `computer_disconnected`.
+static RELAY_SINCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Follow this computer's relay link and send `computer_disconnected` when it drops.
+pub(super) fn follow_relay(
+    analytics: Analytics,
+    relay: Option<kuvo_peers::relay::RelayHandle>,
+    connected: bool,
+) {
+    if connected {
+        *RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+    let Some(mut events) = relay.and_then(|relay| relay.subscribe()) else { return };
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => match &*event {
+                    kuvo_peers::relay::RelayEvent::Connected(_) => {
+                        *RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    }
+                    kuvo_peers::relay::RelayEvent::Disconnected(reason) => {
+                        let reason = disconnect_reason(reason);
+                        let since = RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(since) = since {
+                            record_disconnected(&analytics, reason, since.elapsed());
+                        }
+                    }
+                    _ => {}
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+fn disconnect_reason(message: &str) -> DisconnectReason {
+    let message = message.to_ascii_lowercase();
+    if message.contains("resumed") {
+        DisconnectReason::Sleep
+    } else if message.contains("closed")
+        || message.contains("timeout")
+        || message.contains("timed out")
+        || message.contains("websocket")
+        || message.contains("offline")
+        || message.contains("unreachable")
+    {
+        DisconnectReason::Network
+    } else {
+        DisconnectReason::Other
+    }
+}
+
+fn record_disconnected(analytics: &Analytics, reason: DisconnectReason, connected: Duration) {
+    analytics.record(ComputerDisconnected {
+        reason: Some(reason),
+        connected_s: Seconds::new(connected.as_secs()),
+    });
+}
+
+fn shutdown_reason(home: &Path) -> DisconnectReason {
+    if kuvo_store::fence::superseded() {
+        return DisconnectReason::Kicked;
+    }
+    let run = home.join("run");
+    if run.join("previous").exists() || run.join("next-resident.json").exists() {
+        DisconnectReason::Update
+    } else {
+        DisconnectReason::Quit
+    }
+}
+
+/// The box was replaced by another one: send its link drop, then stop.
+pub(super) async fn replaced() {
+    let Some(analytics) = kuvo_telemetry::send::current() else { return };
+    if let Some(since) = RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        record_disconnected(analytics, DisconnectReason::Kicked, since.elapsed());
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), analytics.flush()).await;
+}
+
 /// At shutdown: what waits goes, for at most 3 seconds, and this run is marked clean.
-pub(super) async fn finish(analytics: &Analytics) {
+pub(super) async fn finish(analytics: &Analytics, home: &Path) {
+    if let Some(since) = RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        record_disconnected(analytics, shutdown_reason(home), since.elapsed());
+    }
     let _ = tokio::time::timeout(Duration::from_secs(3), analytics.flush()).await;
     analytics.store().ended();
     // A crash it lived through went out as it happened.
-    let _ = std::fs::remove_file(analytics.store().folder().join("crashed"));
+    analytics.store().clear_crash();
 }
 
 /// The stall watch runs while any agent's turn is under way.
 pub(super) fn watch_stalls(mut running: tokio::sync::watch::Receiver<Arc<std::collections::BTreeSet<String>>>) {
     let (busy, watching) = tokio::sync::watch::channel(false);
-    tokio::spawn(kuvo_telemetry::steps::watch(watching));
+    tokio::spawn(kuvo_telemetry::steps::watch_in(kuvo_telemetry::catalog::StallArea::Agents, watching));
     tokio::spawn(async move {
         loop {
-            busy.send_if_modified(|now| {
-                let next = !running.borrow_and_update().is_empty();
-                std::mem::replace(now, next) != next
-            });
+            let busy_now = !running.borrow_and_update().is_empty();
+            busy.send_if_modified(|now| std::mem::replace(now, busy_now) != busy_now);
+            if busy_now {
+                kuvo_telemetry::send::set_phase(CrashPhase::Turn);
+            } else if kuvo_telemetry::send::phase() == CrashPhase::Turn {
+                kuvo_telemetry::send::set_phase(CrashPhase::Idle);
+            }
             if running.changed().await.is_err() {
                 return;
             }
@@ -867,6 +986,107 @@ mod tests {
         assert_eq!(event["properties"]["server_ms"], 90);
         assert!(event["properties"]["start_ms"].as_u64().unwrap() >= 400, "{event}");
         assert_ne!(event["properties"]["start_ms"], event["properties"]["server_ms"]);
+    }
+
+    #[tokio::test]
+    async fn update_failures_and_rollbacks_carry_their_fixed_codes() {
+        use kuvo_keeper::update_status::{note_failure, note_rollback};
+        let (events, url) = capture_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let home_path = dir.path().join(".kuvo-code");
+        std::fs::create_dir_all(home_path.join("run")).unwrap();
+        let home = kuvo_store::home::Home::new(home_path.clone()).unwrap();
+        let (analytics, _) = Analytics::start(home_path.join("run/analytics"), test_config(&url));
+        analytics.change(None, true).await.unwrap();
+        updates(&home_path, &analytics);
+        note_failure(&home, 1_700_000_020_000, Some("0.8.0-beta.70"), Some("0.8.0-beta.71"), UpdateCode::Stage).unwrap();
+        note_rollback(&home, "0.8.0-beta.70", "0.8.0-beta.71").unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        let steps: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["name"] == "update_step")
+            .cloned()
+            .collect();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0]["properties"]["step"], "failed");
+        assert_eq!(steps[0]["properties"]["code"], "stage");
+        assert_eq!(steps[0]["properties"]["from_version"], "0.8.0-beta.70");
+        assert_eq!(steps[0]["properties"]["to_version"], "0.8.0-beta.71");
+        assert_eq!(steps[1]["properties"]["step"], "health_failed");
+        assert_eq!(steps[1]["properties"]["code"], "health_check");
+        assert_eq!(steps[2]["properties"]["step"], "rolled_back");
+        assert_eq!(steps[2]["properties"]["code"], "health_check");
+        assert_eq!(update_status_failure("network"), "network");
+        assert_eq!(
+            kuvo_keeper::update_status::failure_code(
+                &std::io::Error::new(std::io::ErrorKind::InvalidData, "Its signature doesn't match."),
+                kuvo_keeper::update_status::FailureStage::Download,
+            ),
+            UpdateCode::Signature
+        );
+        assert_eq!(
+            kuvo_keeper::update_status::failure_code(
+                &std::io::Error::new(std::io::ErrorKind::Other, "No space left on device"),
+                kuvo_keeper::update_status::FailureStage::Staging,
+            ),
+            UpdateCode::DiskFull
+        );
+        assert_eq!(
+            kuvo_keeper::update_status::failure_code(
+                &std::io::Error::new(std::io::ErrorKind::Other, "local naming failed"),
+                kuvo_keeper::update_status::FailureStage::Start,
+            ),
+            UpdateCode::StartFailed
+        );
+    }
+
+    fn update_status_failure(message: &str) -> &'static str {
+        use kuvo_telemetry::values::Word as _;
+        kuvo_keeper::update_status::failure_code(
+            &std::io::Error::new(std::io::ErrorKind::TimedOut, message),
+            kuvo_keeper::update_status::FailureStage::Feed,
+        )
+        .text()
+    }
+
+    #[tokio::test]
+    async fn computer_disconnected_reports_sleep_network_and_connected_time() {
+        let (events, url) = capture_server().await;
+        let home = tempfile::tempdir().unwrap();
+        let (analytics, _) = Analytics::start(home.path().join("run/analytics"), test_config(&url));
+        analytics.change(None, true).await.unwrap();
+        record_disconnected(&analytics, DisconnectReason::Sleep, Duration::from_secs(42));
+        analytics.flush().await;
+        let event = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|event| event["name"] == "computer_disconnected")
+            .cloned()
+            .expect("computer_disconnected");
+        assert_eq!(event["properties"]["reason"], "sleep");
+        assert_eq!(event["properties"]["connected_s"], 42);
+        assert_eq!(disconnect_reason("computer resumed"), DisconnectReason::Sleep);
+        assert_eq!(disconnect_reason("relay heartbeat timed out"), DisconnectReason::Network);
+        assert_eq!(disconnect_reason("relay event queue has closed"), DisconnectReason::Network);
+        assert_eq!(disconnect_reason("something else"), DisconnectReason::Other);
+    }
+
+    #[test]
+    fn crash_phase_names_update_markers_and_process_phase() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("run")).unwrap();
+        kuvo_telemetry::send::set_phase(CrashPhase::Turn);
+        assert_eq!(crash_phase(home), CrashPhase::Turn);
+        std::fs::write(home.join("run/keeper-update-step"), b"downloading").unwrap();
+        assert_eq!(crash_phase(home), CrashPhase::Update);
+        std::fs::remove_file(home.join("run/keeper-update-step")).unwrap();
+        kuvo_telemetry::send::set_phase(CrashPhase::Idle);
+        assert_eq!(crash_phase(home), CrashPhase::Idle);
     }
 
     #[tokio::test]

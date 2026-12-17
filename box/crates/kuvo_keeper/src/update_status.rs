@@ -7,6 +7,7 @@ use kuvo_store::{
     format::{Fields, ObjectFormat},
     home::Home,
 };
+use kuvo_telemetry::{catalog::UpdateCode, values::Word as _};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -136,7 +137,7 @@ pub fn note_check(
         Ok(())
     })?;
     if let Some((from, to)) = switched {
-        append_step(home, checked, "switched", Some(&from), Some(&to))?;
+        append_step(home, checked, "switched", Some(&from), Some(&to), None)?;
     }
     Ok(())
 }
@@ -184,7 +185,62 @@ pub fn note_last(home: &Home, at: i64, outcome: Outcome) -> io::Result<()> {
 /// A release was staged and is ready to switch to (``from`` is the version it
 /// replaces). Kept in the append-only update steps log for the resident.
 pub fn note_prepared(home: &Home, at: i64, from: &str, to: &str) -> io::Result<()> {
-    append_step(home, at, "prepared", Some(from), Some(to))
+    append_step(home, at, "prepared", Some(from), Some(to), None)
+}
+
+/// A failed update step with its fixed reason code.
+pub fn note_failure(
+    home: &Home,
+    at: i64,
+    from: Option<&str>,
+    to: Option<&str>,
+    code: UpdateCode,
+) -> io::Result<()> {
+    append_step(home, at, "failed", from, to, Some(code))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureStage {
+    Feed,
+    Download,
+    Staging,
+    Start,
+}
+
+/// Why an update attempt failed, as one of the published fixed words.
+pub fn failure_code(error: &io::Error, stage: FailureStage) -> UpdateCode {
+    let message = error.to_string().to_ascii_lowercase();
+    let disk_full = error.raw_os_error() == Some(28)
+        || message.contains("no space left")
+        || message.contains("disk full")
+        || message.contains("enospc");
+    if disk_full {
+        return UpdateCode::DiskFull;
+    }
+    let signature = error.kind() == io::ErrorKind::InvalidData
+        || message.contains("signature")
+        || message.contains("signed with a key")
+        || message.contains("what the release says")
+        || message.contains("damaged");
+    if signature {
+        return UpdateCode::Signature;
+    }
+    let network = error.get_ref().is_some_and(|inner| inner.is::<reqwest::Error>())
+        || error.kind() == io::ErrorKind::TimedOut
+        || message.contains("error sending request")
+        || message.contains("timed out")
+        || message.contains("connection refused")
+        || message.contains("connection reset")
+        || message.contains("dns")
+        || message.contains("offline");
+    if matches!(stage, FailureStage::Feed | FailureStage::Download) && network {
+        return UpdateCode::Network;
+    }
+    match stage {
+        FailureStage::Feed | FailureStage::Download => UpdateCode::Other,
+        FailureStage::Staging => UpdateCode::Stage,
+        FailureStage::Start => UpdateCode::StartFailed,
+    }
 }
 
 /// The shell guard and its foreground resident are separate processes. Remember
@@ -260,7 +316,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
         Ok((None, None, None))
     })?;
     if let Some((at, from, to)) = switched
-        && let Err(error) = append_step(home, at, "switched", Some(&from), Some(&to))
+        && let Err(error) = append_step(home, at, "switched", Some(&from), Some(&to), None)
     {
         eprintln!("Recording the switch: {error}");
     }
@@ -287,7 +343,7 @@ pub fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()> {
 /// The rollback's two steps: the health check failed, then it went back.
 fn append_rollback_steps(home: &Home, at: i64, from: Option<&str>, to: Option<&str>) {
     for step in ["health_failed", "rolled_back"] {
-        if let Err(error) = append_step(home, at, step, from, to) {
+        if let Err(error) = append_step(home, at, step, from, to, Some(UpdateCode::HealthCheck)) {
             eprintln!("Recording {step}: {error}");
         }
     }
@@ -454,13 +510,23 @@ pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
     Ok(())
 }
 
-fn append_step(home: &Home, at: i64, step: &str, from: Option<&str>, to: Option<&str>) -> io::Result<()> {
+fn append_step(
+    home: &Home,
+    at: i64,
+    step: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    code: Option<UpdateCode>,
+) -> io::Result<()> {
     let mut event = json!({"at": at, "step": step});
     if let Some(from) = from {
         event["from"] = from.into();
     }
     if let Some(to) = to {
         event["to"] = to.into();
+    }
+    if let Some(code) = code {
+        event["code"] = code.text().into();
     }
     append_line(&home.run().join("update-steps.jsonl"), &event, 512_000)
 }

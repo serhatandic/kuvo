@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use kuvo_telemetry::{
     catalog::{self, Agent, EVENTS, Event, Setting, TurnFinished},
-    values::{Domain, Kind, List, Model, Ms, Tokens, Usd},
+    values::{Domain, Kind, List, Model, Ms, Tokens, Usd, Word},
 };
 use serde_json::json;
 
@@ -23,7 +23,11 @@ fn the_published_page_lists_exactly_the_events_in_the_code() {
     let text = std::fs::read_to_string(&path).expect("docs/telemetry.md");
     let app = catalog::Spec::find("app_started").unwrap();
     assert_eq!(app.surface, catalog::Surface::Desktop);
-    assert_eq!(app.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["window_ms", "first_list_ms"]);
+    assert_eq!(app.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["window_ms", "first_list_ms", "opened_area"]);
+    let notice = catalog::Spec::find("notification_sent").unwrap();
+    assert_eq!(notice.surface, catalog::Surface::Desktop);
+    assert_eq!(notice.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["kind", "result", "permission", "foreground"]);
+    assert!(catalog::Spec::find("computer_disconnected").is_some());
     assert!(catalog::Spec::find("relay_capacity").is_none());
     let architecture = std::fs::read_to_string(docs.join("architecture/telemetry.md")).unwrap();
     let (_, retention, _) = section(&architecture, "retention");
@@ -124,6 +128,25 @@ fn other_kinds_hold_only_their_shape() {
     assert!(!Kind::Frames.check(&json!("/Users/me/project/src/main.rs")));
     assert!(!Kind::Frames.check(&json!("std::panicking::begin_panic")));
     assert_eq!(Model::priced("My Model!"), Model::other());
+    for kind in [
+        catalog::Spec::find("update_step").unwrap(),
+        catalog::Spec::find("system_stalled").unwrap(),
+        catalog::Spec::find("system_crashed").unwrap(),
+        catalog::Spec::find("system_unclean_exit").unwrap(),
+        catalog::Spec::find("computer_disconnected").unwrap(),
+        catalog::Spec::find("notification_sent").unwrap(),
+    ] {
+        for property in kind.properties {
+            match property.name {
+                "code" => assert!(!Kind::Word(catalog::UpdateCode::ALL).check(&json!("secret"))),
+                "area" => assert!(!Kind::Word(catalog::StallArea::ALL).check(&json!("secret"))),
+                "phase" => assert!(!Kind::Word(catalog::CrashPhase::ALL).check(&json!("secret"))),
+                "reason" => assert!(!Kind::Word(catalog::DisconnectReason::ALL).check(&json!("secret"))),
+                "permission" => assert!(!Kind::Word(catalog::NotificationPermission::ALL).check(&json!("secret"))),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// A notice's category in the list's words: asks as asks, what needs you as needs you, the rest

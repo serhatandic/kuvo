@@ -245,21 +245,77 @@ impl Store {
         files::write_atomic_unflushed(&self.path("daily.json"), &serde_json::to_vec(daily)?)
     }
 
-    /// Whether the last run stopped cleanly; marks this one as running.
-    pub fn began(&self, version: &str) -> io::Result<Option<String>> {
+    /// Whether the last run stopped cleanly; marks this one as running, returning the previous
+    /// run's version and last known uptime in whole seconds when it didn't stop cleanly.
+    pub fn began(&self, version: &str, uptime_s: u64) -> io::Result<Option<(String, Option<u64>)>> {
         let path = self.path("running");
-        let previous = files::text_of(&path);
-        files::write_atomic_unflushed(&path, version.as_bytes())?;
+        let previous = files::read(&path).ok().flatten().and_then(|bytes| {
+            if let Ok(run) = serde_json::from_slice::<Running>(&bytes) {
+                return Some((run.version, Some(run.uptime_s)));
+            }
+            String::from_utf8(bytes).ok().map(|version| (version.trim().to_owned(), None))
+        });
+        let run = Running { version: version.to_owned(), uptime_s };
+        files::write_atomic_unflushed(&path, &serde_json::to_vec(&run)?)?;
         Ok(previous)
+    }
+
+    /// Keeps the last known uptime of this run, at most once a value grows.
+    pub fn heartbeat(&self, uptime_s: u64) {
+        let path = self.path("running");
+        let Ok(Some(bytes)) = files::read(&path) else { return };
+        let Ok(mut run) = serde_json::from_slice::<Running>(&bytes) else { return };
+        if uptime_s <= run.uptime_s {
+            return;
+        }
+        run.uptime_s = uptime_s;
+        if let Ok(bytes) = serde_json::to_vec(&run) {
+            let _ = files::write_atomic_unflushed(&path, &bytes);
+        }
     }
 
     pub fn ended(&self) {
         let _ = fs::remove_file(self.path("running"));
     }
 
+    /// A panic's fixed context, kept until the next start can send it.
+    pub fn crash_mark(&self) -> Option<CrashMark> {
+        let bytes = files::read(&self.path("crashed")).ok().flatten()?;
+        if bytes.is_empty() {
+            return Some(CrashMark::default());
+        }
+        Some(serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    pub fn keep_crash(&self, mark: &CrashMark) -> io::Result<()> {
+        files::write_atomic_unflushed(&self.path("crashed"), &serde_json::to_vec(mark)?)
+    }
+
+    pub fn clear_crash(&self) {
+        let _ = fs::remove_file(self.path("crashed"));
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Running {
+    version: String,
+    #[serde(default)]
+    uptime_s: u64,
+}
+
+/// What a crash was doing and how long it had run, kept without any error text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_s: Option<u64>,
 }
 
 /// The daily summary's state between runs.
