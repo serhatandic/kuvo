@@ -126,3 +126,57 @@ async fn a_transcript_without_the_alias_index_reads_aliases_and_builds_it_on_the
         .unwrap();
     assert_eq!((kept, indexed), (1, 1));
 }
+
+#[tokio::test]
+async fn a_pending_steer_matches_the_old_delivery_check() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = store_with_session(scratch.path()).await;
+    store
+        .write_messages(
+            ID,
+            vec![
+                json!({
+                    "type": "user",
+                    "id": "msg_pending",
+                    "text": "waiting for the agent",
+                    "time": { "created": 2 },
+                    "metadata": { "kuvo": {
+                        "steerPending": true,
+                        "routineAliases": ["msg_pending_alias"],
+                    } },
+                }),
+                json!({
+                    "type": "user",
+                    "id": "msg_ready",
+                    "text": "already taken",
+                    "time": { "created": 3 },
+                    "metadata": { "kuvo": { "routineAliases": ["msg_ready_alias"] } },
+                }),
+            ],
+        )
+        .await
+        .unwrap();
+    let path = scratch.path().join("agents/sessions").join(ID).join("messages-v1.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let old = |message: &str| -> bool {
+        let found: i64 = db
+            .query_row(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1 AND COALESCE(json_extract(body, '$.metadata.kuvo.steerPending'), 0) <> 1) THEN 1 ELSE EXISTS(
+                    SELECT 1 FROM message, json_each(message.body, '$.metadata.kuvo.routineAliases') alias WHERE alias.value = ?1) END",
+                [message],
+                |row| row.get(0),
+            )
+            .unwrap();
+        found == 1
+    };
+    for (message, expected) in [
+        ("msg_pending", false),
+        ("msg_pending_alias", true),
+        ("msg_ready", true),
+        ("msg_ready_alias", true),
+        ("msg_missing", false),
+    ] {
+        assert_eq!(old(message), expected, "the old body scan for {message}");
+        assert_eq!(store.has_message(ID, message).await.unwrap(), old(message), "has_message for {message}");
+    }
+}

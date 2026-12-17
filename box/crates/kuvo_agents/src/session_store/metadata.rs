@@ -537,9 +537,11 @@ impl SessionStore {
                     )
                     .map_err(io::Error::other)?;
                 if aliased {
+                    // A steered row still waiting for its agent isn't delivered yet; its routine
+                    // aliases still count, as they did in the old body scan.
                     return db
                         .query_row(
-                            "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN 1 ELSE EXISTS(
+                            "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1 AND COALESCE(json_extract(body, '$.metadata.kuvo.steerPending'), 0) <> 1) THEN 1 ELSE EXISTS(
                                 SELECT 1 FROM message_alias WHERE alias = ?1) END",
                             [&message],
                             |row| row.get(0),
