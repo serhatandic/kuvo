@@ -64,8 +64,13 @@ Applies to installed web integrations whose `auth` is `oauth` or `token`.
 For installed, sign-in-requiring web integrations, `GET kuvo/marketplace` and `.../apps/:id` carry
 `signIns` rows (computer, name, `here`, state, words, actions) and a `signedIn: {count, of, words}`
 summary counting confirmed sign-ins over every computer. Row states: signed-in, not-signed-in,
-signing-in, refused, away, cant-keep, vault-locked. Integration-wide actions are `checklistActions`;
-a row's action may carry a token form or be disabled with an explanation.
+signing-in, refused, away, cant-keep, waiting-for-integration, waiting-for-key, vault-locked.
+Integration-wide actions are `checklistActions`; a row's action may carry a token form or be
+disabled with an explanation. While any row is `checking`, `waiting-for-integration` or
+`waiting-for-key`, the card carries `readAgainIn` (ms) and the client reads it again until that
+computer has the integration and its key. A key-based integration (`auth: "vault"`) counts and
+labels computers as connected, offers no sign-in actions or pick, and its rows never mention
+browser sign-ins.
 
 - POST `.../sign-in`, `sign-in-again`, `try-again`, `sign-out` with `{computer}`. OAuth actions return
   one browser page and attempt; `status`, `finish` (the whole callback address) and `cancel` continue

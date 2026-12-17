@@ -75,21 +75,34 @@ pub(super) fn names(list: &[&str]) -> String {
     }
 }
 
+/// What an integration asks of each computer: a browser sign-in, a pasted token, or a key in its Vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Auth {
+    SignIn,
+    Token,
+    Key,
+}
+
 /// The row's summary (`signedIn`), its status, and the sheet's words for picking computers
 /// (`pick`), from the computers in their order (this computer first). A computer the integration
 /// was removed from isn't counted: nothing's missing there.
-pub(super) fn summary(all: &[Seat], token: bool) -> (Value, Value, Option<Value>) {
+pub(super) fn summary(all: &[Seat], auth: Auth) -> (Value, Value, Option<Value>) {
+    let key = auth == Auth::Key;
     let seats: Vec<&Seat> = all.iter().filter(|seat| seat.dot != Dot::Removed).collect();
     let of = seats.len();
     let count = seats.iter().filter(|seat| seat.dot == Dot::SignedIn).count();
-    let words = match (of, count) {
-        (1, 1) => "Signed in".to_owned(),
-        (1, _) => "Not signed in".to_owned(),
-        (_, count) if count == of => "Signed in".to_owned(),
+    let words = match (key, of, count) {
+        (true, 1, 1) => "Connected".to_owned(),
+        (true, 1, _) => "Not connected".to_owned(),
+        (true, _, count) if count == of => "Connected".to_owned(),
+        (true, _, _) => format!("Connected on {count} of {of} computers"),
+        (false, 1, 1) => "Signed in".to_owned(),
+        (false, 1, _) => "Not signed in".to_owned(),
+        (false, _, count) if count == of => "Signed in".to_owned(),
         _ => format!("Signed in on {count} of {of} computers"),
     };
     let missing: Vec<&Seat> = seats.iter().copied().filter(|seat| seat.dot.missing()).collect();
-    let refused = missing.iter().any(|seat| seat.dot == Dot::Refused);
+    let refused = !key && missing.iter().any(|seat| seat.dot == Dot::Refused);
     let mut signed = json!({"count":count,"of":of,"words":words});
     let tone = if count == of { "good" } else if refused { "warning" } else { "quiet" };
     let status = json!({"words":words,"tone":tone});
@@ -97,8 +110,11 @@ pub(super) fn summary(all: &[Seat], token: bool) -> (Value, Value, Option<Value>
         if of <= MOST_DOTS {
             signed["dots"] = json!(seats.iter().map(|seat| {
                 let state = match seat.dot {
+                    Dot::SignedIn if key => "Connected",
                     Dot::SignedIn => "Signed in",
+                    Dot::NotYet if key => "Not connected yet",
                     Dot::NotYet => "Not signed in yet",
+                    Dot::SigningIn if key => "Connecting…",
                     Dot::SigningIn => "Signing in",
                     Dot::Refused => "Refused",
                     Dot::Away => "Away",
@@ -116,8 +132,8 @@ pub(super) fn summary(all: &[Seat], token: bool) -> (Value, Value, Option<Value>
         signed["missing"] = json!(missing.len());
     }
     // (The button offers only what can be started from here: not an older computer's, which
-    // can't take a sign-in or a token from here yet.)
-    let offered: Vec<&Seat> = missing.iter().copied().filter(|seat| seat.can_start).collect();
+    // can't take a sign-in or a token from here yet. A key isn't signed in anywhere.)
+    let offered: Vec<&Seat> = if key { Vec::new() } else { missing.iter().copied().filter(|seat| seat.can_start).collect() };
     let offered_refused = offered.iter().any(|seat| seat.dot == Dot::Refused);
     if !offered.is_empty() {
         let verb = if offered_refused { "Reconnect" } else { "Sign In" };
@@ -130,11 +146,11 @@ pub(super) fn summary(all: &[Seat], token: bool) -> (Value, Value, Option<Value>
         };
         signed["action"] = json!({"id":"sign-in-all","title":title,"count":offered.len()});
     }
-    if of < 2 || missing.is_empty() {
+    if key || of < 2 || missing.is_empty() {
         return (signed, status, None);
     }
     let mut pick = json!({});
-    if token && !offered.is_empty() {
+    if auth == Auth::Token && !offered.is_empty() {
         // (Pasted once here; this computer seals it to each one picked, over the vault's lane.)
         pick["line"] = json!("Paste the token once. It’s saved on each computer you pick, in that computer’s own vault.");
         pick["field"] = json!({"id":"token","title":"Personal access token","kind":"password"});
@@ -174,9 +190,9 @@ impl MarketplaceService {
         if app.auth == "open" { return; }
         let rows = self.connections_within(app, Some(super::PAGE_WAIT)).await;
         let roster = self.peers.computers(&self.computer_name);
-        let token = app.auth == "token";
-        let mut sign_ins: Vec<Value> = rows.iter().map(|row| sign_in_row(row, roster.iter().find(|c| c.key == row.key), token)).collect();
-        if app.vault_header.is_some() {
+        let auth = if app.vault_header.is_some() { Auth::Key } else if app.auth == "token" { Auth::Token } else { Auth::SignIn };
+        let mut sign_ins: Vec<Value> = rows.iter().map(|row| sign_in_row(row, roster.iter().find(|c| c.key == row.key), auth)).collect();
+        if auth == Auth::Key {
             for (value,row) in sign_ins.iter_mut().zip(&rows) {
                 value["actions"] = json!([]);
                 if row.connection.removed {
@@ -187,14 +203,6 @@ impl MarketplaceService {
                         value["focus"] = json!(true);
                         value["actions"] = json!([{"id":"add","title":"Add on This Computer"}]);
                     }
-                    continue;
-                }
-                match row.connection.state {
-                    ConnectionState::Connected => value["words"] = json!("Connected"),
-                    ConnectionState::Unavailable if row.connection.problem.is_some() => {
-                        value["words"] = json!(format!("Waiting for the key on {}",row.name));
-                    }
-                    _ => {}
                 }
             }
         }
@@ -206,7 +214,7 @@ impl MarketplaceService {
             can_start: value["actions"].as_array().is_some_and(|actions| actions.iter().any(|action|
                 matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != false)),
         }).collect();
-        let (signed, status, mut pick) = summary(&seats, token);
+        let (signed, status, mut pick) = summary(&seats, auth);
         let focused = focus.and_then(|key| rows.iter().position(|row| row.key == key));
         if focused.is_some() { pick = None; }
         if pick.is_some() {
@@ -319,19 +327,36 @@ fn token_shape(token: &str) -> bool {
     (4..=8192).contains(&token.len()) && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>, token: bool) -> Value {
+fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>, auth: Auth) -> Value {
     let here = computer.is_some_and(|c| c.here);
-    let (state, words, mut line, mut actions) = match row.connection.state {
-        ConnectionState::Connected => ("signed-in", "Signed in", None, vec![json!({"id":"sign-out","title":"Sign Out"}),json!({"id":"sign-in-again","title":"Sign In Again"})]),
-        ConnectionState::NotSignedIn => ("not-signed-in", "Not signed in", None, vec![json!({"id":"sign-in","title":"Sign In"})]),
-        ConnectionState::SigningIn => ("signing-in", "Waiting for you in the browser", None, vec![]),
-        ConnectionState::Refused => ("refused", "Sign-in refused", Some("The service refused the sign-in."), vec![json!({"id":"try-again","title":"Try Again"})]),
-        ConnectionState::Away => ("away", "Away", None, vec![]),
-        ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
-        // (Another computer's row names nothing to do there: a server or sandbox has no app.)
-        ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep sign-ins yet." }), vec![]),
-        ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates by itself."), vec![]),
-        ConnectionState::WaitingForIntegration => ("cant-keep", "Waiting for integration", Some(if here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." }), vec![]),
+    let key = auth == Auth::Key;
+    let token = auth == Auth::Token;
+    let (state, words, mut line, mut actions) = if key {
+        match row.connection.state {
+            ConnectionState::Connected => ("signed-in", "Connected", None, vec![]),
+            ConnectionState::NotSignedIn => ("not-signed-in", "Not connected", None, vec![]),
+            ConnectionState::SigningIn => ("signing-in", "Connecting…", None, vec![]),
+            ConnectionState::Refused => ("refused", "Key refused", Some("The service refused this key."), vec![]),
+            ConnectionState::Away => ("away", "Away", None, vec![]),
+            ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
+            ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep the key yet." }), vec![]),
+            ConnectionState::Unavailable if row.connection.problem.is_some() => ("waiting-for-key", "Waiting for the key", Some(if here { "The current key isn’t in this computer’s Vault yet." } else { "The current key isn’t in its Vault yet." }), vec![]),
+            ConnectionState::Unavailable => ("cant-keep", "Can’t connect yet", Some(if here { "It can use the key once its Kuvo Code updates by itself." } else { "It can use the key once its Kuvo Code updates." }), vec![]),
+            ConnectionState::WaitingForIntegration => ("waiting-for-integration", "Waiting for integration", Some(if here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." }), vec![]),
+        }
+    } else {
+        match row.connection.state {
+            ConnectionState::Connected => ("signed-in", "Signed in", None, vec![json!({"id":"sign-out","title":"Sign Out"}),json!({"id":"sign-in-again","title":"Sign In Again"})]),
+            ConnectionState::NotSignedIn => ("not-signed-in", "Not signed in", None, vec![json!({"id":"sign-in","title":"Sign In"})]),
+            ConnectionState::SigningIn => ("signing-in", "Waiting for you in the browser", None, vec![]),
+            ConnectionState::Refused => ("refused", "Sign-in refused", Some("The service refused the sign-in."), vec![json!({"id":"try-again","title":"Try Again"})]),
+            ConnectionState::Away => ("away", "Away", None, vec![]),
+            ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
+            // (Another computer's row names nothing to do there: a server or sandbox has no app.)
+            ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep sign-ins yet." }), vec![]),
+            ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates by itself."), vec![]),
+            ConnectionState::WaitingForIntegration => ("waiting-for-integration", "Waiting for integration", Some(if here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." }), vec![]),
+        }
     };
     if token {
         // (The token is entered here for any computer; another one's is sealed to it.)
@@ -340,16 +365,23 @@ fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>,
             action["form"] = json!({"title":"Sign In","submit":"Sign In","fields":[{"id":"token","title":"Personal access token","kind":"password"}]});
         }
     }
-    let older = if token { computer.is_some_and(|c| !c.supports_token_copy) } else { computer.is_some_and(|c| !c.supports_remote_sign_in) };
-    if !here && older {
+    let older = if token { computer.is_some_and(|c| !c.supports_token_copy) } else if key { false } else { computer.is_some_and(|c| !c.supports_remote_sign_in) };
+    if !key && !here && older {
         for action in &mut actions { action["enabled"] = json!(false); }
         if !actions.is_empty() { line = Some("It can be signed in from here once its Kuvo Code updates."); }
     }
     let mut value = json!({"computer":row.key,"name":row.name,"here":here,"state":state,"words":words,"actions":actions});
     if row.connection.removed { value["removedHere"] = json!(true); }
     if let Some(at) = row.connection.signed_in_at { value["at"] = json!(at); }
-    if let Some(line) = row.connection.problem.as_deref().or(line) { value["line"] = json!(line); }
+    let line = if key { line } else { row.connection.problem.as_deref().or(line) };
+    if let Some(line) = line { value["line"] = json!(line); }
     value
+}
+
+/// Whether any computer's row is still settling: a status check is under way, or the integration
+/// or its key hasn't reached that computer yet. The page reads itself again for it.
+pub(super) fn settling(card: &Value) -> bool {
+    card["signIns"].as_array().is_some_and(|rows| rows.iter().any(|row| matches!(row["state"].as_str(), Some("checking" | "waiting-for-integration" | "waiting-for-key"))))
 }
 
 #[cfg(test)]
@@ -363,7 +395,7 @@ mod tests {
     #[test]
     fn a_row_names_the_one_computer_missing_and_dots_each_in_order() {
         let list = [("This Mac", Dot::SignedIn), ("mini", Dot::SignedIn), ("lokum", Dot::Away), ("hetzner", Dot::NotYet)];
-        let (signed, status, pick) = summary(&seats(&list), false);
+        let (signed, status, pick) = summary(&seats(&list), Auth::SignIn);
         assert_eq!(signed["words"], "Signed in on 2 of 4 computers");
         assert_eq!(status["tone"], "quiet");
         assert_eq!(signed["action"]["title"], "Sign In on hetzner");
@@ -377,24 +409,24 @@ mod tests {
     #[test]
     fn several_missing_say_how_many_more_and_a_refusal_says_reconnect() {
         let more = [("This Mac", Dot::SignedIn), ("mini", Dot::NotYet), ("lokum", Dot::NotYet), ("hetzner", Dot::NotYet)];
-        assert_eq!(summary(&seats(&more), false).0["action"]["title"], "Sign In on 3 More");
+        assert_eq!(summary(&seats(&more), Auth::SignIn).0["action"]["title"], "Sign In on 3 More");
         let none = [("This Mac", Dot::NotYet), ("mini", Dot::NotYet)];
-        assert_eq!(summary(&seats(&none), false).0["action"]["title"], "Sign In on 2 Computers");
+        assert_eq!(summary(&seats(&none), Auth::SignIn).0["action"]["title"], "Sign In on 2 Computers");
         let one_refused = [("This Mac", Dot::SignedIn), ("hetzner", Dot::Refused)];
-        let (signed, status, pick) = summary(&seats(&one_refused), false);
+        let (signed, status, pick) = summary(&seats(&one_refused), Auth::SignIn);
         let pick = pick.unwrap();
         assert_eq!((pick["goOne"].as_str(), pick["go"].as_str()), (Some("Reconnect on {name}"), Some("Reconnect {count} Computers")), "the sheet says it as the row does");
         assert_eq!(signed["action"]["title"], "Reconnect on hetzner");
         assert_eq!(signed["dots"][1]["label"], "hetzner · Refused");
         assert_eq!(status["tone"], "warning");
         let some_refused = [("This Mac", Dot::SignedIn), ("mini", Dot::NotYet), ("hetzner", Dot::Refused)];
-        assert_eq!(summary(&seats(&some_refused), false).0["action"]["title"], "Reconnect 2");
+        assert_eq!(summary(&seats(&some_refused), Auth::SignIn).0["action"]["title"], "Reconnect 2");
     }
 
     #[test]
     fn a_row_signed_in_everywhere_says_signed_in_with_no_dots_or_button() {
         let all = [("This Mac", Dot::SignedIn), ("mini", Dot::SignedIn)];
-        let (signed, status, pick) = summary(&seats(&all), false);
+        let (signed, status, pick) = summary(&seats(&all), Auth::SignIn);
         assert_eq!(signed["words"], "Signed in");
         assert_eq!(status["words"], "Signed in");
         assert!(signed.get("dots").is_none() && signed.get("action").is_none() && pick.is_none());
@@ -403,12 +435,12 @@ mod tests {
     #[test]
     fn one_computer_has_no_dots_and_past_five_the_count_is_in_words() {
         let alone = [("This Mac", Dot::NotYet)];
-        let (signed, _, pick) = summary(&seats(&alone), false);
+        let (signed, _, pick) = summary(&seats(&alone), Auth::SignIn);
         assert_eq!(signed["words"], "Not signed in");
         assert_eq!(signed["action"]["title"], "Sign In");
         assert!(signed.get("dots").is_none() && pick.is_none());
         let eight: Vec<(&str, Dot)> = ["a", "b", "c", "d", "e", "f", "g", "h"].iter().enumerate().map(|(ix, name)| (*name, if ix == 0 { Dot::SignedIn } else { Dot::NotYet })).collect();
-        let (signed, _, _) = summary(&seats(&eight), false);
+        let (signed, _, _) = summary(&seats(&eight), Auth::SignIn);
         assert!(signed.get("dots").is_none());
         assert_eq!(signed["short"], "1 of 8 computers");
         assert_eq!(signed["action"]["title"], "Sign In on 7 More");
@@ -417,7 +449,7 @@ mod tests {
     #[test]
     fn a_token_is_pasted_once_and_saved_on_the_computers_picked_like_a_sign_in() {
         let list = [("This Mac", Dot::SignedIn), ("mini", Dot::NotYet), ("lokum", Dot::Away), ("hetzner", Dot::NotYet)];
-        let (signed, _, pick) = summary(&seats(&list), true);
+        let (signed, _, pick) = summary(&seats(&list), Auth::Token);
         assert_eq!(signed["action"]["title"], "Sign In on 2 More", "as an OAuth row says it");
         let pick = pick.unwrap();
         assert_eq!(pick["line"], "Paste the token once. It’s saved on each computer you pick, in that computer’s own vault.");
@@ -435,12 +467,12 @@ mod tests {
         let mut list = seats(&three);
         list[1].can_start = false;
         list[2].can_start = false;
-        let (signed, _, pick) = summary(&list, false);
+        let (signed, _, pick) = summary(&list, Auth::SignIn);
         assert!(signed.get("action").is_none(), "an older computer and one mid-sign-in: nothing to start");
         assert_eq!(signed["missing"], 1, "mid-sign-in isn't counted as missing");
         assert!(pick.unwrap().get("go").is_none());
         let removed = [("This Mac", Dot::SignedIn), ("mini", Dot::SignedIn), ("hetzner", Dot::Removed)];
-        let (signed, _, _) = summary(&seats(&removed), false);
+        let (signed, _, _) = summary(&seats(&removed), Auth::SignIn);
         assert_eq!((signed["words"].as_str(), signed["of"].as_u64()), (Some("Signed in"), Some(2)));
         assert!(signed.get("dots").is_none());
     }
@@ -450,5 +482,29 @@ mod tests {
         let list = [("This Mac", Dot::SignedIn), ("mini", Dot::NotYet), ("lokum", Dot::Away), ("hetzner", Dot::Problem)];
         let ticks: Vec<Value> = seats(&list).iter().map(tick).collect();
         assert_eq!(ticks, [json!({"ticked":true,"enabled":false}), json!({"ticked":true,"enabled":true}), json!({"ticked":false,"enabled":false}), json!({"ticked":false,"enabled":false})]);
+    }
+
+    #[test]
+    fn a_key_integration_counts_connected_computers_without_sign_in_words_or_actions() {
+        let list = [("This Mac", Dot::SignedIn), ("mini", Dot::Problem), ("lokum", Dot::Away)];
+        let mut list_seats = seats(&list);
+        list_seats[1].words = "Waiting for integration";
+        let (signed, status, pick) = summary(&list_seats, Auth::Key);
+        assert_eq!((signed["count"].as_u64(), signed["of"].as_u64()), (Some(1), Some(3)));
+        assert_eq!(signed["words"], "Connected on 1 of 3 computers");
+        assert_eq!(status["words"], "Connected on 1 of 3 computers");
+        assert!(signed.get("action").is_none() && signed.get("missing").is_none() && pick.is_none());
+        let labels: Vec<&str> = signed["dots"].as_array().unwrap().iter().map(|dot| dot["label"].as_str().unwrap()).collect();
+        assert_eq!(labels, ["This Mac · Connected", "mini · Waiting for integration", "lokum · Away"]);
+        let words = format!("{} {} {}", signed["words"].as_str().unwrap(), status["words"].as_str().unwrap(), labels.join(" ")).to_lowercase();
+        assert!(!words.contains("sign") && !words.contains("browser"), "{words}");
+        let all = [("This Mac", Dot::SignedIn), ("mini", Dot::SignedIn)];
+        let (signed, _, pick) = summary(&seats(&all), Auth::Key);
+        assert_eq!(signed["words"], "Connected");
+        assert!(signed.get("dots").is_none() && signed.get("action").is_none() && pick.is_none());
+        let alone = [("This Mac", Dot::Problem)];
+        let (signed, _, _) = summary(&seats(&alone), Auth::Key);
+        assert_eq!(signed["words"], "Not connected");
+        assert!(signed.get("action").is_none());
     }
 }

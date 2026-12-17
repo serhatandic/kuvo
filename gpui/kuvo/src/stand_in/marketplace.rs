@@ -70,6 +70,8 @@ pub struct Market {
     pub filtered_words: Option<String>,
     /// Add Integration advertised in words of its own: the button, the sheet, its field, its button.
     pub add_words: Option<[String; 4]>,
+    /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
+    pub key_refused: bool,
     /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
@@ -106,6 +108,7 @@ impl Default for Market {
             locals: Vec::new(),
             filtered_words: None,
             add_words: None,
+            key_refused: false,
             list_state: None,
             catalog_check: CatalogCheck::default(),
             fleet: None,
@@ -269,16 +272,27 @@ impl Market {
             if host == "stats.example.com" && body["apiKey"].is_null() {
                 return (409,json!({"needsKey":true,"host":host}));
             }
+            if self.key_refused && !body["apiKey"].is_null() {
+                let header = body["apiKey"]["header"].as_str().unwrap_or_default().trim();
+                if header.is_empty() {
+                    return (422, json!({
+                        "message": "The key was refused as Authorization: Bearer and as X-API-Key. Check the key, or enter the name your service’s setup gives.",
+                        "reason": "headerNeeded",
+                    }));
+                }
+            }
             if taken {
                 return (409, json!({ "message": "An app already uses that name." }));
             }
-            // (A server that asks for a sign-in, here one whose address says so.)
-            let oauth = host.contains("signin") || discovered.is_some();
-            let mut app = json!({ "id": id, "title": title, "category": "", "summary": "Custom MCP server.", "origin": "custom", "auth": if oauth { "oauth" } else { "open" }, "url": input });
+            // (A server that takes an API key from the Vault, or one that asks for a sign-in, here
+            // one whose address says so.)
+            let vault = body["apiKey"].is_object();
+            let oauth = !vault && (host.contains("signin") || discovered.is_some());
+            let mut app = json!({ "id": id, "title": title, "category": "", "summary": "Custom MCP server.", "origin": "custom", "auth": if vault { "vault" } else if oauth { "oauth" } else { "open" }, "url": input });
             if discovered.is_some() {
                 app["logoRoute"] = json!("kuvo/marketplace/apps/cloudflare-docs/logo");
             }
-            self.apps.push((app, false));
+            self.apps.push((app, vault));
             let mut answer = json!({ "id": id, "kind": "web", "problems": [] });
             // (Asked to sign in everywhere: the checklist and Sign In on All do it, not this answer.)
             let leads = body["signInAll"] != json!(true);
@@ -357,7 +371,8 @@ impl Market {
 
     fn app_card(&self, app: &Value, installed: bool, connected: bool, details: bool) -> Value {
         let open = app["auth"] == json!("open");
-        let ready = installed && (connected || open);
+        let vault = app["auth"] == json!("vault");
+        let ready = installed && (connected || open || vault);
         let mut card = json!({
             "id": app["id"], "title": app["title"], "category": app["category"], "summary": app["summary"], "origin": app["origin"],
             "installed": installed, "connection": if !installed { Value::Null } else if ready { json!("ready") } else { json!("sign-in") },
@@ -381,15 +396,20 @@ impl Market {
         }
         card["actions"] = if installed {
             let mut actions = Vec::new();
-            if !open {
+            if !open && !vault {
                 actions.push(json!({ "id": "connect", "title": if ready { "Reconnect" } else { "Sign In" } }));
                 if ready {
                     actions.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" }));
                 }
             }
+            let removed = if vault {
+                "It's removed from all your computers. Agents can't use it until you add it again."
+            } else {
+                "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again."
+            };
             actions.push(json!({ "id": "remove", "title": "Remove from All Computers", "style": "destructive", "confirm": {
                 "title": format!("Remove {}?", app["title"].as_str().unwrap_or_default()),
-                "body": "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again.", "button": "Remove" } }));
+                "body": removed, "button": "Remove" } }));
             json!(actions)
         } else {
             json!([{ "id": "add", "title": if open { "Add" } else { "Connect" } }])
@@ -407,6 +427,9 @@ impl Market {
         }
         if installed {
             self.checklist_card(app, &mut card);
+            if card["signIns"].as_array().is_some_and(|rows| rows.iter().any(|row| matches!(row["state"].as_str(), Some("checking" | "waiting-for-integration" | "waiting-for-key")))) {
+                card["readAgainIn"] = json!(1000);
+            }
         }
         card
     }

@@ -273,9 +273,14 @@ impl MarketplaceService {
                 list.push(json!({ "id": "connect", "title": if conn == Some("ready") { "Reconnect" } else { "Sign In" }, "enabled": conn != Some("locked") }));
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
+            let removed = if app.vault_header.is_some() {
+                "It's removed from all your computers. Agents can't use it until you add it again."
+            } else {
+                "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again."
+            };
             list.push(json!({
                 "id": "remove", "title": "Remove from All Computers", "style": "destructive",
-                "confirm": { "title": format!("Remove {}?", app.title), "body": "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again.", "button": "Remove" }
+                "confirm": { "title": format!("Remove {}?", app.title), "body": removed, "button": "Remove" }
             }));
             list
         } else {
@@ -405,8 +410,9 @@ impl MarketplaceService {
             }
         })).buffered(4).collect().await;
         apps.extend(self.integration_cards().await);
-        // (Another computer that hasn't said yet how its sign-in stands: read again for it.)
-        let late = apps.iter().any(|card| card["signIns"].as_array().is_some_and(|rows| rows.iter().any(|row| row["state"] == "checking")));
+        // (Another computer that hasn't said yet how its sign-in stands, or is still receiving the
+        // integration: read again for it.)
+        let late = apps.iter().any(checklist::settling);
 
         let cat_ids: HashSet<&str> = cat.skills.iter().map(|s| s.id.as_str()).collect();
         let inst_map: HashMap<&str, &InstalledSkill> = state.skills.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -1434,7 +1440,11 @@ fn parse_body(bytes: &[u8]) -> Value { serde_json::from_slice::<Value>(bytes).ok
 fn reply<R: kuvo_protocol::JsonStatus<200> + kuvo_protocol::RouteSpec>(pair: (u16, Value)) -> Result<RouteReply<R>, Refusal> {
     if pair.0 == 200 { Ok(RouteReply::json_as_kept::<200>(pair.1)) } else { Err(pair_refusal(pair)) }
 }
-fn conn_pair(e: ConnectionError) -> (u16, Value) { no(e.status, &e.message) }
+fn conn_pair(e: ConnectionError) -> (u16, Value) {
+    let mut value = json!({ "message": e.message });
+    if let Some(reason) = e.reason { value["reason"] = json!(reason); }
+    (e.status, value)
+}
 fn decode_id(raw: Option<&str>, folder: bool) -> Result<String, (u16, Value)> {
     let id = decode_uri_component(raw.unwrap_or("")).ok_or_else(|| no(400, "That item name isn’t valid."))?;
     if if folder { is_skill_folder(&id) } else { is_item_id(&id) } { Ok(id) } else { Err((404, json!({}))) }
@@ -1520,7 +1530,11 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     });
                 };
                 let mut card = s.app_card(&a, inst.is_some(), true).await;
-                if inst.is_some() { s.checklist_card(&a, &mut card, query.get("computer").map(String::as_str)).await; }
+                if inst.is_some() {
+                    s.checklist_card(&a, &mut card, query.get("computer").map(String::as_str)).await;
+                    // (A computer being checked, or still receiving the integration: read again for it.)
+                    if checklist::settling(&card) { card["readAgainIn"] = json!(1000); }
+                }
                 // (Not in a list that isn't confirmed: it may be added elsewhere, so it's said and
                 // adding waits for the main.)
                 else if let Some(status) = list.not_known() {
