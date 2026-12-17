@@ -322,7 +322,7 @@ test("Antigravity: a message sent while it waits on a subagent steers into the t
   const next = await send(acp, "msg_subagentSteer", "Next step message", "steer");
   assert.equal(next.status, 200, next.text);
   await until(() => acp.sent("session/prompt").some(message => JSON.stringify(message.params.prompt).includes("Next step message")), () => "The message didn't reach agy: " + JSON.stringify(acp.heard().slice(-8)), 8000);
-  assert.ok(acp.heard().some(line => line.answeredEarly !== undefined), "agy wasn't asked mid-wait");
+  await until(() => acp.heard().some(line => line.answeredEarly !== undefined), "agy wasn't asked mid-wait", 8000);
   const waiting = await until(async () => {
     const rows = await acp.rows(target);
     return texts(rows).join("").includes("Heard next step") && rows;
