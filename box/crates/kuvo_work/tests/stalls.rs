@@ -68,7 +68,7 @@ impl Agent {
             "id": id,
             "title": title,
             "location": { "directory": "/work" },
-            "model": { "providerID": "opencode-go", "id": "test" },
+            "model": { "providerID": "test-provider", "id": "test" },
             "time": { "created": 1, "updated": 1 },
             "metadata": { "kuvo": Value::Object(kuvo) },
         });

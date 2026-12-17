@@ -1168,7 +1168,7 @@ fn locate_tree(
         .collect()
 }
 
-/// The agent processes running `session`: its holders' child processes, and OpenCode's server.
+/// The agent processes running `session`: its holders' child processes, and the shared server's.
 fn agent_root_pids(home: &Path, session: &str) -> Vec<u32> {
     let mut roots = Vec::new();
     let holders = home.join("run/agents/hold");
