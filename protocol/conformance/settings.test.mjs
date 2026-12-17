@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and stored records.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -2687,7 +2687,13 @@ const permissionsBox=async(t,name)=>{
   const ask=box.connect(record);
   const page=async()=>{const r=await ask("GET","kuvo/settings/permissions");assert.equal(r.status,200,r.text);return r.json;};
   const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/permissions",{row:r.id,value,was});
-  const rules=value=>value===undefined?JSON.parse(readFileSync(file,"utf8")).permissions:write(file,JSON.stringify({permissions:value}));
+  // (Atomically, as an editor saves: a reader following the page never sees a half-written file.)
+  const rules=value=>{
+    if(value===undefined)return JSON.parse(readFileSync(file,"utf8")).permissions;
+    const temporary=`${file}.tmp-${process.pid}`;
+    write(temporary,JSON.stringify({permissions:value}));
+    renameSync(temporary,file);
+  };
   const approval=path.join(box.home,"box/approval.json");
   const kept=()=>existsSync(approval)?readFileSync(approval,"utf8"):null;
   return {box,record,ask,page,change,rules,file,approval,kept};
