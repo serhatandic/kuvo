@@ -2,15 +2,21 @@
 //! editors are on this Mac, and this app's identifier.
 
 use std::path::PathBuf;
-
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ptr::NonNull;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::runtime::Bool;
 use objc2_app_kit::{NSApplication, NSWorkspace};
 use objc2_foundation::{NSBundle, NSError, NSString};
-use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotificationRequest,
+    UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
+};
+
+use crate::notifications::{Delivery, Permission};
 
 /// The count on the Dock icon; none at 0. Only from the main thread (where the app's views run);
 /// elsewhere it's left as it is.
@@ -25,21 +31,59 @@ pub fn app_active() -> bool {
     MainThreadMarker::new().is_some_and(|main| NSApplication::sharedApplication(main).isActive())
 }
 
-/// Asked once a run, as the first notification goes (macOS asks you only the first time).
-static ASKED: AtomicBool = AtomicBool::new(false);
+/// The system's permission for this app's notifications now.
+fn permission(center: &UNUserNotificationCenter) -> Permission {
+    let (tx, rx) = mpsc::channel();
+    let answered = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: macOS hands a live settings object to the completion block.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        let _ = tx.send(status);
+    });
+    center.getNotificationSettingsWithCompletionHandler(&answered);
+    let status = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(UNAuthorizationStatus::NotDetermined);
+    match status {
+        UNAuthorizationStatus::Authorized
+        | UNAuthorizationStatus::Provisional
+        | UNAuthorizationStatus::Ephemeral => Permission::Allowed,
+        UNAuthorizationStatus::Denied => Permission::Denied,
+        UNAuthorizationStatus::NotDetermined => Permission::Unknown,
+        _ => Permission::Unknown,
+    }
+}
+
+/// Asks macOS's permission (the first time it asks you), returning whether it was allowed.
+fn request(center: &UNUserNotificationCenter) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
+        let _ = tx.send(granted.as_bool());
+    });
+    center.requestAuthorizationWithOptions_completionHandler(
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+        &answered,
+    );
+    rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
+}
 
 /// Posts a notification: `sound`, macOS's notification sound, which Focus and your choices in
 /// System Settings › Notifications silence with the banner. Nothing outside an app bundle (the
 /// framework stops a program that isn't one). It may wait on macOS: call it off the UI's thread.
-pub fn post(tag: &str, title: &str, body: &str, sound: bool) {
+pub fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
     if bundle_id().is_none() {
-        return;
+        return Delivery { permission: Permission::Unavailable, shown: false };
     }
     let center = UNUserNotificationCenter::currentNotificationCenter();
-    if !ASKED.swap(true, Ordering::SeqCst) {
-        let answered = RcBlock::new(|_: Bool, _: *mut NSError| {});
-        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &answered);
-    }
+    let permission = match permission(&center) {
+        Permission::Denied => return Delivery { permission: Permission::Denied, shown: false },
+        Permission::Unknown => {
+            let granted = request(&center);
+            let permission = if granted { Permission::Allowed } else { Permission::Denied };
+            if !granted {
+                return Delivery { permission, shown: false };
+            }
+            permission
+        }
+        permission => permission,
+    };
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(title));
     content.setBody(&NSString::from_str(body));
@@ -47,7 +91,13 @@ pub fn post(tag: &str, title: &str, body: &str, sound: bool) {
         content.setSound(Some(&UNNotificationSound::defaultSound()));
     }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(tag), &content, None);
-    center.addNotificationRequest_withCompletionHandler(&request, None);
+    let (tx, rx) = mpsc::channel();
+    let answered = RcBlock::new(move |error: *mut NSError| {
+        let _ = tx.send(error.is_null());
+    });
+    center.addNotificationRequest_withCompletionHandler(&request, Some(&answered));
+    let shown = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
+    Delivery { permission, shown }
 }
 
 /// Where the app with this bundle identifier is, where it's on this Mac.

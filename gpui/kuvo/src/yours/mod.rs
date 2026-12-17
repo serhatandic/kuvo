@@ -746,17 +746,28 @@ pub mod desk {
 
     /// Posts a notification (`sound`: the system's notification sound with it), off the UI's
     /// thread; where the system has none of its own, through GPUI.
-    pub fn post(tag: String, title: String, body: String, sound: bool, cx: &mut gpui::App) {
+    pub fn post(
+        post: crate::notifications::Post,
+        done: crate::notifications::PostDone,
+        cx: &mut gpui::App,
+    ) {
+        let crate::notifications::Post { tag, title, body, sound } = post;
         #[cfg(target_os = "macos")]
         {
             use gpui::AppContext as _;
-            let _ = cx;
-            cx.background_spawn(async move { super::mac::post(&tag, &title, &body, sound) }).detach();
+            cx.background_spawn(async move {
+                done(super::mac::post(&tag, &title, &body, sound));
+            })
+            .detach();
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = sound;
             cx.show_system_notification(gpui::SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions: Vec::new() });
+            done(crate::notifications::Delivery {
+                permission: crate::notifications::Permission::Unavailable,
+                shown: true,
+            });
         }
     }
 

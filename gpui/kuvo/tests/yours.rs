@@ -462,7 +462,7 @@ fn notifier(cx: &mut TestAppContext) -> (Entity<Notifier>, Rc<RefCell<Desk>>) {
         yours::init(None, cx);
         cx.set_app_identity("run.kuvo.code", "Kuvo");
     });
-    let effects = Effects { badge: Box::new(move |count| badges.borrow_mut().badges.push(count)), post: Box::new(move |post, _| posts.borrow_mut().posts.push(post)), ..Effects::none() };
+    let effects = Effects { badge: Box::new(move |count| badges.borrow_mut().badges.push(count)), post: Box::new(move |post, _, _| posts.borrow_mut().posts.push(post)), ..Effects::none() };
     let notifier = cx.new(|cx| Notifier::new(effects, cx));
     (notifier, desk)
 }

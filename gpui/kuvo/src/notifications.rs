@@ -21,6 +21,37 @@ pub struct Post {
     pub body: String,
     pub sound: bool,
 }
+
+/// What the system says about showing this app's notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Allowed,
+    Denied,
+    Unavailable,
+    Unknown,
+}
+
+impl Permission {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Unavailable => "unavailable",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// How posting a notification ended: whether the system took it to show, and the permission it
+/// had then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Delivery {
+    pub permission: Permission,
+    pub shown: bool,
+}
+
+/// Told once the system answers a post.
+pub type PostDone = Box<dyn FnOnce(Delivery) + Send + 'static>;
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
 use kuvo_box::areas::Waiting;
@@ -32,7 +63,7 @@ use crate::yours;
 /// What only the system does or knows: posting a notification, the Dock's count, and whether
 /// Kuvo is in front (tests keep what they'd do, and say whether a window of theirs is).
 pub struct Effects {
-    pub post: Box<dyn Fn(Post, &mut App)>,
+    pub post: Box<dyn Fn(Post, PostDone, &mut App)>,
     pub badge: Box<dyn Fn(usize)>,
     pub in_front: Box<dyn Fn(&App) -> bool>,
 }
@@ -41,7 +72,7 @@ impl Effects {
     /// This Mac's notifications and Dock; in front while Kuvo is the active app with its window.
     pub fn system() -> Effects {
         Effects {
-            post: Box::new(|post, cx| yours::desk::post(post.tag, post.title, post.body, post.sound, cx)),
+            post: Box::new(|post, done, cx| yours::desk::post(post, done, cx)),
             badge: Box::new(yours::desk::set_dock_count),
             in_front: Box::new(|cx| yours::desk::app_active() && cx.active_window().is_some()),
         }
@@ -51,7 +82,10 @@ impl Effects {
     /// window is (tests and shots).
     pub fn none() -> Effects {
         Effects {
-            post: Box::new(|post, cx| cx.show_system_notification(SystemNotification { tag: post.tag.into(), title: post.title.into(), body: post.body.into(), actions: Vec::new() })),
+            post: Box::new(|post, done, cx| {
+                cx.show_system_notification(SystemNotification { tag: post.tag.into(), title: post.title.into(), body: post.body.into(), actions: Vec::new() });
+                done(Delivery { permission: Permission::Unavailable, shown: true });
+            }),
             badge: Box::new(|_| {}),
             in_front: Box::new(|cx| cx.active_window().is_some()),
         }
@@ -539,7 +573,16 @@ impl Notifier {
                 self.posted_kinds.pop_front();
             }
             self.posted_kinds.push_back((told.id.clone(), notice.data.get("analyticsKind").cloned()));
-            (self.effects.post)(post, cx);
+            let kind = notice.data.get("analyticsKind").cloned();
+            let foreground = in_front;
+            let (done, delivery) = async_channel::bounded(1);
+            cx.spawn(async move |_, cx| {
+                let Ok(delivery) = delivery.recv().await else { return };
+                let properties = sent_properties(kind.as_deref(), delivery, foreground);
+                cx.update(|cx| crate::usage_note::tell("notification_sent", properties, cx));
+            })
+            .detach();
+            (self.effects.post)(post, Box::new(move |delivery| { let _ = done.send_blocking(delivery); }), cx);
         }
     }
 
@@ -673,6 +716,18 @@ impl Notifier {
     }
 }
 
+fn sent_properties(kind: Option<&str>, delivery: Delivery, foreground: bool) -> serde_json::Value {
+    let mut properties = serde_json::json!({
+        "result": if delivery.shown { "shown" } else { "failed" },
+        "permission": delivery.permission.word(),
+        "foreground": foreground,
+    });
+    if let Some(kind) = kind {
+        properties["kind"] = serde_json::json!(kind);
+    }
+    properties
+}
+
 /// A computer's key as the setup's notices name it ("here": this Mac's box, before it said its
 /// key).
 fn computer_key(id: &str) -> &str {
@@ -784,7 +839,28 @@ pub mod opened {
 
 #[cfg(test)]
 mod tests {
-    use super::Open;
+    use super::{Delivery, Open, Permission, sent_properties};
+    use serde_json::json;
+
+    #[test]
+    fn a_posted_notification_reports_delivery_permission_and_focus() {
+        assert_eq!(
+            sent_properties(Some("turn_done"), Delivery { permission: Permission::Allowed, shown: true }, false),
+            json!({"kind": "turn_done", "result": "shown", "permission": "allowed", "foreground": false}),
+        );
+        assert_eq!(
+            sent_properties(None, Delivery { permission: Permission::Denied, shown: false }, true),
+            json!({"result": "failed", "permission": "denied", "foreground": true}),
+        );
+        assert_eq!(
+            sent_properties(Some("other"), Delivery { permission: Permission::Unknown, shown: false }, false),
+            json!({"kind": "other", "result": "failed", "permission": "unknown", "foreground": false}),
+        );
+        assert_eq!(
+            sent_properties(None, Delivery { permission: Permission::Unavailable, shown: false }, false),
+            json!({"result": "failed", "permission": "unavailable", "foreground": false}),
+        );
+    }
 
     const KEY: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 

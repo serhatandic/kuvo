@@ -5958,7 +5958,8 @@ impl Render for Workspace {
                 )
             });
         let sessions_visible = sessions && width.is_some() && area_view.is_none() && !self.client.gate().is_held();
-        crate::usage_note::workspace_frame(sessions_visible, matches!(self.lists, Lists::Ready), cx);
+        let opened_area = crate::usage_note::opened_area(self.area, self.is_landing(), in_library, in_market);
+        crate::usage_note::workspace_frame(sessions_visible, matches!(self.lists, Lists::Ready), opened_area, cx);
         let sidebar = width.map(|width| {
             let content = match area_view {
                 _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),
