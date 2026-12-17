@@ -279,6 +279,8 @@ describe("Antigravity's turns", () => {
   });
 
   test("the app's card: its command is the conversation's ask, and Allow Once given there reaches it", { timeout: 60000 }, async () => {
+    const permissions = () => acp.heard().filter((line) => line.asked?.method === "session/request_permission").length;
+    const before = permissions();
     const { id } = await begin([
       { update: { sessionUpdate: "tool_call", toolCallId: "t7", kind: "execute", title: "Run `make`", status: "pending", rawInput: { command: "make" } } },
       { ask: ["session/request_permission", { toolCall: { toolCallId: "t7" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "always", kind: "allow_always", name: "Always" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
@@ -287,7 +289,7 @@ describe("Antigravity's turns", () => {
     const card = await until(async () => (await sessionAsks(acp.listener, id)).find((ask) => ask.kind === "permission"), "No card for the command.");
     assertCommandCard(card, "make");
     await answerSessionAsk(acp.listener, id, card.id, { answer: "once" });
-    assert.deepEqual((await acp.answered("session/request_permission")).result, { outcome: { outcome: "selected", optionId: "yes" } });
+    assert.deepEqual((await acp.answered("session/request_permission", before)).result, { outcome: { outcome: "selected", optionId: "yes" } });
     await acp.idles(id);
     assert.deepEqual(await sessionAsks(acp.listener, id), []);
   });
@@ -307,12 +309,14 @@ describe("Antigravity's turns", () => {
 
   test("a file it has Kuvo read comes back to it", { timeout: 60000 }, async () => {
     const notes = path.join(pool.plain[0].directory, "notes.txt");
+    const reads = () => acp.heard().filter((line) => line.asked?.method === "fs/read_text_file").length;
+    const before = reads();
     const { id } = await begin([
       { update: { sessionUpdate: "tool_call", toolCallId: "r1", kind: "read", title: "client_view_file", status: "pending", locations: [{ path: notes }] } },
       { ask: ["fs/read_text_file", { path: notes, line: 2, limit: 1 }] },
       words("Read it."),
     ]);
-    const answer = await acp.answered("fs/read_text_file");
+    const answer = await acp.answered("fs/read_text_file", before);
     assert.deepEqual(answer.result, { content: "line two" });
     const rows = await acp.idles(id);
     assertMatch(toolCalls(rows).find((tool) => (tool.tool ?? tool.name) === "read"), { state: { status: "completed" } });
@@ -331,7 +335,7 @@ describe("Antigravity's turns", () => {
     const before = writes();
     acp.go(gate);
     await until(() => writes() > before, "It never wrote between turns.");
-    const answer = await acp.answered("fs/write_text_file");
+    const answer = await acp.answered("fs/write_text_file", before);
     if (ask) {
       assert.match(answer.error?.message ?? "", /settings don't allow this/, JSON.stringify(answer));
       assert.equal(fs.existsSync(file), false, "It was written.");
@@ -355,7 +359,7 @@ describe("Antigravity's turns", () => {
     const before = reads();
     acp.go(gate);
     await until(() => reads() > before, "It never read between turns.");
-    const answer = await acp.answered("fs/read_text_file");
+    const answer = await acp.answered("fs/read_text_file", before);
     if (ask) assert.match(answer.error?.message ?? "", /settings don't allow this/, JSON.stringify(answer));
     else assert.deepEqual(answer.result, { content: "line one\nline two\n" }, JSON.stringify(answer));
   });

@@ -180,6 +180,8 @@ describe("Grok", () => {
   });
 
   test("a command it asks to run waits for you: Allow Once reaches it as the allow-once it offered", { timeout: 60000 }, async () => {
+    const permissions = () => acp.heard().filter((line) => line.asked?.method === "session/request_permission").length;
+    const before = permissions();
     const id = await begin([
       { update: { sessionUpdate: "tool_call", toolCallId: "t9", kind: "execute", title: "Run `rm -rf build`", status: "pending", rawInput: { command: "rm -rf build" } } },
       { ask: ["session/request_permission", { toolCall: { toolCallId: "t9" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "always", kind: "allow_always", name: "Always" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
@@ -188,7 +190,7 @@ describe("Grok", () => {
     const card = await until(async () => (await acp.permissions(id))[0], "No card for the command.");
     assertMatch(card, { action: "shell", resources: ["rm -rf build"] });
     await acp.replyPermission(id, card.id, "once");
-    const answer = await acp.answered("session/request_permission");
+    const answer = await acp.answered("session/request_permission", before);
     assert.deepEqual(answer.result, { outcome: { outcome: "selected", optionId: "yes" } });
     await acp.idles(id);
   });
@@ -208,6 +210,8 @@ describe("Grok", () => {
   test("the app's cards: its command and its question are the conversation's asks, and the answers given there reach it", { timeout: 60000 }, async () => {
     let line, phase = "starting";
     try {
+    const permissions = () => acp.heard().filter((line) => line.asked?.method === "session/request_permission").length;
+    const before = permissions();
     const id = await begin([
       { update: { sessionUpdate: "tool_call", toolCallId: "t7", kind: "execute", title: "Run `make`", status: "pending", rawInput: { command: "make" } } },
       { ask: ["session/request_permission", { toolCall: { toolCallId: "t7" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "always", kind: "allow_always", name: "Always" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
@@ -231,7 +235,7 @@ describe("Grok", () => {
       if (!value.asks.some((ask) => ask.id === card.id)) break;
     }
     line.close(); line = undefined;
-    assert.deepEqual((await acp.answered("session/request_permission")).result, { outcome: { outcome: "selected", optionId: "yes" } });
+    assert.deepEqual((await acp.answered("session/request_permission", before)).result, { outcome: { outcome: "selected", optionId: "yes" } });
     phase = "question card";
     const question = await until(async () => (await sessionAsks(acp.listener, id)).find((ask) => ask.kind === "question"), "No card for the question.");
     assertMatch(question.questions[0], { question: "Which size?", options: [{ value: "Small" }, { value: "Large" }] });
