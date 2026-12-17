@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
 - The work watcher keeps its state files on a background lane, so waiting on their lock or rewriting them no longer pauses replies and wake-ups.
 - Long-running coding-agent conversations forget old tool commands and tasks instead of holding them for the whole thread.
+- Answered questions and permission requests leave the notice history as soon as they're settled, so old requests stop piling up.
 - Checking whether a grouped routine message was already delivered no longer reads every saved message in a long conversation, so messages and wake-ups reach busy bots faster.
 - A message you steer into a working conversation isn't taken for delivered while its agent is still being asked, so a restart sends it instead of losing it.
 - Antigravity shows each model's real context window before the first message, a summary Kuvo starts at the limit is automatic, and usage from a steered prompt still counts after a handover.

@@ -2,12 +2,13 @@
 
 use http::StatusCode;
 use kuvo_agents::acp::opencode_history::OpenCodeHistory;
-use kuvo_agents::live_asks::{Ask, PendingAsk};
+use kuvo_agents::live_asks::{Ask, Ended, PendingAsk, Reply};
 use kuvo_agents::{
     accounts::{AgentKind, Provider},
     inbox::{Delivery, Input},
     live_asks::AskKey,
     resident::ResidentAgents,
+    session::Answer,
     session_store::{NewSession, SessionPatch, Viewed},
     session_view,
 };
@@ -1377,6 +1378,7 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
     }));
     let mut line = runs.events();
     let mut pending = runs.asks().pending();
+    let mut ended = runs.asks().ended();
     let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
     let words = hub.clone();
     tokio::spawn(async move {
@@ -1409,6 +1411,36 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                     known = now.keys().cloned().collect();
                 }
             }
+        }
+    });
+    // (The work watcher and notices learn of an answer or cancellation from these.)
+    let ask_ended = hub.clone();
+    tokio::spawn(async move {
+        loop {
+            let (key, ask, reply) = match ended.recv().await {
+                Ok(Ended { key, ask, reply }) => (key, ask, reply),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            let (kind, data) = match ask {
+                Ask::Permission(_) => (
+                    "permission.replied",
+                    serde_json::json!({ "sessionID": key.session.clone(), "requestID": key.client_id(false) }),
+                ),
+                Ask::Question(_) => {
+                    let answered = matches!(
+                        reply,
+                        Some(Reply::Question(answer))
+                            if !matches!(answer, Answer::Dismissed { .. } | Answer::Queued { dismissed: true, .. })
+                    );
+                    let id = key.client_id(true);
+                    (
+                        if answered { "form.replied" } else { "form.cancelled" },
+                        serde_json::json!({ "id": id, "sessionID": key.session.clone() }),
+                    )
+                }
+            };
+            ask_ended.send(AgentEvent { session: key.session, kind, data, sequence: None });
         }
     });
     hub
@@ -1548,4 +1580,61 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
             Ok(RouteReply::json::<200>(select_model::Status200 {}))
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuvo_agents::{permissions::ConfigLocation, session::QuestionAsk};
+    use kuvo_store::home::Home;
+    use std::{collections::HashMap, time::Duration};
+
+    #[tokio::test]
+    async fn an_answered_question_tells_the_engines_event_feed() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = Home::new(scratch.path().to_owned()).unwrap();
+        let folder = scratch.path().join("agents/sessions/ses_ask");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session.json"), br#"{"id":"ses_ask"}"#).unwrap();
+        let store = SessionStore::new(scratch.path().join("agents/sessions"));
+        let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+        let (agents, failures) = ResidentAgents::start(runtime, HashMap::<AgentKind, Arc<dyn kuvo_agents::roster::Factory>>::new())
+            .await
+            .unwrap();
+        assert!(failures.is_empty());
+        let runs = SessionRuns::start(agents, store.clone(), scratch.path().to_owned(), ConfigLocation::Machine);
+        let hub = feed_events(&runs, store);
+        let mut events = hub.subscribe();
+        let turn = runs.asks().for_turn("ses_ask".into(), "turn_1".into());
+        let asked = tokio::spawn(async move {
+            turn.question(QuestionAsk {
+                id: "question_1".into(),
+                title: "Which one?".into(),
+                fields: Vec::new(),
+                tool_call_id: None,
+                metadata: Default::default(),
+            })
+            .await
+            .unwrap()
+        });
+        let mut pending = runs.asks().pending();
+        pending.wait_for(|asks| asks.len() == 1).await.unwrap();
+        let key = pending.borrow().keys().next().unwrap().clone();
+        runs.asks().reply(key.clone(), Reply::Question(Answer::Submitted(Map::new()))).await.unwrap();
+        let _ = asked.await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = events.recv().await
+                    && event.kind == "form.replied"
+                {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("the answer reached the engine event feed");
+        assert_eq!(reply.session, key.session);
+        assert_eq!(reply.data["id"], serde_json::json!(key.client_id(true)));
+        assert_eq!(reply.data["sessionID"], serde_json::json!(key.session));
+    }
 }
