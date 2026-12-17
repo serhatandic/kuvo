@@ -342,8 +342,23 @@ impl ConversationUpdates {
         if self.latest.sender.is_closed() {
             return;
         }
-        *conversation = matches!(update, ConversationUpdate::Conversation(_));
+        let is_conversation = matches!(update, ConversationUpdate::Conversation(_));
+        *conversation = is_conversation;
         let gone = matches!(update, ConversationUpdate::Gone(_));
+        if is_conversation {
+            // A new read supersedes an unread failure, as it did before; keep any unread
+            // conversation updates so a slow read can't erase one streamed meanwhile (at most two
+            // remain: the newest streamed and this read).
+            let mut kept = Vec::new();
+            while let Ok(old) = self.latest.taken.try_recv() {
+                if matches!(old, ConversationUpdate::Conversation(_)) {
+                    kept.push(old);
+                }
+            }
+            for old in kept {
+                self.latest.put(old);
+            }
+        }
         self.latest.put(update);
         if gone {
             self.latest.close();
@@ -1152,5 +1167,26 @@ mod tests {
         assert!(matches!(first, ConversationUpdate::Conversation(now) if !now.running));
         assert!(matches!(second, ConversationUpdate::Conversation(now) if now.running));
         assert!(taken.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_read_supersedes_a_pending_refusal_and_keeps_a_streamed_update() {
+        let (sender, taken) = async_channel::bounded(2);
+        let latest = Latest { sender, taken: taken.clone() };
+        let updates = ConversationUpdates {
+            latest,
+            last_was_conversation: Arc::new(Mutex::new(true)),
+        };
+        let streamed = Conversation::new("ses_race", Where::Agents);
+        updates.put(ConversationUpdate::Conversation(streamed));
+        updates.events_refused(Refusal::from_answer(403, br#"{"message":"Events denied."}"#));
+        let mut read = Conversation::new("ses_race", Where::Agents);
+        read.running = true;
+        updates.put(ConversationUpdate::Conversation(read));
+        let first = taken.try_recv().expect("the streamed update stays");
+        let second = taken.try_recv().expect("the read is handed on");
+        assert!(matches!(first, ConversationUpdate::Conversation(now) if !now.running));
+        assert!(matches!(second, ConversationUpdate::Conversation(now) if now.running));
+        assert!(taken.try_recv().is_err(), "the old refusal was superseded");
     }
 }
