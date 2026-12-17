@@ -200,6 +200,11 @@ pub fn current() -> Option<&'static Analytics> {
     RECORDER.get()
 }
 
+/// Whether analytics are on and this computer is sending now.
+pub fn sending() -> bool {
+    current().is_some_and(|analytics| analytics.status().sending)
+}
+
 impl Analytics {
     /// Start the sender for a computer whose analytics live in `folder`.
     pub fn start(folder: std::path::PathBuf, config: Config) -> (Self, Ended) {
@@ -593,6 +598,9 @@ impl Sender {
         self.queue.clear();
         self.due = None;
         let _ = self.store.keep_queue(&[]);
+        let _ = self.store.keep_limits(&[]);
+        crate::routines::forget(&self.store);
+        crate::tasks::forget(&self.store);
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {

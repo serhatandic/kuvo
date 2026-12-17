@@ -23,9 +23,13 @@ use crate::{
     session::{FinishedTool, LimitScope, ModelRef, Outcome, TextKind, TurnEvent, TurnInput, TurnKind, Usage},
 };
 
-/// What the last turn of a conversation that stopped at a limit ran on, and when; and when each
-/// agent's program last ended under a turn. Kept only while this box runs.
-static AFTER: std::sync::Mutex<Afters> = std::sync::Mutex::new(Afters { limits: BTreeMap::new(), crashes: BTreeMap::new() });
+/// What the last turn of a conversation that stopped at a limit ran on, and when (kept on disk
+/// across restarts while analytics are on); and when each agent's program last ended under a turn.
+static AFTER: std::sync::Mutex<Afters> = std::sync::Mutex::new(Afters {
+    limits: BTreeMap::new(),
+    crashes: BTreeMap::new(),
+    limits_loaded: false,
+});
 
 /// Each conversation's agent, as its last turn ran it, for what's counted outside a turn's
 /// events (its asks, approvals and reverts).
@@ -41,9 +45,52 @@ pub(crate) fn agent_in(session: &str) -> Option<catalog::Agent> {
     AGENTS.lock().ok()?.get(session).copied()
 }
 
+struct LimitAfter {
+    model: ModelRef,
+    at: u64,
+}
+
 struct Afters {
-    limits: BTreeMap<String, (ModelRef, Instant)>,
+    limits: BTreeMap<String, LimitAfter>,
     crashes: BTreeMap<&'static str, Instant>,
+    limits_loaded: bool,
+}
+
+fn telemetry_store() -> Option<&'static kuvo_telemetry::store::Store> {
+    let analytics = kuvo_telemetry::send::current()?;
+    analytics.status().sending.then(|| analytics.store())
+}
+
+fn load_limits(after: &mut Afters) {
+    if after.limits_loaded {
+        return;
+    }
+    let Some(store) = telemetry_store() else { return };
+    after.limits_loaded = true;
+    for pending in store.limits() {
+        after.limits.insert(
+            pending.session,
+            LimitAfter {
+                model: ModelRef { provider: pending.provider, id: pending.model, variant: None },
+                at: pending.at,
+            },
+        );
+    }
+}
+
+fn save_limits(after: &Afters) {
+    let Some(store) = telemetry_store() else { return };
+    let limits: Vec<_> = after
+        .limits
+        .iter()
+        .map(|(session, limit)| kuvo_telemetry::store::PendingLimit {
+            session: session.clone(),
+            provider: limit.model.provider.clone(),
+            model: limit.model.id.clone(),
+            at: limit.at,
+        })
+        .collect();
+    let _ = store.keep_limits(&limits);
 }
 
 pub(crate) struct TurnFacts {
@@ -68,6 +115,8 @@ pub(crate) struct TurnFacts {
     /// A compaction that ended, its size before, waiting for the next reading of the context.
     compacted: Option<Option<u64>>,
     context: Option<u64>,
+    last_step_used: Option<u64>,
+    retries_exhausted: bool,
 }
 
 impl TurnFacts {
@@ -113,7 +162,14 @@ impl TurnFacts {
             compaction: None,
             compacted: None,
             context: None,
+            last_step_used: None,
+            retries_exhausted: false,
         }
+    }
+
+    /// The turn ended after its bounded process restarts were used up.
+    pub(crate) fn retries_exhausted(&mut self) {
+        self.retries_exhausted = true;
     }
 
     pub(crate) fn agent_started(&mut self) {
@@ -128,6 +184,10 @@ impl TurnFacts {
             TurnEvent::StepEnded { usage: Some(usage), .. } => {
                 self.used = true;
                 let output = usage.output + usage.reasoning;
+                let used = usage.input + usage.output + usage.reasoning + usage.cache_read + usage.cache_write;
+                if used > 0 {
+                    self.last_step_used = Some(used);
+                }
                 self.usage.input += usage.input;
                 self.usage.output += output;
                 self.usage.cache_read += usage.cache_read;
@@ -155,7 +215,7 @@ impl TurnFacts {
                     self.compacted(before, *used);
                 }
             }
-            TurnEvent::CompactionStarted => self.compaction = self.context,
+            TurnEvent::CompactionStarted => self.compaction = self.context.or(self.last_step_used),
             TurnEvent::CompactionEnded { succeeded: true } => {
                 self.compacted = Some(self.compaction.take());
             }
@@ -178,9 +238,10 @@ impl TurnFacts {
             }
             ToolKind::Write => self.lines.0 += lines(text("content")),
             ToolKind::Shell => {
-                let command = text("command");
+                let command = shell_command(&call.input);
                 self.commits += command.matches("git commit").count() as u64;
-                self.pull_requests += command.matches("gh pr create").count() as u64;
+                self.pull_requests +=
+                    (command.matches("gh pr create").count() + command.matches("gh pr new").count()) as u64;
             }
             _ => {}
         }
@@ -293,7 +354,7 @@ impl TurnFacts {
             started_by: self.started_by,
             end: Some(end),
             cause,
-            retries_exhausted: None,
+            retries_exhausted: Some(self.retries_exhausted),
             duration_ms: Ms::new(self.began.elapsed().as_millis() as u64),
             queue_wait_ms: self.queue_wait.and_then(|wait| Ms::new(wait.as_millis() as u64)),
             agent_start_ms: since(self.agent_started),
@@ -324,26 +385,34 @@ impl TurnFacts {
     fn after(&self, agent: Option<catalog::Agent>, outcome: Option<&Outcome>) {
         let Ok(mut after) = AFTER.lock() else { return };
         let limited = matches!(outcome, Some(Outcome::Failed(error)) if error.limit.is_some());
-        if limited {
-            after.limits.insert(self.session.clone(), (self.model.clone(), Instant::now()));
-            if after.limits.len() > 256 {
-                after.limits.pop_first();
+        if kuvo_telemetry::send::sending() {
+            load_limits(&mut after);
+            if limited {
+                after.limits.insert(
+                    self.session.clone(),
+                    LimitAfter { model: self.model.clone(), at: kuvo_telemetry::send::now_ms() },
+                );
+                if after.limits.len() > 256 {
+                    after.limits.pop_first();
+                }
+                save_limits(&after);
+            } else if self.started_by == Some(StartedBy::User)
+                && let Some(limit) = after.limits.remove(&self.session)
+            {
+                let choice = if who(&limit.model).0 != agent {
+                    catalog::LimitChoice::SwitchedAgent
+                } else if limit.model.id != self.model.id {
+                    catalog::LimitChoice::SwitchedModel
+                } else {
+                    catalog::LimitChoice::Waited
+                };
+                kuvo_telemetry::record(catalog::LimitFollowed {
+                    agent,
+                    choice: Some(choice),
+                    after_ms: Ms::new(kuvo_telemetry::send::now_ms().saturating_sub(limit.at)),
+                });
+                save_limits(&after);
             }
-        } else if self.started_by == Some(StartedBy::User)
-            && let Some((model, at)) = after.limits.remove(&self.session)
-        {
-            let choice = if who(&model).0 != agent {
-                catalog::LimitChoice::SwitchedAgent
-            } else if model.id != self.model.id {
-                catalog::LimitChoice::SwitchedModel
-            } else {
-                catalog::LimitChoice::Waited
-            };
-            kuvo_telemetry::record(catalog::LimitFollowed {
-                agent,
-                choice: Some(choice),
-                after_ms: Ms::new(at.elapsed().as_millis() as u64),
-            });
         }
         let Some(name) = agent.map(kuvo_telemetry::values::Word::text) else { return };
         match outcome {
@@ -361,6 +430,20 @@ impl TurnFacts {
             _ => {}
         }
     }
+}
+
+/// A shell call's command, from the shapes the agents send (a string, an argv list, or `cmd`).
+fn shell_command(input: &serde_json::Value) -> String {
+    for key in ["command", "cmd", "commandLine"] {
+        match &input[key] {
+            serde_json::Value::String(text) => return text.clone(),
+            serde_json::Value::Array(parts) => {
+                return parts.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join(" ");
+            }
+            _ => {}
+        }
+    }
+    String::new()
 }
 
 /// The agent a model runs on, and its provider: a coding agent's maker, or OpenCode's own.
@@ -429,22 +512,19 @@ pub(crate) fn agent_of(model: &ModelRef) -> Option<catalog::Agent> {
     who(model).0
 }
 
-/// An agent handed a task to another.
-pub(crate) fn task_started(agent: Option<catalog::Agent>) {
-    kuvo_telemetry::record(catalog::AgentTaskStarted { agent });
+/// An agent handed a task to another; `key` names the child conversation so a resumed turn
+/// doesn't start it again.
+pub(crate) fn task_started(key: &str, agent: Option<catalog::Agent>) {
+    kuvo_telemetry::tasks::started(key, agent);
 }
 
-pub(crate) fn task_finished(agent: Option<catalog::Agent>, began: Instant, outcome: &Outcome) {
+pub(crate) fn task_finished(key: &str, agent: Option<catalog::Agent>, began: Instant, outcome: &Outcome) {
     let status = match outcome {
         Outcome::Succeeded => catalog::TaskStatus::Completed,
         Outcome::Interrupted => catalog::TaskStatus::Cancelled,
         Outcome::Failed(_) | Outcome::AgentExited(_) => catalog::TaskStatus::Failed,
     };
-    kuvo_telemetry::record(catalog::AgentTaskFinished {
-        agent,
-        status: Some(status),
-        duration_ms: Ms::new(began.elapsed().as_millis() as u64),
-    });
+    kuvo_telemetry::tasks::finished(key, agent, status, began.elapsed().as_millis() as u64);
 }
 
 /// An account for an agent's provider added or removed.
@@ -457,9 +537,18 @@ pub(crate) fn provider_changed(kind: AgentKind, connected: bool) {
 }
 
 #[cfg(test)]
+pub(crate) fn reload_limits_for_test() {
+    if let Ok(mut after) = AFTER.lock() {
+        after.limits.clear();
+        after.crashes.clear();
+        after.limits_loaded = false;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Decision, PermissionMode, Prompt, TurnKind};
+    use crate::session::{Decision, PermissionMode, Prompt, ToolState, TurnKind};
     use kuvo_telemetry::{Analytics, Config};
     use serde_json::{Value, json};
     use std::collections::{HashMap, HashSet};
@@ -1004,5 +1093,152 @@ mod tests {
             .collect();
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0]["properties"]["count"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_limit_followed_after_a_restart_is_saved_and_reported_once() {
+        let h = harness();
+        let _guard = h.lock.lock().await;
+        h.events.lock().unwrap().clear();
+
+        let session = "ses_limit_saved";
+        let limited = Outcome::Failed(crate::session::TurnError {
+            kind: "limit".into(),
+            message: "The limit was reached.".into(),
+            status: None,
+            limit: Some(crate::session::Limit {
+                scope: LimitScope::Provider,
+                resets_at: None,
+                brief: false,
+            }),
+        });
+        let first = turn_input("claude-code", "claude-opus-5-5");
+        TurnFacts::new(session, &first).finish(Some(&limited), false);
+        h.analytics.flush().await;
+        assert!(h.events.lock().unwrap().iter().any(|e| e["name"] == "limit_hit"));
+        assert_eq!(h.analytics.store().limits().len(), 1, "the pending limit is kept for the next start");
+
+        // A new box run finds the pending limit on disk and counts the model switch once.
+        reload_limits_for_test();
+        h.events.lock().unwrap().clear();
+        let switched = turn_input("claude-code", "claude-sonnet-4-6");
+        TurnFacts::new(session, &switched).finish(Some(&Outcome::Succeeded), false);
+        h.analytics.flush().await;
+        let followed: Vec<_> = h
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == "limit_followed")
+            .cloned()
+            .collect();
+        assert_eq!(followed.len(), 1);
+        assert_eq!(followed[0]["properties"]["choice"], "switched_model");
+        assert_eq!(followed[0]["properties"]["agent"], "claude");
+        assert!(followed[0]["properties"]["after_ms"].is_u64());
+        assert!(h.analytics.store().limits().is_empty());
+
+        // A second turn without a limit adds nothing.
+        h.events.lock().unwrap().clear();
+        TurnFacts::new(session, &switched).finish(Some(&Outcome::Succeeded), false);
+        h.analytics.flush().await;
+        assert!(h.events.lock().unwrap().iter().all(|e| e["name"] != "limit_followed"));
+    }
+
+    #[tokio::test]
+    async fn turn_finished_reports_retries_exhausted_and_every_shell_command_shape() {
+        let h = harness();
+        let _guard = h.lock.lock().await;
+        h.events.lock().unwrap().clear();
+        let input = turn_input("claude-code", "claude-opus-5-5");
+
+        // Normal turns say retries were not exhausted; a bounded failure says they were.
+        let facts = TurnFacts::new("ses_retries_false", &input);
+        facts.finish(Some(&Outcome::Succeeded), false);
+        let mut facts = TurnFacts::new("ses_retries_true", &input);
+        facts.retries_exhausted();
+        facts.finish(
+            Some(&Outcome::Failed(crate::session::TurnError {
+                kind: "agent".into(),
+                message: "kept stopping".into(),
+                status: None,
+                limit: None,
+            })),
+            false,
+        );
+        h.analytics.flush().await;
+        let turns: Vec<_> = h
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["name"] == "turn_finished")
+            .cloned()
+            .collect();
+        assert_eq!(turns[0]["properties"]["retries_exhausted"], false);
+        assert_eq!(turns[1]["properties"]["retries_exhausted"], true);
+
+        // Shell commands count commits and PRs whether a string, an argv list or `cmd`.
+        h.events.lock().unwrap().clear();
+        let facts = TurnFacts::new("ses_shell_shapes", &input);
+        let tool = |id: &str, input: serde_json::Value| TurnEvent::Tool {
+            id: id.into(),
+            name: "shell".into(),
+            state: ToolState::Completed { input, content: Vec::new() },
+            metadata: serde_json::Map::new(),
+        };
+        let mut facts = facts;
+        facts.heard(&tool("one", json!({"command": ["gh", "pr", "create", "--fill"]})));
+        facts.heard(&tool("two", json!({"cmd": "git commit -m x && gh pr new"})));
+        facts.finish(Some(&Outcome::Succeeded), false);
+        h.analytics.flush().await;
+        let turn = h
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "turn_finished")
+            .cloned()
+            .unwrap();
+        assert_eq!(turn["properties"]["commits"], 1);
+        assert_eq!(turn["properties"]["pull_requests"], 2);
+    }
+
+    #[tokio::test]
+    async fn compaction_without_a_context_reading_uses_the_last_step_tokens() {
+        let h = harness();
+        let _guard = h.lock.lock().await;
+        h.events.lock().unwrap().clear();
+        let input = turn_input("claude-code", "claude-opus-5-5");
+        let mut facts = TurnFacts::new("ses_compact_before", &input);
+        facts.heard(&TurnEvent::StepEnded {
+            usage: Some(Usage {
+                input: 1_000,
+                output: 200,
+                reasoning: 100,
+                cache_read: 5_000,
+                cache_write: 300,
+                cost: None,
+                model: None,
+            }),
+            finish: Some("stop".into()),
+            error: None,
+        });
+        facts.heard(&TurnEvent::CompactionStarted);
+        facts.heard(&TurnEvent::CompactionEnded { succeeded: true });
+        facts.heard(&TurnEvent::Context { used: Some(900), window: None });
+        facts.finish(Some(&Outcome::Succeeded), false);
+        h.analytics.flush().await;
+        let compacted = h
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "conversation_compacted")
+            .cloned()
+            .expect("conversation_compacted");
+        assert_eq!(compacted["properties"]["tokens_before"], 6_600);
+        assert_eq!(compacted["properties"]["tokens_after"], 900);
+        assert_eq!(compacted["properties"]["trigger"], "auto");
     }
 }

@@ -467,7 +467,8 @@ impl ChildTurn {
             );
         }
         let task_agent = crate::turn_facts::agent_of(&input.model);
-        crate::turn_facts::task_started(task_agent);
+        let task_key = id.clone();
+        crate::turn_facts::task_started(&task_key, task_agent);
         let began = std::time::Instant::now();
         tokio::spawn(async move {
             let stop = activity.cancelled();
@@ -483,6 +484,13 @@ impl ChildTurn {
                             drop(activity);
                             let _ = failed_save.set((error.kind(), error.to_string()));
                             tell_save_failure(feed.as_ref(), &session, &directory, &error);
+                            let failed = Outcome::Failed(crate::session::TurnError {
+                                kind: "agent".into(),
+                                message: error.to_string(),
+                                status: None,
+                                limit: None,
+                            });
+                            crate::turn_facts::task_finished(&task_key, task_agent, began, &failed);
                             return;
                         }
                     }
@@ -507,13 +515,22 @@ impl ChildTurn {
                                 };
                                 let result = writer.apply(&event).await;
                                 let failed = result.is_err();
+                                let mut failure = None;
                                 if let Err(error) = &result {
                                     let _ = failed_save.set((error.kind(), error.to_string()));
                                     tell_save_failure(feed.as_ref(), &session, &directory, error);
+                                    failure = Some(error.to_string());
                                 }
                                 let _ = done.send(result);
                                 if failed {
                                     if let Some(port) = asks.get() { let _ = port.asks.end().await; }
+                                    let failed = Outcome::Failed(crate::session::TurnError {
+                                        kind: "agent".into(),
+                                        message: failure.unwrap_or_else(|| "The subagent's conversation couldn't be saved.".into()),
+                                        status: None,
+                                        limit: None,
+                                    });
+                                    crate::turn_facts::task_finished(&task_key, task_agent, began, &failed);
                                     return;
                                 }
                                 if let Some(outcome) = ending {
@@ -521,7 +538,7 @@ impl ChildTurn {
                                     if let Some(port) = asks.get() { let _ = port.asks.end().await; }
                                     drop(activity);
                                     tell_end(feed.as_ref(), &session, &directory, &outcome);
-                                    crate::turn_facts::task_finished(task_agent, began, &outcome);
+                                    crate::turn_facts::task_finished(&task_key, task_agent, began, &outcome);
                                     return;
                                 }
                             }
@@ -548,7 +565,7 @@ impl ChildTurn {
                     tell_save_failure(feed.as_ref(), &session, &directory, &error);
                 }
             }
-            crate::turn_facts::task_finished(task_agent, began, &outcome);
+            crate::turn_facts::task_finished(&task_key, task_agent, began, &outcome);
         });
         Ok(Self {
             id,
