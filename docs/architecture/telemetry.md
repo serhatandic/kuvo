@@ -84,7 +84,12 @@ Neither includes IDs, addresses or other details.
   `approval_decided` event each (`count: 1`), while automatic (`by: rule`) decisions are gathered
   during the turn and sent once per decision kind when the turn ends (including when cut off), with
   `count`. The app's own events come through `POST kuvo/analytics/events`, which takes only the
-  app's events on the list.
+  app's events on the list. `provider_changed` follows real connections: a successful sign-in or
+  an outside sign-in becoming signed in sends `connected`, signing out (or an outside sign-out)
+  sends `disconnected`, and dropping an unfinished added account sends neither. `feature_used` is
+  recorded where a worktree is actually made (a session starting in one or the worktree page),
+  where a Work Queue item is added by the app or an agent, and where a wake-up or watch is added
+  by an app route or the wake-up tool (including when its shell script made the files).
 - **Connecting to peers:** `follow_computers` notes in memory when each peer computer is first
   heard whether or not sharing is on, and sends `computer_connected` only for peers first heard
   while sharing is on (so turning sharing on later never reports the wait for the note as
@@ -100,13 +105,19 @@ Neither includes IDs, addresses or other details.
   minutes counted only while the window is in front and the pointer isn't over it) send `noted`,
   leaving sharing on. Learn more only opens the page. Quit before then, and it's due again. An install that never set `noted` is due too. A development build of the app shows no note
   and sends no events.
-- **The app's events** go through its own box. For launches with the Sessions sidebar visible,
-  `app_started` measures from entry to `main` to the first workspace frame after startup and
-  onboarding, and to the first frame showing the Sessions list (including a confirmed empty list).
-  Both times can be equal. Hiding the list before it loads cancels the sample.
+- **The app's events** go through its own box. `app_started` measures from entry to `main` to the
+  first usable workspace frame after startup and onboarding (`window_ms`), and where the Sessions
+  list is shown then, also to the first frame showing that list (including a confirmed empty list)
+  (`first_list_ms`). Both times can be equal. When another view opens first, the launch is recorded
+  on that first usable frame with `window_ms` alone and showing Sessions later adds nothing.
   The app sends `update_now_shown` when the update card shows Update Now, and
   `notification_acted` when a notification is clicked, its `kind` the word the box
   put in the notice (`data.analyticsKind`, from `classify::notification`), left out where none.
+- **Inventory and notifications:** `daily_inventory` is sent by each computer for itself: `computers`
+  counts the setup's computers, while `bots`, `wake_ups`, `agent_accounts` and `changed_settings`
+  are that computer's own (settings that have a saved file there). `notification_sent` records
+  that the box kept a notice for its clients (`shown`) or failed to keep it (`failed`), not
+  whether the operating system displayed it.
 - **Who started a turn** is said where its message is handed over (a wake-up, a bot's group, an
   agent's letter, a start another computer's agent asked for, a turn taken up again): the
   hand-over marks the conversation and the turn takes the mark (`kuvo_telemetry::origins`);
@@ -147,14 +158,23 @@ Neither includes IDs, addresses or other details.
   in one batch; failures and crashes also wait on disk (`run/analytics/queue.jsonl`: 1,000
   events or 1 MiB, 7 days), backing off from 1 second to 5 minutes. At shutdown, what waits gets
   3 seconds. Only 200 and 202 count as sent. What went is appended to `run/analytics/sent.log`
-  (a week, at most 1 MiB).
+  (a week, at most 1 MiB). While sending is on, `run/analytics/{limits,routines,tasks}.json` keep
+  the few open lifecycles (a turn after a limit, a routine run, an agent task) so their follow-up
+  or finish survives a restart; turning sharing off deletes them.
+- **Lifecycles across restarts:** a turn that stopped at a limit keeps its conversation, model and
+  time in `limits.json`; the next turn you start in that conversation reports `limit_followed`
+  from it, even after a restart. A routine start and an agent task start are kept until their
+  turn/task ends; a resumed child turn closes the same task rather than starting a second one.
+  The task's duration runs from the saved start when one is found. `turn_finished.retries_exhausted`
+  is `true` only when the turn ended after its bounded process restarts were used up, otherwise
+  `false`.
 - **Idle:** no timer runs while nothing waits, except the day's summary. Memory and processor
   use are sampled only when the sender is awake anyway, at most every 10 minutes. The stall
   watch ticks four times a second only while an agent's turn runs.
 - **Crashes:** a panic marks `run/analytics/crashed` and records `system_crashed` with the
   version and commit, never the message; a run that didn't end cleanly says so next start.
-- **Updates:** the keeper runs apart, so the resident reads its record (`run/update.json`,
-  `run/update-cannot`) at start and says what's new since it last did. Only a failed `last` record
-  that names `to` (a started version that failed its health check and rolled back) sends
-  `update_step: health_failed`; failed release feed checks, downloads and staging attempts send
-  nothing.
+- **Updates:** the keeper runs apart, so it appends each real transition to its own small log
+  (`run/update-steps.jsonl`: `prepared` with both versions, `switched`, `health_failed`, and
+  `rolled_back`). The resident reads the lines after the last byte it read at start and sends one
+  `update_step` for each, so later feed checks overwriting `update.json`'s single `last` record
+  don't erase steps. Failed release feed checks, downloads and staging attempts send nothing.

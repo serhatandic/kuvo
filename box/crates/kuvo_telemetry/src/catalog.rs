@@ -185,7 +185,8 @@ macro_rules! events {
 
 events! {
     Box BoxInstalled "box_installed" "The first time Kuvo starts on a computer." {}
-    Box BoxStarted "box_started" "Each time Kuvo starts, with how long after the start each step was done." {
+    Box BoxStarted "box_started"
+        "Each time Kuvo starts: how long from process start until it serves, and how long after its own start each set-up step was done." {
         start_ms: Ms, home_ms: Ms, engine_ms: Ms, link_ms: Ms, agents_ms: Ms, server_ms: Ms,
     }
     Box SystemUncleanExit "system_unclean_exit"
@@ -211,7 +212,7 @@ events! {
         setup_weeks: Weeks,
     }
     Box DailyInventory "daily_inventory"
-        "Once a day: how many computers, bots, wake-ups and agent accounts, and which of Kuvo's settings you've changed." {
+        "Once a day on each computer: how many computers your setup has, how many bots, wake-ups and agent accounts this computer has, and which of Kuvo's settings have a saved value here." {
         computers: Count, bots: Count, wake_ups: Count, agent_accounts: Count,
         changed_settings: List<Setting>,
     }
@@ -291,7 +292,7 @@ events! {
         "Sent by the main computer when all your computers run a new version, with how long since the first did." {
         spread_ms: Ms, computers: Count,
     }
-    Box NotificationSent "notification_sent" "When Kuvo shows a notification, or fails to." {
+    Box NotificationSent "notification_sent" "When Kuvo records a notification to hand to its clients, or fails to keep it." {
         kind: NotificationKind, result: NotificationResult,
     }
     Box AnalyticsPreferenceChanged "analytics_preference_changed"
@@ -299,7 +300,7 @@ events! {
         enabled: bool,
     }
     Desktop AppStarted "app_started"
-        "When the app opens with the Sessions sidebar visible, time from launch to a usable window and to the first Sessions list drawn." {
+        "When the app opens, time from launch to a usable window and, when the Sessions list is shown then, to the first list drawn." {
         window_ms: Ms, first_list_ms: Ms,
     }
     Desktop UpdateNowShown "update_now_shown" "When the app shows Update Now." {}

@@ -48,6 +48,9 @@ Events go straight from the computer where they happen, in small batches every f
 over HTTPS to our own server, which runs [OpenPanel](https://openpanel.dev). No other company's
 analytics code is in Kuvo. Most events are kept in memory until they're sent and may be lost if
 Kuvo stops; only failures and crashes wait on disk (at most 1,000 events or 1 MiB, for 7 days).
+While sharing is on, a little local state in the same folder remembers a turn that stopped at a
+limit, a routine that is running and an agent task that is open, so their follow-up or finish can
+be sent after a restart; turning sharing off deletes it.
 
 <!-- retention:start -->
 Cloudflare sees your full IP address as it passes the request to our server. We never store or
@@ -88,7 +91,7 @@ The first time Kuvo starts on a computer.
 
 ### `box_started`
 
-Each time Kuvo starts, with how long after the start each step was done.
+Each time Kuvo starts: how long from process start until it serves, and how long after its own start each set-up step was done.
 
 | Property | Values |
 |---|---|
@@ -157,7 +160,7 @@ Once a day: memory and processor use, pauses and counts.
 
 ### `daily_inventory`
 
-Once a day: how many computers, bots, wake-ups and agent accounts, and which of Kuvo's settings you've changed.
+Once a day on each computer: how many computers your setup has, how many bots, wake-ups and agent accounts this computer has, and which of Kuvo's settings have a saved value here.
 
 | Property | Values |
 |---|---|
@@ -407,7 +410,7 @@ Sent by the main computer when all your computers run a new version, with how lo
 
 ### `notification_sent`
 
-When Kuvo shows a notification, or fails to.
+When Kuvo records a notification to hand to its clients, or fails to keep it.
 
 | Property | Values |
 |---|---|
@@ -426,7 +429,7 @@ When the analytics switch changes; turning it off sends this last, then nothing.
 
 ### `app_started`
 
-When the app opens with the Sessions sidebar visible, time from launch to a usable window and to the first Sessions list drawn.
+When the app opens, time from launch to a usable window and, when the Sessions list is shown then, to the first list drawn.
 
 | Property | Values |
 |---|---|
