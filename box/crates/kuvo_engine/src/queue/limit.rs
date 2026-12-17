@@ -123,8 +123,9 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
             }
         }
     };
-    // A missed event mustn't hold up the failure notice indefinitely.
-    tokio::time::timeout(Duration::from_secs(5), decision).await.ok()?
+    // Wait for the queue's decision: saving a stop can take longer than a few seconds,
+    // and calling a pause a failure before it is saved tells the starter the wrong thing.
+    decision.await
 }
 
 /// How long a message may wait at a limit and still go by itself when it resets.
