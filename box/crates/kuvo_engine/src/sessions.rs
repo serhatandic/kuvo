@@ -566,6 +566,21 @@ async fn change_info(
                 format!("It couldn't be {action}: {error}"),
             )
         };
+        // A message reaching a paused queue changes what archive and unarchive may act on,
+        // even though it leaves the conversation's last use alone. Hold the queue's writer
+        // permit through the write so one cannot arrive as it is decided.
+        let _queue = if matches!(change, Change::Archive) && given.contains_key("was") {
+            Some(
+                engine
+                    .queues
+                    .archive_guard(&id)
+                    .await
+                    .map_err(|error| failed(&error))?
+                    .ok_or_else(stale)?,
+            )
+        } else {
+            None
+        };
         let header = if let Some((mark, descendants)) = automatic_check {
             source.prepare_archive(&id).await.map_err(|error| failed(&error))?;
             let Some(_queue) = engine.queues.archive_guard(&id).await.map_err(|error| failed(&error))?

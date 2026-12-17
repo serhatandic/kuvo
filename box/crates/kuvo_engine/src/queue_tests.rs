@@ -851,6 +851,83 @@ async fn a_delete_given_up_on_leaves_the_queue_open() {
     keep(&engine, SESSION, "msg_after").await;
 }
 
+/// A conversation whose saved header changes when its archive flag is written.
+struct Archivable(std::sync::Mutex<Map<String, Value>>);
+
+impl Archivable {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(
+            json!({
+                "id": SESSION, "title": "Archived", "location": { "directory": "/nowhere" },
+                "time": { "created": 1, "updated": 1 },
+                "metadata": { "kuvo.archived": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ))
+    }
+}
+
+impl AgentSessionSource for Archivable {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.0.lock().unwrap().clone())) })
+    }
+
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        patch: crate::AgentSessionPatch,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(None);
+            }
+            let mut header = self.0.lock().unwrap();
+            if let Some(metadata) = patch.metadata {
+                header.insert("metadata".into(), Value::Object(metadata));
+            }
+            Ok(Some(header.clone()))
+        })
+    }
+}
+
+/// A message entering a paused queue changes an archived conversation's revision for
+/// Unarchive as it does for Delete: an action read before it is refused, leaving it archived.
+#[tokio::test]
+async fn unarchiving_with_a_revision_from_before_a_message_enters_the_paused_queue_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Archivable::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let path = format!("kuvo/sessions/{SESSION}/archive");
+    keep(&engine, SESSION, "msg_waiting").await;
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        &path,
+        json!({"archived": false, "was": {"archived": true, "updated": 1}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{said}");
+    assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(true));
+    // With the queue empty the same revision unarchives it.
+    engine.queues.discard(SESSION).await.unwrap();
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        &path,
+        json!({"archived": false, "was": {"archived": true, "updated": 1}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(false));
+}
+
 #[tokio::test]
 async fn busy_mail_accepted_step_is_not_reported_as_waiting() {
     use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
