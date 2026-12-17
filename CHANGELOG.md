@@ -6,10 +6,21 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
+- Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
+- The work watcher keeps its state files on a background lane, so waiting on their lock or rewriting them no longer pauses replies and wake-ups.
+- Long-running coding-agent conversations forget old tool commands and tasks instead of holding them for the whole thread.
+- Answered questions and permission requests leave the notice history as soon as they're settled, so old requests stop piling up.
+- Checking whether a grouped routine message was already delivered no longer reads every saved message in a long conversation, so messages and wake-ups reach busy bots faster.
+- Adding a link that takes an API key shows four simple fields with no header settings; Kuvo tries the usual headers itself and asks for a header name only if both are refused.
+- When switching to a new release fails, Kuvo says what went wrong instead of stopping silently.
+- A message you steer into a working conversation isn't taken for delivered while its agent is still being asked, so a restart sends it instead of losing it.
 - Antigravity shows each model's real context window before the first message, a summary Kuvo starts at the limit is automatic, and usage from a steered prompt still counts after a handover.
 - When a coding agent's turn ends before it reads a message you steered into it, the next message hands it those words under a heading about its own conversation, not as another agent's.
+- A long message sent to another computer that has to be cut short after a move or rollback tells the sending agent it went only in part; its reader sees where it was cut and can ask for the rest.
 - An older setup moves a saved old relay address to link.kuvo.run when its box starts; a relay you chose stays as it is.
 - On a bot's page, a busy or slow computer keeps the page normal, while a computer that's offline shows its last page read-only with one quiet line saying when it went offline and that changes wait.
+- A bot's page shows its memory and who it takes work from (with Add Bot…) for bots on this computer and on another one, including bots with wake-ups or recent activity.
 - A message you send to a Cursor or Grok bot mid-turn reaches it at its next step, and an Antigravity bot hears one while it waits on a command or subagent, instead of waiting for the turn to end.
 - Claude Code plan usage is read when a window has no percentage yet, instead of showing “Plan not checked”.
 - Any conversation's agent can run a long build, test or command in the background with the new `run_in_background` tool: it shows in Activity and can be stopped there, and wakes the conversation once with its exit status, last output and log path when it ends (or says it was interrupted by a restart); a stopped conversation gets no wake.

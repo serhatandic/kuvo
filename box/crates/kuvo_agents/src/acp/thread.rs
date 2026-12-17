@@ -1841,12 +1841,13 @@ impl Actor {
                     .map(|(id, _, _)| id.clone())
             };
             let (option, after) = match decision {
-                Ok(Decision::Reject) => {
+                Ok(reply) if reply.decision == Decision::Reject => {
                     let refused = automatic.then(|| tools::refused_what(&action, &resources));
+                    let why = reply.words().unwrap_or("Declined.").to_owned();
                     (
                         pick(&["reject_once", "reject_always"]),
                         After {
-                            declined: Some((call_id, "Declined.".into())),
+                            declined: Some((call_id, why)),
                             refused,
                             ..After::default()
                         },
@@ -1920,8 +1921,11 @@ impl Actor {
                     Ok((Preflight::NoOverride, _)) => Ok(()),
                     Ok((Preflight::Deny, _)) => Err(not_allowed()),
                     Ok((Preflight::Ask, rules)) => match rules.permission(ask("read")).await {
-                        Ok(Decision::Reject) | Err(_) => Err(RpcError::new(-32000, "Declined.")),
+                        Ok(reply) if reply.decision == Decision::Reject => {
+                            Err(RpcError::new(-32000, reply.words().unwrap_or("Declined.")))
+                        }
                         Ok(_) => Ok(()),
+                        Err(_) => Err(RpcError::new(-32000, "Declined.")),
                     },
                 };
                 match allowed {

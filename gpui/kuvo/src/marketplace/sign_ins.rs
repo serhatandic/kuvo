@@ -145,6 +145,25 @@ impl MarketplaceView {
         self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key)
     }
 
+    /// The words under the open integration's head after it was added, as drawn.
+    pub fn sheet_intro(&self) -> Option<String> {
+        let item = self.sheet_item()?;
+        if !self.checklist_state()?.just_added {
+            return None;
+        }
+        let key = self.sheet_auth() == Some("vault");
+        Some(added_intro(&item.title, key))
+    }
+
+    /// What the open integration's sheet asks each computer for, as the box names it (`auth`).
+    fn sheet_auth(&self) -> Option<&str> {
+        let Some(Sheet::App(sheet)) = &self.sheet else { return None };
+        match &sheet.details {
+            Reading::Ready(details) => details.auth.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The open integration's sheet in words (the name once, each computer's row).
     pub fn sheet_words(&self) -> Option<SheetWords> {
         let item = self.sheet_item()?;
@@ -335,7 +354,7 @@ impl MarketplaceView {
     }
 
     /// The open sheet's integration, as the box last said it.
-    fn sheet_item(&self) -> Option<&MarketItem> {
+    pub(super) fn sheet_item(&self) -> Option<&MarketItem> {
         let Some(Sheet::App(sheet)) = &self.sheet else { return None };
         match &sheet.details {
             Reading::Ready(details) => Some(&details.item),
@@ -1158,7 +1177,7 @@ impl MarketplaceView {
             "signed-in" => (c.success, c.text_muted),
             "signing-in" => (c.accent, c.text),
             "refused" => (c.danger, c.danger),
-            "cant-keep" | "vault-locked" => (c.warning, c.text_muted),
+            "cant-keep" | "waiting-for-integration" | "waiting-for-key" | "vault-locked" => (c.warning, c.text_muted),
             "away" => (c.border_strong, c.text_faint),
             _ => (c.text_faint, c.text_muted),
         };
@@ -1404,6 +1423,7 @@ impl MarketplaceView {
         let Some(Sheet::App(sheet)) = &self.sheet else { return None };
         let Reading::Ready(details) = &sheet.details else { return None };
         let item = details.item.clone();
+        let key_based = details.auth.as_deref() == Some("vault");
         let c = cx.theme().colors.clone();
         let state = &sheet.checklist;
         let page_open = sheet.sign_in.is_some() && state.all.is_none();
@@ -1449,7 +1469,7 @@ impl MarketplaceView {
                     .debug_selector(|| "market-signins-intro".into())
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .child(format!("{} is on all your computers now. Each one signs in on its own, so its agents can use it. Your browser opens here for each; the sign-in goes to that computer.", item.title))
+                    .child(added_intro(&item.title, key_based))
                     .into_any_element(),
             );
         }
@@ -1605,4 +1625,14 @@ fn reveal_row(list: gpui::Div, focused: Option<(usize, std::rc::Rc<std::cell::Ce
 /// One of the pick's words, from the integration's card.
 fn item_pick_words(item: &kuvo_box::marketplace::MarketItem, words: impl Fn(&kuvo_box::marketplace::Pick) -> Option<String>) -> Option<String> {
     item.pick.as_ref().and_then(words)
+}
+
+/// What the sheet says under the integration's name as it's added: a key goes to each computer's
+/// Vault; a sign-in asks each computer on its own.
+fn added_intro(title: &str, key_based: bool) -> String {
+    if key_based {
+        format!("{title} is on all your computers now. Its API key goes to each computer’s Vault, so its agents can use it there.")
+    } else {
+        format!("{title} is on all your computers now. Each one signs in on its own, so its agents can use it. Your browser opens here for each; the sign-in goes to that computer.")
+    }
 }

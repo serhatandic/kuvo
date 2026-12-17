@@ -369,8 +369,9 @@ export async function scriptedClaude(fixture = {}) {
       assert.equal(answer.status, 200, answer.text);
       return answer.json.data ?? answer.json;
     },
-    async replyPermission(id, request_, decision) {
-      const answer = await request(listener, "POST", `${claude.route(id)}/permission/${request_}/reply`, { decision }, headers);
+    async replyPermission(id, request_, decision, message) {
+      const body = message === undefined ? { decision } : { decision, message };
+      const answer = await request(listener, "POST", `${claude.route(id)}/permission/${request_}/reply`, body, headers);
       assert.ok(answer.status < 300, answer.text);
     },
     async forms(id) {

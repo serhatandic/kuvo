@@ -321,8 +321,8 @@ async fn asks(
     let (first, asked, said) = resident.asked().await;
     assert_eq!(said, words[0]);
     let yes = match env::var("ASK_REPLY").unwrap().as_str() {
-        "always" => Reply::Permission(Decision::Always),
-        "once" => Reply::Permission(Decision::Once),
+        "always" => Reply::Permission(Decision::Always.into()),
+        "once" => Reply::Permission(Decision::Once.into()),
         words => submitted(&asked.ask, words),
     };
     let _before = match path.as_str() {
@@ -390,7 +390,7 @@ async fn asks(
         assert_eq!(attached(&root), 2);
     }
     let no = match &again.ask {
-        Ask::Permission(_) => Reply::Permission(Decision::Reject),
+        Ask::Permission(_) => Reply::Permission(Decision::Reject.into()),
         Ask::Question(_) => submitted(&again.ask, "no"),
     };
     resident.reply(second, no).await;

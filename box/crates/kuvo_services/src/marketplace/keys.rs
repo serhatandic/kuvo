@@ -141,7 +141,7 @@ impl MarketplaceService {
         let header = opt(key, "header")
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Authorization");
+            .unwrap_or(VaultHeader::DEFAULT_HEADER);
         let bearer = key["bearer"].as_bool().unwrap_or(true);
         let item = opt(key, "item").map(str::to_owned);
         app.vault_header = Some(VaultHeader {
@@ -194,9 +194,15 @@ impl MarketplaceService {
             return Err(no(400, "Paste the API key itself."));
         }
         self.connections
-            .check_token(app, secret.expose())
+            .check_vault_key(app, secret.expose())
             .await
             .map_err(conn_pair)?;
+        if !valid_installed_app(app) {
+            return Err(no(
+                400,
+                "Check the API key header. Use a different name for each header.",
+            ));
+        }
         given["integrationApproval"] = json!(approval(app));
         if item.is_none() {
             given["values"] = json!({"value":secret.expose()});

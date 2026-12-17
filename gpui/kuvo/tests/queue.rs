@@ -2455,6 +2455,45 @@ fn comments_and_replies_are_its_activity_in_the_order_they_happened(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_picture_pasted_into_a_comment_or_reply_can_be_removed_before_posting(cx: &mut TestAppContext) {
+    use gpui::{ClipboardItem, Image, ImageFormat};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let pasted = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.path().to_path_buf())));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(300, 200).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let bytes = out.into_inner();
+    let paste = |cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, bytes.clone())));
+        keys(cx, "cmd-v");
+    };
+    let sent = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+    click(cx, "item-wqi_234");
+
+    // The comment box: a pasted picture has a Remove, and taking it off posts the comment without it.
+    click(cx, "comment-box");
+    cx.simulate_input("See this");
+    paste(cx);
+    assert!(shown(cx, "attached-0") && shown(cx, "detach-0"));
+    click(cx, "detach-0");
+    assert!(!shown(cx, "attached-0"));
+    click(cx, "comment-send");
+    assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "See this" } })));
+
+    // The reply box does the same.
+    let note = item_said(&stand_in, "wqi_234")["notes"][0].clone();
+    click(cx, "reply-0-box");
+    cx.simulate_input("Agreed.");
+    paste(cx);
+    assert!(shown(cx, "attached-0") && shown(cx, "detach-0"));
+    click(cx, "detach-0");
+    assert!(!shown(cx, "attached-0"));
+    click(cx, "reply-0-send");
+    assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "Agreed.", "replyTo": note["at"] } })));
+}
+
+#[gpui::test]
 fn a_comments_picture_is_drawn_in_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut png = std::io::Cursor::new(Vec::new());

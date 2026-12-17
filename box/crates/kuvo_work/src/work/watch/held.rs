@@ -98,14 +98,14 @@ pub fn wakes_sent(folder: Option<&Path>, asked: Option<u64>, now: u64, session: 
 
 impl Watcher {
     /// Keep a pending request across restarts until its turn can be reported.
-    pub(super) fn wait_for(
+    pub(super) async fn wait_for(
         &self,
         session: &str,
         since: u64,
         asked: Option<u64>,
         order: Option<WorkOrder>,
     ) {
-        let was = self.kept().waited(session);
+        let was = self.kept().waited(session).await;
         let same = was
             .as_ref()
             .is_some_and(|was| was.asked == asked && was.asked_order == order);
@@ -117,7 +117,7 @@ impl Watcher {
                 asked,
                 asked_order: order,
             };
-            self.kept().wait(session, &waited);
+            self.kept().wait(session, &waited).await;
         }
         self.look_while_waiting(
             session,
@@ -152,6 +152,7 @@ impl Watcher {
             let waited = watcher
                 .kept()
                 .waited(&session)
+                .await
                 .filter(|waited| waited.from == ENGINE);
             if waited.is_none() || watcher.inner.over() {
                 return;
@@ -161,6 +162,7 @@ impl Watcher {
             if watcher
                 .kept()
                 .waited(&session)
+                .await
                 .is_some_and(|waited| waited.from == ENGINE)
             {
                 watcher.look_while_waiting(&session, WAITING_LOOK);
@@ -184,6 +186,7 @@ impl Watcher {
             || self
                 .kept()
                 .waited(id)
+                .await
                 .is_none_or(|waited| waited.from != ENGINE)
         {
             return Ok(());
@@ -196,11 +199,11 @@ impl Watcher {
             .ok_or(())?;
         // (Gone, or moved away: nothing to wait for.)
         let Some(session) = Self::session(&engine, id).await else {
-            self.kept().let_go_of(id);
+            self.kept().let_go_of(id).await;
             return Ok(());
         };
         let Some(starter) = started_by(&session).map(str::to_owned) else {
-            self.kept().let_go_of(id);
+            self.kept().let_go_of(id).await;
             return Ok(());
         };
         if Self::at_work(&engine, id).await {
@@ -213,7 +216,7 @@ impl Watcher {
     /// A bot's session that finished quietly (no one asked to hear of it): shown to its bot finishing.
     pub(super) async fn finished_quietly(&self, session: &Value, bot: &str) {
         let id = session["id"].as_str().unwrap_or_default();
-        if is_archived(session) || self.kept().stopped().contains_key(id) {
+        if is_archived(session) || self.kept().stopped().await.contains_key(id) {
             return;
         }
         self.work().records.note_oversight(bot, id, "finished");

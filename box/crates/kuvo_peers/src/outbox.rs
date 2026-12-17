@@ -736,6 +736,11 @@ impl Outgoing {
         }
     }
 
+    /// Whether sending as mail would cut the letter short.
+    pub fn cuts(&self, parts: bool) -> bool {
+        !self.whole(parts)
+    }
+
     fn one(&self, fields: &Map<String, Value>) -> mail::Envelope {
         envelope(json!({ "letter": fields, "at": self.now }))
     }
@@ -769,6 +774,25 @@ pub fn goes_whole(text: &str, parts: bool) -> bool {
     let id = Id("x".repeat(80));
     let fields = letter_fields(&id, &letter, u64::MAX);
     Outgoing { id, fields, now: u64::MAX }.whole(parts)
+}
+
+/// The stable notice ID for a letter sent only in part, known on both its sending and receiving
+/// computers so either can tell its sender and the note arrives once.
+pub fn sent_in_part_id(id: &Id) -> Id {
+    let digest = keys::encode(&Sha256::digest(format!("{} sent in part", id.as_str())));
+    format!("ltr_part_{}", &digest[..20])
+        .try_into()
+        .expect("sent-in-part notice ID")
+}
+
+/// Whether text carries the marker `shorten` adds when a letter had to be cut.
+pub fn cut_short(text: &str) -> bool {
+    let end = " more characters didn't fit in a message to this computer. Ask its sender for the rest.]";
+    text.strip_suffix(end)
+        .and_then(|head| head.rsplit_once("\n\n[Cut short here: "))
+        .is_some_and(|(_, count)| {
+            !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 fn older_keeps(fields: &Map<String, Value>) -> bool {

@@ -1630,10 +1630,12 @@ test('Antigravity history reads only usable generation stores, follows WAL chang
   const settle=async n=>{let seen;return until(async()=>{seen=await read();return seen===n;},()=>`Antigravity stores did not settle to ${n}; last total ${seen}\n${resident.log()}`);};
   const revisions=()=>{
     const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});
+    db.exec('PRAGMA busy_timeout=5000');
     try{return db.prepare("SELECT f.source_order AS source,MAX(n.revision) AS revision FROM native_file f JOIN native_call n ON f.source=n.source WHERE f.kind='antigravity' GROUP BY f.source_order ORDER BY f.source_order").all();}finally{db.close();}
   };
   const stamps=()=>{
     const db=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});
+    db.exec('PRAGMA busy_timeout=5000');
     try{return {kept:db.prepare("SELECT source_order,cursor FROM native_file WHERE kind='antigravity' ORDER BY source_order").all(),files:['first.db','live.db','live.db-wal'].map(name=>{const s=fs.statSync(path.join(folder,name),{bigint:true});return {name,ino:String(s.ino),mtime:String(s.mtimeNs),ctime:String(s.ctimeNs),bytes:String(s.size)};})};}finally{db.close();}
   };
   await refresh();await settle(170);

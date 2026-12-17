@@ -641,8 +641,9 @@ export async function scriptedCodex(fixture = {}) {
       assert.equal(answer.status, 200, answer.text);
       return answer.json.data ?? answer.json;
     },
-    async replyPermission(id, ask, decision) {
-      const answer = await request(listener, "POST", `${codex.route(id)}/permission/${ask}/reply`, { decision }, headers);
+    async replyPermission(id, ask, decision, message) {
+      const body = message === undefined ? { decision } : { decision, message };
+      const answer = await request(listener, "POST", `${codex.route(id)}/permission/${ask}/reply`, body, headers);
       assert.ok(answer.status < 300, answer.text);
     },
     async forms(id) {

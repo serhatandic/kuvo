@@ -1477,6 +1477,16 @@ impl StandIn {
         self.state().marketplace.computer_away(computer, away);
     }
 
+    /// `computer` is still waiting for `app` to reach it, or has it now.
+    pub fn marketplace_waiting_for_integration(&self, app: &str, computer: &str, waiting: bool) {
+        self.state().marketplace.waiting_for_integration(app, computer, waiting);
+    }
+
+    /// `computer` is still waiting for `app`'s key to reach its Vault, or has it now.
+    pub fn marketplace_waiting_for_key(&self, app: &str, computer: &str, waiting: bool) {
+        self.state().marketplace.waiting_for_key(app, computer, waiting);
+    }
+
     /// A token sent to `computer` from the sheet isn't kept there, for this reason.
     pub fn marketplace_token_fails(&self, computer: &str, words: &str) {
         self.state().marketplace.token_fails(computer, Some(words));
@@ -1519,6 +1529,11 @@ impl StandIn {
     /// The Marketplace says its filtered line in these words.
     pub fn marketplace_filtered_words(&self, words: &str) {
         self.state().marketplace.filtered_words = Some(words.to_owned());
+    }
+
+    /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
+    pub fn marketplace_key_refused(&self, refused: bool) {
+        self.state().marketplace.key_refused = refused;
     }
 
     /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
@@ -1785,6 +1800,11 @@ impl StandIn {
             row["modelWords"] = json!(words);
         }
         state.sync_bots();
+    }
+
+    /// What `bot`'s MEMORY.md holds; none: it has no memory file yet.
+    pub fn set_bot_memory(&self, bot: &str, text: Option<&str>) {
+        self.state().bots.memory.insert(bot.to_owned(), text.map(str::to_owned));
     }
 
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.

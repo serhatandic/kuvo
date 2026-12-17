@@ -103,6 +103,31 @@ impl MarketplacePeers for Peer {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum AcceptedKey {
+    #[default]
+    Bearer,
+    XApiKey,
+    Custom { header: String, bearer: bool },
+}
+
+#[derive(Clone, Debug)]
+struct SeenRequest {
+    path: String,
+    http_method: String,
+    headers: Vec<(String, String)>,
+    mcp_method: Option<String>,
+    status: u16,
+}
+impl SeenRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
 struct Provider {
     origin: String,
     codes: Mutex<HashMap<String, (String, String)>>,
@@ -114,8 +139,23 @@ struct Provider {
     failed_connections: AtomicUsize,
     never_connects: AtomicBool,
     initializers: AtomicUsize,
+    accept: Mutex<AcceptedKey>,
+    seen: Mutex<Vec<SeenRequest>>,
+    redirect_x_api_key: Mutex<Option<String>>,
+    redirected: AtomicUsize,
+    refuse_calls: AtomicBool,
 }
 impl Provider {
+    fn record(&self, path: &str, http_method: &str, headers: &[(String, String)], mcp_method: &Option<String>, status: u16) {
+        self.seen.lock().unwrap().push(SeenRequest {
+            path: path.to_owned(),
+            http_method: http_method.to_owned(),
+            headers: headers.to_vec(),
+            mcp_method: mcp_method.clone(),
+            status,
+        });
+    }
+
     async fn answer(&self, req: Request<Incoming>) -> Response<Full<Bytes>> {
         let path = req.uri().path().to_owned();
         let query: HashMap<String, String> =
@@ -180,32 +220,63 @@ impl Provider {
                 }
             })),
             "/mcp" | "/other-mcp" => {
-                let auth = req
+                let headers: Vec<(String, String)> = req
                     .headers()
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                if !self.refused.load(Ordering::SeqCst)
-                    && self
-                        .issued
-                        .lock()
-                        .unwrap()
+                    .iter()
+                    .filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str().to_owned(), value.to_owned())))
+                    .collect();
+                let http_method = req.method().as_str().to_owned();
+                let header = |name: &str| {
+                    headers
                         .iter()
-                        .any(|token| auth == format!("Bearer {token}"))
+                        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                        .map(|(_, value)| value.as_str())
+                };
+                let bytes = req.into_body().collect().await.unwrap().to_bytes();
+                let message: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                let mcp_method = message["method"].as_str().map(str::to_owned);
+                if header("x-api-key").is_some()
+                    && let Some(location) = self.redirect_x_api_key.lock().unwrap().clone()
                 {
-                    let auth = auth.to_owned();
-                    let session = req
-                        .headers()
-                        .get("mcp-session-id")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned();
-                    if req.method() == http::Method::DELETE {
+                    self.record(&path, &http_method, &headers, &mcp_method, 302);
+                    return Response::builder()
+                        .status(302)
+                        .header("location", location)
+                        .body(Full::default())
+                        .unwrap();
+                }
+                let mode = self.accept.lock().unwrap().clone();
+                let matched = if self.refused.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    self.issued.lock().unwrap().iter().cloned().find(|token| match &mode {
+                        AcceptedKey::Bearer => header("authorization").is_some_and(|value| value == format!("Bearer {token}")),
+                        AcceptedKey::XApiKey => header("x-api-key") == Some(token.as_str()),
+                        AcceptedKey::Custom { header: name, bearer } => {
+                            if *bearer {
+                                header(name).is_some_and(|value| value == format!("Bearer {token}"))
+                            } else {
+                                header(name) == Some(token.as_str())
+                            }
+                        }
+                    })
+                };
+                if let Some(_token) = matched {
+                    let auth = match &mode {
+                        AcceptedKey::Bearer => header("authorization").unwrap_or_default().to_owned(),
+                        AcceptedKey::XApiKey => header("x-api-key").unwrap_or_default().to_owned(),
+                        AcceptedKey::Custom { header: name, .. } => header(name).unwrap_or_default().to_owned(),
+                    };
+                    let session = header("mcp-session-id").unwrap_or_default().to_owned();
+                    if http_method == "DELETE" {
                         self.sessions.lock().unwrap().remove(&session);
+                        self.record(&path, &http_method, &headers, &mcp_method, 200);
                         return reply(200, json!({}));
                     }
-                    let bytes = req.into_body().collect().await.unwrap().to_bytes();
-                    let message: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    if self.refuse_calls.load(Ordering::SeqCst) && mcp_method.as_deref() == Some("tools/call") {
+                        self.record(&path, &http_method, &headers, &mcp_method, 403);
+                        return reply(403, json!({"error":"call refused"}));
+                    }
                     let result = match message["method"].as_str() {
                         Some("initialize") => {
                             let session = random_uuid_v4();
@@ -220,19 +291,27 @@ impl Provider {
                             result
                                 .headers_mut()
                                 .insert("mcp-session-id", session.parse().unwrap());
+                            self.record(&path, &http_method, &headers, &mcp_method, 200);
                             return result;
                         }
                         Some(_) if self.sessions.lock().unwrap().get(&session) != Some(&auth) => {
+                            self.record(&path, &http_method, &headers, &mcp_method, 404);
                             return reply(404, json!({"error":"No such session"}));
                         }
-                        Some("reflect") => return reply(200,json!({"result":auth})),
+                        Some("reflect") => {
+                            self.record(&path, &http_method, &headers, &mcp_method, 200);
+                            return reply(200, json!({"result":auth}));
+                        }
                         Some("tools/list") => {
                             json!({"tools":[{"name":"lookup","description":"Look up the example.","inputSchema":{"type":"object","properties":{}}}]})
                         }
                         Some("tools/call") if message["params"]["name"] == "lookup" => {
                             json!({"content":[{"type":"text","text":"example result"}]})
                         }
-                        Some("notifications/initialized") => return reply(202, json!({})),
+                        Some("notifications/initialized") => {
+                            self.record(&path, &http_method, &headers, &mcp_method, 202);
+                            return reply(202, json!({}));
+                        }
                         _ => json!({"ok":true}),
                     };
                     self.calls.lock().unwrap().push((
@@ -240,13 +319,19 @@ impl Provider {
                         auth,
                         session,
                     ));
+                    self.record(&path, &http_method, &headers, &mcp_method, 200);
                     reply(
                         200,
                         json!({"jsonrpc":"2.0","id":message["id"],"result":result}),
                     )
                 } else {
+                    self.record(&path, &http_method, &headers, &mcp_method, 401);
                     reply(401, json!({"error":"sign-in"}))
                 }
+            }
+            "/redirected" => {
+                self.redirected.fetch_add(1, Ordering::SeqCst);
+                reply(200, json!({}))
             }
             "/.well-known/oauth-protected-resource" => {
                 reply(200, json!({"authorization_servers":[self.origin],"resource":format!("{}/mcp",self.origin)}))
@@ -332,6 +417,11 @@ async fn provider_with_recording(cloudflare_recording: bool) -> (Arc<Provider>, 
         failed_connections: AtomicUsize::new(0),
         never_connects: AtomicBool::new(false),
         initializers: AtomicUsize::new(0),
+        accept: Mutex::new(AcceptedKey::Bearer),
+        seen: Mutex::new(Vec::new()),
+        redirect_x_api_key: Mutex::new(None),
+        redirected: AtomicUsize::new(0),
+        refuse_calls: AtomicBool::new(false),
     });
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -483,6 +573,46 @@ async fn ask_at(
     let value: Value =
         serde_json::from_slice(&reply.checked_body(method.as_str(), &path).await).unwrap();
     (status, value)
+}
+
+/// The words an integration's card shows in its dialog (summary, rows and actions).
+fn shown_words(card: &Value) -> String {
+    let mut words = String::new();
+    let mut push = |value: Option<&Value>| {
+        if let Some(text) = value.and_then(Value::as_str) {
+            words.push_str(text);
+            words.push(' ');
+        }
+    };
+    push(Some(&card["signedIn"]["words"]));
+    push(Some(&card["status"]["words"]));
+    for dot in card["signedIn"]["dots"].as_array().into_iter().flatten() {
+        push(dot.get("label"));
+    }
+    push(card["signedIn"].get("short"));
+    for row in card["signIns"].as_array().into_iter().flatten() {
+        push(row.get("words"));
+        push(row.get("line"));
+        for action in row["actions"].as_array().into_iter().flatten() {
+            push(action.get("title"));
+        }
+    }
+    for action in card["checklistActions"].as_array().into_iter().flatten() {
+        push(action.get("title"));
+    }
+    for action in card["actions"].as_array().into_iter().flatten() {
+        push(action.get("title"));
+        if let Some(confirm) = action.get("confirm") {
+            push(confirm.get("title"));
+            push(confirm.get("body"));
+        }
+    }
+    if let Some(pick) = card.get("pick") {
+        push(pick.get("line"));
+        push(pick.get("go"));
+        push(pick.get("goOne"));
+    }
+    words
 }
 
 #[tokio::test]
@@ -3047,6 +3177,22 @@ async fn marketplace_vault_header() {
     assert!(!added.to_string().contains(secret));
     let app = a.require_app("stats").unwrap();
     let key_id = app.vault_header.as_ref().unwrap().item.clone();
+    // Before the integration reaches Desk, its row says so and the dialog reads itself again.
+    let (status, waiting) = ask(&a, http::Method::GET, "stats", None).await;
+    assert_eq!(status, 200, "{waiting}");
+    assert_eq!(waiting["readAgainIn"], 1000);
+    let waiting_rows = waiting["signIns"].as_array().unwrap();
+    let desk = waiting_rows.iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str()), (Some("waiting-for-integration"), Some("Waiting for integration")));
+    let studio = waiting_rows.iter().find(|row| row["name"] == "Studio").unwrap();
+    assert_eq!((studio["state"].as_str(), studio["words"].as_str(), studio["actions"].as_array().map(Vec::len)), (Some("signed-in"), Some("Connected"), Some(0)));
+    assert_eq!(waiting["signedIn"]["words"], "Connected on 1 of 3 computers");
+    assert!(waiting.get("pick").is_none() && waiting["signedIn"].get("action").is_none(), "{waiting}");
+    let shown = shown_words(&waiting).to_lowercase();
+    assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
+    // The list keeps its slower interval while a row settles.
+    let (_, listed) = a.catalog_view(&HashMap::new()).await;
+    assert_eq!(listed["readAgainIn"], 3000, "{listed}");
     let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
     assert_eq!(list["items"][0]["id"], key_id);
     assert_eq!(list["items"][0]["integrations"][0]["id"], app.id);
@@ -3079,6 +3225,12 @@ async fn marketplace_vault_header() {
         200
     );
     assert_eq!(b.connections.connection_state(&app).await, "unavailable");
+    let (_, without_key) = ask(&a, http::Method::GET, "stats", None).await;
+    assert_eq!(without_key["readAgainIn"], 1000);
+    let desk = without_key["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str()), (Some("waiting-for-key"), Some("Waiting for the key")));
+    let shown = shown_words(&without_key).to_lowercase();
+    assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
     let (item, values) = vault
         .with_vault(move |v| Ok((v.item(&key_id)?.unwrap(), v.values(&key_id)?)))
         .await
@@ -3089,6 +3241,14 @@ async fn marketplace_vault_header() {
         .unwrap();
     assert_eq!(b.connections.connection_state(&app).await, "ready");
     b.connections.project_apps(None).await;
+    let (_, connected) = ask(&a, http::Method::GET, "stats", None).await;
+    assert!(connected.get("readAgainIn").is_none(), "{connected}");
+    let desk = connected["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str(), desk["actions"].as_array().map(Vec::len)), (Some("signed-in"), Some("Connected"), Some(0)));
+    assert_eq!(connected["signedIn"]["words"], "Connected on 2 of 3 computers");
+    assert!(connected.get("pick").is_none() && connected["signedIn"].get("action").is_none(), "{connected}");
+    let shown = shown_words(&connected).to_lowercase();
+    assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
     let proxies: Value = serde_json::from_slice(
         &std::fs::read(root.path().join("Desk/box/marketplace/mcp-tools-v1.json")).unwrap(),
     )
@@ -3253,6 +3413,268 @@ async fn marketplace_vault_header() {
     server.abort();
 }
 
+async fn proxy_for(svc: &Arc<MarketplaceService>, root: &Path, name: &str, id: &str) -> Value {
+    svc.connections.project_apps(None).await;
+    let text = std::fs::read(root.join(name).join("box/marketplace/mcp-tools-v1.json")).unwrap();
+    let proxies: Value = serde_json::from_slice(&text).unwrap();
+    proxies[format!("marketplace-{id}")].clone()
+}
+
+#[tokio::test]
+async fn marketplace_vault_key_works_as_bearer_and_tool_calls_never_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network(false), client.clone(), None).await;
+    let secret = "fixture-bearer-key-only-once";
+    provider.issued.lock().unwrap().push(secret.into());
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    let app = a.require_app("stats").unwrap();
+    let header = app.vault_header.as_ref().unwrap();
+    assert_eq!((header.header.as_str(), header.bearer), ("Authorization", true));
+    assert!(header.item.starts_with("v_"));
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.iter().filter(|request| request.mcp_method.as_deref() == Some("initialize")).count(), 1);
+    assert!(seen.iter().all(|request| request.path == "/mcp"));
+    assert!(seen.iter().all(|request| request.header("x-api-key").is_none()));
+    assert!(seen.iter().all(|request| request.header("authorization").is_some_and(|value| value == format!("Bearer {secret}"))));
+    drop(seen);
+
+    let proxy = proxy_for(&a, root.path(), "Studio", "stats").await;
+    let url = proxy["url"].as_str().unwrap().to_owned();
+    let local = proxy["headers"]["Authorization"].as_str().unwrap().to_owned();
+    let post = |message: Value| client.post(&url).header("authorization", &local).json(&message);
+    let answer = post(json!({"id":1,"method":"initialize"})).send().await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let session = answer.headers()["mcp-session-id"].clone();
+    let listed = post(json!({"id":2,"method":"tools/list"})).header("mcp-session-id", session.clone()).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(listed["result"]["tools"][0]["name"], "lookup");
+    let called = post(json!({"id":3,"method":"tools/call","params":{"name":"lookup","arguments":{}}}))
+        .header("mcp-session-id", session.clone()).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(called["result"]["content"][0]["text"], "example result");
+
+    // The server now accepts only X-API-Key: an actual tool call is refused once, never retried.
+    *provider.accept.lock().unwrap() = AcceptedKey::XApiKey;
+    let before = provider.seen.lock().unwrap().len();
+    let refused = post(json!({"id":4,"method":"tools/call","params":{"name":"lookup","arguments":{}}}))
+        .header("mcp-session-id", session).send().await.unwrap();
+    assert_eq!(refused.status(), 401);
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), before + 1);
+    assert_eq!(seen.last().unwrap().mcp_method.as_deref(), Some("tools/call"));
+    assert!(seen.last().unwrap().header("authorization").is_some_and(|value| value == format!("Bearer {secret}")));
+    assert!(seen.last().unwrap().header("x-api-key").is_none());
+    assert_eq!(a.require_app("stats").unwrap().vault_header.unwrap().header, "Authorization");
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_key_falls_back_to_x_api_key_and_uses_only_that_afterwards() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    *provider.accept.lock().unwrap() = AcceptedKey::XApiKey;
+    let (a, vault, a_relay) = computer(root.path(), "Studio", network(false), client.clone(), None).await;
+    let secret = "fixture-x-api-key-only";
+    provider.issued.lock().unwrap().push(secret.into());
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    let app = a.require_app("stats").unwrap();
+    let header = app.vault_header.as_ref().unwrap();
+    assert_eq!((header.header.as_str(), header.bearer), ("X-API-Key", false));
+    let seen = provider.seen.lock().unwrap().clone();
+    let initializes: Vec<_> = seen.iter().filter(|request| request.mcp_method.as_deref() == Some("initialize")).collect();
+    assert_eq!(initializes.len(), 2, "one Bearer try, then one X-API-Key retry");
+    assert!(initializes.iter().all(|request| request.path == "/mcp" && request.http_method == "POST"));
+    assert!(initializes[0].header("authorization").is_some_and(|value| value == format!("Bearer {secret}")));
+    assert!(initializes[0].header("x-api-key").is_none());
+    assert_eq!(initializes[0].status, 401);
+    assert_eq!(initializes[1].path, "/mcp");
+    assert!(initializes[1].header("authorization").is_none());
+    assert_eq!(initializes[1].header("x-api-key"), Some(secret));
+    assert_eq!(initializes[1].status, 200);
+    assert!(seen.iter().skip_while(|request| request.header("authorization").is_some()).all(|request| request.header("authorization").is_none() && request.header("x-api-key") == Some(secret)));
+    let before_calls = seen.len();
+    drop(seen);
+
+    let proxy = proxy_for(&a, root.path(), "Studio", "stats").await;
+    let url = proxy["url"].as_str().unwrap().to_owned();
+    let local = proxy["headers"]["Authorization"].as_str().unwrap().to_owned();
+    let post = |message: Value| client.post(&url).header("authorization", &local).json(&message);
+    let answer = post(json!({"id":1,"method":"initialize"})).send().await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let session = answer.headers()["mcp-session-id"].clone();
+    let listed = post(json!({"id":2,"method":"tools/list"})).header("mcp-session-id", session.clone()).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(listed["result"]["tools"][0]["name"], "lookup");
+    let called = post(json!({"id":3,"method":"tools/call","params":{"name":"lookup","arguments":{}}}))
+        .header("mcp-session-id", session).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(called["result"]["content"][0]["text"], "example result");
+    let after = provider.seen.lock().unwrap().clone();
+    for request in after.iter().skip(before_calls) {
+        assert!(request.header("authorization").is_none(), "{:?}", request.headers);
+        assert_eq!(request.header("x-api-key"), Some(secret));
+    }
+    let (_, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(list["items"][0]["id"], app.vault_header.unwrap().item);
+    assert!(!list.to_string().contains(secret));
+    assert!(vault.with_vault(|v| Ok(v.made())).await.unwrap());
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_key_refused_by_both_headers_asks_for_a_header_and_saves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    let (a, vault, a_relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let secret = "fixture-refused-by-both-headers";
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, refused) = ask(&a, http::Method::POST, "custom", Some(form.clone())).await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["reason"], "headerNeeded");
+    assert_eq!(refused["message"], "The key was refused as Authorization: Bearer and as X-API-Key. Check the key, or enter the name your service’s setup gives.");
+    assert!(!refused.to_string().contains(secret), "the key never appears in an error");
+    assert!(!vault.with_vault(|v| Ok(v.made())).await.unwrap());
+    assert!(a.read_state().unwrap().apps.is_empty());
+    let seen = provider.seen.lock().unwrap().clone();
+    let initializes: Vec<_> = seen.iter().filter(|request| request.mcp_method.as_deref() == Some("initialize")).collect();
+    assert_eq!(initializes.len(), 2);
+    for request in &initializes {
+        assert_eq!(request.path, "/mcp");
+        assert_eq!(request.status, 401);
+    }
+    assert!(initializes[0].header("authorization").is_some_and(|value| value == format!("Bearer {secret}")));
+    assert!(initializes[0].header("x-api-key").is_none());
+    assert!(initializes[1].header("authorization").is_none());
+    assert_eq!(initializes[1].header("x-api-key"), Some(secret));
+    drop(seen);
+
+    // A header name given after both refused is sent exactly as given and not retried.
+    let count = provider.seen.lock().unwrap().len();
+    let mut custom = form;
+    custom["apiKey"] = json!({"name": "Stats read only", "value": secret, "header": "X-Custom-Key", "bearer": false});
+    let (status, refused) = ask(&a, http::Method::POST, "custom", Some(custom)).await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["reason"], "headerNeeded");
+    assert!(refused["message"].as_str().is_some_and(|words| words.contains("X-Custom-Key")));
+    assert!(!refused.to_string().contains(secret));
+    assert!(a.read_state().unwrap().apps.is_empty());
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), count + 1);
+    assert_eq!(seen.last().unwrap().header("x-custom-key"), Some(secret));
+    assert!(seen.last().unwrap().header("authorization").is_none());
+    assert!(seen.last().unwrap().header("x-api-key").is_none());
+    drop(seen);
+    for entry in walkdir(root.path()) {
+        let bytes = std::fs::read(&entry).unwrap_or_default();
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()), "{}", entry.display());
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(secret), "{}", entry.display());
+    }
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_key_retry_does_not_follow_a_redirect() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    *provider.accept.lock().unwrap() = AcceptedKey::XApiKey;
+    *provider.redirect_x_api_key.lock().unwrap() = Some(format!("{}/redirected", provider.origin));
+    let (a, vault, a_relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let secret = "fixture-retry-redirect";
+    provider.issued.lock().unwrap().push(secret.into());
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, failed) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 502, "{failed}");
+    assert!(!failed.to_string().contains(secret));
+    assert_eq!(provider.redirected.load(Ordering::SeqCst), 0, "the retry never follows its redirect");
+    let seen = provider.seen.lock().unwrap().clone();
+    let initializes: Vec<_> = seen.iter().filter(|request| request.mcp_method.as_deref() == Some("initialize")).collect();
+    assert_eq!(initializes.len(), 2);
+    assert_eq!((initializes[0].path.as_str(), initializes[0].status), ("/mcp", 401));
+    assert_eq!((initializes[1].path.as_str(), initializes[1].status), ("/mcp", 302));
+    assert_eq!(initializes[1].header("x-api-key"), Some(secret));
+    assert!(initializes[1].header("authorization").is_none());
+    assert!(!vault.with_vault(|v| Ok(v.made())).await.unwrap());
+    assert!(a.read_state().unwrap().apps.is_empty());
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_key_custom_header_and_extra_headers_are_used_for_calls() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    *provider.accept.lock().unwrap() = AcceptedKey::Custom { header: "X-Custom-Key".into(), bearer: false };
+    let (a, _, a_relay) = computer(root.path(), "Studio", network(false), client.clone(), None).await;
+    let secret = "fixture-custom-header-key";
+    provider.issued.lock().unwrap().push(secret.into());
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "headers": {"X-Tenant": "acme"},
+        "apiKey": {"name": "Stats read only", "value": secret, "header": "X-Custom-Key", "bearer": false},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    let app = a.require_app("stats").unwrap();
+    let header = app.vault_header.as_ref().unwrap();
+    assert_eq!((header.header.as_str(), header.bearer), ("X-Custom-Key", false));
+    assert_eq!(app.headers.get("X-Tenant").map(String::as_str), Some("acme"));
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.iter().filter(|request| request.mcp_method.as_deref() == Some("initialize")).count(), 1);
+    for request in &seen {
+        assert_eq!(request.header("x-custom-key"), Some(secret));
+        assert_eq!(request.header("x-tenant"), Some("acme"));
+        assert!(request.header("authorization").is_none());
+        assert!(request.header("x-api-key").is_none());
+    }
+    let before_calls = seen.len();
+    drop(seen);
+    let proxy = proxy_for(&a, root.path(), "Studio", "stats").await;
+    let url = proxy["url"].as_str().unwrap().to_owned();
+    let local = proxy["headers"]["Authorization"].as_str().unwrap().to_owned();
+    let post = |message: Value| client.post(&url).header("authorization", &local).json(&message);
+    let answer = post(json!({"id":1,"method":"initialize"})).send().await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let session = answer.headers()["mcp-session-id"].clone();
+    let called = post(json!({"id":2,"method":"tools/call","params":{"name":"lookup","arguments":{}}}))
+        .header("mcp-session-id", session).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(called["result"]["content"][0]["text"], "example result");
+    let after = provider.seen.lock().unwrap().clone();
+    assert!(after.len() > before_calls);
+    for request in after.iter().skip(before_calls) {
+        assert_eq!(request.header("x-custom-key"), Some(secret));
+        assert_eq!(request.header("x-tenant"), Some("acme"));
+        assert!(request.header("authorization").is_none());
+        assert!(request.header("x-api-key").is_none());
+    }
+    a_relay.stop().await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_it() {
     let root = tempfile::tempdir().unwrap();
@@ -3289,4 +3711,64 @@ async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_i
     b_relay.stop().await;
     a_relay.stop().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn a_tools_projection_that_waited_for_the_lock_uses_the_installed_apps_at_that_time() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        app_write_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (svc, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
+    let app = |id: &str, title: &str| InstalledApp {
+        id: id.into(),
+        title: title.into(),
+        category: "tools".into(),
+        summary: "An app.".into(),
+        url: "https://example.test/mcp".into(),
+        auth: "open".into(),
+        origin: "custom".into(),
+        logo: None,
+        headers: Default::default(),
+        codemode: None,
+        vault_header: None,
+        installation: None,
+    };
+    let first = app("first", "First");
+    assert!(matches!(
+        svc.installations.save(|mut state| { state.apps.push(first.clone()); Ok(state) }).await,
+        SaveOutcome::Saved { .. }
+    ));
+    let lock = svc.installations.marketplace_dir.join("mcp-projection.lock");
+    let held = kuvo_store::locks::OwnedLock::acquire(&lock, std::time::Duration::from_secs(5)).unwrap();
+    let projecting = tokio::spawn({
+        let connections = svc.connections.clone();
+        async move { connections.project_apps(None).await }
+    });
+    // (Let the projection reach the lock before the next installation is saved.)
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let second = app("second", "Second");
+    assert!(matches!(
+        svc.installations.save(|mut state| { state.apps.push(second.clone()); Ok(state) }).await,
+        SaveOutcome::Saved { .. }
+    ));
+    drop(held);
+    let problems = tokio::time::timeout(std::time::Duration::from_secs(5), projecting)
+        .await
+        .expect("the projection finishes once the lock is free")
+        .unwrap();
+    assert_eq!(problems, Vec::<String>::new());
+    let index = svc.installations.marketplace_dir.join("mcp-tools-v1.json");
+    let tools: Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+    assert!(tools["marketplace-first"].is_object(), "{tools}");
+    assert!(tools["marketplace-second"].is_object(), "{tools}");
+    relay.stop().await;
 }

@@ -144,6 +144,11 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["activity"], "words", COUNTS)?;
             }
             "GET kuvo/bots/:id/page" => {
+                time(answer, &["bot"], "wakesWords", "wakesShort")?;
+                add(answer, &["bot"], "wakeScheduled", r#""string""#)?;
+                add(answer, &["bot"], "wakeChip", r#""string""#)?;
+                add(answer, &["bot"], "line", BOT_LINE)?;
+                add(answer, &["bot"], "mark", BOT_MARK)?;
                 add(answer, &["bot"], "modelWords", r#""string""#)?;
             }
             "GET kuvo/bots" | "GET kuvo/bots/events" => {

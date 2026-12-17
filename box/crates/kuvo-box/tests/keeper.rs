@@ -622,6 +622,44 @@ fi
 
 #[cfg(unix)]
 #[test]
+fn a_failed_switch_says_why_on_stderr() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let mut computer = Computer::new();
+    computer.home = computer.scratch.path().join("profile/.kuvo-code");
+    Computer::initialize(&computer.home);
+    fs::create_dir_all(computer.home.join("run")).unwrap();
+    for target in [INITIAL, GOOD] {
+        computer.stage(target, "0.8.0-beta.1", false);
+        let launcher = computer.home.join(target).join("kuvo-start");
+        fs::write(
+            &launcher,
+            include_str!("../../../resources/keeper/kuvo-start").replace("@ENGINE@", "2.2.6"),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink(INITIAL, computer.home.join("bin")).unwrap();
+    fs::write(computer.home.join("run/previous"), INITIAL).unwrap();
+    fs::write(computer.home.join("run/off"), "").unwrap();
+    // A regular file where select_bin makes its link makes that step fail.
+    fs::write(computer.home.join("bin.new"), "").unwrap();
+    let finished = Command::new("/bin/sh")
+        .env_clear()
+        .env("HOME", computer.scratch.path().join("profile"))
+        .env("PATH", "/usr/bin:/bin")
+        .arg(computer.home.join("bin/kuvo-start"))
+        .args(["stop", "--switch", GOOD, "keep"])
+        .output()
+        .unwrap();
+    assert!(!finished.status.success(), "the switch should fail at select_bin");
+    let stderr = String::from_utf8_lossy(&finished.stderr);
+    assert!(stderr.contains("Kuvo couldn’t switch releases"), "{stderr}");
+    assert!(stderr.contains("The new release couldn't be selected."), "{stderr}");
+    assert!(!computer.home.join("run/previous").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn the_rust_keeper_refuses_a_manifest_without_a_native_launch_identity() {
     let computer = Computer::new();
     let home = computer.scratch.path().join("profile/.kuvo-code");

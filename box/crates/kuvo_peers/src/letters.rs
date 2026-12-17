@@ -388,21 +388,46 @@ impl Letters {
             };
             if let Some(host) = host {
                 // (Whole, in parts, only to a computer that says it puts them together.)
-                let mails = match outgoing.mails(view.advertises(&key, LETTER_PARTS)) {
+                let parts = view.advertises(&key, LETTER_PARTS);
+                let mails = match outgoing.mails(parts) {
                     Ok(mails) => mails,
                     Err(error) => {
                         eprintln!("Sending letter {}: {error}", each.id.as_str());
                         continue;
                     }
                 };
-                for mail in mails {
-                    if self.relay.sender.mail(host.clone(), mail).await.is_err() {
-                        self.outbox
-                            .as_mut()
-                            .expect("opened outbox")
-                            .cancel_try(&each.id);
-                        break;
+                let sent = {
+                    let mut sent = true;
+                    for mail in mails {
+                        if self.relay.sender.mail(host.clone(), mail).await.is_err() {
+                            self.outbox
+                                .as_mut()
+                                .expect("opened outbox")
+                                .cancel_try(&each.id);
+                            sent = false;
+                            break;
+                        }
                     }
+                    sent
+                };
+                if sent
+                    && outgoing.cuts(parts)
+                    && let Some(here) = view.roster.here
+                    && let Err(error) = tell_sender_sent_in_part(
+                        self.outbox.as_mut().expect("opened outbox"),
+                        &view,
+                        &run,
+                        here,
+                        &each.id,
+                        &each.letter,
+                        Some(&key),
+                        now,
+                    )
+                {
+                    eprintln!(
+                        "Could not tell the sender of {} it was sent only in part: {error}",
+                        each.id.as_str()
+                    );
                 }
             } else if let Some(letter) = outgoing.letter() {
                 let receipt = self.take(&view, key, letter).await?;
@@ -974,6 +999,54 @@ impl Letters {
                     .accepted(&id, note.is_some(), now)
                     .map_err(io::Error::other)?;
                 self.resume_answers()?;
+                // A letter cut by an older sender (or a rollback) still tells its sender it went
+                // only in part: this computer sees the cut in the text it received.
+                if note.is_none()
+                    && view.roster.here != Some(key)
+                    && crate::outbox::cut_short(&letter.text)
+                    && let Some(sender) = letter
+                        .from
+                        .as_deref()
+                        .filter(|sender| !sender.trim().is_empty())
+                {
+                    let name = session["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .map(plain_name)
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| "that chat".into());
+                    let computer = plain_name(&view.roster.name);
+                    let line = format!("Your message to {name} on {computer} was sent only in part");
+                    let text = format!(
+                        "[Sent in part] {line}: {computer} can’t take a message this long. Its reader sees where it was cut and can ask you for the rest."
+                    );
+                    let fields = json!({
+                        "from": "Your other computers",
+                        "words": text,
+                        "line": line,
+                        "delivery": "queue",
+                    });
+                    let notice_id = crate::outbox::sent_in_part_id(&id);
+                    if let Err(error) = self.leave_answer(
+                        &notice_id,
+                        Letter {
+                            to: sender.to_owned(),
+                            text,
+                            from: None,
+                            at: Some(now),
+                            peer: Some(encode(&key)),
+                            sent_to: None,
+                            wait: false,
+                            answers: None,
+                            read: None,
+                            note: fields.as_object().cloned(),
+                            refused: false,
+                            other: Default::default(),
+                        },
+                    ) {
+                        eprintln!("Could not tell the sender its message was sent only in part: {error}");
+                    }
+                }
                 if view.roster.here != Some(key)
                     && let Some(about) = note
                         .as_ref()
@@ -1413,6 +1486,81 @@ fn tool_alive(run: &Path, id: &Id, now: u64) -> bool {
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .is_some_and(|updated| u128::from(now).saturating_sub(updated.as_millis()) <= 10_000)
+}
+
+fn tell_sender_sent_in_part(
+    outbox: &mut Outbox,
+    view: &View,
+    run: &Path,
+    here: ComputerKey,
+    id: &Id,
+    letter: &Letter,
+    peer: Option<&ComputerKey>,
+    now: u64,
+) -> io::Result<()> {
+    if letter.note.is_some()
+        || letter.answers.is_some()
+        || letter.read.is_some()
+        || letter.other.contains_key("call")
+    {
+        return Ok(());
+    }
+    let Some(sender) = letter.from.as_deref().filter(|sender| !sender.trim().is_empty()) else {
+        return Ok(());
+    };
+    let mut addressed = letter.clone();
+    if let Some(peer) = peer {
+        addressed.sent_to = Some(encode(peer));
+    }
+    let context = failure_context(view, run, here, id, &addressed, now);
+    let computer = if context.computer.is_empty() {
+        peer.map(|peer| {
+            view.roster
+                .member(peer)
+                .map(|member| plain_name(&member.name))
+                .unwrap_or_else(|| "another computer".into())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "another computer".into())
+    } else {
+        context.computer
+    };
+    let name = if context.conversation.is_empty() {
+        "that chat".to_owned()
+    } else {
+        context.conversation
+    };
+    let line = format!("Your message to {name} on {computer} was sent only in part");
+    let text = format!(
+        "[Sent in part] {line}: {computer} can’t take a message this long. Its reader sees where it was cut and can ask you for the rest."
+    );
+    let note = json!({
+        "from": "Your other computers",
+        "words": text,
+        "line": line,
+        "delivery": "queue",
+    });
+    let notice_id = crate::outbox::sent_in_part_id(id);
+    outbox
+        .enqueue(
+            &notice_id,
+            &Letter {
+                to: sender.to_owned(),
+                text,
+                from: None,
+                at: Some(now),
+                peer: Some(encode(&here)),
+                sent_to: None,
+                wait: false,
+                answers: None,
+                read: None,
+                note: note.as_object().cloned(),
+                refused: false,
+                other: Default::default(),
+            },
+        )
+        .map_err(io::Error::other)?;
+    Ok(())
 }
 
 fn failure_context(

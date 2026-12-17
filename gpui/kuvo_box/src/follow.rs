@@ -1,7 +1,8 @@
 //! Following a box as it changes: its session lists, one conversation, and the rest of what a
 //! view draws. Each follow is a topic on the box's one line ([`crate::line`]), which hands what
 //! it says to an [`async_channel`] receiver, which a GPUI view awaits on its executor and a
-//! command-line tool reads with `next_blocking`. Only the latest is kept: a view that reads late
+//! command-line tool reads with `next_blocking`. Only the latest is kept (a conversation keeps the
+//! newest two, so a read answering after a streamed update can't erase it): a view that reads late
 //! gets the state now, never a backlog. A refusal of a conversation's events can follow that
 //! state. Dropping the [`Follow`] (or calling [`Follow::stop`]) ends it.
 //!
@@ -326,9 +327,9 @@ impl<T> Latest<T> {
     }
 }
 
-/// A read and the line can both publish. Serialize them so a later read replaces
-/// both the unread conversation and any error that came after it. Only the line's
-/// refusal needs a second slot: the view shows it alongside the latest messages.
+/// A read and the line can both publish. The channel holds two updates, so a read that answers
+/// after a streamed update leaves that update for the reader instead of erasing it; the line's
+/// refusal takes the second slot beside the conversation it follows.
 #[derive(Clone)]
 struct ConversationUpdates {
     latest: Latest<ConversationUpdate>,
@@ -341,10 +342,24 @@ impl ConversationUpdates {
         if self.latest.sender.is_closed() {
             return;
         }
-        while self.latest.taken.try_recv().is_ok() {}
-        *conversation = matches!(update, ConversationUpdate::Conversation(_));
+        let is_conversation = matches!(update, ConversationUpdate::Conversation(_));
+        *conversation = is_conversation;
         let gone = matches!(update, ConversationUpdate::Gone(_));
-        let _ = self.latest.sender.try_send(update);
+        if is_conversation {
+            // A new read supersedes an unread failure, as it did before; keep any unread
+            // conversation updates so a slow read can't erase one streamed meanwhile (at most two
+            // remain: the newest streamed and this read).
+            let mut kept = Vec::new();
+            while let Ok(old) = self.latest.taken.try_recv() {
+                if matches!(old, ConversationUpdate::Conversation(_)) {
+                    kept.push(old);
+                }
+            }
+            for old in kept {
+                self.latest.put(old);
+            }
+        }
+        self.latest.put(update);
         if gone {
             self.latest.close();
         }
@@ -352,11 +367,17 @@ impl ConversationUpdates {
 
     fn events_refused(&self, refusal: Refusal) {
         let mut conversation = self.last_was_conversation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // A full channel already has the conversation followed by its refusal.
-        if self.latest.sender.is_closed() || self.latest.sender.is_full() {
+        if self.latest.sender.is_closed() {
             return;
         }
-        if !*conversation {
+        if self.latest.sender.is_full() {
+            // Keep the newest conversation + its refusal. If the last update was already a
+            // refusal, this one has no room and the earlier refusal stays.
+            if !*conversation {
+                return;
+            }
+            let _ = self.latest.taken.try_recv();
+        } else if !*conversation {
             let _ = self.latest.taken.try_recv();
         }
         *conversation = false;
@@ -1120,4 +1141,52 @@ fn follow_lines_with<T: serde::de::DeserializeOwned + Send + 'static>(client: &B
             Said::Gap | Said::Fresh => {}
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_answering_after_a_streamed_update_keeps_the_streamed_update() {
+        let (sender, taken) = async_channel::bounded(2);
+        let latest = Latest { sender, taken: taken.clone() };
+        let updates = ConversationUpdates {
+            latest,
+            last_was_conversation: Arc::new(Mutex::new(true)),
+        };
+        let mut streamed = Conversation::new("ses_race", Where::Agents);
+        streamed.running = false;
+        updates.put(ConversationUpdate::Conversation(streamed));
+        let mut read = Conversation::new("ses_race", Where::Agents);
+        read.running = true;
+        updates.put(ConversationUpdate::Conversation(read));
+
+        let first = taken.try_recv().expect("the streamed update stays for the waiter");
+        let second = taken.try_recv().expect("the later read is handed on after it");
+        assert!(matches!(first, ConversationUpdate::Conversation(now) if !now.running));
+        assert!(matches!(second, ConversationUpdate::Conversation(now) if now.running));
+        assert!(taken.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_read_supersedes_a_pending_refusal_and_keeps_a_streamed_update() {
+        let (sender, taken) = async_channel::bounded(2);
+        let latest = Latest { sender, taken: taken.clone() };
+        let updates = ConversationUpdates {
+            latest,
+            last_was_conversation: Arc::new(Mutex::new(true)),
+        };
+        let streamed = Conversation::new("ses_race", Where::Agents);
+        updates.put(ConversationUpdate::Conversation(streamed));
+        updates.events_refused(Refusal::from_answer(403, br#"{"message":"Events denied."}"#));
+        let mut read = Conversation::new("ses_race", Where::Agents);
+        read.running = true;
+        updates.put(ConversationUpdate::Conversation(read));
+        let first = taken.try_recv().expect("the streamed update stays");
+        let second = taken.try_recv().expect("the read is handed on");
+        assert!(matches!(first, ConversationUpdate::Conversation(now) if !now.running));
+        assert!(matches!(second, ConversationUpdate::Conversation(now) if now.running));
+        assert!(taken.try_recv().is_err(), "the old refusal was superseded");
+    }
 }
