@@ -260,6 +260,8 @@ struct FieldSave {
 #[derive(Default)]
 struct FieldDraft {
     saved: Option<String>,
+    /// What the box holds for another computer after a Held (202) answer.
+    held: Option<String>,
     text: String,
     generation: u64,
     clean_generation: u64,
@@ -1400,6 +1402,7 @@ impl BotsView {
             {
                 key.forget(&id, &field.text, cx);
                 field.clean_generation = field.generation;
+                field.held = None;
                 field.error = None;
             }
             // A refresh can change the baseline but only replaces a field without a draft.
@@ -1473,19 +1476,32 @@ impl BotsView {
         let Some(draft) = self.profiles.get_mut(&id) else { return };
         for &field in fields {
             let state = &mut draft[field as usize];
-            let Some(saved) = &state.saved else { continue };
             if !retry_failed && state.error.as_ref().is_some_and(|error| error.generation == state.generation) {
                 continue;
             }
             let text = state.text.trim();
-            let baseline = state.pending.as_ref().map_or(saved.as_str(), |save| save.text.as_str());
+            // Compare against what is already on its way, then what the box holds for the
+            // bot's computer, then what is saved there.
+            let (baseline, using_held) = if let Some(save) = &state.pending {
+                (save.text.as_str(), false)
+            } else if let Some(held) = &state.held {
+                (held.as_str(), true)
+            } else if let Some(saved) = &state.saved {
+                (saved.as_str(), false)
+            } else {
+                continue;
+            };
             if text == baseline {
                 state.queued = None;
                 if state.pending.is_none() {
-                    field.forget(&id, &state.text, cx);
-                    state.text = saved.clone();
-                    state.clean_generation = state.generation;
-                    state.error = None;
+                    if using_held {
+                        state.error = None;
+                    } else {
+                        field.forget(&id, &state.text, cx);
+                        state.text = state.saved.clone().unwrap_or_default();
+                        state.clean_generation = state.generation;
+                        state.error = None;
+                    }
                 }
             } else if matches!(field, ProfileField::Name) && text.is_empty() {
                 field.forget(&id, &state.text, cx);
@@ -1573,7 +1589,9 @@ impl BotsView {
                     // The change is held for the bot's computer, not saved there yet. Keep the
                     // local draft, so a later refusal doesn't lose the user's words; it is not
                     // sent again by itself.
-                    Ok(Outcome::Held(_)) => {}
+                    Ok(Outcome::Held(_)) => {
+                        state.held = Some(sent.text.clone());
+                    }
                     Ok(answer) => {
                         let saved = match answer {
                             Outcome::Done(Some(bot)) => match field {
@@ -1583,6 +1601,7 @@ impl BotsView {
                             },
                             _ => sent.text,
                         };
+                        state.held = None;
                         if state.generation == sent.generation {
                             field.forget(&id, &state.text, cx);
                             state.text = saved.clone();

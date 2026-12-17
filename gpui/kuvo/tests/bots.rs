@@ -1461,6 +1461,11 @@ mod live {
         cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
         let stored: Value = serde_json::from_slice(&std::fs::read(folder.path().join("unsent.json")).unwrap()).unwrap();
         assert_eq!(stored["sent-edit:bot:bot_docs:jobLine"]["words"], "New description");
+        // Blurring, switching tabs or switching bots does not send the held text again.
+        click(cx, "bot-tab-job");
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
         // The new computer refuses the held change later: the draft stays, unsent.
         local.refuse_bot_edit("bot_docs", "studio-mini", "The description is too long.");
         page.update(cx, |page, cx| {
