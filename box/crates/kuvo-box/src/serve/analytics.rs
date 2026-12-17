@@ -793,7 +793,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (analytics, _) = Analytics::start(home.path().join("run/analytics"), test_config(&url));
         analytics.change(None, true).await.unwrap();
-        let process_began = Instant::now();
+        let process_began = Instant::now() - Duration::from_millis(500);
         let began = process_began + Duration::from_millis(50);
         let steps = [("home", process_began + Duration::from_millis(60)), ("server", process_began + Duration::from_millis(140))];
         started(&analytics, &steps, began, process_began);
@@ -807,7 +807,7 @@ mod tests {
             .expect("box_started");
         assert_eq!(event["properties"]["home_ms"], 10);
         assert_eq!(event["properties"]["server_ms"], 90);
-        assert!(event["properties"]["start_ms"].as_u64().unwrap() >= 140, "{event}");
+        assert!(event["properties"]["start_ms"].as_u64().unwrap() >= 400, "{event}");
         assert_ne!(event["properties"]["start_ms"], event["properties"]["server_ms"]);
     }
 
