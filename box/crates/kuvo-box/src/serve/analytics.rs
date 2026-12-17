@@ -787,6 +787,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn setup_current_is_sent_once_when_every_computer_reaches_a_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = |text: &str| Some(text.to_owned());
+        let one = [v("0.8.0-beta.65"), v("0.8.0-beta.65")];
+        assert_eq!(current(dir.path(), &one), None, "the first shared version is the baseline");
+        let mixed = [v("0.8.0-beta.66"), v("0.8.0-beta.65")];
+        assert_eq!(current(dir.path(), &mixed), None);
+        let all = [v("0.8.0-beta.66"), v("0.8.0-beta.66")];
+        assert_eq!(current(dir.path(), &all).map(|(_, computers)| computers), Some(2));
+        assert_eq!(current(dir.path(), &all), None, "sent once");
+        assert_eq!(current(dir.path(), &[v("0.8.0-beta.66"), None]), None);
+    }
+
     #[tokio::test]
     async fn box_started_measures_total_startup_from_process_start() {
         let (events, url) = capture_server().await;
