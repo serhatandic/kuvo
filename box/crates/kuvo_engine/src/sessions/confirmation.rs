@@ -69,12 +69,13 @@ impl Beside {
 
 /// How `session` and its side chats are, for `was` in deleting it: what changed, came or started
 /// work since then differs. `running`: whether it's at work itself.
-pub(super) fn as_read(session: &Session, confirm: &Confirmation, running: bool, beside: &Beside) -> Value {
+pub(super) fn as_read(session: &Session, confirm: &Confirmation, running: bool, beside: &Beside, queue: &str) -> Value {
     let mut was = json!({
         "archived": session.archived(),
         "running": running || beside.running,
         "sides": beside.changed,
         "confirm": confirm,
+        "queue": queue,
     });
     if let Some(updated) = session.time.updated {
         was["updated"] = json!(updated);
@@ -145,7 +146,9 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -
         for session in &deleting {
             let confirm = describe(&[*session], 1, &rows, &records, &mut clean).await;
             let beside = Beside::of(&rows, &session.id);
-            let was = as_read(session, &confirm, working.contains(session.id.as_str()), &beside);
+            let queue = engine.queues.archive_state(&session.id).await
+                .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+            let was = as_read(session, &confirm, working.contains(session.id.as_str()), &beside, &queue);
             let used = beside.used.iter().copied().chain([session.used()]).collect::<Option<Vec<_>>>()
                 .and_then(|times| times.into_iter().max());
             words.insert(session.id.clone(), Each { was, used, pinned: session.pinned() });
