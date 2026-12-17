@@ -41,33 +41,77 @@ pub fn notification(category: &str) -> NotificationKind {
     }
 }
 
+/// Servers whose tools arrive already flattened as `server_tool` (`github_create_issue` from
+/// Claude or Codex's MCP bridge) or `server.tool` (Codex's function namespace).
+const MCP_SERVERS: &[&str] = &[
+    "github", "gitlab", "linear", "notion", "slack", "jira", "google_drive", "gmail",
+    "google_calendar", "figma", "sentry", "stripe", "supabase", "vercel", "playwright",
+    "context7", "todoist", "discord", "atlassian", "asana", "box", "dropbox", "hubspot",
+    "intercom", "mongodb", "postgres", "redis", "snowflake", "twilio", "zoom",
+];
+
+fn flattened_mcp(name: &str) -> bool {
+    MCP_SERVERS.iter().any(|server| {
+        name.strip_prefix(server)
+            .is_some_and(|rest| rest.starts_with('_') || rest.starts_with('.'))
+    })
+}
+
 /// A tool by the name the box gives its calls.
 pub fn tool(name: &str) -> ToolKind {
     let name = name.to_ascii_lowercase();
-    if name.starts_with("kuvo-browser") || name.starts_with("kuvo_browser_") || name.starts_with("browser_") {
+    if name.starts_with("kuvo-browser")
+        || name.starts_with("kuvo_browser_")
+        || name.starts_with("browser_")
+        || name.starts_with("mcp__kuvo-browser__")
+        || name.starts_with("mcp__kuvo_browser__")
+        || name.starts_with("mcp_kuvo-browser_")
+        || name.starts_with("mcp_kuvo_browser_")
+    {
         return ToolKind::Browser;
     }
-    if name.starts_with("kuvo_") || name.starts_with("kuvo-") {
+    if name.starts_with("kuvo_")
+        || name.starts_with("kuvo-")
+        || name.starts_with("mcp__kuvo__")
+        || name.starts_with("mcp_kuvo_")
+    {
         return ToolKind::Kuvo;
     }
-    if name.starts_with("mcp__") || name.contains("__") {
+    if name.starts_with("mcp__")
+        || name.starts_with("mcp_")
+        || name.contains("__")
+        || flattened_mcp(&name)
+        || matches!(
+            name.as_str(),
+            "listmcpresourcestool"
+                | "readmcpresourcetool"
+                | "list_mcp_resources"
+                | "list_mcp_resource_templates"
+                | "read_mcp_resource"
+                | "waitformcpservers"
+        )
+    {
         return ToolKind::Mcp;
     }
     match name.as_str() {
-        "bash" | "shell" | "exec" | "exec_command" | "local_shell" | "run_terminal_cmd" => ToolKind::Shell,
+        "bash" | "shell" | "exec" | "execute" | "exec_command" | "local_shell" | "run_terminal_cmd"
+        | "shell_command" | "powershell" | "code_execution" | "bash_code_execution" => ToolKind::Shell,
         "read" | "read_file" | "view" => ToolKind::Read,
         "write" | "write_file" | "create" => ToolKind::Write,
         "edit" | "multiedit" | "patch" | "apply_patch" | "str_replace" | "file_change" => ToolKind::Edit,
-        "glob" | "grep" | "search" | "codesearch" | "find" | "file_search" => ToolKind::Search,
-        "list" | "ls" | "list_dir" => ToolKind::List,
+        "glob" | "grep" | "search" | "codesearch" | "find" | "file_search" | "grep_files" => ToolKind::Search,
+        "list" | "ls" | "list_dir" | "listdir" | "list_files" | "listfiles" => ToolKind::List,
         "webfetch" | "web_fetch" | "fetch" => ToolKind::WebFetch,
-        "websearch" | "web_search" => ToolKind::WebSearch,
-        "task" | "agent" | "subagent" | "spawn_agent" => ToolKind::Subagent,
-        "todowrite" | "todoread" | "todo" | "update_plan" => ToolKind::Todo,
-        "question" | "ask" | "askuserquestion" => ToolKind::Ask,
-        "plan" | "exitplanmode" | "plan_enter" | "plan_exit" => ToolKind::Plan,
+        "websearch" | "web_search" | "search_query" => ToolKind::WebSearch,
+        "task" | "agent" | "subagent" | "spawn_agent" | "send_input" | "resume_agent"
+        | "close_agent" | "wait_agent" => ToolKind::Subagent,
+        "todowrite" | "todoread" | "todo" | "taskcreate" | "taskupdate" | "taskget" | "tasklist" => ToolKind::Todo,
+        "question" | "ask" | "askuserquestion" | "request_user_input" => ToolKind::Ask,
+        "plan" | "update_plan" | "enterplanmode" | "exitplanmode" | "createplan" | "plan_enter"
+        | "plan_exit" => ToolKind::Plan,
         "notebookedit" | "notebook" => ToolKind::Notebook,
-        "image" | "view_image" | "image_generation" => ToolKind::Image,
+        "image" | "view_image" | "image_generation" | "generate_image" | "image_gen"
+        | "open_image" => ToolKind::Image,
         _ => ToolKind::Other,
     }
 }
@@ -185,4 +229,32 @@ pub fn integration_seen(name: &str, connected: bool, failed: bool) {
     };
     seen.insert(name.to_owned(), connected);
     crate::record(IntegrationStatus { name: Some(integration(name)), state: Some(state) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_are_classified_across_agents_and_mcp_spellings() {
+        assert_eq!(tool("mcp__kuvo__queue_show"), ToolKind::Kuvo);
+        assert_eq!(tool("mcp__kuvo-browser__open"), ToolKind::Browser);
+        assert_eq!(tool("kuvo_queue_add"), ToolKind::Kuvo);
+        assert_eq!(tool("kuvo-browser_open"), ToolKind::Browser);
+        assert_eq!(tool("mcp__github__create_issue"), ToolKind::Mcp);
+        assert_eq!(tool("github_create_issue"), ToolKind::Mcp);
+        assert_eq!(tool("github.create_issue"), ToolKind::Mcp);
+        assert_eq!(tool("list_mcp_resources"), ToolKind::Mcp);
+        assert_eq!(tool("listmcpresourcestool"), ToolKind::Mcp);
+        assert_eq!(tool("list"), ToolKind::List);
+        assert_eq!(tool("list_dir"), ToolKind::List);
+        assert_eq!(tool("todowrite"), ToolKind::Todo);
+        assert_eq!(tool("TaskCreate"), ToolKind::Todo);
+        assert_eq!(tool("update_plan"), ToolKind::Plan);
+        assert_eq!(tool("EnterPlanMode"), ToolKind::Plan);
+        assert_eq!(tool("generate_image"), ToolKind::Image);
+        assert_eq!(tool("shell_command"), ToolKind::Shell);
+        assert_eq!(tool("NotebookEdit"), ToolKind::Notebook);
+        assert_eq!(tool("something_else"), ToolKind::Other);
+    }
 }
