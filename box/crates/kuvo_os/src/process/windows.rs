@@ -796,6 +796,65 @@ impl Adopted {
     }
 }
 
+/// Windows's process table for this account, from a Toolhelp snapshot and each process's times.
+pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
+    let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let own_sid = crate::windows::user_sid().ok();
+    let mut rows = Vec::new();
+    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        let pid = entry.th32ProcessID;
+        let ppid = entry.th32ParentProcessID;
+        if pid != 0 && own_sid.as_ref().is_none_or(|sid| crate::windows::user_sid_of(pid).ok().as_ref() == Some(sid)) {
+            if let Ok(Some(identity)) = ProcessIdentity::read(pid) {
+                let handle = unsafe {
+                    OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                        0,
+                        pid,
+                    )
+                };
+                if !handle.is_null() {
+                    let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+                    let handle = process.as_raw_handle();
+                    let started_ms = start_time(handle)
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .map(|filetime| (filetime / 10_000).saturating_sub(11_644_473_600_000));
+                    let cpu_ms = process_cpu_ms(handle).unwrap_or(0);
+                    let command = super::own_arguments(pid).unwrap_or_default().join(" ");
+                    rows.push(super::ProcessInfo {
+                        pid,
+                        ppid,
+                        cpu_ms,
+                        started_ms,
+                        command,
+                        identity,
+                    });
+                }
+            }
+        }
+        // SAFETY: the snapshot is open and the entry states its own size.
+        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
+    }
+    Ok(rows)
+}
+
+fn process_cpu_ms(process: HANDLE) -> io::Result<u64> {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: process remains open and each output points to a separate FILETIME.
+    ok(unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) })?;
+    let ticks = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    Ok((ticks(&kernel) + ticks(&user)) / 10_000)
+}
+
 pub(super) fn parents() -> io::Result<std::collections::HashMap<u32, u32>> {
     // SAFETY: a process snapshot takes no buffers.
     let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;

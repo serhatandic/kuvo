@@ -344,6 +344,12 @@ impl Background {
             .collect()
     }
 
+    /// What it printed so far: its stored end and how many bytes it printed in all.
+    pub async fn printed(&self, id: &str) -> Option<Printed> {
+        let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
+        Some(source.output().await)
+    }
+
     /// What it printed from byte `cursor` on, `limit` bytes at most. Only its end is known: what's
     /// asked from before that comes from where it begins.
     pub async fn output(&self, id: &str, cursor: u64, limit: Option<u64>) -> Option<Read> {

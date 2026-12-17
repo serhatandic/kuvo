@@ -930,6 +930,200 @@ mod tests {
         assert_eq!(super::split_procargs(&record[..record.len() - 12]), None, "a cut-off record isn't read");
     }
 }
+/// Linux's process table from `/proc`: each live process of this account.
+#[cfg(target_os = "linux")]
+pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
+    let ticks = {
+        // SAFETY: sysconf is a pure query; a non-positive answer means an unknown tick rate.
+        let found = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        if found > 0 { found as u64 } else { 100 }
+    };
+    let boot_ms = std::fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("btime "))?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .unwrap_or(0)
+        .saturating_mul(1000);
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        if crate::process::of_another_account(pid) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(end) = stat.iter().rposition(|byte| *byte == b')') else {
+            continue;
+        };
+        let fields: Vec<&[u8]> = stat[end + 1..]
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|field| !field.is_empty())
+            .collect();
+        let number = |index: usize| -> Option<u64> {
+            std::str::from_utf8(*fields.get(index)?).ok()?.parse().ok()
+        };
+        let Some(state) = fields.first().copied() else {
+            continue;
+        };
+        if matches!(state, b"Z" | b"X" | b"x") {
+            continue;
+        }
+        let Some(ppid) = number(1).and_then(|value| u32::try_from(value).ok()) else {
+            continue;
+        };
+        let Some(utime) = number(11) else { continue };
+        let Some(stime) = number(12) else { continue };
+        let Some(start) = number(19) else { continue };
+        let command = std::fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|bytes| {
+                let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+                bytes
+                    .split(|byte| *byte == 0)
+                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        rows.push(super::ProcessInfo {
+            pid,
+            ppid,
+            cpu_ms: (utime + stime).saturating_mul(1000) / ticks,
+            started_ms: Some(boot_ms.saturating_add(start.saturating_mul(1000) / ticks)),
+            command,
+            identity: ProcessIdentity {
+                pid,
+                start_identity: format!("{boot_id}:{start}"),
+            },
+        });
+    }
+    Ok(rows)
+}
+
+/// macOS's process table of this account: each live process, with its CPU and arguments.
+#[cfg(target_os = "macos")]
+pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
+    // (Darwin's proc_listpids type for every process ID; libc omits this constant.)
+    const PROC_ALL_PIDS: u32 = 1;
+    // SAFETY: a null buffer with zero length asks only for the required byte count.
+    let needed = unsafe {
+        libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0)
+    };
+    if needed <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut pids = vec![0_i32; needed as usize / std::mem::size_of::<i32>() + 64];
+    // SAFETY: pids is writable for its advertised length; the call only fills that buffer.
+    let read = unsafe {
+        libc::proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast(),
+            size_of_val(pids.as_slice()) as i32,
+        )
+    };
+    if read <= 0 {
+        return Ok(Vec::new());
+    }
+    let count = (read as usize / std::mem::size_of::<i32>()).min(pids.len());
+    let own = rustix::process::geteuid().as_raw();
+    let timebase = mach_timebase();
+    let mut rows = Vec::new();
+    for &raw in &pids[..count] {
+        let pid = raw.max(0) as u32;
+        if pid == 0 {
+            continue;
+        }
+        let Ok(Some(bsd)) = bsd_info(pid) else {
+            continue;
+        };
+        if bsd.pbi_status == libc::SZOMB || bsd.pbi_uid != own {
+            continue;
+        }
+        let cpu_ms = task_cpu_ms(pid, timebase).unwrap_or(0);
+        let command = arguments(pid)
+            .map(|arguments| {
+                arguments
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        rows.push(super::ProcessInfo {
+            pid,
+            ppid: bsd.pbi_ppid,
+            cpu_ms,
+            started_ms: Some(
+                u64::from(bsd.pbi_start_tvsec)
+                    .saturating_mul(1000)
+                    .saturating_add(u64::from(bsd.pbi_start_tvusec) / 1000),
+            ),
+            command,
+            identity: ProcessIdentity {
+                pid,
+                start_identity: format!("{}:{:06}", bsd.pbi_start_tvsec, bsd.pbi_start_tvusec),
+            },
+        });
+    }
+    Ok(rows)
+}
+
+/// Darwin's task CPU times are in mach absolute-time units; their timebase turns them into ns.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn mach_timebase() -> (u64, u64) {
+    let mut info = libc::mach_timebase_info_data_t { numer: 0, denom: 0 };
+    // SAFETY: the system fills the writable timebase structure.
+    let status = unsafe { libc::mach_timebase_info(&mut info) };
+    if status == 0 && info.denom != 0 && info.numer != 0 {
+        (u64::from(info.numer), u64::from(info.denom))
+    } else {
+        (1, 1)
+    }
+}
+
+/// Its processor time so far, from Darwin's task info converted to milliseconds.
+#[cfg(target_os = "macos")]
+fn task_cpu_ms(pid: u32, timebase: (u64, u64)) -> io::Result<u64> {
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: the buffer has the advertised length and type for PROC_PIDTASKINFO.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: proc_pidinfo filled the whole structure when it returned its size.
+    let info = unsafe { info.assume_init() };
+    let ticks = info.pti_total_user.saturating_add(info.pti_total_system);
+    let (numer, denom) = timebase;
+    Ok(ticks
+        .saturating_mul(numer)
+        .saturating_div(denom)
+        / 1_000_000)
+}
+
 pub(super) fn awake_millis() -> io::Result<i64> {
     #[cfg(target_os = "macos")]
     let clock = libc::CLOCK_UPTIME_RAW;

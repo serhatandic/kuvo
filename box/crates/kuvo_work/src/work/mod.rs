@@ -18,6 +18,7 @@ pub mod reset_asks;
 pub mod sent;
 pub mod settings;
 pub mod starts;
+pub mod stalls;
 pub mod unanswering;
 pub mod watch;
 
@@ -92,6 +93,8 @@ pub struct Work {
     failures: crate::notices::failures::Failures,
     /// Commands agents started with the `run_in_background` tool.
     background_commands: background_commands::BackgroundCommands,
+    /// Watches running turns for stalls and tells whoever oversees them.
+    stalls: stalls::Stalls,
 }
 
 impl Work {
@@ -104,18 +107,21 @@ impl Work {
         bots: crate::bots::Bots,
     ) -> Self {
         let (wakes, added) = tokio::sync::mpsc::unbounded_channel();
+        let notices = crate::notices::Notices::new(home);
+        let stalls = stalls::Stalls::new(home, notices.clone(), bots.engine().clone());
         Self {
             wakes,
             added: std::sync::Arc::new(std::sync::Mutex::new(Some(added))),
             calls: std::sync::Arc::default(),
             links: std::sync::Arc::default(),
-            notices: crate::notices::Notices::new(home),
+            notices,
             limits: None,
             resets: None,
             reset_asks: reset_asks::ResetAsks::default(),
             names: kuvo_services::git::ProjectNames::default(),
             failures: crate::notices::failures::Failures::new(home),
             background_commands: background_commands::BackgroundCommands::new(home),
+            stalls,
             placements: placements::Placements::new(home, settings.clone()),
             settings,
             records: Records::new(&home.join("run")),
@@ -137,7 +143,19 @@ impl Work {
 
     /// The background work list `run_in_background` commands show in and are stopped through.
     pub fn with_background(self, background: kuvo_agents::background::Background) -> Self {
-        self.background_commands.attach(background);
+        self.background_commands.attach(background.clone());
+        self.stalls.attach(background);
+        self
+    }
+
+    /// The stall check, for its state and the tests that sample it at chosen times.
+    pub fn stalls(&self) -> &stalls::Stalls {
+        &self.stalls
+    }
+
+    /// Use another process source for the stall check (tests).
+    pub fn with_process_probe(mut self, probe: std::sync::Arc<dyn stalls::ProcessProbe>) -> Self {
+        self.stalls = self.stalls.clone().with_probe(probe);
         self
     }
 
@@ -171,6 +189,7 @@ impl Work {
         }
         let added = self.added.lock().expect("added").take();
         let mut watchers: Vec<_> = added.map(|added| watch::Watcher::new(self.clone()).start(added)).into_iter().collect();
+        watchers.push(self.stalls.start());
         if let Some(link) = self.links.get().cloned()
             && let Some(events) = self.list.engine().agent_events()
         {
