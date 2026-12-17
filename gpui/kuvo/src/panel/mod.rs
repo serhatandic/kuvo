@@ -423,6 +423,11 @@ impl SidePanel {
         self.conversations.get(&self.key)
     }
 
+    /// The box of the computer the conversation in view runs on (this window's without one).
+    fn computer(&self) -> &BoxClient {
+        self.current().and_then(|conversation| conversation.client.as_ref()).unwrap_or(&self.client)
+    }
+
     /// The conversation in view's tabs.
     pub fn strip(&self) -> Option<&Strip> {
         self.current().map(|conversation| &conversation.strip)
@@ -1368,8 +1373,9 @@ impl SidePanel {
 
     fn tab_body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = conversation.strip.active();
+        let computer = self.computer();
         match (&tab.kind, conversation.views.get(&tab.id)) {
-            (Kind::New, _) => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
+            (Kind::New, _) => new_tab::render(self, computer, conversation.place.as_ref(), window, cx),
             (Kind::Files, _) => match (&conversation.place, &conversation.files) {
                 (Some(_), Some(files)) => files.clone().into_any_element(),
                 _ => no_folder(),
@@ -1383,7 +1389,7 @@ impl SidePanel {
             (Kind::Changes | Kind::Branches, _) if conversation.place.is_none() => no_folder(),
             (_, Some(View::Changes(view))) => view.clone().into_any_element(),
             (_, Some(View::Branches(view))) => view.clone().into_any_element(),
-            _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
+            _ => new_tab::render(self, computer, conversation.place.as_ref(), window, cx),
         }
     }
 }
@@ -1425,10 +1431,9 @@ impl Render for SidePanel {
             window.focus(&self.search.focus_handle(cx), cx);
         }
         let c = cx.theme().colors.clone();
-        let conversation = self.conversations.remove(&self.key).expect("made above");
-        let strip = self.strip_bar(&conversation, cx);
-        let body = self.body(&conversation, window, cx);
-        self.conversations.insert(self.key.clone(), conversation);
+        let conversation = self.conversations.get(&self.key).expect("made above");
+        let strip = self.strip_bar(conversation, cx);
+        let body = self.body(conversation, window, cx);
         div()
             .id("side-panel")
             .debug_selector(|| "side-panel".into())

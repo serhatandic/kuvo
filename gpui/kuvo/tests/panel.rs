@@ -1204,6 +1204,20 @@ fn a_conversation_on_a_machine_offers_that_machines_browser_from_a_macs_window(c
     assert_eq!(title.as_ref(), "localhost:3000", "the machine's browser, as its agents left it");
 }
 
+#[gpui::test]
+fn a_lookup_while_drawing_finds_the_conversations_own_computer(cx: &mut TestAppContext) {
+    // This Mac's box offers no browser; the machine the conversation runs on does. The New tab page
+    // looks up the conversation's computer while it draws.
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    machine.set_elsewhere(true);
+    let (_workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    assert!(bounds(cx, "tile-browser").is_some(), "the machine's browser, not this Mac's");
+}
+
 /// The agent's reply on `machine`'s conversation `session`, showing `path` in the side panel, taken
 /// as the conversation's follow would hand it over.
 fn agent_shows(workspace: &Entity<Workspace>, machine: &StandIn, session: &str, id: &str, path: &str, cx: &mut VisualTestContext) {
