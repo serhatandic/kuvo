@@ -319,6 +319,15 @@ impl Kept {
         }
     }
 
+    /// Run file work that changes saved state: a queued change still lands if its caller is gone.
+    async fn io_write<T: Send + 'static>(&self, work: impl FnOnce(Kept) -> T + Send + 'static) -> T {
+        let kept = self.clone();
+        match IO.run_to_end(move || work(kept)).await {
+            Ok(value) => value,
+            Err(error) => panic!("work watcher files stopped: {error}"),
+        }
+    }
+
     fn locked<T>(&self, lock: &str, change: impl FnOnce() -> T) -> T {
         let _ = std::fs::create_dir_all(&self.folder);
         let (stale, wait) = (Duration::from_secs(10), Duration::from_secs(3));
@@ -355,7 +364,7 @@ impl Kept {
         &self,
         change: impl FnOnce(&mut Map<String, Value>) -> T + Send + 'static,
     ) -> T {
-        self.io(move |kept| kept.change_waiting_now(change)).await
+        self.io_write(move |kept| kept.change_waiting_now(change)).await
     }
 
     fn change_waiting_now<T>(
@@ -373,7 +382,7 @@ impl Kept {
     /// Taking a batch waits for the asks in it to have been noted in told.json.
     pub async fn take_waiting(&self, starter: &str) -> Option<Value> {
         let starter = starter.to_owned();
-        self.io(move |kept| kept.take_waiting_now(&starter)).await
+        self.io_write(move |kept| kept.take_waiting_now(&starter)).await
     }
 
     fn take_waiting_now(&self, starter: &str) -> Option<Value> {
@@ -385,7 +394,7 @@ impl Kept {
     /// What `starter` was still to hear of its sessions, dropped (Stop All).
     pub async fn forget_wakes(&self, starter: &str) {
         let starter = starter.to_owned();
-        self.io(move |kept| kept.forget_wakes_now(&starter)).await
+        self.io_write(move |kept| kept.forget_wakes_now(&starter)).await
     }
 
     fn forget_wakes_now(&self, starter: &str) {
@@ -424,7 +433,7 @@ impl Kept {
     /// `sent` went to `starter`, and may wait there unread, in place of those it replaces.
     pub async fn note_unread(&self, starter: &str, sent: Unread) {
         let starter = starter.to_owned();
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.change_unread(&starter, |its| {
                 its.retain(|each| each.id != sent.id && !sent.replaces.contains(&each.id));
                 its.push(sent);
@@ -441,7 +450,7 @@ impl Kept {
             return;
         }
         let (starter, read) = (starter.to_owned(), read.to_vec());
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.change_unread(&starter, |its| its.retain(|each| !read.contains(&each.id)));
         })
         .await
@@ -451,7 +460,7 @@ impl Kept {
     /// it; one waiting already isn't added again. The starters to send to.
     pub async fn add_lines(&self, told: &[(String, String)]) -> Vec<String> {
         let told = told.to_vec();
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.change_waiting_now(|all| {
                 for (starter, line) in &told {
                     let kept = all
@@ -486,7 +495,7 @@ impl Kept {
     ) -> bool {
         let (session, starter, from) =
             (session.to_owned(), starter.to_owned(), from.map(str::to_owned));
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.tell_asks_now(&session, &starter, asks, from.as_deref())
         })
         .await
@@ -537,7 +546,7 @@ impl Kept {
     /// resident), its starter must hear of it again.
     pub async fn forget_ask(&self, session: &str, ask: &str) {
         let (session, ask) = (session.to_owned(), ask.to_owned());
-        self.io(move |kept| kept.forget_ask_now(&session, &ask)).await
+        self.io_write(move |kept| kept.forget_ask_now(&session, &ask)).await
     }
 
     fn forget_ask_now(&self, session: &str, ask: &str) {
@@ -569,7 +578,7 @@ impl Kept {
         if asks.is_empty() {
             return;
         }
-        self.io(move |kept| kept.note_ask_news_now(asks, &message)).await;
+        self.io_write(move |kept| kept.note_ask_news_now(asks, &message)).await;
     }
 
     fn note_ask_news_now(&self, asks: Vec<AskLine>, message: &str) {
@@ -593,7 +602,7 @@ impl Kept {
         if asks.is_empty() {
             return;
         }
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.change_told_now(|told| {
                 let sessions = told["sessions"].as_object_mut().expect("sessions");
                 let was = sessions.shift_remove(&session).unwrap_or_default();
@@ -616,7 +625,7 @@ impl Kept {
         if asks.is_empty() {
             return;
         }
-        self.io(move |kept| kept.discard_ask_news_now(asks)).await;
+        self.io_write(move |kept| kept.discard_ask_news_now(asks)).await;
     }
 
     fn discard_ask_news_now(&self, asks: Vec<AskLine>) {
@@ -634,7 +643,7 @@ impl Kept {
     /// A previous process could stop while taking a batch. If it left no waiting
     /// lines or assigned ID, the pending ask is still shown, without a news link.
     pub async fn reconcile_ask_news(&self) {
-        self.io(|kept| kept.reconcile_ask_news_now()).await;
+        self.io_write(|kept| kept.reconcile_ask_news_now()).await;
     }
 
     fn reconcile_ask_news_now(&self) {
@@ -683,7 +692,7 @@ impl Kept {
         until: u64,
     ) {
         let from = from.map(str::to_owned);
-        self.io(move |kept| kept.change_told_now(change, from.as_deref(), until))
+        self.io_write(move |kept| kept.change_told_now(change, from.as_deref(), until))
             .await;
     }
 
@@ -738,7 +747,7 @@ impl Kept {
     /// What's noted of `session` as it's told, as the latest told of.
     pub async fn note_told(&self, session: &str, note: Note, from: Option<&str>) {
         let (session, from) = (session.to_owned(), from.map(str::to_owned));
-        self.io(move |kept| kept.note_told_now(&session, note, from.as_deref()))
+        self.io_write(move |kept| kept.note_told_now(&session, note, from.as_deref()))
             .await;
     }
 
@@ -814,7 +823,7 @@ impl Kept {
     /// `session` was stopped, now: nothing comes of it until someone writes to it.
     pub async fn note_stopped(&self, session: &str) {
         let session = session.to_owned();
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.change_stopped_now(|stopped| {
                 stopped.shift_remove(&session);
                 stopped.insert(session.clone(), json!(now()));
@@ -826,7 +835,7 @@ impl Kept {
     /// `session` was written to since it was stopped: it's at work again.
     pub async fn forget_stopped(&self, session: &str) {
         let session = session.to_owned();
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             if kept.stopped_now().contains_key(&session) {
                 kept.change_stopped_now(|stopped| {
                     stopped.shift_remove(&session);
@@ -864,7 +873,7 @@ impl Kept {
     /// `session`'s finish noted as waiting.
     pub async fn wait(&self, session: &str, waited: &Waited) {
         let (session, waited) = (session.to_owned(), waited.clone());
-        self.io(move |kept| {
+        self.io_write(move |kept| {
             kept.change_told_now(|told| told["waiting"][session.as_str()] = json!(waited), None, now());
         })
         .await;
@@ -873,7 +882,7 @@ impl Kept {
     /// A finish waiting on a turn or a scheduled wake-up, no longer.
     pub async fn let_go_of(&self, session: &str) {
         let wanted = session.to_owned();
-        self.io(move |kept| kept.let_go_of_now(&wanted)).await;
+        self.io_write(move |kept| kept.let_go_of_now(&wanted)).await;
     }
 
     fn let_go_of_now(&self, session: &str) {
@@ -1124,6 +1133,35 @@ mod tests {
         kept.note_told("ses_one", Note { at: Some(5), ..Note::default() }, None).await;
         assert!(began.elapsed() < Duration::from_secs(1), "the runtime waited {:?} on the file lock", began.elapsed());
         assert_eq!(kept.session_told("ses_one").await.at, Some(5));
+    }
+
+    #[tokio::test]
+    async fn a_queued_write_still_runs_when_its_caller_stops_waiting() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let (started, running) = std::sync::mpsc::channel();
+        let (open, gate) = std::sync::mpsc::channel();
+        let blocker = tokio::spawn(async move {
+            IO.run(move || {
+                let _ = started.send(());
+                let _ = gate.recv();
+            })
+            .await
+            .unwrap();
+        });
+        tokio::task::spawn_blocking(move || running.recv().unwrap()).await.unwrap();
+        {
+            let write = kept.note_told("ses_one", Note { at: Some(7), ..Note::default() }, None);
+            tokio::pin!(write);
+            tokio::select! {
+                biased;
+                _ = &mut write => panic!("the write ran while the lane was busy"),
+                () = std::future::ready(()) => {}
+            }
+        }
+        open.send(()).unwrap();
+        blocker.await.unwrap();
+        assert_eq!(kept.session_told("ses_one").await.at, Some(7));
     }
 
     #[tokio::test]

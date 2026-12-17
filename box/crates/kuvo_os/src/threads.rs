@@ -109,10 +109,27 @@ impl Lane {
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> io::Result<T> {
+        self.run_job(work, true).await
+    }
+
+    /// Like `run`, for work that must happen: a queued job still starts when its turn comes even
+    /// if its caller stopped waiting first. A job that panics answers an error; the lane carries on.
+    pub async fn run_to_end<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<T> {
+        self.run_job(work, false).await
+    }
+
+    async fn run_job<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        skip_if_dropped: bool,
+    ) -> io::Result<T> {
         let (answer, answered) = oneshot::channel();
         let runtime = Handle::try_current().ok();
         self.send(Box::new(move || {
-            if answer.is_closed() {
+            if skip_if_dropped && answer.is_closed() {
                 return;
             }
             let _entered = runtime.as_ref().map(Handle::enter);
@@ -190,6 +207,39 @@ mod tests {
         assert!(busy.await.unwrap().unwrap());
         lane.run(|| ()).await.unwrap();
         assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_must_run_starts_after_its_caller_stopped_waiting() {
+        let lane = std::sync::Arc::new(Lane::new("kuvo-test-lane"));
+        let (started, running) = mpsc::channel::<()>();
+        let (open, gate) = mpsc::channel::<()>();
+        let busy = tokio::spawn({
+            let lane = lane.clone();
+            async move {
+                lane.run(move || {
+                    started.send(()).unwrap();
+                    gate.recv().is_ok()
+                })
+                .await
+            }
+        });
+        tokio::task::spawn_blocking(move || running.recv().unwrap()).await.unwrap();
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let marked = ran.clone();
+            let must = lane.run_to_end(move || marked.store(true, std::sync::atomic::Ordering::SeqCst));
+            tokio::pin!(must);
+            tokio::select! {
+                biased;
+                _ = &mut must => panic!("it ran while the lane was busy"),
+                () = std::future::ready(()) => {}
+            }
+        }
+        open.send(()).unwrap();
+        assert!(busy.await.unwrap().unwrap());
+        lane.run(|| ()).await.unwrap();
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]
