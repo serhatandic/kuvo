@@ -659,7 +659,9 @@ impl MarketplaceService {
                 };
                 state.skills.retain(|s| s.name != id);
                 let rems = state.removed_skills.get_or_insert_with(Vec::new);
-                rems.retain(|r| r.name != id);
+                // Keep earlier restored removal keys: their archives stay visible as conflicts
+                // in Recently Deleted, while only the current removal is active.
+                rems.retain(|r| r.name != id || r.restored == Some(true));
                 rems.push(removed);
                 Ok(state)
             }
