@@ -93,7 +93,9 @@ Neither includes IDs, addresses or other details.
 - **Connecting to peers:** `follow_computers` notes in memory when each peer computer is first
   heard whether or not sharing is on, and sends `computer_connected` only for peers first heard
   while sharing is on (so turning sharing on later never reports the wait for the note as
-  `connect_ms`).
+  `connect_ms`). On the main computer, `setup_current` watches the version each computer says it
+  runs (`kuvo`, falling back to `version` for older computers) and sends once when all of them
+  reach a version different from the last one they all ran together.
 - **The note comes first:** nothing is recorded before the app has shown the first-launch note
   and told the box (`PUT kuvo/analytics` with `noted`), once per setup. Before it the sender keeps
   nothing and writes nothing: the computer's IDs, the queue, the log and the markers are made when
