@@ -76,6 +76,10 @@ pub trait CommandSource: Send + Sync {
     fn pushes_output(&self) -> bool {
         false
     }
+    /// The command's own process ID, when its agent reports one (a shell's PID, say).
+    fn root_pid(&self) -> BoxFuture<'_, Option<u32>> {
+        Box::pin(async { None })
+    }
 }
 
 /// A subagent or task at work, since when (ms).
@@ -348,6 +352,12 @@ impl Background {
     pub async fn printed(&self, id: &str) -> Option<Printed> {
         let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
         Some(source.output().await)
+    }
+
+    /// The command's own process ID, when its agent reports one.
+    pub async fn root_pid(&self, id: &str) -> Option<u32> {
+        let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
+        source.root_pid().await
     }
 
     /// What it printed from byte `cursor` on, `limit` bytes at most. Only its end is known: what's

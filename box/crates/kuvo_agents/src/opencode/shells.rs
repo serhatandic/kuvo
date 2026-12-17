@@ -465,12 +465,21 @@ impl CommandSource for OpenCodeCommand {
                 .await;
         })
     }
+
+    fn root_pid(&self) -> BoxFuture<'_, Option<u32>> {
+        Box::pin(async move {
+            shell_info(&self.caller, &self.directory, &self.shell)
+                .await
+                .and_then(|info| info.pid)
+        })
+    }
 }
 
 struct ShellInfo {
     status: Option<String>,
     exit: Option<i32>,
     command: String,
+    pid: Option<u32>,
 }
 
 
@@ -522,6 +531,9 @@ async fn shell_info(caller: &Caller, directory: &std::path::Path, shell: &str) -
         status,
         exit: exit_of(data),
         command: data["command"].as_str().unwrap_or("").to_owned(),
+        pid: data["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok()),
     })
 }
 

@@ -1526,6 +1526,29 @@ fn same_file(found: &Path, expected: &Path) -> bool {
     }
 }
 
+/// The process ID the shared server reports for one shell command, when its server is running.
+pub async fn shell_pid(home: &Path, shell: &str) -> Option<u32> {
+    let bytes = fs::read(home.join("run/agents/opencode/server.json")).ok()?;
+    let record: Record = serde_json::from_slice(&bytes).ok()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let response = client
+        .get(record.url(&format!("api/shell/{}", encode(shell))))
+        .basic_auth("opencode", Some(&record.password))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let answer: Value = response.json().await.ok()?;
+    answer["data"]["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
 /// A folder as its header takes it (each part percent-encoded).
 pub fn encode(text: &str) -> String {
     use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};

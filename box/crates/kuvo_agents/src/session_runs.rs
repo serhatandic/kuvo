@@ -3230,6 +3230,7 @@ impl Service {
             &cwd,
             self.store.background().clone(),
             stop,
+            self.settings.home.clone(),
         );
         let (commands, step_session, step_turn) =
             (self.commands.clone(), session.to_owned(), id.clone());
