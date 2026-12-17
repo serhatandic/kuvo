@@ -153,10 +153,9 @@ fn limits(rows: &mut [Value]) {
 pub(crate) fn limit_marks(page: &mut Value, account: Option<&str>, stopped: bool) {
     let Some(rows) = page.get_mut("data").and_then(Value::as_array_mut) else { return };
     for row in rows {
-        let said = &mut row["metadata"]["kuvo"]["limit"]["said"];
-        if !said.is_object() {
+        let Some(said) = row.pointer_mut("/metadata/kuvo/limit/said").filter(|said| said.is_object()) else {
             continue;
-        }
+        };
         if let Some(account) = account {
             said["account"] = json!(account);
         }
@@ -815,10 +814,13 @@ mod tests {
         assert_eq!(marks(9)["limit"], json!({ "scope": "model", "said": said(true) }));
         assert!(marks(7)["limitWords"].is_null());
         // As it's served: the account named, and nothing of going on once you stopped it.
+        let plain = rows[3].clone();
         super::limit_marks(&mut page, Some("Claude Code · Max"), true);
         let rows = page["data"].as_array().unwrap();
         assert_eq!(rows[2]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached", "past": "went on", "account": "Claude Code · Max" }));
         assert_eq!(rows[9]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached", "live": true, "account": "Claude Code · Max" }));
+        // A row without a limit keeps no empty limit mark.
+        assert_eq!(rows[3], plain);
     }
 
     #[test]
