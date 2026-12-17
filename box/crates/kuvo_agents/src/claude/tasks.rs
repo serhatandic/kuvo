@@ -89,16 +89,15 @@ fn output_watch(command: &str) -> bool {
 }
 
 impl Known {
-    /// Keep only live or recently finished tasks, and commands for those tasks or recently seen.
+    /// Keep only live, unfinished or recently finished tasks, and commands for those tasks or
+    /// recently seen. A task without its notification yet is never pruned: its result may still
+    /// arrive. Only finished-and-delivered entries count toward the recent limit.
     fn prune(&mut self) {
         let pinned = |known: &Self, id: &str| {
             known.live.contains(id)
                 || known.completing.contains_key(id)
                 || known.routed.contains_key(id)
-                || known.delivered.contains_key(id)
-                // A Monitor still following another task's output stays hidden from the bar.
-                || (!known.tasks.get(id).is_some_and(|task| task.notified)
-                    && known.watches_output(id))
+                || known.tasks.get(id).is_some_and(|task| !task.notified)
         };
         if self.tasks.len() > TASK_KEPT {
             let mut recent = 0;
@@ -142,9 +141,10 @@ impl Known {
     }
 
     fn remember_task(&mut self, id: &str) {
-        if !self.task_order.iter().any(|held| held == id) {
-            self.task_order.push_back(id.to_owned());
+        if let Some(at) = self.task_order.iter().position(|held| held == id) {
+            self.task_order.remove(at);
         }
+        self.task_order.push_back(id.to_owned());
     }
 
     fn watches_output(&self, id: &str) -> bool {
@@ -1169,6 +1169,8 @@ mod tests {
             ]}}));
             tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":task,
                 "task_type":"local_bash","tool_use_id":call,"is_backgrounded":true}));
+            tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":task,
+                "status":"completed"}));
             if i == 0 {
                 tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"ended_watch",
                     "task_type":"local_bash","tool_use_id":"call_watch","is_backgrounded":true}));
@@ -1189,5 +1191,55 @@ mod tests {
         tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":"watching",
             "status":"completed"}));
         assert!(!tasks.known().tasks.contains_key("watching"), "once its Monitor ended too");
+    }
+
+    #[test]
+    fn a_running_local_agent_survives_many_finished_tasks_for_its_result() {
+        let tasks = Tasks::new("ses_a", "/work", Background::default(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"long_agent",
+            "task_type":"local_agent","is_backgrounded":false}));
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[
+            {"task_id":"long_agent","task_type":"local_agent"}
+        ]}));
+        for i in 0..300 {
+            let task = format!("done{i}");
+            tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":task,
+                "task_type":"local_bash","is_backgrounded":false}));
+            tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":task,
+                "status":"completed"}));
+        }
+        // It drops out of the live list without `disappeared` making an end for a local_agent.
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}));
+        let end = json!({"type":"system","subtype":"task_notification","task_id":"long_agent",
+            "status":"completed","summary":"exit code 0"});
+        assert!(tasks.keep_completion(301, &end, false).is_some(), "the running agent's result is still known");
+        tasks.frame(&end);
+        assert!(tasks.completion_reserved("long_agent"));
+    }
+
+    #[test]
+    fn a_backgrounded_task_never_listed_live_survives_until_its_notification() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"call_sleep","name":"Bash","input":{"command":"sleep 30"}}
+        ]}}));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"sleepy",
+            "task_type":"local_bash","tool_use_id":"call_sleep","is_backgrounded":true}));
+        assert!(background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"));
+        for i in 0..300 {
+            let task = format!("done{i}");
+            tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":task,
+                "task_type":"local_bash","is_backgrounded":false}));
+            tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":task,
+                "status":"completed"}));
+        }
+        let end = json!({"type":"system","subtype":"task_notification","task_id":"sleepy",
+            "status":"completed"});
+        assert!(tasks.keep_completion(301, &end, false).is_some(), "the background task's result is still known");
+        tasks.frame(&end);
+        assert!(tasks.completion_reserved("sleepy"));
+        assert!(!background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"),
+            "its background command ended with its notification");
     }
 }
