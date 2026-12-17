@@ -103,6 +103,17 @@ impl PreparedSetup {
             .then(|| Some((origin["id"].as_str()?.to_owned(), setup.position.id.clone()))).flatten()
     }
 
+    /// An existing setup that finished its first run before Chief existed gets Chief once, ready
+    /// past the getting-started steps. None when it already had Chief, was deleted, or settled.
+    pub fn primary_bot_adoption(&self) -> Option<(String, String)> {
+        let setup = self.link.setup.as_ref()?;
+        let adoption = self.link.extra.get("primaryBotAdoption")?;
+        if adoption["setup"].as_str() != Some(&setup.position.id) || adoption["settled"].as_bool() == Some(true) {
+            return None;
+        }
+        Some((adoption["id"].as_str()?.to_owned(), setup.position.id.clone()))
+    }
+
     pub fn peer_roster(&self) -> Option<Roster> {
         peer_roster(&self.link, self.identity.as_ref())
     }
@@ -348,10 +359,14 @@ pub(super) fn open(
     }
     if link.setup.is_some() {
         let identity = established_identity(files, &link, kind, native)?;
-        if let Some(identity) = &identity
-            && remember_link_key(&mut link, identity, kind)
-        {
-            write_link(files, &link, kind)?;
+        if let Some(identity) = &identity {
+            let mut changed = remember_link_key(&mut link, identity, kind);
+            if seed_primary_adoption(files, &mut link, identity, home)? {
+                changed = true;
+            }
+            if changed {
+                write_link(files, &link, kind)?;
+            }
         }
         return Ok((link, identity));
     }
@@ -391,14 +406,80 @@ pub(super) fn open(
     let own = Identity::read(&link)?;
     bootstrap(files, &mut link, &own, kind)?;
     if fresh {
-        let id = format!("bot_primary{}", random::<10>()?.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        let id = new_primary_bot_id()?;
         let setup_id = link.setup()?.position.id.clone();
         link.extra.insert("primaryBotOrigin".into(), json!({
             "setup": setup_id, "id": id,
         }));
+    } else {
+        seed_primary_adoption(files, &mut link, &own, home)?;
     }
     write_link(files, &link, kind)?;
     Ok((link, Some(own)))
+}
+
+fn new_primary_bot_id() -> Result<String, Error> {
+    Ok(format!("bot_primary{}", random::<10>()?.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+}
+
+/// An existing setup that finished its first run gets Chief once, as the main computer and never
+/// on a guest, a set-aside setup or a sandbox. The marker remembers the chosen id (or that an
+/// earlier deletion or receipt settles it) so a restart, deletion or rename never makes another.
+fn seed_primary_adoption(files: &Files, link: &mut Link, own: &Identity, home: &Path) -> Result<bool, Error> {
+    if !read_welcome(files)? {
+        return Ok(false);
+    }
+    let Some(setup) = link
+        .setup
+        .as_ref()
+        .filter(|setup| !setup.aside && setup.role == Role::Primary && setup.position.primary == own.public)
+    else {
+        return Ok(false);
+    };
+    if crate::leaving::rented(home) || installer_pending(link) {
+        return Ok(false);
+    }
+    let setup_id = setup.position.id.clone();
+    if link
+        .extra
+        .get("primaryBotOrigin")
+        .is_some_and(|origin| origin["setup"].as_str() == Some(&setup_id))
+    {
+        return Ok(false);
+    }
+    if link
+        .extra
+        .get("primaryBotAdoption")
+        .is_some_and(|adoption| adoption["setup"].as_str() == Some(&setup_id))
+    {
+        return Ok(false);
+    }
+    let existing = files
+        .names("bots")?
+        .into_iter()
+        .find(|name| kuvo_peers::directory::is_primary_bot(name));
+    let receipt = files.names("run/primary-bots")?.into_iter().find_map(|name| {
+        name.strip_suffix(".json")
+            .filter(|id| kuvo_peers::directory::is_primary_bot(id))
+            .map(str::to_owned)
+    });
+    let deleted = files
+        .read::<Value>("bots/deleted.json")?
+        .and_then(|kept| {
+            kept["deleted"]
+                .as_array()
+                .and_then(|rows| rows.iter().filter_map(Value::as_str).find(|id| kuvo_peers::directory::is_primary_bot(id)))
+                .map(str::to_owned)
+        });
+    let adoption = if let Some(id) = existing.or(receipt) {
+        json!({ "setup": setup_id, "id": id })
+    } else if deleted.is_some() {
+        json!({ "setup": setup_id, "settled": true })
+    } else {
+        json!({ "setup": setup_id, "id": new_primary_bot_id()? })
+    };
+    link.extra.insert("primaryBotAdoption".into(), adoption);
+    Ok(true)
 }
 
 pub(crate) fn bootstrap(

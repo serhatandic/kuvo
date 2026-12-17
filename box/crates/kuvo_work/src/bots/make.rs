@@ -298,7 +298,7 @@ impl Bots {
         Ok(name)
     }
 
-    pub(super) async fn make_new(&self, given: Value, setup: Option<Setup>, primary: Option<(&str, &str)>) -> Made {
+    pub(super) async fn make_new(&self, given: Value, setup: Option<Setup>, primary: Option<Primary<'_>>) -> Made {
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         let Some(kit) = self.kit() else {
             return no(409, NO_KIT);
@@ -397,7 +397,7 @@ impl Bots {
             return no(503, AGENTS_DOWN);
         };
 
-        let id = primary.map(|(id, _)| id.to_owned()).unwrap_or_else(new_id);
+        let id = primary.map(|primary| primary.id.to_owned()).unwrap_or_else(new_id);
         let folder = self.inner.bots.join(&id);
         let directory = project
             .clone()
@@ -421,7 +421,8 @@ impl Bots {
                         .map(|each| (each.id.as_str(), each.instruction.as_str())),
                     job: typed.as_ref().map(|(job, _)| job),
                     setup,
-                    primary: primary.map(|(_, setup)| setup),
+                    primary: primary.map(|primary| primary.setup),
+                    ready: primary.is_some_and(|primary| primary.ready),
                 },
                 &mut session,
             )
@@ -480,6 +481,7 @@ impl Bots {
             job,
             setup,
             primary,
+            ready,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
         // (Marked before anything else is in it: never seen half-made without its marker.)
@@ -564,7 +566,7 @@ impl Bots {
             job.as_ref()
                 .map(|job| {
                     let text = JobText { line: job.line.clone(), section: job.details.clone() };
-                    if primary.is_some() { super::primary::instruction_job(text, true, true) } else { text }
+                    if primary.is_some() { super::primary::instruction_job(text, true, !ready) } else { text }
                 })
                 .as_ref(),
         );
@@ -602,6 +604,9 @@ impl Bots {
         described.insert("name".into(), json!(name));
         if let Some(setup) = primary {
             described.insert("primarySetup".into(), json!(setup));
+            if ready {
+                described.insert("onboardingDone".into(), json!(true));
+            }
         }
         if let Some((personality, _)) = personality {
             described.insert("personality".into(), json!(personality));
@@ -687,6 +692,15 @@ impl super::Bots {
     }
 }
 
+/// The welcome bot being made: its id, its setup and whether it's made past the getting-started
+/// steps (a setup that had finished them before it received Chief).
+#[derive(Clone, Copy)]
+pub(super) struct Primary<'a> {
+    pub id: &'a str,
+    pub setup: &'a str,
+    pub ready: bool,
+}
+
 /// What a bot is made with, once it's checked.
 struct Making<'a> {
     id: &'a str,
@@ -700,6 +714,7 @@ struct Making<'a> {
     job: Option<&'a Job>,
     setup: Option<Setup>,
     primary: Option<&'a str>,
+    ready: bool,
 }
 
 /// The entered job, kept as a short line plus the full details. Keep the previous composer

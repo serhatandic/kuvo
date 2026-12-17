@@ -17,6 +17,12 @@ function installKit(computer, fresh = false) {
   if (fresh) fs.unlinkSync(path.join(computer.home, "run/link.json"));
 }
 
+// An already configured computer that finished its first run before Chief existed.
+function updated(computer) {
+  installKit(computer);
+  write(path.join(computer.home, "run/welcomed.json"), '{"formatVersion":1}\n');
+}
+
 async function primary(ask) {
   return until(async () => {
     const answer = await ask("GET", "kuvo/bots");
@@ -140,6 +146,149 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.deepEqual(after.json.bots, []);
   assert.equal(after.json.primaryBot, undefined);
   assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
+});
+
+test("an existing setup gets one Chief on update, ready past getting started", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  updated(a);
+  const process = a.start();
+  const ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  assert.equal(bot.name, "Chief");
+  const listed = (await ask("GET", "kuvo/bots")).json;
+  assert.equal(listed.bots.length, 1);
+  assert.equal(listed.primaryBot, bot.id);
+  assert.equal(listed.primaryOnboardingDone, true);
+  assert.equal(listed.primaryGuide.starters, undefined);
+  assert.equal(listed.primaryGuide.checklist.title, "Ready to go");
+  assert.equal(listed.primaryGuide.checklist.ready, true);
+  const checklist = readJSON(path.join(a.home, "bots", bot.id, "setup-state.json"));
+  assert.equal(checklist.onboardingDone, true);
+  assert.equal(checklist.agentSignedIn, true);
+  assert.equal(checklist.firstSessionRun, true);
+  assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around/);
+  assert.equal(readJSON(path.join(a.home, "run/link.json")).primaryBotOrigin, undefined);
+  const adoption = readJSON(path.join(a.home, "run/link.json")).primaryBotAdoption;
+  assert.equal(adoption.id, bot.id);
+  assert.equal(adoption.setup, (await ask("GET", "kuvo/setup")).json.setup);
+});
+
+test("restarting an updated setup keeps its single Chief", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  updated(a);
+  let process = a.start();
+  let ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  await process.stop();
+  process = a.start();
+  ask = a.connect(await process.ready());
+  const again = await primary(ask);
+  assert.equal(again.id, bot.id);
+  assert.deepEqual((await ask("GET", "kuvo/bots")).json.bots.map(row => row.id), [bot.id]);
+  const renamed = await ask("PATCH", `kuvo/bots/${bot.id}`, { name: "Boss" }, headers);
+  assert.equal(renamed.status, 200, renamed.text);
+  await process.stop();
+  process = a.start();
+  ask = a.connect(await process.ready());
+  assert.deepEqual((await ask("GET", "kuvo/bots")).json.bots.map(row => [row.id, row.name]), [[bot.id, "Boss"]]);
+});
+
+test("a deleted update Chief is not made again", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  updated(a);
+  let process = a.start();
+  let ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  const removed = await ask("DELETE", `kuvo/bots/${bot.id}`, undefined, headers);
+  assert.equal(removed.status, 200, removed.text);
+  await process.stop();
+  process = a.start();
+  ask = a.connect(await process.ready());
+  const after = (await ask("GET", "kuvo/bots")).json;
+  assert.deepEqual(after.bots, []);
+  assert.equal(after.primaryBot, undefined);
+  assert.ok(fs.existsSync(path.join(a.home, "run", "primary-bots", bot.id + ".json")));
+});
+
+test("an updated guest computer gets no Chief of its own", { timeout: 180000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  const b = await computer("Lab");
+  updated(a);
+  updated(b);
+  let mainProcess = a.start();
+  let main = a.connect(await mainProcess.ready());
+  const bot = await primary(main);
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  write(path.join(b.home, "run/welcomed.json"), '{"formatVersion":1}\n');
+  let memberProcess = b.start();
+  let member = b.connect(await memberProcess.ready());
+  await until(async () => {
+    const listed = (await member("GET", "kuvo/bots")).json;
+    return listed?.primaryBot === bot.id;
+  }, "The joined computer never listed Chief.");
+  const listed = (await member("GET", "kuvo/bots")).json;
+  assert.deepEqual(listed.bots, []);
+  assert.deepEqual(listed.elsewhere.map(row => row.id), [bot.id]);
+  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
+  await memberProcess.stop();
+  memberProcess = b.start();
+  member = b.connect(await memberProcess.ready());
+  const again = (await member("GET", "kuvo/bots")).json;
+  assert.deepEqual(again.bots, []);
+  assert.equal(again.primaryBot, bot.id);
+});
+
+test("a crash between making the update Chief and its receipt recovers without a duplicate", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  updated(a);
+  let process = a.start();
+  let ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  const receipt = path.join(a.home, "run", "primary-bots", bot.id + ".json");
+  assert.ok(fs.existsSync(receipt));
+  await process.stop();
+  fs.unlinkSync(receipt);
+  process = a.start();
+  ask = a.connect(await process.ready());
+  const again = await primary(ask);
+  assert.equal(again.id, bot.id);
+  assert.deepEqual((await ask("GET", "kuvo/bots")).json.bots.map(row => row.id), [bot.id]);
+  assert.ok(fs.existsSync(receipt));
+});
+
+test("an existing bot named Chief is kept and a new one is made on update", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  updated(a);
+  const id = "bot_chief1";
+  const session = "ses_chief1";
+  const folder = path.join(a.home, "bots", id);
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Chief", look: { color: "sky", shape: "gem", face: "wink" }, job: "Keep my notes", created: "2026-10-01T09:00:00Z" }));
+  write(path.join(folder, "session"), session);
+  write(path.join(folder, "directory"), path.join(folder, "workspace"));
+  write(path.join(folder, "via"), "bridge");
+  write(path.join(folder, "MEMORY.md"), "# Chief's memory\n");
+  fs.mkdirSync(path.join(folder, "workspace"), { recursive: true });
+  a.agents.seed(session, { title: "Chief", directory: path.join(folder, "workspace"), metadata: { kuvo: { bot: id } } });
+  const kept = fs.readFileSync(path.join(folder, "bot.json"), "utf8");
+  const process = a.start();
+  const ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  assert.notEqual(bot.id, id);
+  const listed = (await ask("GET", "kuvo/bots")).json;
+  assert.ok(listed.bots.some(row => row.id === id && row.name === "Chief"));
+  assert.equal(fs.readFileSync(path.join(folder, "bot.json"), "utf8"), kept);
+  assert.equal(fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8"), "# Chief's memory\n");
 });
 
 test("Chief made before any sign-in gets the computer's usual model once one is signed in, and answers", { timeout: 180000 }, async t => {

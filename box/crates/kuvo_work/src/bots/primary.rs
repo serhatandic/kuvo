@@ -52,8 +52,9 @@ pub(super) fn onboarding_active(bot: &BotHere) -> bool {
 
 impl Bots {
     /// Called before clients can use the bot routes. A finished description is itself a
-    /// receipt if the box stopped before sealing the independent receipt.
-    pub async fn ensure_primary(&self, id: &str, setup_id: &str) -> io::Result<()> {
+    /// receipt if the box stopped before sealing the independent receipt. `ready`: made for a
+    /// setup that had already finished its getting-started steps (an existing setup on update).
+    pub async fn ensure_primary(&self, id: &str, setup_id: &str, ready: bool) -> io::Result<()> {
         if !is_primary(id) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -64,6 +65,9 @@ impl Bots {
             .join(format!("{id}.json"));
         if receipt.try_exists()? {
             return Ok(());
+        }
+        if self.deleted_primaries()?.iter().any(|deleted| deleted == id) {
+            return self.seal_primary(id);
         }
         if BotHere::read(&self.inner.bots, id).is_none() {
             // Retire any interrupted making before retrying its same identity.
@@ -97,12 +101,13 @@ impl Bots {
                 "name": "Chief",
                 "look": {"color": "indigo", "shape": "round", "face": "bright"},
                 "personality": "preset.mentor",
-                "job": {"line": JOB, "details": INSTRUCTIONS}
+                "job": {"line": if ready { MAIN_JOB } else { JOB }, "details": INSTRUCTIONS}
             });
             if let Some(model) = model {
                 given["model"] = model;
             }
-            if let Err((_, reason)) = self.make_new(given, None, Some((id, setup_id))).await {
+            let primary = super::make::Primary { id, setup: setup_id, ready };
+            if let Err((_, reason)) = self.make_new(given, None, Some(primary)).await {
                 eprintln!("Kuvo could not make its welcome bot: {reason}");
                 return Ok(()); // the intent survives to retry at next startup
             }
@@ -194,6 +199,17 @@ impl Bots {
             .join("primary-bots")
             .join(format!("{id}.json"));
         kuvo_store::files::write_atomic(&receipt, b"{\"formatVersion\":1}")
+    }
+
+    /// Primary bot ids the old deletion list remembers (`bots/deleted.json`).
+    fn deleted_primaries(&self) -> io::Result<Vec<String>> {
+        let Some(kept) = kuvo_store::files::read_json::<Value>(&self.inner.bots.join("deleted.json"))? else {
+            return Ok(Vec::new());
+        };
+        Ok(kept["deleted"]
+            .as_array()
+            .map(|rows| rows.iter().filter_map(Value::as_str).filter(|id| is_primary(id)).map(str::to_owned).collect())
+            .unwrap_or_default())
     }
 
     /// Follow accepted membership, the merged model/session lists and bot changes. The file
@@ -320,6 +336,12 @@ impl Bots {
                 }
             }
             if done {
+                // A Chief made already past its getting-started steps (an existing setup that got
+                // it on update) keeps the needed steps done, even when today's lists can't say so.
+                if primary.described.get("onboardingDone") == Some(&Value::Bool(true)) {
+                    state["agentSignedIn"] = json!(true);
+                    state["firstSessionRun"] = json!(true);
+                }
                 state["onboardingDone"] = json!(true);
                 if pending { completed.push(id.clone()); }
             }

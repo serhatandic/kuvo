@@ -124,7 +124,14 @@ pub async fn run(
     let authenticated_helper = prepared.has_mac_identity();
     let bootstrap = Devices::load(home, name, kind).await?;
     let primary_bot_origin = prepared.primary_bot_origin();
+    let primary_bot_adoption = prepared.primary_bot_adoption();
     let accepted_roster = prepared.peer_roster();
+    // Chief on update belongs to the setup's main computer alone: never a guest, set-aside
+    // setup or sandbox, and never one per computer when a person has several.
+    let primary_bot_main = primary_bot_origin.is_none()
+        && accepted_roster.as_ref().is_some_and(|roster| roster.main.is_some() && roster.main == roster.here)
+        && !prepared.is_set_aside()
+        && !account_plans::is_rental(home);
     let managed = accepted_roster.is_some() || prepared.is_set_aside();
     let roster = accepted_roster.unwrap_or(bootstrap.roster);
     let custody = prepared.custody();
@@ -994,7 +1001,9 @@ pub async fn run(
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
     if let Some((id, setup_id)) = primary_bot_origin {
         // Once a complete guide exists, seal its receipt before allowing moves or deletion.
-        bots.ensure_primary(&id, &setup_id).await?;
+        bots.ensure_primary(&id, &setup_id, false).await?;
+    } else if primary_bot_main && let Some((id, setup_id)) = primary_bot_adoption {
+        bots.ensure_primary(&id, &setup_id, true).await?;
     }
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
