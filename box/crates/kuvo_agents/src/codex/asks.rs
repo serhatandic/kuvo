@@ -330,14 +330,11 @@ async fn elicitation(
             );
             request.unclassified = !builtin;
             let reply = sink.permission(request).await?;
-            let rejected = reply.decision == Decision::Reject;
-            let content = if rejected {
-                reply.words().map(|words| json!(words))
-            } else {
-                None
-            };
+            // MCP elicitation content is object-or-null and ignored on decline (Codex hardcodes
+            // "user rejected MCP tool call"), so a denial's reason can't reach Codex here.
+            let content = Value::Null;
             return Ok(
-                json!({ "action": if rejected { "decline" } else { "accept" }, "content": content }),
+                json!({ "action": if reply.decision == Decision::Reject { "decline" } else { "accept" }, "content": content }),
             );
         }
     }
@@ -563,7 +560,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_denial_reason_is_the_declined_mcp_tools_content() {
+    async fn a_denied_mcp_tool_declines_with_null_content_even_with_a_reason() {
         let reply = answer(
             Arc::new(Denies),
             "ask-1".into(),
@@ -581,9 +578,6 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            reply,
-            json!({"action": "decline", "content": "Lead: Not now."})
-        );
+        assert_eq!(reply, json!({"action": "decline", "content": null}));
     }
 }

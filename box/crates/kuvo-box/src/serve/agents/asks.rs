@@ -304,10 +304,7 @@ pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &
 }
 
 fn denial_message(body: &Value) -> Option<String> {
-    body.get("message")
-        .and_then(Value::as_str)
-        .map(|words| words.trim().to_owned())
-        .filter(|words| !words.is_empty())
+    body.get("message").and_then(Value::as_str).map(str::to_owned)
 }
 
 fn pending(
