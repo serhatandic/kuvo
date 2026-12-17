@@ -170,7 +170,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    pub(crate) fn keep_limits(&self, limits: &[PendingLimit]) -> io::Result<()> {
+    pub fn keep_limits(&self, limits: &[PendingLimit]) -> io::Result<()> {
         if limits.is_empty() {
             return self.remove_named("limits.json");
         }
