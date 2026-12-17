@@ -484,7 +484,11 @@ export function agentsOn(home, env) {
       await until(async () => {
         const rows = await agents.rows(listener, id);
         const start = rows.findIndex(row => row.type === "user" && row.text?.includes(turn.token));
-        return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
+        if (start < 0 || !rows.slice(start + 1).some(row => row.type === "idle")) return false;
+        // (The idle row is saved before the turn's header and active state settle: wait for it.)
+        const active = await request(listener, "GET", "kuvo/agents/api/session/active", undefined, headers);
+        const busy = active.json?.data?.[id];
+        return !busy || busy.turn !== "msg_" + turn.token;
       }, `The agent's held turn ${turn.token} did not finish.`, 20000);
       turns.delete(id);
     },

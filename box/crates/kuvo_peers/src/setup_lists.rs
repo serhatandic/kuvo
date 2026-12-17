@@ -107,6 +107,13 @@ impl Reader {
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         self.views.changed().await
     }
+    /// A reader whose `changed()` waits for a view change published after this call, not one
+    /// this reader already missed.
+    fn watch(&self) -> Self {
+        let mut watch = self.clone();
+        watch.views.mark_unchanged();
+        watch
+    }
 
     /// The view changed, or what this computer has told the others of its agents did (which
     /// letters wait on: the view isn't told again when only that changed). Over only when the view
@@ -144,6 +151,22 @@ impl Reader {
         } else {
             list.complete.then_some(false)
         }
+    }
+}
+
+/// Waits for changes to a reader's view, keeping one receiver across waits. Cloning the reader
+/// for each wait from one that had already missed a change returned that change at once every
+/// time, spinning a wait loop.
+pub struct ChangeWatch {
+    reader: tokio::sync::Mutex<Reader>,
+}
+
+impl ChangeWatch {
+    pub fn new(reader: Reader) -> Self {
+        Self { reader: tokio::sync::Mutex::new(reader.watch()) }
+    }
+    pub async fn changed(&self) -> Result<(), watch::error::RecvError> {
+        self.reader.lock().await.changed().await
     }
 }
 
@@ -1845,6 +1868,27 @@ mod announced_tests {
         assert!(reader.changed_or_agents_told().now_or_never().is_none(), "still waiting");
         views.send_replace(Arc::new(view));
         assert!(matches!(reader.changed_or_agents_told().now_or_never(), Some(Ok(()))), "the view changed");
+    }
+
+    /// A watch made after a change waits for the next one, and each change is seen once: a
+    /// reader cloned from one that hadn't caught up returned the old change again and again,
+    /// spinning the Marketplace's check loop on every box with another computer.
+    #[tokio::test]
+    async fn a_change_watch_waits_for_changes_after_it_was_made_and_sees_each_once() {
+        use futures_util::FutureExt;
+        let run = tempfile::tempdir().unwrap();
+        let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        let (views, watched) = watch::channel(Arc::new(view.clone()));
+        let (_, agent_mail) = watch::channel(AgentMail::new());
+        let reader = Reader { views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        let mut changed = view.clone();
+        changed.relay_connected = !view.relay_connected;
+        views.send_replace(Arc::new(changed));
+        let watch = ChangeWatch::new(reader);
+        assert!(watch.changed().now_or_never().is_none(), "a watch returned a change from before it was made");
+        views.send_replace(Arc::new(view.clone()));
+        assert!(matches!(watch.changed().await, Ok(())), "the view changed");
+        assert!(watch.changed().now_or_never().is_none(), "a watch returned the same change twice");
     }
 
     /// A box just restarted, its own bots not read yet: it still says it takes your other
