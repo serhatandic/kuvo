@@ -349,24 +349,35 @@ impl RenderOnce for NavRow {
 
 /// The height of a row with columns, before the text size picked ([`crate::theme::scaled`]).
 pub const COLUMN_ROW: Pixels = px(32.);
+/// The height of a [`ColumnRowHeight::Dense`] row: a line of a tree or another tightly packed list.
+pub const COLUMN_ROW_DENSE: Pixels = px(26.);
 /// The height of a [`ColumnRowHeight::Tall`] row: one with a mark or a meter beside its name.
 pub const COLUMN_ROW_TALL: Pixels = px(40.);
+/// The height of a [`ColumnRowHeight::Large`] row: one with a picture beside its words.
+pub const COLUMN_ROW_LARGE: Pixels = px(54.);
 
 /// How tall a [`column_row`] is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColumnRowHeight {
-    /// A plain line of words (an account's limits, the Work Queue).
+    /// A line of a tree or another tightly packed list (the Files tree).
+    Dense,
+    /// A plain line of words (an account's limits, the Work Queue's ledger).
     #[default]
     Default,
-    /// A row that leads a table's group, with a mark or a meter beside its name (Insights).
+    /// A row that leads a table's group, with a mark or a meter beside its name (Insights, the
+    /// Work Queue's items and lane bands).
     Tall,
+    /// A row with a picture beside its words (the Library's list).
+    Large,
 }
 
 impl ColumnRowHeight {
     pub fn height(self) -> Pixels {
         match self {
+            Self::Dense => COLUMN_ROW_DENSE,
             Self::Default => COLUMN_ROW,
             Self::Tall => COLUMN_ROW_TALL,
+            Self::Large => COLUMN_ROW_LARGE,
         }
     }
 }
@@ -419,12 +430,17 @@ pub fn pressable_column_row_of(id: impl Into<ElementId>, height: ColumnRowHeight
 }
 
 /// A [`pressable_column_row`] in a list where one is picked to show more of it (an agent's plans
-/// in its usage card): the selected one keeps the selection's fill, under the pointer too, so it
-/// never reads as a row only hovered.
+/// in its usage card, a file in the tree): the selected one keeps the selection's fill, under the
+/// pointer too, so it never reads as a row only hovered.
 pub fn selectable_column_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    selectable_column_row_of(id, ColumnRowHeight::Default, selected, cx)
+}
+
+/// A [`selectable_column_row`] of the height given.
+pub fn selectable_column_row_of(id: impl Into<ElementId>, height: ColumnRowHeight, selected: bool, cx: &App) -> Stateful<Div> {
     let c = &cx.theme().colors;
     let (hover, selected_bg, accent) = (c.hover, c.selected, c.accent);
-    column_row()
+    column_row_of(height)
         .id(id)
         .cursor_pointer()
         .when(selected, |row| row.bg(selected_bg))

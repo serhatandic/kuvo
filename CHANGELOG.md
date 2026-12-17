@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The Library's list, the Work Queue's rows and lanes, and the Files tree now share the other lists' row spacing, hairlines, hover and focus ring.
 - Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.
 - A linked Work Queue item stays in Needs you while the conversation has an open question, even if the agent finished its turn before you answered.
 - If an integration's key is saved but turning it on for this computer fails, the key field clears and the failure is shown beside the added integration.
