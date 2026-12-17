@@ -1272,6 +1272,11 @@ pub(crate) fn register(
                     )
                 })?
                 .ok_or_else(|| missing(&id))?;
+            // A steered message's provisional row holds its place for its answer but isn't
+            // shown as sent until the agent takes it.
+            page.messages.retain(|message| {
+                message.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true)
+            });
             sessions
                 .mark_editable(&id, &mut page.messages, query.order)
                 .await;
