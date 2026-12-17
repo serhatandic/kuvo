@@ -1121,6 +1121,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_or_cancelled_placement_no_longer_holds_its_sessions() {
+        for state in [State::Failed, State::Cancelled] {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("box")).unwrap();
+            let from = encode(&[7u8; 32]);
+            let placement = json!({
+                "id": "plc_holds", "from": from, "source": "/Users/someone/app", "name": "app",
+                "state": state, "sessions": ["ses_held"],
+            });
+            let kept = json!({"formatVersion": 1, "placements": [placement]});
+            std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+            assert!(held_sessions(home.path()).is_empty(), "{state:?}");
+            let here = placements(home.path());
+            use kuvo_engine::ProjectPlaces as _;
+            assert!(!here.holds("ses_held"), "{state:?}");
+            assert!(here.placed("ses_held"));
+        }
+        // Still being got ready (or waiting) holds them.
+        for state in [State::Checking, State::Cloning, State::Waiting] {
+            let mut placement = Placement {
+                id: "plc_holds".into(), from: encode(&[7u8; 32]), source: "/Users/someone/app".into(),
+                name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
+                waiting: None, from_checked: false, current: None, behind_reason: None,
+                env: Env::default(), error: None, placed: None, env_only: false, pulling: None,
+                sessions: vec!["ses_held".into()], bringing: None, brought: None, bring_back: None,
+            };
+            assert!(placement.holds(), "{state:?}");
+            placement.state = State::Ready;
+            assert!(!placement.holds(), "ready");
+        }
+    }
+
+    #[tokio::test]
     async fn nothing_is_placed_before_this_computer_knows_its_setup() {
         let home = tempfile::tempdir().unwrap();
         let here = placements(home.path());

@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - If an integration's key is saved but turning it on for this computer fails, the key field clears and the failure is shown beside the added integration.
 - When a question card can't be saved, the agent is told and its turn continues instead of hanging.
+- A project placement that failed or was stopped no longer keeps messages sent to its session waiting.
 - A Work Queue change that waited for the main but can never be sent is refused once with its recovery copy and a notice.
 - A refused Work Queue change's notice says where its original text is kept on this computer.
 - When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
