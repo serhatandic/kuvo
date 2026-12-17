@@ -204,7 +204,9 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
     // The agent's own account occupies the first slot even when its row is hidden.
     for (index, entry) in children.iter().enumerate() {
         let mut row = sign_in(entry, here);
-        if entry["added"] == true && entry["state"] == "signedOut" {
+        let unchecked = entry["state"] == "unchecked"
+            || (entry["state"] == "signedIn" && entry["metadata"]["unchecked"] == true);
+        if entry["added"] == true && (entry["state"] == "signedOut" || (unchecked && row["title"].as_str() == Some(""))) {
             let label = entry["metadata"]["accountLabel"].as_str().filter(|s| !s.trim().is_empty());
             row["title"] = match label {
                 Some(label) => json!(label),
@@ -212,6 +214,14 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
             };
         }
         accounts.push(row);
+    }
+    // Two accounts whose checks timed out are told apart by their slot, while one account's
+    // common warning stays as concise as it was.
+    if accounts.len() > 1
+        && accounts[0]["title"].as_str() == Some("")
+        && (own["state"] == "unchecked" || (own["state"] == "signedIn" && own["metadata"]["unchecked"] == true))
+    {
+        accounts[0]["title"] = json!(format!("{} account 1", own["name"].as_str().unwrap_or_default()));
     }
     let failed = head["notice"].is_object();
     actions(&mut head).retain_mut(|a| match a["id"].as_str() {
@@ -337,4 +347,35 @@ fn added_accounts_keep_distinct_rows_before_sign_in() {
     let renamed = page(&catalog, true);
     assert_eq!(renamed["groups"][0]["rows"][1]["title"], "fixture-a");
     assert_eq!(renamed["groups"][0]["rows"][2]["title"], rows[2]["title"]);
+}
+
+#[test]
+fn two_accounts_whose_sign_in_checks_timed_out_keep_distinct_rows() {
+    let line = "Couldn’t check the sign-in just now";
+    let mut catalog = json!({"agents":[
+        {"id":"codex-cli","name":"Codex","service":"codex","state":"signedIn","line":line,"metadata":{"unchecked":true,"accountShortName":"Plan not checked · Default account"}},
+        {"id":"codex-cli@a","name":"Codex","service":"codex","state":"signedIn","line":line,"added":true,"metadata":{"unchecked":true,"accountShortName":"Plan not checked · Account a"}},
+        {"id":"codex-cli@b","name":"Codex","service":"codex","state":"signedIn","line":line,"added":true,"metadata":{"unchecked":true,"accountShortName":"Plan not checked · Account b"}}
+    ]});
+    let first = page(&catalog, true);
+    let rows = first["groups"][0]["rows"].as_array().unwrap();
+    let accounts: Vec<_> = rows.iter().filter(|row| row["value"]["layout"] == "signIn").collect();
+    assert_eq!(accounts.len(), 3);
+    assert!(accounts.iter().all(|row| row["line"] == "Couldn’t check the sign-in just now"));
+    let titles: Vec<_> = accounts.iter().map(|row| row["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Codex account 1", "Codex account 2", "Codex account 3"]);
+    // Accounts whose checks timed out before any sign-in read are told apart too.
+    for account in catalog["agents"].as_array_mut().unwrap() {
+        account["state"] = json!("unchecked");
+        account["metadata"].as_object_mut().unwrap().remove("unchecked");
+    }
+    let second = page(&catalog, true);
+    let rows = second["groups"][0]["rows"].as_array().unwrap();
+    let titles: Vec<_> = rows.iter().filter(|row| row["value"]["layout"] == "signIn").map(|row| row["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Codex account 1", "Codex account 2", "Codex account 3"]);
+    // A single account keeps its concise common warning with no extra title.
+    catalog["agents"] = json!([{"id":"codex-cli","name":"Codex","service":"codex","state":"unchecked","line":line,"metadata":{}}]);
+    let single = page(&catalog, true);
+    let row = &single["groups"][0]["rows"][1];
+    assert_eq!((row["title"].as_str(), row["line"].as_str()), (Some(""), Some(line)));
 }
