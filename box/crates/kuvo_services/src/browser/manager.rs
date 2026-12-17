@@ -95,7 +95,6 @@ struct Tabs {
     // Only an address we opened or a link we saw followed can be restored.
     restore_urls: HashMap<String, String>,
     ready: bool,
-    ready_at: Option<std::time::SystemTime>,
     active: Option<String>,
     attached: HashMap<String, String>,
     frame_sessions: HashMap<String, String>,
@@ -195,7 +194,6 @@ impl Tabs {
 struct Download {
     name: String,
     session: Option<String>,
-    began: std::time::SystemTime,
 }
 
 struct Living {
@@ -219,8 +217,7 @@ struct Living {
     preview_rules: Mutex<HashMap<String, PathBuf>>,
     /// Kuvo's own secret places, which this browser never opens (#5588).
     secret_places: kuvo_store::secret_places::SecretPlaces,
-    download_folder: PathBuf,
-    started: std::time::SystemTime,
+    download_staging: PathBuf,
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
@@ -321,8 +318,7 @@ impl Living {
         profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     ) -> io::Result<Arc<Self>> {
         // Resolve fallible local setup before launching the browser.
-        let download_folder = downloads::folder(&home)?;
-        files::create_private_dirs(&download_folder)?;
+        let download_staging = downloads::prepare(&home)?;
         let passkey_event = passkeys::event_name()?;
         // Chrome's sandbox refuses the superuser.
         let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
@@ -404,8 +400,7 @@ impl Living {
             events,
             file_rules: Mutex::default(),
             preview_rules: Mutex::default(),
-            download_folder,
-            started: std::time::SystemTime::now(),
+            download_staging,
             captures: Mutex::default(),
             _profile_lock: profile_lock,
             icons: Mutex::default(),
@@ -501,7 +496,7 @@ impl Living {
         live.pipe
             .call("Target.setDiscoverTargets", json!({"discover":true}), None)
             .await?;
-        live.pipe.call("Browser.setDownloadBehavior",json!({"behavior":"allowAndName","downloadPath":live.download_folder,"eventsEnabled":true}),None).await?;
+        live.pipe.call("Browser.setDownloadBehavior",json!({"behavior":"allowAndName","downloadPath":live.download_staging,"eventsEnabled":true}),None).await?;
         for target in live.refresh_targets().await? {
             let _ = live.attach(&target.target_id).await;
         }
@@ -1563,12 +1558,6 @@ impl Living {
                     event.params["suggestedFilename"].as_str(),
                 ) {
                     let mut tabs = self.tabs.lock().await;
-                    // Downloads Chrome reports during startup (before the browser is ready)
-                    // are older than the event's wait in the pipe queue.
-                    let began = match tabs.ready_at {
-                        Some(ready) if event.received >= ready => event.received,
-                        _ => self.started,
-                    };
                     let target = event.params["frameId"]
                         .as_str()
                         .and_then(|frame| tabs.frames.get(frame).cloned());
@@ -1605,14 +1594,10 @@ impl Living {
                             )
                         })
                     });
-                    tabs.downloads.insert(
-                        guid.into(),
-                        Download {
-                            name: name.into(),
-                            session: session.clone(),
-                            began,
-                        },
-                    );
+                    tabs.downloads.insert(guid.into(), Download {
+                        name: name.into(),
+                        session: session.clone(),
+                    });
                     self.tell(
                         "Kuvo.downloading",
                         download_params(name, session.as_deref()),
@@ -1623,13 +1608,12 @@ impl Living {
                 if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
                     if event.params["state"] == "inProgress" {
-                        if let Some(began) = tabs.downloads.get(guid).map(|download| download.began)
+                        if tabs.downloads.contains_key(guid)
                             && let Some(partial) = downloads::Partial::observe(
                                 &self.home,
                                 guid,
                                 tabs.partials.get_mut(guid),
                                 event.params["receivedBytes"].as_f64(),
-                                began,
                             )
                         {
                             tabs.partials.insert(guid.into(), partial);
@@ -1639,10 +1623,10 @@ impl Living {
                     // A canceled progress event does not prove Chrome has abandoned
                     // a closed partial. Only Chrome can safely discard its temporary file.
                     let partial = tabs.partials.remove(guid);
-                    if let Some(Download { name, session, .. }) = tabs.downloads.remove(guid) {
+                    if let Some(Download { name, session }) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
                             .then(|| finish_download(
-                                &self.home, guid, &name, self.started, partial,
+                                &self.home, guid, &name, partial,
                                 event.params["receivedBytes"].as_f64(),
                             ))
                             .flatten();
@@ -1915,10 +1899,7 @@ impl Living {
         }
         drop(tabs);
         let _ = self.refresh_targets().await;
-        let mut tabs = self.tabs.lock().await;
-        tabs.ready = true;
-        tabs.ready_at = Some(std::time::SystemTime::now());
-        drop(tabs);
+        self.tabs.lock().await.ready = true;
         self.publish().await;
     }
     async fn tidy_tabs(&self, age: Duration) {
@@ -2072,7 +2053,6 @@ fn finish_download(
     home: &Path,
     guid: &str,
     name: &str,
-    started: std::time::SystemTime,
     partial: Option<downloads::Partial>,
     received: Option<f64>,
 ) -> Option<PathBuf> {
@@ -2097,8 +2077,9 @@ fn finish_download(
         stem.pop();
     }
     let folder = downloads::folder(home).ok()?;
-    let source = folder.join(guid);
-    let completion = downloads::Partial::completed(&folder, guid, started, partial, received)?;
+    let staging = downloads::staging(home).ok()?;
+    let source = staging.join(guid);
+    let completion = downloads::Partial::completed(&staging, guid, partial, received)?;
     files::seal_file(&source).ok()?;
     let safe = format!("{stem}{extension}");
     for n in 1..10000 {

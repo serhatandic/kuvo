@@ -30,6 +30,35 @@ pub fn folder(home: &Path) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// Chrome downloads into a staging folder Kuvo owns and empties at each launch.
+/// Only a completed download is moved into `downloads`, so a file already there
+/// can never be taken for a download.
+pub fn staging(home: &Path) -> io::Result<PathBuf> {
+    let browser = home.join("browser");
+    check_folder(&browser)?;
+    let staging = browser.join("in-progress");
+    check_folder(&staging)?;
+    Ok(staging)
+}
+
+/// Prepare the completed-downloads folder and return the emptied staging folder
+/// Chrome is told to download into.
+pub fn prepare(home: &Path) -> io::Result<PathBuf> {
+    let downloads = folder(home)?;
+    let staging = staging(home)?;
+    kuvo_store::files::create_private_dirs(&downloads)?;
+    kuvo_store::files::create_private_dirs(&staging)?;
+    for entry in fs::read_dir(&staging)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(staging)
+}
+
 fn fingerprint(name: &str, stamp: &FileStamp) -> String {
     let FileStamp {
         device,
@@ -177,6 +206,8 @@ fn remove(home: &Path, name: &str, stamp: &FileStamp) -> io::Result<bool> {
 pub struct Partial {
     stamp: FileStamp,
     reservation: Option<fs::File>,
+    /// A progress event claimed bytes while the empty reservation was still empty.
+    claimed_empty: bool,
 }
 
 fn valid_guid(guid: &str) -> bool {
@@ -216,29 +247,35 @@ impl Partial {
             && self.stamp.created_ns == stamp.created_ns
     }
 
+    /// Chrome can replace its empty reservation with the payload in the instant
+    /// before the completion event, with no later progress event to observe it.
+    fn handed_off(&self, stamp: &FileStamp, received: Option<f64>) -> Option<bool> {
+        let reservation = self.reservation.as_ref()?;
+        let reserved = self.stamp.created_ns?;
+        Some(
+            !self.claimed_empty
+                && stamp.device == self.stamp.device
+                && stamp.created_ns? < reserved
+                && stamp.changed_ns >= reserved
+                && stamp.size > 0
+                && received == Some(stamp.size as f64)
+                && reservation.metadata().ok()?.len() == 0,
+        )
+    }
+
     pub fn observe(
         home: &Path,
         guid: &str,
         previous: Option<&mut Self>,
         received: Option<f64>,
-        began: std::time::SystemTime,
     ) -> Option<Self> {
         if previous.as_ref().is_some_and(|first| first.reservation.is_none()) || !valid_guid(guid) {
             return None;
         }
-        let folder = folder(home).ok()?;
+        let folder = staging(home).ok()?;
         let (file, temporary) = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let file = open_payload_in(&folder, guid).ok()?;
-                if previous.is_none() {
-                    // A small download Chrome finished before its first progress event is
-                    // accepted only when the file was born after the announcement arrived.
-                    let born = file.metadata().ok()?.created().ok()?;
-                    if born < began {
-                        return None;
-                    }
-                }
-                (file, false)
+                (open_payload_in(&folder, guid).ok()?, false)
             }
             Err(_) => return None,
             result => (result.ok()?, true),
@@ -247,6 +284,9 @@ impl Partial {
         if let Some(first) = previous {
             if first.matches(&stamp) {
                 if stamp.size == 0 {
+                    if received.is_some_and(|bytes| bytes > 0.) {
+                        first.claimed_empty = true;
+                    }
                     return None;
                 }
             } else {
@@ -267,7 +307,7 @@ impl Partial {
                     return None;
                 }
             }
-            return Some(Self { stamp, reservation: None });
+            return Some(Self { stamp, reservation: None, claimed_empty: false });
         }
         // If the final name already exists beside the empty partial, it
         // cannot be the result of Chrome moving this download into place.
@@ -276,13 +316,12 @@ impl Partial {
             && fs::symlink_metadata(folder.join(guid))
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
         .then_some(file);
-        Some(Self { stamp, reservation })
+        Some(Self { stamp, reservation, claimed_empty: false })
     }
 
     pub fn completed(
         folder: &Path,
         guid: &str,
-        started: std::time::SystemTime,
         partial: Option<Self>,
         received: Option<f64>,
     ) -> Option<Completion> {
@@ -292,15 +331,19 @@ impl Partial {
         let file = open_payload_in(folder, guid).ok()?;
         let stamp = opened_file_stamp(&file).ok()?;
         let created = file.metadata().ok()?.created().ok();
-        // A file no progress identity was seen for is not adopted: it may have
-        // been sitting under the GUID name before the download began.
-        let Some(first) = partial else { return None };
-        if created.is_some_and(|time| time < started) || !first.matches(&stamp) {
+        let observed = match &partial {
+            Some(first) if first.matches(&stamp) => true,
+            Some(first) => first.handed_off(&stamp, received)?,
+            // A completed event can arrive with no inProgress before it: Chrome
+            // wrote in the staging folder, which holds only its downloads.
+            None => true,
+        };
+        if !observed {
             return None;
         }
         // Missing birth time or byte count leaves a usable download with no
         // authority for Storage to remove it.
-        let verified = created.is_some() && received == Some(stamp.size as f64);
+        let verified = observed && created.is_some() && received == Some(stamp.size as f64);
         Some(Completion {
             file,
             verified: verified.then_some(stamp),
