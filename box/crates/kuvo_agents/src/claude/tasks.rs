@@ -90,14 +90,15 @@ fn output_watch(command: &str) -> bool {
 
 impl Known {
     /// Keep only live, unfinished or recently finished tasks, and commands for those tasks or
-    /// recently seen. A task without its notification yet is never pruned: its result may still
-    /// arrive. Only finished-and-delivered entries count toward the recent limit.
+    /// recently seen. A background task without its notification yet is never pruned: its result
+    /// may still arrive. Only finished entries count toward the recent limit.
     fn prune(&mut self) {
         let pinned = |known: &Self, id: &str| {
             known.live.contains(id)
                 || known.completing.contains_key(id)
                 || known.routed.contains_key(id)
-                || known.tasks.get(id).is_some_and(|task| !task.notified)
+                || known.tasks.get(id).is_some_and(|task|
+                    task.backgrounded && !task.notified && !task.stopping)
         };
         if self.tasks.len() > TASK_KEPT {
             let mut recent = 0;
@@ -114,9 +115,9 @@ impl Known {
             self.tasks.retain(|id, _| keep.contains(id));
             let tasks = &self.tasks;
             self.task_order.retain(|id| tasks.contains_key(id));
-            let tasks = &self.tasks;
-            self.delivered.retain(|id, _| tasks.contains_key(id));
         }
+        let tasks = &self.tasks;
+        self.delivered.retain(|id, _| tasks.contains_key(id));
         if self.commands.len() > COMMAND_KEPT {
             let referenced: HashSet<&str> = self
                 .tasks
@@ -560,10 +561,11 @@ impl Tasks {
         {
             let mut known = self.known();
             let task = known.tasks.get(id)?;
+            let updating = known.completing.contains_key(id);
             if known.watches_output(id)
-                || task.notified
                 || known.routed.contains_key(id)
                 || task.stopping
+                || task.notified && !updating
                 || !(task.backgrounded
                     || background_child
                     || task.shell.is_some()
@@ -590,6 +592,9 @@ impl Tasks {
                         handling: false,
                     },
                 );
+            }
+            if let Some(task) = known.tasks.get_mut(id) {
+                task.notified = true;
             }
         }
         self.tell_tasks();
@@ -858,11 +863,16 @@ impl Tasks {
             known.completing.clear();
             known.routed.clear();
             known.delivered.clear();
-            known
+            let shells = known
                 .tasks
                 .values()
                 .filter_map(|task| task.shell.clone())
-                .collect()
+                .collect();
+            known.tasks.clear();
+            known.task_order.clear();
+            known.commands.clear();
+            known.command_order.clear();
+            shells
         };
         for shell in shells {
             self.background.end(&shell, None);
@@ -1241,5 +1251,59 @@ mod tests {
         assert!(tasks.completion_reserved("sleepy"));
         assert!(!background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"),
             "its background command ended with its notification");
+    }
+
+    #[test]
+    fn gone_forgets_the_dead_process_tasks_and_commands() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"call_sleep","name":"Bash","input":{"command":"sleep 30"}}
+        ]}}));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"sleepy",
+            "task_type":"local_bash","tool_use_id":"call_sleep","is_backgrounded":true}));
+        assert!(tasks.known().tasks.len() == 1 && tasks.known().commands.len() == 1);
+        tasks.gone();
+        {
+            let known = tasks.known();
+            assert!(known.tasks.is_empty() && known.task_order.is_empty());
+            assert!(known.commands.is_empty() && known.command_order.is_empty());
+            assert!(known.live.is_empty() && known.completing.is_empty());
+            assert!(known.routed.is_empty() && known.delivered.is_empty());
+        }
+        assert!(!background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"));
+    }
+
+    #[test]
+    fn foreground_and_ambient_tasks_are_not_pinned() {
+        let tasks = Tasks::new("ses_a", "/work", Background::default(), Arc::new(Answers));
+        for i in 0..150 {
+            tasks.frame(&json!({"type":"system","subtype":"task_started",
+                "task_id":format!("fg{i}"),"task_type":"local_bash","is_backgrounded":false}));
+            tasks.frame(&json!({"type":"system","subtype":"task_started",
+                "task_id":format!("amb{i}"),"task_type":"local_bash","is_backgrounded":true,"ambient":true}));
+        }
+        let known = tasks.known();
+        assert!(known.tasks.len() <= TASK_KEPT + 1, "{} tasks kept", known.tasks.len());
+        assert!(!known.tasks.contains_key("fg0") && !known.tasks.contains_key("amb0"));
+    }
+
+    #[test]
+    fn a_disappeared_task_is_finished_once_its_completion_is_kept() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"gone_task",
+            "task_type":"local_bash","description":"a task","is_backgrounded":true}));
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[
+            {"task_id":"gone_task","task_type":"local_bash"}
+        ]}));
+        let message = json!({"type":"system","subtype":"background_tasks_changed","tasks":[]});
+        let gone = tasks.disappeared(&message);
+        assert_eq!(gone.len(), 1);
+        assert!(tasks.keep_completion(10, &gone[0], false).is_some());
+        tasks.frame(&message);
+        let known = tasks.known();
+        assert!(known.tasks.get("gone_task").is_some_and(|task| task.notified));
+        assert!(known.completing.contains_key("gone_task"));
     }
 }
