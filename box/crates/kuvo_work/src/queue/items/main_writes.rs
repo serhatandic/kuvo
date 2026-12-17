@@ -489,6 +489,12 @@ impl Writer {
                 _ => {}
             }
         }
+        if !self.forward.main_write_fits_mail(kind.item(), &act, &act_id(&id), now) {
+            return Err(Refusal::json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"message":format!("That change is too big to send to {name}."),"computer":computer}),
+            ));
+        }
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
         let waits = if after_move {
             format!("This item is on its way to {name} with this computer's other items, so this waits and is made there once it arrives.")
@@ -730,6 +736,14 @@ impl Writer {
                     }
                     match self.forward.main_call(*main, computer.clone(), kind.item(), entry.act.clone(), act_id(&entry.id)).await {
                         Ok(reply) => reply,
+                        // (An entry too big for peer mail can never be sent: refuse it like any
+                        // other permanent refusal, keeping the copy and telling its conversation.)
+                        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                            let value = refusal_value(error.reply()).await;
+                            let message = value["message"].as_str().unwrap_or("That change is too big to send.").to_owned();
+                            self.refuse_waiting(&entry, &message).await?;
+                            continue;
+                        }
                         // (Not the main's answer: it's tried again.)
                         Err(_) => return Ok(()),
                     }
@@ -761,13 +775,21 @@ impl Writer {
             if let Some(message) = refusal {
                 // Keep both the original text and a notice before releasing
                 // the next write. On a storage failure the entry stays queued.
-                let (store, id) = (self.store.clone(), entry.id.clone());
-                tokio::task::spawn_blocking(move || waiting::keep_refused(&store, &id)).await.map_err(io::Error::other)??;
-                self.tell_refused(&entry, &message).await?;
+                self.refuse_waiting(&entry, &message).await?;
+                continue;
             }
             let (store, id) = (self.store.clone(), entry.id);
             tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
         }
+        Ok(())
+    }
+
+    async fn refuse_waiting(&self, entry: &Waiting, message: &str) -> Result<(), Error> {
+        let (store, id) = (self.store.clone(), entry.id.clone());
+        tokio::task::spawn_blocking(move || waiting::keep_refused(&store, &id)).await.map_err(io::Error::other)??;
+        self.tell_refused(entry, message).await?;
+        let (store, id) = (self.store.clone(), entry.id.clone());
+        tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
         Ok(())
     }
 
