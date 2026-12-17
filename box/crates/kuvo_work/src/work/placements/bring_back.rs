@@ -8,7 +8,10 @@
 //! from the computer it's on, and tells that computer how it went, so the project's page there
 //! says so.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use kuvo_peers::{directory::ComputerKey, project_link::Unanswered};
 use kuvo_wire::keys::decode_exact;
@@ -16,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    PACK_WITHIN, FACTS_WITHIN, Placements, Pull,
+    PACK_WITHIN, FACTS_WITHIN, Placements, Pull, Running,
     model::{BringBack, BringCode, BringFailure, BringState, Placed, State},
     pack, project_shown, source,
 };
@@ -180,7 +183,9 @@ impl Placements {
             placements.bring_said(key, &record);
             if let Ok(mut running) = placements.running.lock() { running.remove(&record.back.id); }
         });
-        if let Ok(mut running) = self.running.lock() { running.insert(id.clone(), task.abort_handle()); }
+        if let Ok(mut running) = self.running.lock() {
+            running.insert(id.clone(), Running { abort: task.abort_handle(), cancel: Arc::new(AtomicBool::new(false)) });
+        }
         Ok(self.bring_back_record(&id).unwrap_or_else(|| fresh_record(computer, directory, id)))
     }
 
@@ -350,7 +355,8 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
     let copy_failed = |why: String| failure(BringCode::CopyFailed, why);
     let unpacked = staging.join("unpacked");
     let (pack_, unpacked_) = (pack.to_owned(), unpacked.clone());
-    let manifest = tokio::task::spawn_blocking(move || pack::unpack(&pack_, &unpacked_)).await
+    let cancel = Arc::new(AtomicBool::new(false));
+    let manifest = tokio::task::spawn_blocking(move || pack::unpack(&pack_, &unpacked_, cancel)).await
         .map_err(|error| copy_failed(error.to_string()))?.map_err(|error| copy_failed(error.to_string()))?;
     if !manifest.git { return Err(failure(BringCode::NotARepository, "It isn't a Git repository there.")); }
     let head = manifest.head.clone().ok_or_else(|| copy_failed("It has no commit there.".into()))?;
