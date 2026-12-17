@@ -1378,22 +1378,13 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
     }));
     let mut line = runs.events();
     let mut pending = runs.asks().pending();
-    let mut ended = runs.asks().ended();
+    let mut ended = Some(runs.asks().ended());
     let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
     let words = hub.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                event = line.recv() => match event {
-                    Ok(event) if event.is_delta() => {}
-                    Ok(event) => {
-                        let (session, kind, data) = event.engine_words();
-                        let sequence = event.sequence();
-                        words.send(AgentEvent { session: session.to_owned(), kind, data, sequence });
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => words.missed(),
-                    Err(broadcast::error::RecvError::Closed) => break,
-                },
+                biased;
                 changed = pending.changed() => {
                     if changed.is_err() {
                         break;
@@ -1410,37 +1401,47 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                     }
                     known = now.keys().cloned().collect();
                 }
+                gone = async {
+                    match &mut ended {
+                        Some(ended) => ended.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => match gone {
+                    Ok(Ended { key, ask, reply }) => {
+                        let (kind, data) = match ask {
+                            Ask::Permission(_) => (
+                                "permission.replied",
+                                serde_json::json!({ "sessionID": key.session.clone(), "requestID": key.client_id(false) }),
+                            ),
+                            Ask::Question(_) => {
+                                let answered = matches!(
+                                    reply,
+                                    Some(Reply::Question(answer))
+                                        if !matches!(answer, Answer::Dismissed { .. } | Answer::Queued { dismissed: true, .. })
+                                );
+                                let id = key.client_id(true);
+                                (
+                                    if answered { "form.replied" } else { "form.cancelled" },
+                                    serde_json::json!({ "id": id, "sessionID": key.session.clone() }),
+                                )
+                            }
+                        };
+                        words.send(AgentEvent { session: key.session, kind, data, sequence: None });
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => words.missed(),
+                    Err(broadcast::error::RecvError::Closed) => ended = None,
+                },
+                event = line.recv() => match event {
+                    Ok(event) if event.is_delta() => {}
+                    Ok(event) => {
+                        let (session, kind, data) = event.engine_words();
+                        let sequence = event.sequence();
+                        words.send(AgentEvent { session: session.to_owned(), kind, data, sequence });
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => words.missed(),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
             }
-        }
-    });
-    // (The work watcher and notices learn of an answer or cancellation from these.)
-    let ask_ended = hub.clone();
-    tokio::spawn(async move {
-        loop {
-            let (key, ask, reply) = match ended.recv().await {
-                Ok(Ended { key, ask, reply }) => (key, ask, reply),
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return,
-            };
-            let (kind, data) = match ask {
-                Ask::Permission(_) => (
-                    "permission.replied",
-                    serde_json::json!({ "sessionID": key.session.clone(), "requestID": key.client_id(false) }),
-                ),
-                Ask::Question(_) => {
-                    let answered = matches!(
-                        reply,
-                        Some(Reply::Question(answer))
-                            if !matches!(answer, Answer::Dismissed { .. } | Answer::Queued { dismissed: true, .. })
-                    );
-                    let id = key.client_id(true);
-                    (
-                        if answered { "form.replied" } else { "form.cancelled" },
-                        serde_json::json!({ "id": id, "sessionID": key.session.clone() }),
-                    )
-                }
-            };
-            ask_ended.send(AgentEvent { session: key.session, kind, data, sequence: None });
         }
     });
     hub
@@ -1637,4 +1638,90 @@ mod tests {
         assert_eq!(reply.data["id"], serde_json::json!(key.client_id(true)));
         assert_eq!(reply.data["sessionID"], serde_json::json!(key.session));
     }
+    #[tokio::test]
+    async fn an_answer_is_not_published_before_its_question() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = Home::new(scratch.path().to_owned()).unwrap();
+        let store = SessionStore::new(scratch.path().join("agents/sessions"));
+        store
+            .create(
+                serde_json::json!({
+                    "id": "ses_ask",
+                    "time": { "created": 1 },
+                    "location": { "directory": scratch.path() },
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap();
+        store
+            .write_messages(
+                "ses_ask",
+                vec![serde_json::json!({
+                    "id": "msg_step",
+                    "type": "assistant",
+                    "time": { "created": 2 },
+                    "content": [{ "type": "tool", "id": "call_1", "name": "bash",
+                        "state": { "status": "running", "input": {} } }],
+                })],
+            )
+            .await
+            .unwrap();
+        let path = scratch.path().join("agents/sessions/ses_ask/messages-v1.sqlite");
+        let blocked = rusqlite::Connection::open(&path).unwrap();
+        let mode: String = blocked
+            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "delete");
+        blocked.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+        let (agents, failures) =
+            ResidentAgents::start(runtime, HashMap::<AgentKind, Arc<dyn kuvo_agents::roster::Factory>>::new())
+                .await
+                .unwrap();
+        assert!(failures.is_empty());
+        let runs = SessionRuns::start(agents, store.clone(), scratch.path().to_owned(), ConfigLocation::Machine);
+        let hub = feed_events(&runs, store);
+        let mut events = hub.subscribe();
+        let turn = runs.asks().for_turn("ses_ask".into(), "turn_1".into());
+        let asked = tokio::spawn(async move {
+            turn.question(QuestionAsk {
+                id: "question_1".into(),
+                title: "Which one?".into(),
+                fields: Vec::new(),
+                tool_call_id: Some("call_1".into()),
+                metadata: Default::default(),
+            })
+            .await
+            .unwrap()
+        });
+        let mut pending = runs.asks().pending();
+        pending.wait_for(|asks| asks.len() == 1).await.unwrap();
+        let key = pending.borrow().keys().next().unwrap().clone();
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        runs.asks().reply(key, Reply::Question(Answer::Submitted(Map::new()))).await.unwrap();
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        drop(blocked);
+        let _ = asked.await.unwrap();
+        let mut seen = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while seen.len() < 2 {
+                if let Ok(event) = events.recv().await
+                    && matches!(event.kind, "form.created" | "form.replied")
+                {
+                    seen.push(event.kind);
+                }
+            }
+        })
+        .await
+        .expect("the question and its answer reached the feed");
+        assert_eq!(seen, ["form.created", "form.replied"]);
+    }
+
 }
