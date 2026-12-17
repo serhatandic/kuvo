@@ -177,6 +177,8 @@ fn remove(home: &Path, name: &str, stamp: &FileStamp) -> io::Result<bool> {
 pub struct Partial {
     stamp: FileStamp,
     reservation: Option<fs::File>,
+    /// A progress event claimed bytes while the empty reservation was still empty.
+    claimed_empty: bool,
 }
 
 fn valid_guid(guid: &str) -> bool {
@@ -216,6 +218,22 @@ impl Partial {
             && self.stamp.created_ns == stamp.created_ns
     }
 
+    /// Chrome can replace its empty reservation with the payload in the instant
+    /// before the completion event, with no later progress event to observe it.
+    fn handed_off(&self, stamp: &FileStamp, received: Option<f64>) -> Option<bool> {
+        let reservation = self.reservation.as_ref()?;
+        let reserved = self.stamp.created_ns?;
+        Some(
+            !self.claimed_empty
+                && stamp.device == self.stamp.device
+                && stamp.created_ns? < reserved
+                && stamp.changed_ns >= reserved
+                && stamp.size > 0
+                && received == Some(stamp.size as f64)
+                && reservation.metadata().ok()?.len() == 0,
+        )
+    }
+
     pub fn observe(
         home: &Path,
         guid: &str,
@@ -236,6 +254,9 @@ impl Partial {
         if let Some(first) = previous {
             if first.matches(&stamp) {
                 if stamp.size == 0 {
+                    if received.is_some_and(|bytes| bytes > 0.) {
+                        first.claimed_empty = true;
+                    }
                     return None;
                 }
             } else {
@@ -256,7 +277,7 @@ impl Partial {
                     return None;
                 }
             }
-            return Some(Self { stamp, reservation: None });
+            return Some(Self { stamp, reservation: None, claimed_empty: false });
         }
         // If the final name already exists beside the empty partial, it
         // cannot be the result of Chrome moving this download into place.
@@ -265,7 +286,7 @@ impl Partial {
             && fs::symlink_metadata(folder.join(guid))
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
         .then_some(file);
-        Some(Self { stamp, reservation })
+        Some(Self { stamp, reservation, claimed_empty: false })
     }
 
     pub fn completed(
@@ -281,15 +302,20 @@ impl Partial {
         let file = open_payload_in(folder, guid).ok()?;
         let stamp = opened_file_stamp(&file).ok()?;
         let created = file.metadata().ok()?.created().ok();
+        let observed = match &partial {
+            Some(first) if first.matches(&stamp) => true,
+            Some(first) => first.handed_off(&stamp, received)?,
+            None => false,
+        };
         if created.is_some_and(|time| time < started)
-            || partial.as_ref().is_some_and(|first| !first.matches(&stamp))
+            || (partial.is_some() && !observed)
         {
             return None;
         }
         // Missing progress, birth time or byte count leaves a usable download
         // with no authority for Storage to remove it.
         let verified =
-            partial.is_some() && created.is_some() && received == Some(stamp.size as f64);
+            observed && created.is_some() && received == Some(stamp.size as f64);
         Some(Completion {
             file,
             verified: verified.then_some(stamp),
