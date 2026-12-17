@@ -397,20 +397,21 @@ test("a letter from another computer honors now and explicitly queued delivery",
 }, async t => {
   const { lab, labCall, tool } = await joined(t, ({ lab }) => {
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
-    lab.agents.script("Check now.", [{ until: "letter-done" }]);
+    lab.agents.script("Check now.", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Heard now." } } }]);
   });
-  await begin(lab, labCall, "ses_docs", "Being busy", [{ until: "busy-done" }]);
+  await begin(lab, labCall, "ses_docs", "Being busy", [{ until: "busy-done" }, { until: "letter-done" }]);
   await until(async () => (await tool("list_agents")).text.includes("address: ses_docs"), "Lab did not announce Docs", 60000, 250);
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
-  await until(async () => {
-    const pending = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
-    return pending.json?.items?.some(item => JSON.stringify(item).includes("Check now."));
-  }, "The letter never entered the waiting line", 60000, 250);
+  // The running agent takes a "now" letter at its next step, without a new prompt.
+  await until(() => lab.agents.sent("_x.ai/interject").some(message => message.params.text.includes("Check now.")),
+    () => "The now letter never reached the running turn: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   assert.equal(lab.agents.prompts().some(text => text.endsWith("Check now.")), false);
   lab.agents.go("busy-done");
-  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")), () => "The letter did not go after the native turn finished: " + JSON.stringify({ prompts: lab.agents.prompts(), cancellations: lab.agents.sent("session/cancel") }), 60000, 250);
+  await until(() => lab.agents.heard().some(line => line.steeredInto?.text.includes("Check now.")),
+    () => "The now letter was never taken at its next step: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
+  assert.equal(lab.agents.prompts().some(text => text.endsWith("Check now.")), false);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);
