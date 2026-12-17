@@ -522,13 +522,16 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
   const session = "ses_claude_held_switch", route = `kuvo/agents/api/session/${session}`;
   seedSession(home, session);
   const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
-  write(path.join(here.env.HOME, "claude-script.json"), JSON.stringify({ "ask me before the update": [
-    canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
-    { reply: "q1", allow: [
+  write(path.join(here.env.HOME, "claude-script.json"), JSON.stringify({
+    "ask me before the update": [
+      canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
+      { reply: "q1" }, result(["$UUID"]),
+    ],
+    "Tea or coffee?": [
       { type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" },
       result(["$UUID"]),
-    ] },
-  ] }));
+    ],
+  }));
   const shell = path.join(home, "bin/kuvo-start");
   const serve = path.join(run, "serve.json");
   let started, judge, resident;
@@ -618,10 +621,11 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
       () => `its question should still be waiting\n${JSON.stringify(seen).slice(0, 3000)}\n${log()}`, 60000);
     const replied = await request(second, "POST", `${route}/form/${encodeURIComponent(still.id)}/reply`, { answer: { q0: "Tea" } }, headers);
     assert.equal(replied.status, 200, replied.text);
-    const rows = await until(async () => { const all = await transcript(second, route); return all.at(-1)?.outcome === "succeeded" && all; },
+    const answer = row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.");
+    const rows = await until(async () => { const all = await transcript(second, route); return all.some(answer) && all.at(-1)?.outcome === "succeeded" && all; },
       () => `the turn should finish after its answer\n${log()}`, 20000);
-    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"]);
-    assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
+    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded", "succeeded"]);
+    assert.ok(rows.some(answer));
     resident = second;
   } finally {
     write(path.join(run, "off"), "");

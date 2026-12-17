@@ -148,8 +148,8 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   const color = await until(async () => (await asks("ses_docs")).find(ask => ask.kind !== "permission"), "Docs never asked its question.", 20000);
   assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: color.id, answer: "Blue", reason: "The brand's." }),
     { text: "Answered \"Docs\".", isError: false });
-  const heard = await until(() => answers("_x.ai/ask_user_question")[0], "Docs never heard the answer.", 20000);
-  assert.deepEqual(heard.result?.answers, { "Which color?": ["Blue"] });
+  await until(() => lab.agents.sent("session/prompt").some(message => message.params.prompt.some(({ text = "" }) => text.includes("Which color?") && text.includes("Blue"))),
+    "Docs never heard the answer.", 20000);
   // Summarized from there, by its agent, once it has run.
   const compacted = await tool("compact_session", { session: "ses_docs" });
   assert.equal(compacted.isError, false, compacted.text);
