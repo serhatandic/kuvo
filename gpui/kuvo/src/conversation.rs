@@ -19,7 +19,7 @@ use gpui::{
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
 use crate::settings::sign_in::{SignIn, Closed};
-use kuvo_box::queue::{Item, Queue};
+use kuvo_box::queue::{Item, ItemDelivery, Queue};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
@@ -1123,7 +1123,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
+                from: None, on: "sending".into(), delivery: ItemDelivery::Queue, held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
                 actions: offer.as_ref().map(|offer| offer.actions.clone()), shown_in: offer.as_ref().map(|offer| offer.shown_in.clone()), from_session: None,
             })
             .collect()
