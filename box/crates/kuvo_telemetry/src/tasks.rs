@@ -110,10 +110,3 @@ pub(crate) fn forget(store: &Store) {
         *waiting = None;
     }
 }
-
-#[cfg(test)]
-pub(crate) fn reload_for_test() {
-    if let Ok(mut waiting) = WAITING.lock() {
-        *waiting = None;
-    }
-}
