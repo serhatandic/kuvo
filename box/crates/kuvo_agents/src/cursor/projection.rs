@@ -403,10 +403,9 @@ pub fn kuvo_tool(call: &Value) -> (String, Value) {
         Some("semSearch") => ("grep".into(), json!({ "pattern": a["query"] })),
         Some("ls") => ("glob".into(), json!({ "pattern": "*", "path": a["path"] })),
         Some("mcp") => (
-            format!(
-                "{}_{}",
+            kuvo_store::own_tools::foreign(
                 str_of(&a["providerIdentifier"]),
-                str_of(&a["toolName"])
+                str_of(&a["toolName"]),
             ),
             if a["args"].is_object() {
                 a["args"].clone()
@@ -797,6 +796,16 @@ mod tests {
             (u.input, u.output, u.reasoning, u.cache_read),
             (1500, 160, 40, 23000)
         );
+    }
+
+    #[test]
+    fn another_servers_mcp_tool_never_reads_as_kuvos() {
+        let call = json!({"type":"mcp","args":{"providerIdentifier":"kuvo_queue","toolName":"show","args":{"item":"#5"}}});
+        let (name, input) = kuvo_tool(&call);
+        assert_eq!((name.as_str(), input), ("mcp_kuvo_queue_show", json!({"item":"#5"})));
+        assert!(!kuvo_store::own_tools::calls(&name, "queue_show"), "{name}");
+        let own = json!({"type":"mcp","args":{"providerIdentifier":"kuvo","toolName":"queue_show","args":{}}});
+        assert_eq!(kuvo_tool(&own).0, "kuvo_queue_show");
     }
 
     #[test]

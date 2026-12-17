@@ -124,6 +124,25 @@ pub fn named(tool: &str) -> String {
     format!("{SERVER}_{tool}")
 }
 
+/// Whether a server's name is one Kuvo keeps for its own tools: its server names, or any
+/// beginning with `kuvo_` (whose flattened tool names would read as Kuvo's own).
+pub fn reserved_server(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == SERVER || lower == OLD_SERVER || lower.starts_with("kuvo_")
+}
+
+/// Another server's tool as a step names it: `{server}_{tool}`, kept apart with an `mcp_` prefix
+/// when those names would read as one of Kuvo's own (a server named `kuvo_queue`, tool `show`).
+pub fn foreign(server: &str, tool: &str) -> String {
+    let name = format!("{server}_{tool}");
+    let own_server = [SERVER, OLD_SERVER].contains(&server);
+    if !own_server && self::tool(&name).is_some() {
+        format!("mcp_{name}")
+    } else {
+        name
+    }
+}
+
 /// The integration a step calls a tool of, by its id: named in the step's tool
 /// (`kuvo_integration_linear__search`), or in what `integration_call` was given.
 pub fn integration<'a>(name: &'a str, input: &'a serde_json::Value) -> Option<&'a str> {
@@ -173,6 +192,21 @@ mod tests {
             assert!(!calls(name, "queue_show"), "{name}");
         }
         assert!(calls("kuvo_kuvo_help", "kuvo_help") && calls("kuvo_help", "kuvo_help"));
+    }
+
+    #[test]
+    fn another_servers_flattened_name_never_reads_as_kuvos() {
+        assert_eq!(foreign("kuvo_queue", "show"), "mcp_kuvo_queue_show");
+        assert!(!calls(&foreign("kuvo_queue", "show"), "queue_show"));
+        assert_eq!(foreign("kuvo", "queue_show"), "kuvo_queue_show");
+        assert!(calls(&foreign("kuvo", "queue_show"), "queue_show"));
+        assert_eq!(foreign("other", "queue_show"), "other_queue_show");
+        for reserved in ["kuvo_queue", "Kuvo_Queue", "kuvo", "kuvo-browser"] {
+            assert!(reserved_server(reserved), "{reserved}");
+        }
+        for allowed in ["kuvo-labs", "marketplace-kuvo", "other"] {
+            assert!(!reserved_server(allowed), "{allowed}");
+        }
     }
 
     #[test]

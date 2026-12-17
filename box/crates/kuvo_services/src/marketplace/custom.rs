@@ -459,7 +459,7 @@ impl MarketplaceService {
         let valid = if action == "remove-local" {
             removable_local_name(&server)
         } else {
-            valid_local_name(&server)
+            valid_local_name(&server) && !kuvo_store::own_tools::reserved_server(&server)
         };
         let managed_taken = !removable_local_name(&server) || integrations.iter().any(|i| i.id == server);
         if !valid || (action == "remove-local" && managed_taken) {

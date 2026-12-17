@@ -225,7 +225,7 @@ async fn checked(
             .collect::<String>();
         let warning = if id.is_empty() && !typed.is_empty() {
             Some("A name needs a letter or a number.".into())
-        } else if [kuvo_store::own_tools::SERVER, kuvo_store::own_tools::OLD_SERVER].contains(&id.as_str()) {
+        } else if kuvo_store::own_tools::reserved_server(&id) {
             Some("Kuvo Code uses that name for its own tools.".into())
         } else if let Some(title) = known.integrations.get(&id) {
             Some(format!(
