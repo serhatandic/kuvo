@@ -381,6 +381,18 @@ impl QueueStore {
         Ok((!self.get(session).await?.pending_archive()).then_some(permit))
     }
 
+    /// The queue's state as a stable token, for a manual archive/unarchive's `was`.
+    pub(crate) async fn archive_state(&self, session: &str) -> io::Result<String> {
+        Ok(self.get(session).await?.archive_state())
+    }
+
+    /// Hold the queue's writer permit and read the state it guards together.
+    pub(crate) async fn archive_guard_state(&self, session: &str) -> io::Result<(OwnedSemaphorePermit, String)> {
+        let permit = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
+        let state = self.get(session).await?.archive_state();
+        Ok((permit, state))
+    }
+
     /// For deleting `sessions` together: none while anything waits in one's queue. No queue is
     /// written from here until the answer is told whether they go (or is dropped): a message that
     /// comes meanwhile waits, and is then kept, or refused if its conversation goes. The writer
@@ -796,6 +808,10 @@ impl Queue {
         !self.held.is_empty() || !self.waiting.is_empty()
             || self.arriving.values().any(|until| *until > disk::now())
             || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
+    }
+
+    pub(crate) fn archive_state(&self) -> String {
+        hex::encode(Sha256::digest(serde_json::to_vec(self).unwrap_or_default()))
     }
 
     /// The agent must leave queued messages for this queue to select whenever it

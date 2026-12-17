@@ -909,7 +909,9 @@ impl Archivable {
 
 impl AgentSessionSource for Archivable {
     fn inventory(&self) -> AgentSessionRead<'_> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async {
+            Ok(vec![crate::AgentSessionRow { header: self.0.lock().unwrap().clone(), running: false }])
+        })
     }
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
@@ -934,8 +936,108 @@ impl AgentSessionSource for Archivable {
     }
 }
 
+/// A conversation whose stop waits, showing the queue guard is released before it.
+struct StoppingArchive {
+    header: std::sync::Mutex<Map<String, Value>>,
+    stopping: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl StoppingArchive {
+    fn new() -> Self {
+        Self {
+            header: std::sync::Mutex::new(
+                json!({
+                    "id": SESSION, "title": "Open", "location": { "directory": "/nowhere" },
+                    "time": { "created": 1, "updated": 1 },
+                    "metadata": { "kuvo.archived": false }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+            stopping: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl AgentSessionSource for StoppingArchive {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async {
+            Ok(vec![crate::AgentSessionRow { header: self.header.lock().unwrap().clone(), running: false }])
+        })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.header.lock().unwrap().clone())) })
+    }
+
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        patch: crate::AgentSessionPatch,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(None);
+            }
+            let mut header = self.header.lock().unwrap();
+            if let Some(metadata) = patch.metadata {
+                header.insert("metadata".into(), Value::Object(metadata));
+            }
+            Ok(Some(header.clone()))
+        })
+    }
+
+    fn stop_if_waiting<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.stopping.notify_one();
+            self.release.notified().await;
+            Ok(true)
+        })
+    }
+}
+
+/// The queue writer permit is let go once the header is written, not while stopping waits.
+#[tokio::test]
+async fn archiving_releases_the_queue_guard_before_stopping_the_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(StoppingArchive::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        "kuvo/sessions/deletes",
+        json!({"sessions": [SESSION], "each": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let was = said["each"][SESSION]["was"].clone();
+    let path = format!("kuvo/sessions/{SESSION}/archive");
+    let archive = call(
+        &dispatcher,
+        Method::POST,
+        &path,
+        json!({"archived": true, "was": was}),
+    );
+    let queue_edit = async {
+        agents.stopping.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), engine.queues.put(SESSION, |state| state.paused = true))
+            .await
+            .expect("the queue writer was held through stopping")
+            .unwrap();
+        agents.release.notify_one();
+    };
+    let ((status, said), ()) = tokio::join!(archive, queue_edit);
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(agents.header.lock().unwrap()["metadata"]["kuvo.archived"], json!(true));
+}
+
 /// A message entering a paused queue changes an archived conversation's revision for
-/// Unarchive as it does for Delete: an action read before it is refused, leaving it archived.
+/// Unarchive as it does for Delete: a read taken before it is refused, leaving it archived;
+/// a fresh read taken while the message waits unarchives and releases it.
 #[tokio::test]
 async fn unarchiving_with_a_revision_from_before_a_message_enters_the_paused_queue_is_refused() {
     let home = tempfile::tempdir().unwrap();
@@ -943,23 +1045,36 @@ async fn unarchiving_with_a_revision_from_before_a_message_enters_the_paused_que
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let dispatcher = routes(&engine);
     let path = format!("kuvo/sessions/{SESSION}/archive");
+    let read = || async {
+        let (status, said) = call(
+            &dispatcher,
+            Method::POST,
+            "kuvo/sessions/deletes",
+            json!({"sessions": [SESSION], "each": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        said["each"][SESSION]["was"].clone()
+    };
+    let before = read().await;
     keep(&engine, SESSION, "msg_waiting").await;
     let (status, said) = call(
         &dispatcher,
         Method::POST,
         &path,
-        json!({"archived": false, "was": {"archived": true, "updated": 1}}),
+        json!({"archived": false, "was": before}),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{said}");
     assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(true));
-    // With the queue empty the same revision unarchives it.
-    engine.queues.discard(SESSION).await.unwrap();
+    // A fresh read includes the queue state while the message waits, so Unarchive goes through.
+    let waiting = read().await;
+    assert_ne!(waiting["queue"], before["queue"]);
     let (status, said) = call(
         &dispatcher,
         Method::POST,
         &path,
-        json!({"archived": false, "was": {"archived": true, "updated": 1}}),
+        json!({"archived": false, "was": waiting}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{said}");
