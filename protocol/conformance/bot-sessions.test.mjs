@@ -185,10 +185,9 @@ describe("a bot and the sessions it starts", () => {
     assert.match(short.text, /Part 3 has no answer/);
     const answer = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "sqlite", Features: ["Auth", "Billing"], 3: "Call it Lagoon" }) });
     assert.equal(answer.isError, false, answer.text);
-    const response = (await answered("ask3")).response;
-    assert.equal(response.behavior, "allow", JSON.stringify(response));
-    assert.deepEqual(response.updatedInput.answers, { "Which database?": "SQLite", "Which features?": "Auth, Billing", "What's it called?": "Call it Lagoon" });
-    await claude.idles(session, 1);
+    const expected = "Which database?\nSQLite\n\nWhich features?\nAuth, Billing\n\nWhat's it called?\nCall it Lagoon";
+    await until(() => said().some(text => text === expected), () => `The answer never reached it:\n${said().slice(-4).join("\n---\n")}`, 20000, 100);
+    await claude.idles(session, 2);
   });
 
   test("a Claude output watch never holds a report or counts as another process", async () => {
@@ -242,7 +241,7 @@ describe("a bot and the sessions it starts", () => {
     assert.ok((await claude.work()).sessions[session], "the build still runs");
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Yes" })).isError, false);
-    assert.deepEqual((await answered("askbg")).response.updatedInput.answers, { "Ship it now?": "Yes" });
+    await until(() => said().some(text => text === "Ship it now?\nYes"), () => `The answer never reached it:\n${said().slice(-4).join("\n---\n")}`, 20000, 100);
     const report = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "The report waited for the build.", 20000, 100);
     assert.match(report, /Waiting on the build[.][\s\S]*cargo build --release/);
     assert.match((await tool("list_sessions", {})).text, /finished .*cargo build --release/);
@@ -357,7 +356,7 @@ describe("a bot and the sessions it starts", () => {
     assert.match(wake, /Which lane\?/);
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go on", answer: "Wait" })).isError, false);
-    assert.deepEqual((await answered("askAgain")).response.updatedInput.answers, { "Which lane?": "Wait" });
+    await until(() => said().some(text => text === "Which lane?\nWait"), () => `The answer never reached it:\n${said().slice(-4).join("\n---\n")}`, 20000, 100);
   });
 
   test("its turn's end reaches the bot with its whole final message", async () => {
@@ -820,7 +819,7 @@ describe("a session's report, and what it left running", () => {
 // bot, read again from the sessions themselves.
 describe("a bot whose box hears none of its sessions' events", () => {
   const h = botHarness({ KUVO_TEST_AGENT_EVENTS_UNHEARD: "1" });
-  const { tool, wakes, start, answered } = h;
+  const { tool, said, wakes, start, answered } = h;
 
   test("a question its session asks still reaches the bot", async () => {
     const session = await start("Ask unheard", [
@@ -832,7 +831,7 @@ describe("a bot whose box hears none of its sessions' events", () => {
     assert.match(wake, /Which way\?/);
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Left" })).isError, false);
-    assert.deepEqual((await answered("askUnheard")).response.updatedInput.answers, { "Which way?": "Left" });
+    await until(() => said().some(text => text === "Which way?\nLeft"), () => `The answer never reached it:\n${said().slice(-4).join("\n---\n")}`, 20000, 100);
   });
 
   test("its turn's end still reaches the bot", async () => {

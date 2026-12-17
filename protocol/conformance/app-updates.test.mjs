@@ -292,14 +292,20 @@ test("an app that hangs as it opens is ended and goes back, and an agent's turn 
   pc.look();
   const box = await pc.on("0.8.1");
   await pc.becomes("0.8.1");
-  // A turn that waits on its question, held by the new Kuvo.
+  // Its question is held by the new Kuvo; its answer goes on after the app goes back.
   const session = "ses_app_goes_back", route = `kuvo/agents/api/session/${session}`;
   seedSession(pc.home, session);
   const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
-  write(path.join(pc.env.HOME, "claude-script.json"), JSON.stringify({ "ask me": [
-    canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
-    { reply: "q1", allow: [{ type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" }, result(["$UUID"])] },
-  ] }));
+  write(path.join(pc.env.HOME, "claude-script.json"), JSON.stringify({
+    "ask me": [
+      canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
+      { reply: "q1" }, result(["$UUID"]),
+    ],
+    "Tea or coffee?": [
+      { type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" },
+      result(["$UUID"]),
+    ],
+  }));
   assert.equal((await request(box, "POST", route + "/prompt", { id: "msg_app_back", text: "ask me" }, headers)).status, 200);
   const forms = async () => (await request(box, "GET", route + "/form", undefined, headers)).json?.data ?? [];
   const [question] = await until(async () => { const open = await forms(); return open.length && open; }, () => `the turn should wait on its question\n${pc.log()}`);
@@ -318,8 +324,9 @@ test("an app that hangs as it opens is ended and goes back, and an agent's turn 
   await old.began();
   pc.say(old);
   assert.equal((await request(box, "POST", `${route}/form/${encodeURIComponent(question.id)}/reply`, { answer: { q0: "Tea" } }, { ...headers, "x-kuvo-from": "app" })).status, 200);
-  const rows = await until(async () => { const all = await transcript(box, route); return all.at(-1)?.outcome === "succeeded" && all; }, () => `the turn should finish\n${pc.log()}`, 20000);
-  assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
+  const answer = row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.");
+  const rows = await until(async () => { const all = await transcript(box, route); return all.some(answer) && all.at(-1)?.outcome === "succeeded" && all; }, () => `the turn should finish\n${pc.log()}`, 20000);
+  assert.ok(rows.some(answer));
 });
 
 test("an app a person closes before it's ready, or that nobody opens, isn't taken for a broken one", { timeout: 240000 }, async t => {
