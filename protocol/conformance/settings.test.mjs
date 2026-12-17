@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and stored records.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -2687,7 +2687,13 @@ const permissionsBox=async(t,name)=>{
   const ask=box.connect(record);
   const page=async()=>{const r=await ask("GET","kuvo/settings/permissions");assert.equal(r.status,200,r.text);return r.json;};
   const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/permissions",{row:r.id,value,was});
-  const rules=value=>value===undefined?JSON.parse(readFileSync(file,"utf8")).permissions:write(file,JSON.stringify({permissions:value}));
+  const rules=value=>{
+    if(value===undefined)return JSON.parse(readFileSync(file,"utf8")).permissions;
+    // Replace atomically so the followed page never sees a half-written settings file.
+    const next=file+".next";
+    write(next,JSON.stringify({permissions:value}));
+    renameSync(next,file);
+  };
   const approval=path.join(box.home,"box/approval.json");
   const kept=()=>existsSync(approval)?readFileSync(approval,"utf8"):null;
   return {box,record,ask,page,change,rules,file,approval,kept};
@@ -2788,7 +2794,8 @@ test("Permissions picking what applies with no rule writes none, so Plan mode's 
     assert.equal(row((await frames.next()).value,"when-webfetch").value,"allow");
     rules([{action:"webfetch",resource:"*",effect:"deny"}]);
     let next;
-    do { next=(await frames.next()).value; } while(row(next,"when-webfetch").value!=="deny");
+    do { next=(await frames.next()).value; } while(row(next,"when-webfetch")?.value!=="deny");
+    assert.equal(row(next,"when-webfetch").value,"deny");
   } finally { events.close(); }
 });
 
