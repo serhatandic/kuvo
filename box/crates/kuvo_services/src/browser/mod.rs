@@ -4,6 +4,7 @@ mod history;
 mod help;
 pub mod identity;
 pub mod install;
+mod locale;
 pub mod manager;
 mod settings;
 pub mod tools;

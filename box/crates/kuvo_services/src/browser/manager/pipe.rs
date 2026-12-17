@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::super::identity::{Host, Identity};
+use super::super::locale::PageLocale;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +56,7 @@ pub(super) struct Pipe {
     finished: watch::Receiver<bool>,
     identity: Option<Arc<Identity>>,
     desktop: Desktop,
+    locale: Arc<PageLocale>,
 }
 impl Pipe {
     /// How this browser names itself, from the version it reported at launch.
@@ -99,17 +101,28 @@ impl Pipe {
         }
     }
     /// Makes one page say it is regular Chrome in its requests and `navigator.userAgentData` (the
-    /// browser's own launch argument has no client hints, and a page's is its own).
+    /// browser's own launch argument has no client hints, and a page's is its own), and ask for
+    /// this computer's languages.
     pub async fn present_as_chrome(&self, session: &str) -> io::Result<()> {
         if let Some(identity) = self.identity() {
-            self.call(
-                "Emulation.setUserAgentOverride",
-                identity.page_override(),
-                Some(session),
-            )
-            .await?;
+            let mut params = identity.page_override();
+            if let Some(languages) = self.locale.accept_language() {
+                params["acceptLanguage"] = languages.into();
+            }
+            self.call("Emulation.setUserAgentOverride", params, Some(session))
+                .await?;
         }
         self.work_area(session).await
+    }
+    /// The page as a PDF, on this computer's paper.
+    pub async fn print(&self, session: &str) -> io::Result<Value> {
+        self.call_for(
+            "Page.printToPDF",
+            self.locale.print_settings(),
+            Some(session),
+            Duration::from_secs(60),
+        )
+        .await
     }
     pub async fn call(
         &self,
@@ -151,8 +164,13 @@ impl Pipe {
         drop(guard);
         result
     }
-    pub async fn launch(home: &Path, build: &Path, sandbox: bool) -> io::Result<Self> {
-        platform::launch(home, build, sandbox).await
+    pub async fn launch(
+        home: &Path,
+        build: &Path,
+        sandbox: bool,
+        locale: &PageLocale,
+    ) -> io::Result<Self> {
+        platform::launch(home, build, sandbox, locale).await
     }
 }
 struct Pending {
@@ -175,11 +193,16 @@ mod platform {
     const MAX_FRAME: usize = 80 << 20;
     /// Starts Chrome naming itself as regular Chrome, so workers and every first request say so.
     /// The pinned version is on disk; Chrome's own answer decides, and a different one restarts it.
-    pub async fn launch(home: &Path, build: &Path, sandbox: bool) -> io::Result<Pipe> {
+    pub async fn launch(
+        home: &Path,
+        build: &Path,
+        sandbox: bool,
+        locale: &PageLocale,
+    ) -> io::Result<Pipe> {
         let host = Host::current();
         let pinned = files::text_of(&build.join("chromium-version"))
             .and_then(|version| Identity::of(version.trim(), &host));
-        let (pipe, product) = start(home, build, sandbox, pinned.as_ref()).await?;
+        let (pipe, product) = start(home, build, sandbox, pinned.as_ref(), locale).await?;
         let real = Identity::version_in(&product).and_then(|version| Identity::of(version, &host));
         if real == pinned {
             return Ok(Pipe {
@@ -188,7 +211,7 @@ mod platform {
             });
         }
         pipe.stop_and_wait().await;
-        let (pipe, _) = start(home, build, sandbox, real.as_ref()).await?;
+        let (pipe, _) = start(home, build, sandbox, real.as_ref(), locale).await?;
         Ok(Pipe {
             identity: real.map(Arc::new),
             ..pipe
@@ -199,6 +222,7 @@ mod platform {
         build: &Path,
         sandbox: bool,
         identity: Option<&Identity>,
+        locale: &PageLocale,
     ) -> io::Result<(Pipe, String)> {
         let browser = home.join("browser");
         let profile = browser.join("profile");
@@ -245,6 +269,7 @@ mod platform {
         if let Some(identity) = identity {
             args.push(identity.launch_argument().into());
         }
+        args.extend(locale.launch_arguments().into_iter().map(std::ffi::OsString::from));
         args.push("about:blank".into());
         spawn.args = args;
         for name in [
@@ -335,6 +360,7 @@ mod platform {
             finished: done,
             identity: None,
             desktop,
+            locale: Arc::new(locale.clone()),
         };
         tokio::spawn(run(child, input, output, commands, events, stop, finished));
         let version = pipe
@@ -426,6 +452,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kuvo_os::locale::{Facts, Paper};
     use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -517,6 +544,108 @@ mod tests {
         copy
     }
 
+    fn locale(languages: &[&str], paper: Option<Paper>) -> PageLocale {
+        let languages = languages.iter().map(|tag| (*tag).to_owned()).collect();
+        PageLocale::of(Facts { languages, paper }, None)
+    }
+
+    /// A stand-in for Chrome on its DevTools pipe, which keeps what it was started with and asked.
+    #[cfg(unix)]
+    const CHROME: &str = r#"
+use strict;
+use IO::Handle;
+$/ = "\0";
+open(my $kept, '>', "$0.asked") or die;
+open(my $in, '<&=', 3) or die;
+open(my $out, '>&=', 4) or die;
+$_->autoflush(1) for $kept, $out;
+print $kept "$_\n" for @ARGV;
+while (my $request = <$in>) {
+    chomp $request;
+    print $kept "$request\n";
+    my ($id) = $request =~ /"id":(\d+)/;
+    print $out "{\"id\":$id,\"result\":{\"product\":\"Chrome/158.0.8127.91\"}}\0";
+}
+"#;
+
+    /// What Chrome is started with, and asked as a page opens and is saved as a PDF: the launch
+    /// arguments, the page's override and the print settings.
+    #[cfg(unix)]
+    async fn asked_of_chrome(locale: &PageLocale) -> Option<(Vec<String>, Value, Value)> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let Some(perl) = ["/usr/bin/perl", "/bin/perl"]
+            .into_iter()
+            .find(|path| Path::new(path).exists())
+        else {
+            eprintln!("skipped: no perl to stand in for Chrome");
+            return None;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let (home, build) = (folder.path().join("home"), folder.path().join("build"));
+        fs::create_dir_all(home.join("run")).unwrap();
+        fs::create_dir_all(&build).unwrap();
+        fs::write(build.join("chromium-version"), "158.0.8127.91\n").unwrap();
+        let chrome = build.join("chrome");
+        fs::write(&chrome, format!("#!{perl}\n{CHROME}")).unwrap();
+        fs::set_permissions(&chrome, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let pipe = Pipe::launch(&home, &build, true, locale).await.unwrap();
+        pipe.present_as_chrome("page").await.unwrap();
+        pipe.print("page").await.unwrap();
+        pipe.stop_and_wait().await;
+
+        let asked = fs::read_to_string(build.join("chrome.asked")).unwrap();
+        let (requests, arguments): (Vec<_>, Vec<_>) =
+            asked.lines().partition(|line| line.starts_with('{'));
+        let params = |method: &str| {
+            requests
+                .iter()
+                .map(|request| serde_json::from_str::<Value>(request).unwrap())
+                .find(|request| request["method"] == method)
+                .unwrap_or_else(|| panic!("{method} wasn't asked: {asked}"))["params"]
+                .clone()
+        };
+        Some((
+            arguments.into_iter().map(str::to_owned).collect(),
+            params("Emulation.setUserAgentOverride"),
+            params("Page.printToPDF"),
+        ))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pages_and_pdfs_take_the_computers_languages_and_paper() {
+        let american = locale(&["es-US", "en-US"], Some(Paper::Letter));
+        let Some((arguments, page, pdf)) = asked_of_chrome(&american).await else {
+            return;
+        };
+        for expected in ["--lang=es-US", "--accept-lang=es-US,es,en-US,en"] {
+            assert!(arguments.iter().any(|one| one == expected), "{expected}: {arguments:?}");
+        }
+        assert_eq!(page["acceptLanguage"], "es-US,es,en-US,en");
+        // The page is still named as Chrome.
+        assert!(page["userAgent"].as_str().unwrap().contains("Chrome/158.0.0.0"), "{page}");
+        assert_eq!((&pdf["paperWidth"], &pdf["paperHeight"]), (&json!(8.5), &json!(11.0)));
+        // A page's own CSS size comes before the computer's paper.
+        assert_eq!(pdf["preferCSSPageSize"], true);
+
+        let german = locale(&["de-DE"], Some(Paper::A4));
+        let (_, page, pdf) = asked_of_chrome(&german).await.unwrap();
+        assert_eq!(page["acceptLanguage"], "de-DE,de");
+        assert_eq!((&pdf["paperWidth"], &pdf["paperHeight"]), (&json!(8.27), &json!(11.69)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_computer_that_says_nothing_keeps_chromes_languages_and_a4() {
+        let Some((arguments, page, pdf)) = asked_of_chrome(&locale(&[], None)).await else {
+            return;
+        };
+        assert!(!arguments.iter().any(|one| one.starts_with("--lang") || one.starts_with("--accept-lang")), "{arguments:?}");
+        assert!(page.get("acceptLanguage").is_none(), "{page}");
+        assert_eq!(pdf["paperWidth"], 8.27);
+    }
+
     /// Real headless Chrome, a profile of its own in a temporary home: a page, its workers, its
     /// frames, its popups and its requests never say "Headless", and name the browser's real
     /// version. `pinned` is what the build's `chromium-version` says (`None`: the build's own).
@@ -536,7 +665,9 @@ mod tests {
             None => build,
         };
         let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
-        let pipe = Pipe::launch(&home, &build, sandbox).await.unwrap();
+        let pipe = Pipe::launch(&home, &build, sandbox, &locale(&["tr-TR", "en-US"], None))
+            .await
+            .unwrap();
         let _cleanup = Cleanup(pipe.clone(), home.clone());
         let identity = pipe.identity().expect("the browser's identity").clone();
         let real = pipe.call("Browser.getVersion", json!({}), None).await.unwrap();
@@ -607,6 +738,10 @@ mod tests {
             reports.push((name, evaluate(&pipe, &session, script).await));
         }
         assert_eq!(evaluate(&pipe, &session, "fetch('/echo').then(r => r.status)").await, 200);
+        assert_eq!(
+            evaluate(&pipe, &session, "navigator.languages").await,
+            json!(["tr-TR", "tr", "en-US", "en"])
+        );
         // A popup's first request is made before anything can be applied to it.
         evaluate(&pipe, &session, "window.open('/popup') && true").await;
         for _ in 0..100 {
@@ -655,6 +790,11 @@ mod tests {
         assert_eq!(header(&popup.1, "user-agent").as_deref(), Some(identity.user_agent.as_str()));
         if let Some(hints) = header(&popup.1, "sec-ch-ua") {
             assert!(!hints.contains("Headless"), "popup: {hints}");
+        }
+        for path in ["/", "/popup"] {
+            let (_, request) = requests.iter().find(|(seen, _)| seen == path).unwrap();
+            let languages = header(request, "accept-language").unwrap_or_default();
+            assert!(languages.starts_with("tr-TR,tr;q="), "{path}: {languages}");
         }
         eprintln!("popup first request Sec-CH-UA: {:?}", header(&popup.1, "sec-ch-ua"));
     }

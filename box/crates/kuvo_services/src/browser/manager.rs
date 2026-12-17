@@ -13,6 +13,7 @@ mod view;
 pub(crate) use prompts::client as is_manual_view_client;
 pub use sites::Sites;
 
+use super::locale::PageLocale;
 use super::{downloads, install::Installer};
 use access::Access;
 pub use asks::BrowserAsks;
@@ -317,9 +318,10 @@ impl Living {
         let download_folder = downloads::folder(&home)?;
         files::create_private_dirs(&download_folder)?;
         let passkey_event = passkeys::event_name()?;
+        let locale = PageLocale::current();
         // Chrome's sandbox refuses the superuser.
         let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
-        let pipe = match Pipe::launch(&home, &build, sandbox).await {
+        let pipe = match Pipe::launch(&home, &build, sandbox, &locale).await {
             Ok(pipe) => pipe,
             // Linux may have no sandbox to give; Chrome says so in its log.
             Err(first) if sandbox && !kuvo_os::platform::ON_WINDOWS => {
@@ -327,7 +329,7 @@ impl Living {
                 let without = log.contains("No usable sandbox")
                     || log.contains("SUID sandbox")
                     || log.contains("user namespace");
-                Pipe::launch(&home, &build, !without)
+                Pipe::launch(&home, &build, !without, &locale)
                     .await
                     .map_err(|_| first)?
             }
