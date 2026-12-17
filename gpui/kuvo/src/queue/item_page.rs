@@ -1052,9 +1052,7 @@ impl QueueView {
         let sending_key = reply.clone().unwrap_or_else(|| "comment".into());
         let sending = self.page.sending.contains(&sending_key);
         let attaching = composer.read(cx).item_attaching();
-        let drafts = attachments::drafts(composer.read(cx));
-        let cards = self.attachment_cards(cx);
-        let files = drafts.iter().map(|file| { self.load_attachment(file, false, cx); cards.draw(file, 160., 90., None, cx) }).collect::<Vec<_>>();
+        let files = composer.update(cx, |composer, cx| composer.attachments(cx));
         let (pick, send) = (composer.clone(), reply.clone());
         let top = reply.is_none();
         let selector = format!("{key}-box");
@@ -1079,7 +1077,7 @@ impl QueueView {
                 .child(div().debug_selector({ let key = key.to_owned(); move || format!("{key}-send") }).child(
                     Button::icon_only(SharedString::from(format!("{key}-send")), IconName::ArrowUp, "Send").style(ButtonStyle::Secondary).pill().size(ButtonSize::Small).tooltip_keys("⌘↵").loading(sending)
                         .on_click(cx.listener(move |this, _, _, cx| this.send_comment(send.clone(), cx))))))
-            .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().gap(space::S2).children(files)))
+            .children(files)
             .into_any_element()
     }
 

@@ -768,6 +768,86 @@ pub enum Decision {
     Reject,
 }
 
+/// A permission ask's answer: what to do, and the words a denial carries to the agent.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PermissionReply {
+    pub decision: Decision,
+    pub message: Option<String>,
+}
+
+impl std::fmt::Debug for PermissionReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.message {
+            Some(words) => write!(f, "{:?}({} chars)", self.decision, words.chars().count()),
+            None => write!(f, "{:?}", self.decision),
+        }
+    }
+}
+
+/// The most characters a denial carries to an agent.
+const MAX_DENIAL_CHARS: usize = 2_000;
+
+impl PermissionReply {
+    pub fn new(decision: Decision) -> Self {
+        Self { decision, message: None }
+    }
+
+    /// A denial with the words the agent should hear, if any, trimmed and capped at 2,000
+    /// characters on a char boundary with an ellipsis.
+    pub fn denied(message: Option<String>) -> Self {
+        let words = message
+            .map(|words| words.trim().to_owned())
+            .filter(|words| !words.is_empty())
+            .map(|words| {
+                if words.chars().count() > MAX_DENIAL_CHARS {
+                    let mut cut: String = words.chars().take(MAX_DENIAL_CHARS - 1).collect();
+                    cut.push('…');
+                    cut
+                } else {
+                    words
+                }
+            });
+        Self { decision: Decision::Reject, message: words }
+    }
+
+    /// The denial's words, when there are any.
+    pub fn words(&self) -> Option<&str> {
+        self.message.as_deref().filter(|words| !words.trim().is_empty())
+    }
+}
+
+impl From<Decision> for PermissionReply {
+    fn from(decision: Decision) -> Self {
+        Self::new(decision)
+    }
+}
+
+impl PartialEq<Decision> for PermissionReply {
+    fn eq(&self, other: &Decision) -> bool {
+        self.decision == *other
+    }
+}
+
+impl PartialEq<PermissionReply> for Decision {
+    fn eq(&self, other: &PermissionReply) -> bool {
+        *self == other.decision
+    }
+}
+
+// Saved ask replies keep the v1 shape (`{"permission":"reject"}`); replies.rs carries the words
+// beside it in the additive `permissionMessage` field.
+impl serde::Serialize for PermissionReply {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.decision, serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PermissionReply {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::new(<Decision as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Preflight {
     /// The resident has no policy that should override the adapter here.
@@ -890,7 +970,7 @@ pub trait AskSink: Send + Sync {
     /// replay after a resident update shows the same ask, once. An `Err`
     /// means the resident is going away: leave the native request unanswered
     /// for the next resident, which asks again.
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision>;
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply>;
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
     /// Release a native question after the card is stored. Other forms still wait.
     fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
@@ -957,5 +1037,35 @@ pub trait TurnSink: AskSink {
         _background: bool,
     ) -> AdapterCall<'a, crate::subagent::ChildTurn> {
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_denial_is_capped_at_2000_chars_on_a_char_boundary_with_an_ellipsis() {
+        let plain = "a".repeat(2000);
+        assert_eq!(PermissionReply::denied(Some(plain.clone())).message, Some(plain));
+
+        let long = PermissionReply::denied(Some("a".repeat(2500)));
+        let words = long.words().unwrap();
+        assert_eq!(words.chars().count(), 2000);
+        assert!(words.ends_with('…'));
+        assert!(words.starts_with(&"a".repeat(1999)));
+
+        let accented = PermissionReply::denied(Some("é".repeat(2005)));
+        let words = accented.words().unwrap();
+        assert_eq!(words.chars().count(), 2000);
+        assert_eq!(words, format!("{}…", "é".repeat(1999)));
+
+        let blank = PermissionReply::denied(Some("   ".into()));
+        assert_eq!(blank.message, None);
+
+        let short = PermissionReply::denied(Some("  Lead: Not now.  ".into()));
+        assert_eq!(short.message.as_deref(), Some("Lead: Not now."));
+        assert_eq!(format!("{short:?}"), "Reject(14 chars)");
+        assert!(!format!("{short:?}").contains("Not now"));
     }
 }

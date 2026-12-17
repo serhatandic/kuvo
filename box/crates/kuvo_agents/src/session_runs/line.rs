@@ -58,6 +58,22 @@ fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
 }
 
+/// The message's row written before its agent is asked to steer it. It holds its place in the
+/// conversation until the handoff is accepted (the normal row then replaces it in place) or
+/// refused (it's taken out again). `has_message` ignores it, so a crash before acceptance can't
+/// be taken for delivery.
+fn pending_steer_row(input: &Input) -> Value {
+    let mut row = input.row();
+    if !row["metadata"].is_object() {
+        row["metadata"] = serde_json::json!({});
+    }
+    if !row["metadata"]["kuvo"].is_object() {
+        row["metadata"]["kuvo"] = serde_json::json!({});
+    }
+    row["metadata"]["kuvo"]["steerPending"] = Value::Bool(true);
+    row
+}
+
 pub(super) enum Request {
     ArchiveIdle {
         session: String,
@@ -1351,6 +1367,15 @@ impl Service {
                     .flatten()
                     .unwrap_or(false);
                 receipt = handed.then_some(saved);
+                if handed {
+                    // Its row goes in before its agent is asked: the answer may stream back before
+                    // this task's receipt of acceptance writes it, and must follow its message.
+                    let row = pending_steer_row(&input);
+                    if let Err(error) = store.write_messages(&session, vec![row]).await {
+                        eprintln!("Kuvo could not keep the steered message in {session}: {error}");
+                        handed = false;
+                    }
+                }
             }
             let answer = if handed {
                 let result = if input.is_routine() {
@@ -1417,7 +1442,10 @@ impl Service {
         }
         let taken = match answer {
             Steer::Accepted => true,
-            Steer::Declined => false,
+            Steer::Declined => {
+                let _ = self.store.remove_messages(&session, vec![id.clone()]).await;
+                false
+            }
             Steer::InDoubt(native) => {
                 if receipt.is_none() || receipt.as_ref().is_some_and(|saved| saved.unconfirmed)
                     && !native.thread.is_empty() && !native.turn.is_empty()
@@ -1799,6 +1827,7 @@ impl Service {
                 }
                 continue;
             }
+            let _ = self.store.remove_messages(session, vec![input.id.clone()]).await;
             let id = input.id.clone();
             let observed = input.steer_receipt.clone();
             let source = input.other.get("askAnswerHolder").cloned();

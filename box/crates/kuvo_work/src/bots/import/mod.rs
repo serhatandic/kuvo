@@ -410,6 +410,17 @@ fn pick_look(bots: &Bots, existing: Option<&str>, id: &str) -> Value {
 pub(super) fn register(bots: &Bots, routes: &mut Registry) {
     reminders::register(bots, routes);
     let runs = run::RunManager::load(bots.clone());
+    if runs.has_pending_notice() {
+        let resume = runs.clone();
+        bots.after_notices(move || {
+            let resume = resume.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    resume.resume_notice().await;
+                });
+            }
+        });
+    }
     runs.register(routes);
     let staging: Staging = Default::default();
     let here = bots.clone();
@@ -978,6 +989,12 @@ impl Replacements {
         result
     }
 }
+/// Takes the bots folder's firing lock, as a wake-up round does, so a round waits until a bot
+/// update is done (and an update waits while a round is firing).
+fn take_firing_lock(bots_folder: &Path) -> io::Result<kuvo_store::locks::OwnedLock> {
+    kuvo_store::locks::OwnedLock::acquire(&bots_folder.join(".firing"), Duration::ZERO)
+}
+
 async fn update(
     bots: &Bots,
     bot: &BotPlan,
@@ -1000,11 +1017,8 @@ async fn update(
     if activity.working > 0 || activity.asking > 0 {
         return Err("Wait until the bot finishes its current work before updating it.".into());
     }
-    let _wake_lock = kuvo_store::locks::StaleLock::take(
-        &bots.bots_folder().join(".firing"),
-        Duration::from_secs(600),
-    )
-    .ok_or("A wake-up is being sent. Try again in a moment.")?;
+    let _wake_lock = take_firing_lock(bots.bots_folder())
+        .map_err(|_| "A wake-up is being sent. Try again in a moment.")?;
     let folder = here.folder.clone();
     for rel in [
         "memory",
@@ -1162,4 +1176,28 @@ async fn update(
         return Err("The update failed and could not be fully undone.".into());
     }
     Err("The update failed. The bot was left as it was.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_bot_update_and_a_wake_round_share_one_firing_lock() {
+        let bots = tempfile::tempdir().unwrap();
+        let firing = bots.path().join(".firing");
+        // The update holds it: a wake round (which takes .firing with OwnedLock) can't start.
+        let updating = take_firing_lock(bots.path()).expect("the update takes the free lock");
+        assert!(
+            kuvo_store::locks::OwnedLock::acquire(&firing, Duration::ZERO).is_err(),
+            "a wake-up round started while a bot update held the firing lock"
+        );
+        drop(updating);
+        // A round holds it: an update is refused, as when a wake-up is being sent.
+        let round = kuvo_store::locks::OwnedLock::acquire(&firing, Duration::ZERO).expect("the round takes it");
+        let refused = take_firing_lock(bots.path());
+        assert!(refused.is_err(), "an update took the firing lock while a wake round held it");
+        drop(round);
+        drop(take_firing_lock(bots.path()).expect("free again"));
+    }
 }

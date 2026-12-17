@@ -9,7 +9,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     rpc::RpcError,
     session::{
-        Answer, AskSink, Decision, Field, FieldKind, FormOption, PermissionAsk, QuestionAsk,
+        Answer, AskSink, Decision, Field, FieldKind, FormOption, PermissionAsk, PermissionReply,
+        QuestionAsk,
     },
 };
 
@@ -72,7 +73,7 @@ pub(super) async fn answer(
     planning: bool,
 ) -> Result<Value, RpcError> {
     let failed = |error: std::io::Error| RpcError::new(-32603, error.to_string());
-    let rejected = |decision: Decision| decision == Decision::Reject;
+    let rejected = |reply: &PermissionReply| reply.decision == Decision::Reject;
     match method {
         "item/commandExecution/requestApproval" => {
             // A command, or a connection to a site it wants (its sandbox keeps it off the network).
@@ -109,8 +110,8 @@ pub(super) async fn answer(
                     )
                 }
             };
-            let decision = sink.permission(request).await.map_err(failed)?;
-            Ok(json!({ "decision": if rejected(decision) { "decline" } else { "accept" } }))
+            let reply = sink.permission(request).await.map_err(failed)?;
+            Ok(json!({ "decision": if rejected(&reply) { "decline" } else { "accept" } }))
         }
         "item/fileChange/requestApproval" => {
             let files: Vec<Value> = changes.iter().map(change_diff).collect();
@@ -135,8 +136,8 @@ pub(super) async fn answer(
             if !files.is_empty() {
                 request.metadata.insert("files".into(), Value::Array(files));
             }
-            let decision = sink.permission(request).await.map_err(failed)?;
-            Ok(json!({ "decision": if rejected(decision) { "decline" } else { "accept" } }))
+            let reply = sink.permission(request).await.map_err(failed)?;
+            Ok(json!({ "decision": if rejected(&reply) { "decline" } else { "accept" } }))
         }
         "item/permissions/requestApproval" => {
             let asked = &params["permissions"];
@@ -148,7 +149,7 @@ pub(super) async fn answer(
                 (true, true) => ("webfetch", vec!["the network".to_owned()]),
                 (true, false) => ("external_directory", vec!["*".to_owned()]),
             };
-            let decision = sink
+            let reply = sink
                 .permission(ask(
                     &id,
                     Some(&params["itemId"]),
@@ -158,7 +159,7 @@ pub(super) async fn answer(
                 ))
                 .await
                 .map_err(failed)?;
-            Ok(if rejected(decision) {
+            Ok(if rejected(&reply) {
                 json!({ "permissions": {}, "scope": "turn" })
             } else {
                 json!({ "permissions": asked, "scope": "turn" })
@@ -178,7 +179,7 @@ pub(super) async fn answer(
                 Value::Null => String::new(),
                 other => other.to_string(),
             };
-            let decision = sink
+            let reply = sink
                 .permission(ask(
                     &id,
                     Some(&params["callId"]),
@@ -188,7 +189,7 @@ pub(super) async fn answer(
                 ))
                 .await
                 .map_err(failed)?;
-            Ok(json!({ "decision": if rejected(decision) { "denied" } else { "approved" } }))
+            Ok(json!({ "decision": if rejected(&reply) { "denied" } else { "approved" } }))
         }
         "applyPatchApproval" => {
             // (Each file, and a rename's new name: it's written there.)
@@ -204,7 +205,7 @@ pub(super) async fn answer(
             if paths.is_empty() {
                 paths.push("*".into());
             }
-            let decision = sink
+            let reply = sink
                 .permission(ask(
                     &id,
                     Some(&params["callId"]),
@@ -214,7 +215,7 @@ pub(super) async fn answer(
                 ))
                 .await
                 .map_err(failed)?;
-            Ok(json!({ "decision": if rejected(decision) { "denied" } else { "approved" } }))
+            Ok(json!({ "decision": if rejected(&reply) { "denied" } else { "approved" } }))
         }
         "item/tool/requestUserInput" => {
             let questions = params["questions"].as_array().cloned().unwrap_or_default();
@@ -328,9 +329,12 @@ async fn elicitation(
                 &params["message"],
             );
             request.unclassified = !builtin;
-            let decision = sink.permission(request).await?;
+            let reply = sink.permission(request).await?;
+            // MCP elicitation content is object-or-null and ignored on decline (Codex hardcodes
+            // "user rejected MCP tool call"), so a denial's reason can't reach Codex here.
+            let content = Value::Null;
             return Ok(
-                json!({ "action": if decision == Decision::Reject { "decline" } else { "accept" }, "content": null }),
+                json!({ "action": if reply.decision == Decision::Reject { "decline" } else { "accept" }, "content": content }),
             );
         }
     }
@@ -522,5 +526,58 @@ fn elicitation_field(key: &str, field: &Value, required: bool) -> Field {
         description,
         required,
         kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        runtime::AdapterCall,
+        session::{Answer, Preflight, QuestionAsk},
+    };
+
+    struct Denies;
+
+    impl AskSink for Denies {
+        fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> {
+            Box::pin(async { Ok(Preflight::NoOverride) })
+        }
+
+        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+            Box::pin(async {
+                Ok(PermissionReply::denied(Some("Lead: Not now.".into())))
+            })
+        }
+
+        fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> {
+            Box::pin(async { panic!("no question expected") })
+        }
+
+        fn cancel_ask(&self, _: &str) -> AdapterCall<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_denied_mcp_tool_declines_with_null_content_even_with_a_reason() {
+        let reply = answer(
+            Arc::new(Denies),
+            "ask-1".into(),
+            "mcpServer/elicitation/request",
+            json!({
+                "itemId": "item-1",
+                "serverName": "docs",
+                "message": "Run write_page?",
+                "mode": "form",
+                "requestedSchema": {"type": "object", "properties": {}},
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "write_page"}
+            }),
+            Vec::new(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, json!({"action": "decline", "content": null}));
     }
 }

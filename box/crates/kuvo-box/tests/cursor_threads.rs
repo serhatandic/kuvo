@@ -15,8 +15,8 @@ use kuvo_agents::{
     runtime::{AdapterCall, Runtime},
     session::{
         Answer, Decision, EventEnvelope, ModelRef, Outcome, PermissionAsk, PermissionMode,
-        Preflight, Prompt, QuestionAsk, SessionContext, TurnEvent, TurnInput, TurnKind, TurnSink,
-        VendorState,
+        PermissionReply, Preflight, Prompt, QuestionAsk, SessionContext, TurnEvent, TurnInput,
+        TurnKind, TurnSink, VendorState,
     },
 };
 use kuvo_store::home::Home;
@@ -73,8 +73,8 @@ impl kuvo_agents::session::AskSink for FakeSink {
         Box::pin(async { Ok(Preflight::NoOverride) })
     }
 
-    fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> {
-        Box::pin(async { Ok(Decision::Once) })
+    fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+        Box::pin(async { Ok(Decision::Once.into()) })
     }
 
     fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> {

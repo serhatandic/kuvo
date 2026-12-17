@@ -2646,9 +2646,16 @@ impl Composer {
     }
 
     /// What's attached, over the field: a tile each (`tiles::strip`).
-    fn attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let client = self.preview_client();
-        tiles::strip(&self.attached, &self.previews, &client, self.focus_handle(cx), |this: &mut Composer, at, cx| this.detach(at, cx), cx)
+        tiles::strip(&self.attached, &self.previews, &client, self.focus_handle(cx), |this: &mut Composer, at, cx| {
+            if this.item_editor {
+                let Some(key) = this.item_keys.get(at).copied() else { return };
+                this.detach(key, cx);
+            } else {
+                this.detach(at, cx);
+            }
+        }, cx)
     }
 
     /// The mention being typed, if one is, and what the box suggests for it: read as it changes.

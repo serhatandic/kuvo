@@ -109,17 +109,27 @@ switch_from_beta() {
     echo "Kuvo couldn’t stop its workers for the release. Let the running engine turns finish, then try again." >&2
     return 1
   fi
-  if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --check ||
-     ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --prepare; then
+  if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --check; then
     rm -f "$R/previous"
+    echo "Kuvo couldn’t check the saved beta home before switching releases." >&2
+    return 1
+  fi
+  if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --prepare; then
+    rm -f "$R/previous"
+    echo "Kuvo couldn’t save the beta home before switching releases." >&2
     return 1
   fi
   owners=$(held_owners)
   trap switch_failed EXIT
-  if ! stop_beta_workers || ! halt_held "$owners" ||
-     ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust; then
-    switch_failed
+  if ! stop_beta_workers; then
+    switch_failed "The running beta workers didn’t stop before switching releases."
   fi
-  select_bin "$target" || switch_failed
+  if ! halt_held "$owners"; then
+    switch_failed "A running agent holder didn’t stop before switching releases."
+  fi
+  if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust; then
+    switch_failed "Kuvo couldn’t save the beta home before switching releases."
+  fi
+  select_bin "$target" || switch_failed "The new release couldn’t be selected."
   retire_beta || echo "Kuvo couldn’t stop an earlier request on this computer." >&2
 }

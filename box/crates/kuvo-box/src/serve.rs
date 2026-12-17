@@ -18,10 +18,10 @@ mod usage_peers;
 use kuvo_os::timer_fires::{self, Timer};
 use std::{fs, path::Path, sync::Arc, time::UNIX_EPOCH};
 
-use kuvo_engine::{Engine, State};
+use kuvo_engine::{Engine, Revision, State};
 use kuvo_peers::{
     devices::Devices,
-    lists::Local,
+    lists::{Local, LocalList},
     relay::Relay,
     session::ComputerKind,
     setup_lists::{ResidentPeers, system_clock},
@@ -1432,8 +1432,8 @@ pub async fn run(
                     }
                 }
                 first = false;
-                let members = peer_changes
-                    .view()
+                let view = peer_changes.view();
+                let members = view
                     .roster
                     .members
                     .iter()
@@ -1443,9 +1443,16 @@ pub async fn run(
                     published_to.clear();
                     continue;
                 }
+                // What this computer tells others is archived must not arrive before its own
+                // list has those conversations: a forwarded unarchive is checked against
+                // ownership here, which reads that list.
+                let catalog = sessions.catalog();
+                if !local_list_published(catalog.revision(), view.local.list.as_ref()) {
+                    continue;
+                }
                 let revised = sessions.archive_revision();
                 let next_zone = setup.time_zone();
-                let next_held = peer_changes.view().local.ownership.held.clone();
+                let next_held = view.local.ownership.held.clone();
                 if !forced
                     && revised == previous
                     && members == published_to
@@ -1455,6 +1462,12 @@ pub async fn run(
                     continue;
                 }
                 if let Some(copy) = archives.snapshot(dispatcher.clone()).await {
+                    // Reading the page can advance the list meanwhile: send only once the
+                    // list published to peers still covers it.
+                    let catalog = sessions.catalog();
+                    if !local_list_published(catalog.revision(), peer_changes.view().local.list.as_ref()) {
+                        continue;
+                    }
                     previous = revised;
                     published_to = members;
                     zone = next_zone;
@@ -1811,6 +1824,18 @@ async fn follow_agent_sign_ins(
     }
 }
 
+/// Whether the session list handed to peers is the one the engine has now. Published archive
+/// menus wait for it, because a forwarded action checks ownership against that list.
+fn local_list_published(
+    revision: Option<Revision<'_>>,
+    list: Option<&LocalList>,
+) -> bool {
+    let (Some(revision), Some(list)) = (revision, list) else {
+        return false;
+    };
+    list.epoch == revision.epoch && list.seq == revision.seq
+}
+
 /// How long after the setup's view changes this computer's bots are read again: what arrives
 /// together is read once.
 const BOTS_TOLD_SETTLES: std::time::Duration = std::time::Duration::from_millis(250);
@@ -2003,4 +2028,25 @@ fn engine_info(mut info: info::Status200, state: State, home: &std::path::Path) 
         }
     }
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_menus_wait_until_the_published_session_list_is_current() {
+        let list = |epoch: &str, seq: u64| LocalList {
+            epoch: epoch.into(),
+            seq,
+            ..LocalList::default()
+        };
+        let revision = |epoch: &'static str, seq: u64| Revision { epoch, seq, floor: 0 };
+        assert!(!local_list_published(None, None));
+        assert!(!local_list_published(Some(revision("one", 4)), None));
+        assert!(!local_list_published(None, Some(&list("one", 4))));
+        assert!(!local_list_published(Some(revision("one", 4)), Some(&list("one", 3))));
+        assert!(!local_list_published(Some(revision("one", 4)), Some(&list("old", 4))));
+        assert!(local_list_published(Some(revision("one", 4)), Some(&list("one", 4))));
+    }
 }

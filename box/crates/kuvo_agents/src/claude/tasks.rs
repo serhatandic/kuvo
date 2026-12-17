@@ -4,7 +4,7 @@
 //! Claude Code itself.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     sync::{Arc, Mutex},
 };
@@ -44,6 +44,10 @@ struct Task {
     last: Option<Printed>,
 }
 
+/// How many finished tasks and unreferenced tool commands a thread remembers.
+const TASK_KEPT: usize = 128;
+const COMMAND_KEPT: usize = 128;
+
 #[derive(Default, Deserialize, Serialize)]
 struct Known {
     tasks: HashMap<String, Task>,
@@ -51,6 +55,11 @@ struct Known {
     live: HashSet<String>,
     /// Each Bash or Monitor call's command, by its call.
     commands: HashMap<String, String>,
+    /// Recent task and command IDs in the order they were seen (not saved).
+    #[serde(skip)]
+    task_order: VecDeque<String>,
+    #[serde(skip)]
+    command_order: VecDeque<String>,
     /// A completed task still holds its conversation until the next turn ends.
     #[serde(default)]
     completing: HashMap<String, Completion>,
@@ -80,6 +89,65 @@ fn output_watch(command: &str) -> bool {
 }
 
 impl Known {
+    /// Keep only live, unfinished or recently finished tasks, and commands for those tasks or
+    /// recently seen. A background task without its notification yet is never pruned: its result
+    /// may still arrive. Only finished entries count toward the recent limit.
+    fn prune(&mut self) {
+        let pinned = |known: &Self, id: &str| {
+            known.live.contains(id)
+                || known.completing.contains_key(id)
+                || known.routed.contains_key(id)
+                || known.tasks.get(id).is_some_and(|task|
+                    task.backgrounded && !task.notified && !task.stopping)
+        };
+        if self.tasks.len() > TASK_KEPT {
+            let mut recent = 0;
+            let mut keep = HashSet::new();
+            for id in self.task_order.iter().rev() {
+                let held = pinned(self, id);
+                if held || recent < TASK_KEPT {
+                    if !held {
+                        recent += 1;
+                    }
+                    keep.insert(id.clone());
+                }
+            }
+            self.tasks.retain(|id, _| keep.contains(id));
+            let tasks = &self.tasks;
+            self.task_order.retain(|id| tasks.contains_key(id));
+        }
+        let tasks = &self.tasks;
+        self.delivered.retain(|id, _| tasks.contains_key(id));
+        if self.commands.len() > COMMAND_KEPT {
+            let referenced: HashSet<&str> = self
+                .tasks
+                .values()
+                .filter_map(|task| task.tool_use.as_deref())
+                .collect();
+            let mut recent = 0;
+            let mut keep = HashSet::new();
+            for id in self.command_order.iter().rev() {
+                let used = referenced.contains(id.as_str());
+                if used || recent < COMMAND_KEPT {
+                    if !used {
+                        recent += 1;
+                    }
+                    keep.insert(id.clone());
+                }
+            }
+            self.commands.retain(|id, _| keep.contains(id));
+            let commands = &self.commands;
+            self.command_order.retain(|id| commands.contains_key(id));
+        }
+    }
+
+    fn remember_task(&mut self, id: &str) {
+        if let Some(at) = self.task_order.iter().position(|held| held == id) {
+            self.task_order.remove(at);
+        }
+        self.task_order.push_back(id.to_owned());
+    }
+
     fn watches_output(&self, id: &str) -> bool {
         self.tasks.get(id)
             .and_then(|task| task.tool_use.as_ref())
@@ -221,6 +289,8 @@ impl Tasks {
             tasks,
             live: known.live.clone(),
             commands,
+            task_order: VecDeque::new(),
+            command_order: VecDeque::new(),
             completing: known.completing.clone(),
             routed: known.routed.clone(),
             // Only a task still going can end later.
@@ -238,6 +308,8 @@ impl Tasks {
             return;
         };
         known.live = known.live.iter().filter(|id| !known.watches_output(id)).cloned().collect();
+        known.task_order = known.tasks.keys().cloned().collect();
+        known.command_order = known.commands.keys().cloned().collect();
         *self.known() = known;
         let jobs: Vec<_> = {
             let known = self.known();
@@ -296,6 +368,10 @@ impl Tasks {
             },
             _ => return false,
         }
+        {
+            let mut known = self.known();
+            known.prune();
+        }
         self.tell_tasks();
         true
     }
@@ -349,6 +425,9 @@ impl Tasks {
                 && let (Some(id), Some(command)) =
                     (part["id"].as_str(), part["input"]["command"].as_str())
             {
+                if !known.commands.contains_key(id) {
+                    known.command_order.push_back(id.to_owned());
+                }
                 known.commands.insert(id.to_owned(), command.to_owned());
             }
         }
@@ -362,6 +441,7 @@ impl Tasks {
             let kind = message["task_type"]
                 .as_str()
                 .map_or(was.kind.clone(), str::to_owned);
+            known.remember_task(&id);
             known.tasks.insert(
                 id.clone(),
                 Task {
@@ -481,10 +561,11 @@ impl Tasks {
         {
             let mut known = self.known();
             let task = known.tasks.get(id)?;
+            let updating = known.completing.contains_key(id);
             if known.watches_output(id)
-                || task.notified
                 || known.routed.contains_key(id)
                 || task.stopping
+                || task.notified && !updating
                 || !(task.backgrounded
                     || background_child
                     || task.shell.is_some()
@@ -511,6 +592,9 @@ impl Tasks {
                         handling: false,
                     },
                 );
+            }
+            if let Some(task) = known.tasks.get_mut(id) {
+                task.notified = true;
             }
         }
         self.tell_tasks();
@@ -564,6 +648,10 @@ impl Tasks {
 
     pub fn routed(&self) -> Vec<RoutedCompletion> {
         self.known().routed.values().cloned().collect()
+    }
+
+    pub fn has_routed(&self) -> bool {
+        !self.known().routed.is_empty()
     }
 
     pub fn routed_native_started(&self, ids: &[String], sequence: u64) -> bool {
@@ -662,6 +750,7 @@ impl Tasks {
             for task in &listed {
                 let id = string(&task["task_id"]);
                 let was = known.tasks.get(&id).cloned().unwrap_or_default();
+                known.remember_task(&id);
                 known.tasks.insert(
                     id,
                     Task {
@@ -774,11 +863,16 @@ impl Tasks {
             known.completing.clear();
             known.routed.clear();
             known.delivered.clear();
-            known
+            let shells = known
                 .tasks
                 .values()
                 .filter_map(|task| task.shell.clone())
-                .collect()
+                .collect();
+            known.tasks.clear();
+            known.task_order.clear();
+            known.commands.clear();
+            known.command_order.clear();
+            shells
         };
         for shell in shells {
             self.background.end(&shell, None);
@@ -1064,5 +1158,152 @@ mod tests {
         assert_eq!(exit_code("exit code 0"), Some(0));
         assert_eq!(exit_code("Failed with Exit Code -1."), Some(-1));
         assert_eq!(exit_code("done"), None);
+    }
+
+    #[test]
+    fn old_tool_commands_and_tasks_are_forgotten() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        // A Monitor still following a task stays; one that ended is forgotten.
+        tasks.frame(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"call_watch","name":"Monitor",
+                "input":{"command":"tail -f /tmp/claude-501/project/session/tasks/build.output"}}
+        ]}}));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"watching",
+            "task_type":"local_bash","tool_use_id":"call_watch","is_backgrounded":true}));
+        for i in 0..500 {
+            let call = format!("call{i}");
+            let task = format!("task{i}");
+            tasks.frame(&json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","id":call,"name":"Bash","input":{"command":format!("echo {i}")}}
+            ]}}));
+            tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":task,
+                "task_type":"local_bash","tool_use_id":call,"is_backgrounded":true}));
+            tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":task,
+                "status":"completed"}));
+            if i == 0 {
+                tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"ended_watch",
+                    "task_type":"local_bash","tool_use_id":"call_watch","is_backgrounded":true}));
+                tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":"ended_watch",
+                    "status":"completed"}));
+            }
+        }
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}));
+        {
+            let known = tasks.known();
+            assert!(known.tasks.len() <= TASK_KEPT + 1, "{} tasks kept", known.tasks.len());
+            assert!(known.commands.len() <= COMMAND_KEPT + TASK_KEPT + 1, "{} commands kept", known.commands.len());
+            assert!(known.tasks.contains_key("watching"), "the running Monitor is kept");
+            assert!(!known.tasks.contains_key("ended_watch"), "an ended Monitor is forgotten");
+            assert!(!known.tasks.contains_key("task0"));
+            assert!(!known.commands.contains_key("call0"));
+        }
+        tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":"watching",
+            "status":"completed"}));
+        assert!(!tasks.known().tasks.contains_key("watching"), "once its Monitor ended too");
+    }
+
+    #[test]
+    fn a_running_local_agent_survives_many_finished_tasks_for_its_result() {
+        let tasks = Tasks::new("ses_a", "/work", Background::default(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"long_agent",
+            "task_type":"local_agent","is_backgrounded":false}));
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[
+            {"task_id":"long_agent","task_type":"local_agent"}
+        ]}));
+        for i in 0..300 {
+            let task = format!("done{i}");
+            tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":task,
+                "task_type":"local_bash","is_backgrounded":false}));
+            tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":task,
+                "status":"completed"}));
+        }
+        // It drops out of the live list without `disappeared` making an end for a local_agent.
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}));
+        let end = json!({"type":"system","subtype":"task_notification","task_id":"long_agent",
+            "status":"completed","summary":"exit code 0"});
+        assert!(tasks.keep_completion(301, &end, false).is_some(), "the running agent's result is still known");
+        tasks.frame(&end);
+        assert!(tasks.completion_reserved("long_agent"));
+    }
+
+    #[test]
+    fn a_backgrounded_task_never_listed_live_survives_until_its_notification() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"call_sleep","name":"Bash","input":{"command":"sleep 30"}}
+        ]}}));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"sleepy",
+            "task_type":"local_bash","tool_use_id":"call_sleep","is_backgrounded":true}));
+        assert!(background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"));
+        for i in 0..300 {
+            let task = format!("done{i}");
+            tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":task,
+                "task_type":"local_bash","is_backgrounded":false}));
+            tasks.frame(&json!({"type":"system","subtype":"task_notification","task_id":task,
+                "status":"completed"}));
+        }
+        let end = json!({"type":"system","subtype":"task_notification","task_id":"sleepy",
+            "status":"completed"});
+        assert!(tasks.keep_completion(301, &end, false).is_some(), "the background task's result is still known");
+        tasks.frame(&end);
+        assert!(tasks.completion_reserved("sleepy"));
+        assert!(!background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"),
+            "its background command ended with its notification");
+    }
+
+    #[test]
+    fn gone_forgets_the_dead_process_tasks_and_commands() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"call_sleep","name":"Bash","input":{"command":"sleep 30"}}
+        ]}}));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"sleepy",
+            "task_type":"local_bash","tool_use_id":"call_sleep","is_backgrounded":true}));
+        assert!(tasks.known().tasks.len() == 1 && tasks.known().commands.len() == 1);
+        tasks.gone();
+        {
+            let known = tasks.known();
+            assert!(known.tasks.is_empty() && known.task_order.is_empty());
+            assert!(known.commands.is_empty() && known.command_order.is_empty());
+            assert!(known.live.is_empty() && known.completing.is_empty());
+            assert!(known.routed.is_empty() && known.delivered.is_empty());
+        }
+        assert!(!background.running("ses_a", false).iter().any(|job| job.command == "sleep 30"));
+    }
+
+    #[test]
+    fn foreground_and_ambient_tasks_are_not_pinned() {
+        let tasks = Tasks::new("ses_a", "/work", Background::default(), Arc::new(Answers));
+        for i in 0..150 {
+            tasks.frame(&json!({"type":"system","subtype":"task_started",
+                "task_id":format!("fg{i}"),"task_type":"local_bash","is_backgrounded":false}));
+            tasks.frame(&json!({"type":"system","subtype":"task_started",
+                "task_id":format!("amb{i}"),"task_type":"local_bash","is_backgrounded":true,"ambient":true}));
+        }
+        let known = tasks.known();
+        assert!(known.tasks.len() <= TASK_KEPT + 1, "{} tasks kept", known.tasks.len());
+        assert!(!known.tasks.contains_key("fg0") && !known.tasks.contains_key("amb0"));
+    }
+
+    #[test]
+    fn a_disappeared_task_is_finished_once_its_completion_is_kept() {
+        let background = Background::default();
+        let tasks = Tasks::new("ses_a", "/work", background.clone(), Arc::new(Answers));
+        tasks.frame(&json!({"type":"system","subtype":"task_started","task_id":"gone_task",
+            "task_type":"local_bash","description":"a task","is_backgrounded":true}));
+        tasks.frame(&json!({"type":"system","subtype":"background_tasks_changed","tasks":[
+            {"task_id":"gone_task","task_type":"local_bash"}
+        ]}));
+        let message = json!({"type":"system","subtype":"background_tasks_changed","tasks":[]});
+        let gone = tasks.disappeared(&message);
+        assert_eq!(gone.len(), 1);
+        assert!(tasks.keep_completion(10, &gone[0], false).is_some());
+        tasks.frame(&message);
+        let known = tasks.known();
+        assert!(known.tasks.get("gone_task").is_some_and(|task| task.notified));
+        assert!(known.completing.contains_key("gone_task"));
     }
 }

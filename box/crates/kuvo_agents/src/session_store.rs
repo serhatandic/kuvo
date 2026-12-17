@@ -1802,6 +1802,56 @@ fn open_transcript_for_write(
         ).map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)?;
     }
+    // An additive index for routine aliases carried inside message bodies, maintained by
+    // triggers for every writer (including older ones). Keep the transcript format at v1 and
+    // the body as the source of truth; missing indexes are rebuilt here on first write.
+    let aliased: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_alias')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    if !aliased {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS message_alias(alias TEXT PRIMARY KEY, message TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS message_alias_message ON message_alias(message);
+             CREATE TRIGGER IF NOT EXISTS message_alias_insert AFTER INSERT ON message BEGIN
+               DELETE FROM message_alias WHERE message = NEW.id;
+               INSERT OR IGNORE INTO message_alias(alias, message)
+                 SELECT alias.value, NEW.id FROM json_each(
+                   CASE WHEN json_valid(NEW.body) THEN NEW.body ELSE '{}' END,
+                   '$.metadata.kuvo.routineAliases') alias
+                 WHERE alias.type = 'text';
+             END;
+             CREATE TRIGGER IF NOT EXISTS message_alias_update AFTER UPDATE OF body, id ON message BEGIN
+               DELETE FROM message_alias WHERE message IN (OLD.id, NEW.id);
+               INSERT OR IGNORE INTO message_alias(alias, message)
+                 SELECT alias.value, NEW.id FROM json_each(
+                   CASE WHEN json_valid(NEW.body) THEN NEW.body ELSE '{}' END,
+                   '$.metadata.kuvo.routineAliases') alias
+                 WHERE alias.type = 'text';
+             END;
+             CREATE TRIGGER IF NOT EXISTS message_alias_delete AFTER DELETE ON message BEGIN
+               DELETE FROM message_alias WHERE message = OLD.id;
+             END;",
+        )
+        .map_err(io::Error::other)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO message_alias(alias, message)
+             SELECT alias.value, candidate.id
+             FROM (SELECT id, body FROM message
+                   WHERE instr(body, 'routineAliases') > 0 AND json_valid(body)) candidate
+             JOIN json_each(candidate.body, '$.metadata.kuvo.routineAliases') alias
+             WHERE alias.type = 'text'",
+            [],
+        )
+        .map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
+    }
     Ok(db)
 }
 

@@ -529,9 +529,30 @@ impl SessionStore {
             if transcript.try_exists()? {
                 let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
+                let aliased: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_alias')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(io::Error::other)?;
+                if aliased {
+                    // A steered row still waiting for its agent isn't delivered yet; its routine
+                    // aliases still count, as they did in the old body scan.
+                    return db
+                        .query_row(
+                            "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1 AND COALESCE(json_extract(body, '$.metadata.kuvo.steerPending'), 0) <> 1) THEN 1 ELSE EXISTS(
+                                SELECT 1 FROM message_alias WHERE alias = ?1) END",
+                            [&message],
+                            |row| row.get(0),
+                        )
+                        .map_err(io::Error::other);
+                }
+                // A transcript not written since the alias index was added: scan its aliases once;
+                // the next write builds the index.
                 return db
                     .query_row(
-                        "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN 1 ELSE EXISTS(
+                        "SELECT CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1 AND COALESCE(json_extract(body, '$.metadata.kuvo.steerPending'), 0) <> 1) THEN 1 ELSE EXISTS(
                             SELECT 1 FROM message, json_each(message.body, '$.metadata.kuvo.routineAliases') alias
                             WHERE alias.value = ?1) END",
                         [&message],
@@ -543,8 +564,10 @@ impl SessionStore {
                 return Ok(false);
             };
             let rows: Vec<Value> = serde_json::from_slice(&raw)?;
-            Ok(rows.iter().any(|row| row["id"] == message || row.pointer("/metadata/kuvo/routineAliases")
-                .and_then(Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias == &message))))
+            Ok(rows.iter().any(|row| (row["id"] == message
+                && row.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true))
+                || row.pointer("/metadata/kuvo/routineAliases")
+                    .and_then(Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias == &message))))
         })
         .await?
     }

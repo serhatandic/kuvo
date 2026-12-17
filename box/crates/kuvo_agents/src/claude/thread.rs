@@ -1078,6 +1078,9 @@ impl Actor {
                 self.schedule_pending(None);
             }
         }
+        let mut line_changes = self.completion_inbox.as_ref().map(|store| store.line_changes());
+        let mut routed_checked = false;
+        let mut routed_retry = false;
         while !self.closing {
             let deferred = self
                 .pipe
@@ -1132,15 +1135,29 @@ impl Actor {
                     _ => pending().await,
                 }
             };
+            let routed_idle = !replaying
+                && self.running.is_none()
+                && self.own.is_none()
+                && self.tasks.has_routed();
+            if !routed_idle {
+                routed_checked = false;
+            }
             let check_routed = async {
-                if !replaying
-                    && self.running.is_none()
-                    && self.own.is_none()
-                    && !self.tasks.routed().is_empty()
-                {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                if routed_idle {
+                    if !routed_checked {
+                        return;
+                    }
+                    if routed_retry {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    } else if let Some(changes) = line_changes.as_mut() {
+                        if changes.changed().await.is_err() {
+                            pending::<()>().await;
+                        }
+                    } else {
+                        pending::<()>().await;
+                    }
                 } else {
-                    pending().await
+                    pending::<()>().await;
                 }
             };
             let output = tokio::select! {
@@ -1176,7 +1193,9 @@ impl Actor {
                 () = check_routed => {
                     let result = self.settle_routed().await;
                     self.retire_if_quiet().await;
-                    result
+                    routed_checked = true;
+                    routed_retry = result.as_ref().copied().unwrap_or(true);
+                    result.map(|_| ())
                 },
                 () = forget => match &mut self.own {
                     Some(own) if self.own_turns.handing_over() && own.has_completion() => {
@@ -2167,16 +2186,20 @@ impl Actor {
     /// Keep the original work order visible to parent reports until the admitted result
     /// finishes its turn (or is durably deferred/canceled). An unrelated user turn does
     /// not acknowledge routine news that is still waiting in the line.
-    async fn settle_routed(&mut self) -> io::Result<()> {
+    ///
+    /// Returns whether the line couldn't be read and the check should try again.
+    async fn settle_routed(&mut self) -> io::Result<bool> {
         let Some(store) = &self.completion_inbox else {
-            return Ok(());
+            return Ok(false);
         };
         let routed = self.tasks.routed();
         if routed.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        let Ok(Some(line)) = store.line(&self.session).await else {
-            return Ok(());
+        let line = match store.line(&self.session).await {
+            Ok(Some(line)) => line,
+            Ok(None) => return Ok(false),
+            Err(_) => return Ok(true),
         };
         let mut changed = false;
         for completion in routed {
@@ -2191,7 +2214,7 @@ impl Actor {
         if changed {
             self.note_tasks().await?;
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn register_native_completions(
@@ -3785,7 +3808,7 @@ impl Actor {
         }
         self.finish_routed_native(matches!(outcome, Outcome::Succeeded))
             .await;
-        self.settle_routed().await?;
+        let _ = self.settle_routed().await?;
         turn.sink
             .event(envelope(
                 position,

@@ -21,7 +21,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use tokio::sync::{Mutex, watch};
@@ -96,6 +96,7 @@ pub(super) struct RunManager {
     state: Arc<Mutex<Inner>>,
     changes: watch::Sender<u64>,
     watchers: Arc<AtomicUsize>,
+    pending_notice: Arc<AtomicBool>,
 }
 
 struct WatchGuard(Arc<AtomicUsize>);
@@ -166,6 +167,9 @@ impl RunManager {
             rec.seen = false;
             save_record(&bots, Some(rec));
         }
+        let pending_notice = record.as_ref().is_some_and(|rec| {
+            rec.state == RunState::Done && !rec.first_run && !rec.notified && !rec.seen
+        });
         Self {
             bots,
             state: Arc::new(Mutex::new(Inner {
@@ -174,6 +178,29 @@ impl RunManager {
             })),
             changes: watch::channel(0).0,
             watchers: Arc::new(AtomicUsize::new(0)),
+            pending_notice: Arc::new(AtomicBool::new(pending_notice)),
+        }
+    }
+
+    pub(super) fn has_pending_notice(&self) -> bool {
+        self.pending_notice.load(Ordering::SeqCst)
+    }
+
+    /// Tells the notice a finished import still owes after a restart, once the bell is ready.
+    pub(super) async fn resume_notice(&self) {
+        if !self.pending_notice.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let record = {
+            let inner = self.state.lock().await;
+            inner.record.clone().filter(|r| {
+                r.state == RunState::Done && !r.first_run && !r.notified && !r.seen
+            })
+        };
+        if let Some(record) = record
+            && self.notice_told(&record).await
+        {
+            self.mark_notified(&record.id).await;
         }
     }
 
@@ -448,8 +475,8 @@ impl RunManager {
     }
 
     async fn finish_run(&self, run_id: &str) {
+        let mut inner = self.state.lock().await;
         let finished = {
-            let mut inner = self.state.lock().await;
             let Some(record) = inner.record.as_mut().filter(|r| r.id == run_id) else {
                 return;
             };
@@ -460,28 +487,63 @@ impl RunManager {
             }
             let should_notify = !watching && !record.first_run && !record.notified;
             if should_notify {
-                record.notified = true;
                 record.seen = false;
             }
             save_record(&self.bots, Some(record));
             (record.clone(), should_notify)
         };
-        self.bump();
-
         let (record, should_notify) = finished;
-        if should_notify && let Some(notices) = self.bots.notices() {
-            let snap = self.snapshot(&record).await;
-            let title = snap["title"].as_str().unwrap_or("Bots are in Kuvo").to_owned();
-            let body = snap["subtitle"].as_str().map(str::to_owned);
-            let mut data = Map::new();
-            data.insert("open".into(), json!("bot-import"));
-            notices.tell(crate::notices::Notice {
-                title,
-                body,
-                category: "bot-import".into(),
-                data,
-                ..Default::default()
-            });
+        // Keep the state lock through telling the bell and recording that it kept the notice,
+        // so a client seeing Done (or stopping and replacing run.json) never races a stale save.
+        if should_notify
+            && self.notice_told(&record).await
+            && let Some(rec) = inner
+                .record
+                .as_mut()
+                .filter(|r| r.id == run_id && r.state == RunState::Done && !r.notified)
+        {
+            rec.notified = true;
+            save_record(&self.bots, Some(rec));
+        }
+        drop(inner);
+        self.bump();
+    }
+
+    /// Tells the bell about a finished run that nobody was watching. True once the bell has kept
+    /// it (or already had this run's notice); records notified separately.
+    async fn notice_told(&self, record: &RunRecord) -> bool {
+        let Some(notices) = self.bots.notices() else {
+            return false;
+        };
+        if notices.read().iter().any(|entry| {
+            entry.notice.category == "bot-import"
+                && entry.notice.data.get("run").and_then(Value::as_str) == Some(record.id.as_str())
+        }) {
+            return true;
+        }
+        let snap = self.snapshot(record).await;
+        let title = snap["title"].as_str().unwrap_or("Bots are in Kuvo").to_owned();
+        let body = snap["subtitle"].as_str().map(str::to_owned);
+        let mut data = Map::new();
+        data.insert("open".into(), json!("bot-import"));
+        data.insert("run".into(), json!(record.id));
+        notices.tell(crate::notices::Notice {
+            title,
+            body,
+            category: "bot-import".into(),
+            data,
+            ..Default::default()
+        })
+    }
+
+    async fn mark_notified(&self, run_id: &str) {
+        let mut inner = self.state.lock().await;
+        if let Some(rec) = inner.record.as_mut().filter(|r| r.id == run_id)
+            && rec.state == RunState::Done
+            && !rec.notified
+        {
+            rec.notified = true;
+            save_record(&self.bots, Some(rec));
         }
     }
 

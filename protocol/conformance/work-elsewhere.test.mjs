@@ -167,6 +167,49 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   assert.match(notMine.text, /"Mine" isn't one of your sessions: only the user answers what it asks\./);
 });
 
+test("a lead's permission denial reason reaches a remote session's agent and is kept", { timeout: 120000, skip }, async t => {
+  const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["finished"], depth: 1 };
+  const app = lab => path.join(lab.home, "..", "app");
+  const { studio, lab, labBox, labCall, tool } = await joined(t, ({ lab, studioKey }) => {
+    lab.agents.seed("ses_docs", { title: "Docs", directory: app(lab), permissions: askFirst, metadata: { kuvo: work } });
+    write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
+  });
+  // Wait until the lead's computer has heard Docs from Lab.
+  const rowsAt = () => {
+    const folder = path.join(studio.home, "run", "work", "elsewhere");
+    for (const name of fs.existsSync(folder) ? fs.readdirSync(folder) : []) {
+      const kept = readJSON(path.join(folder, name));
+      if (kept?.leads?.ses_lead?.some(row => row.session === "ses_docs")) return kept.leads.ses_lead;
+    }
+    return null;
+  };
+  await until(() => rowsAt(), "Lab never told the lead about Docs.", 60000, 250);
+  const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
+  await begin(lab, labCall, "ses_docs", "Push with reason", [
+    { update: { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run `git push`", status: "pending", rawInput: { command: "git push" } } },
+    { ask: ["session/request_permission", { toolCall: { toolCallId: "t1" }, options }] },
+    { wait: 100 },
+    { update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "cancelled" } },
+  ]);
+  const asks = async id => (await labCall("GET", `kuvo/sessions/${id}/asks`, undefined, { "x-kuvo-from": "app" })).json?.asks ?? [];
+  const push = await until(async () => (await asks("ses_docs")).find(ask => ask.kind === "permission"), "Docs never asked.", 20000);
+  assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: push.id, decision: "deny", reason: "Not now." }),
+    { text: "Denied: git push. \"Docs\" is told why.", isError: false });
+  const heard = () => {
+    const lines = lab.agents.heard();
+    const asked = lines.find(line => line.asked?.method === "session/request_permission")?.asked;
+    return asked && lines.find(line => line.answer?.id === asked.id)?.answer;
+  };
+  const denied = await until(() => heard(), "Docs never heard the denial.", 20000);
+  assert.equal(denied.result?.outcome?.optionId, "no", JSON.stringify(denied));
+  const labRecord = await labBox.ready();
+  await until(async () => JSON.stringify(await lab.agents.rows(labRecord, "ses_docs")).includes("Lead: Not now."),
+    "Docs' declined tool step did not carry the lead's denial reason.", 20000);
+  const folder = path.join(lab.home, "agents", "sessions", "ses_docs", "ask-replies");
+  const replies = fs.readdirSync(folder).filter(name => name.endsWith(".json")).map(name => readJSON(path.join(folder, name)));
+  assert.equal(replies.find(file => file.reply?.permission === "reject")?.permissionMessage, "Lead: Not now.");
+});
+
 // Studio interprets search and page. The previous release used as the lead in the other
 // scenarios only asks for the latest sessions, so exercise this build on both computers.
 test("a lead on another computer pages through every session of its own here, and finds an old one", { timeout: 180000 }, async t => {

@@ -271,12 +271,14 @@ stop_keeper() {
 # short): bin still names the release it leaves, which is started again at once, so a computer
 # is never left stopped. The update tries again later.
 switch_failed() {
+  why=${1:-"The switch ended before it finished."}
   trap '' HUP INT TERM
   trap - EXIT
   rm -f "$R/previous"
   unlock
   sh "$(keeper_path)" start </dev/null >/dev/null 2>&1
   echo "Kuvo couldn’t switch releases. The previous release was asked to start again." >&2
+  echo "$why" >&2
   exit 1
 }
 case "$verb" in
@@ -449,7 +451,7 @@ stop)
   [ "${2:-}" = --switch ] || { echo "Stopping the old engine is no longer supported. Use the computer's Settings." >&2; exit 2; }
   lock || { echo "Kuvo is changing releases already." >&2; exit 4; }
   trap 'trap "" HUP INT TERM; unlock' EXIT
-  trap 'exit 1' HUP INT TERM
+  trap 'echo "Kuvo was interrupted while switching releases." >&2; exit 1' HUP INT TERM
   old=$(previous)
   target=${3:-}
   valid_bin "$old" && valid_bin "$target" && [ "$old" = "$(bin_target)" ] ||
@@ -479,8 +481,8 @@ stop)
     switch_from_beta "${4:-}" || exit 1
   else
     trap switch_failed EXIT
-    stop_clients || switch_failed
-    select_bin "$target" || switch_failed
+    stop_clients || switch_failed "A running worker didn't stop before switching releases."
+    select_bin "$target" || switch_failed "The new release couldn't be selected."
   fi
   trap 'trap "" HUP INT TERM; unlock' EXIT
   unlock

@@ -270,6 +270,9 @@ pub struct VaultHeader {
 }
 
 impl VaultHeader {
+    pub const DEFAULT_HEADER: &'static str = "Authorization";
+    pub const FALLBACK_HEADER: &'static str = "X-API-Key";
+
     pub fn allowed(name: &str) -> bool {
         http::HeaderName::from_bytes(name.as_bytes()).is_ok()
             && !matches!(name.to_ascii_lowercase().as_str(),

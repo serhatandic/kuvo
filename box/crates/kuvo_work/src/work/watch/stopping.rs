@@ -104,7 +104,7 @@ impl Work {
         items: Vec<String>,
         turn: Option<String>,
     ) -> Result<Value, Refusal> {
-        self.kept().note_stopped(session);
+        self.kept().note_stopped(session).await;
         self.answer_request(engine, session).await;
         self.end_wake_ups(session);
         self.background_commands.stop_session(session);
@@ -125,11 +125,11 @@ impl Work {
         let Some(last) = super::turns::last_reply(engine, session).await else {
             return;
         };
-        let was = self.kept().session_told(session);
+        let was = self.kept().session_told(session).await;
         let request = super::turns::request_of(engine, session, starter, &last, &was).await;
         if request.is_some() {
             let note = super::told::Note::answering(request);
-            self.kept().note_told(session, note, None);
+            self.kept().note_told(session, note, None).await;
         }
     }
 
@@ -148,17 +148,18 @@ impl Work {
         let kept = self.kept();
         if !wakes_of(data).contains(&"finished")
             || is_archived(data)
-            || kept.stopped().contains_key(id)
+            || kept.stopped().await.contains_key(id)
         {
             return None;
         }
-        let told = kept.told().unwrap_or_default();
+        let told = kept.told().await.unwrap_or_default();
         let held = [&told["waiting"][id], &told["held"][id]]
             .iter()
             .any(|kept| super::truthy(kept));
         let address = format!("(address {id})");
         let to_be_told = kept
             .waiting_for(starter)
+            .await
             .is_some_and(|waiting| waiting.lines.iter().any(|line| line.contains(&address)));
         let waits = match known {
             Some((turn, asking)) => turn || asking,
@@ -194,7 +195,7 @@ impl Work {
         let state = self.stop_work(&engine, session, true, items, turn).await;
         if state.is_ok() {
             if let Some(lead) = lead {
-                self.tell_starters(&[(lead, self.stopped_line(&data))]);
+                self.tell_starters(&[(lead, self.stopped_line(&data))]).await;
             }
             // (Stopped at rest, its row changes all the same: a bot's work bar shows it stopped.)
             if let Some(bot) = works_for(&data) {
@@ -253,16 +254,16 @@ impl Work {
         if told.iter().any(|(starter, _)| starter == own) {
             let _ = engine_here.pause_for_user(own, false).await;
         }
-        self.forget_wakes(own);
+        self.forget_wakes(own).await;
         if working.contains(own) {
             let _ = self
                 .stop_work(&engine, own, turns.contains(own), Vec::new(), None)
                 .await;
         }
         // Stopped leads hear from their own lead; the bot still hears as it goes on.
-        let marked = self.kept().stopped();
+        let marked = self.kept().stopped().await;
         told.retain(|(starter, _)| starter == own || !marked.contains_key(starter));
-        self.tell_starters(&told);
+        self.tell_starters(&told).await;
         // Its work on your other computers too: each is told, now or once it's back.
         let name = here
             .described

@@ -34,6 +34,8 @@ pub struct Bots {
     /// The bots of your other computers, as each last told this box: a change to one is held for
     /// its computer.
     pub elsewhere: Vec<Value>,
+    /// A bot's MEMORY.md, where a test changed it: `None` is one with no memory file yet.
+    pub memory: HashMap<String, Option<String>>,
     /// New Bot requests answered, by their id.
     made: HashMap<String, Value>,
     edited_personality: Option<Value>,
@@ -175,6 +177,7 @@ impl Bots {
                     wren
                 },
             ],
+            memory: HashMap::new(),
             made: HashMap::new(),
             edited_personality: None,
             next: 1,
@@ -333,10 +336,29 @@ impl Bots {
                 };
                 let (sessions,activity)=self.work(id,now);
                 let mut answer=kuvo_protocol::bot_page::page(&bot,&json!({"sessions":sessions,"activity":activity}),&json!({"wakes":[],"watches":[],"paused":false}),&json!({"items":[]}),now);
-                answer["sections"].as_array_mut().unwrap().extend([
-                    json!({"id":"sources","title":"Takes work from","rows":[]}),
-                    json!({"id":"memory","title":"Memory","rows":[{"id":"memory","title":"MEMORY.md","kind":"file","detail":"# Notes","meta":"","action":"open","label":"Open Memory"}]})
-                ]);
+                let choices: Vec<Value> = self.listed().into_iter().chain(self.elsewhere_said()).filter(|row| {
+                    row["id"].as_str() != Some(*id)
+                        && row["unfinished"] != true
+                        && row["unlisted"] != true
+                        && row["name"].is_string()
+                }).map(|row| {
+                    let id = row["id"].as_str().unwrap_or_default();
+                    let detail = [row["computer"].as_str().or(row["machine"].as_str()), row["job"].as_str()]
+                        .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    json!({"id":id,"kind":"source","title":row["name"],"detail":detail,"meta":"","action":"add","label":"Add"})
+                }).collect();
+                let sources = json!({
+                    "id":"sources","title":"Takes work from",
+                    "note":format!("These bots can hand {} work that fits its job. Only you can change this list.", bot["name"].as_str().unwrap_or_default()),
+                    "rows":[]
+                });
+                let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
+                let memory = match self.memory.get(*id) {
+                    Some(Some(text)) => json!({"id":"memory","title":"Memory","rows":[{"id":"memory","title":"MEMORY.md","kind":"file","detail":text,"meta":"","action":"open","label":"Open Memory"}]}),
+                    Some(None) => json!({"id":"memory","title":"Memory","empty":"Nothing saved in memory yet.","rows":[]}),
+                    None => json!({"id":"memory","title":"Memory","rows":[{"id":"memory","title":"MEMORY.md","kind":"file","detail":"# Notes","meta":"","action":"open","label":"Open Memory"}]}),
+                };
+                answer["sections"].as_array_mut().unwrap().extend([sources, picker, memory]);
                 (200,answer)
             }
             ("GET", ["kuvo", "bots", "templates"]) => {

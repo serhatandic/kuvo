@@ -151,6 +151,50 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    bot(&workspace, cx, "bot_mira");
+    // Nobody picked yet: the section, its note and Add Bot… are still there.
+    assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
+    assert!(!shown(cx, "work-bot_docs") && !shown(cx, "action-work-bot_docs"), "no bot is listed as a source yet");
+    click(cx, "bot-tab-job");
+    assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
+    click(cx, "bot-tab-memory");
+    assert!(shown(cx, "bot-memory") && shown(cx, "bot-open-memory"));
+    click(cx, "bot-open-memory");
+    assert!(shown(cx, "bot-memory-sheet"));
+}
+
+#[gpui::test]
+fn a_bots_page_with_no_memory_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_memory("bot_mira", None);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-memory");
+    assert!(shown(cx, "bot-section-memory") && shown(cx, "memory-empty") && !shown(cx, "bot-open-memory"));
+}
+
+#[gpui::test]
+fn a_bot_on_another_computer_shows_who_it_takes_work_from(cx: &mut TestAppContext) {
+    let local = StandIn::at(Replies::Never, NOW);
+    let owner = local.peer_box("key_devbox").unwrap();
+    local.move_bot("bot_docs", "devbox");
+    let look = json!({"color": "mint", "shape": "round", "face": "calm"});
+    owner.add_bot("bot_docs", "Docs", look.clone());
+    owner.add_bot("bot_other", "Other", look);
+    let (_workspace, cx) = open(cx, local.clone());
+    click(cx, "rail-bots");
+    click(cx, "elsewhere-bot_docs");
+    click(cx, "bot-chat-settings");
+    assert!(shown(cx, "elsewhere-head-bot_docs"));
+    assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
+    click(cx, "bot-tab-job");
+    assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
+}
+
+#[gpui::test]
 fn the_bot_header_keeps_open_chat_and_no_model_picker_or_edit_profile(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");
