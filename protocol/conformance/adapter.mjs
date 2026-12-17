@@ -10,6 +10,33 @@ import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
 import { createHash } from "node:crypto";
 
+const scratchFolders = new Set();
+let scratchCleanupTied = false;
+
+function removeScratch() {
+  for (const folder of scratchFolders) {
+    try {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // (Best effort: what's left is ours alone to have made.)
+    }
+  }
+  scratchFolders.clear();
+}
+
+function tieScratchCleanup() {
+  if (scratchCleanupTied) return;
+  scratchCleanupTied = true;
+  process.once("exit", removeScratch);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.once(signal, () => {
+      removeScratch();
+      // Exit the way the signal would have, unless another handler owns it.
+      if (!process.listenerCount(signal)) process.kill(process.pid, signal);
+    });
+  }
+}
+
 export function scratch() {
   // Keep Unix socket paths short even under macOS's long default TMPDIR. A local
   // runner may choose its own short prefix so it can identify exactly the fixture
@@ -19,6 +46,8 @@ export function scratch() {
   const folder = process.env.KUVO_CONFORMANCE_TMP
     ?? (process.platform === "win32" ? os.tmpdir() : "/tmp");
   const made = fs.mkdtempSync(path.join(folder, prefix));
+  scratchFolders.add(made);
+  tieScratchCleanup();
   // (What runs from it goes with this run too, whatever its environment says.)
   tiedLifetime()?.addRoot(fs.realpathSync(made));
   return made;
