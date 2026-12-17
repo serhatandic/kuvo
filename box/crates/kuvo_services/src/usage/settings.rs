@@ -335,18 +335,40 @@ pub struct Service {
     /// The activity card's choice sent to the setup's main computer and not yet accepted there:
     /// shown here meanwhile.
     pending_card: Arc<std::sync::Mutex<Option<Value>>>,
+    /// Bumped when the pause caps change, here or in the shared setup.
+    changes: tokio::sync::watch::Sender<u64>,
 }
 impl Service {
     pub fn new(home: PathBuf, setup: kuvo_setup::SetupHandle) -> Self {
         let mut bytes = [0; 8];
         let _ = getrandom::fill(&mut bytes);
-        Self {
+        let service = Self {
             file: home.join("agents/usage/settings.json"),
             setup,
             unnamed: format!("?{}", hex::encode(bytes)),
             gate: Arc::default(),
             pending_card: Arc::default(),
+            changes: tokio::sync::watch::channel(0).0,
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let watch = service.clone();
+            runtime.spawn(async move {
+                let mut setup = watch.setup.clone();
+                let mut known = watch.pause_caps();
+                while setup.changed().await {
+                    let now = watch.pause_caps();
+                    if now != known {
+                        known = now;
+                        watch.changes.send_modify(|n| *n = n.wrapping_add(1));
+                    }
+                }
+            });
         }
+        service
+    }
+
+    pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Where these settings are kept when this computer has no setup (watched by Settings).
@@ -615,6 +637,7 @@ impl Service {
         let shared = self.shared();
         let mut settings = self.read(shared.as_ref())?;
         let mut extra = Map::new();
+        let mut caps_changed = false;
         if let Some(body) = body {
             if shared.as_ref().is_some_and(|s| !s.primary) {
                 return Err(Refusal::new(
@@ -712,6 +735,8 @@ impl Service {
                 changed.push(name);
             }
             let save = !changed.is_empty() || import && !settings.imported;
+            // In a shared setup the setup view's update wakes it once; here only the local file does.
+            caps_changed = shared.is_none() && changed.iter().any(|name| name.as_str() == "pauseCaps");
             if import {
                 settings.imported = true;
                 extra.insert("took".into(), json!(changed));
@@ -722,6 +747,9 @@ impl Service {
             if save && let Some(receipt) = self.save(&settings, shared).await? {
                 extra.insert("save".into(), receipt);
             }
+        }
+        if caps_changed {
+            self.changes.send_modify(|n| *n = n.wrapping_add(1));
         }
         extra.insert(
             "settings".into(),
