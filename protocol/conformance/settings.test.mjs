@@ -1152,6 +1152,8 @@ test("Archived Sessions can unarchive and delete a session archived by hand afte
   await box.agents.holdTurn(id);
   await box.agents.finishTurn(id);
   await archive();
+  const rearchived = item(await read(), "session-" + id);
+  assert.notEqual(rearchived.revision, original.revision);
   assert.equal((await perform(ask, "archived", original, "delete")).status, 409);
   assert.equal(kept(box, id).id, id);
   const remove = await perform(ask, "archived", item(await read(), "session-" + id), "delete");
