@@ -3152,3 +3152,29 @@ for (const kind of ["existing-guid","empty-swap","symlink","swap-after-progress"
     assert.deepEqual({guid:fs.existsSync(file(guid)),named:fs.existsSync(file(name)),receipts:fs.existsSync(ledger)?JSON.parse(fs.readFileSync(ledger)).length:0},{guid:true,named:false,receipts:0});
   } finally {await tabs.close();}
 });
+
+test("an unrelated file already under a download's GUID name before progress is left alone without a receipt",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const fs=await import("node:fs");
+  const tabs=await watchTabs(record);
+  const file=name=>path.join(box.home,"browser","downloads",name);
+  const tell=(method,params)=>chrome.step("tell",{method,params});
+  try {
+    const {targetId:id}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    const guid="12345678-1234-4123-8123-123456789007", name="occupied.txt";
+    fs.writeFileSync(file(guid),"mine");
+    await tell("Browser.downloadWillBegin",{guid,suggestedFilename:name});
+    await tell("Browser.downloadProgress",{guid,state:"inProgress",receivedBytes:4});
+    await chrome.step("tell",{id,method:"Page.frameStartedLoading",params:{frameId:id}});
+    await tabs.told(f=>tabs.page(f,id)?.loading===true);
+    await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
+    await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+    const ledger=path.join(box.home,"browser","completed-downloads-v1.json");
+    assert.deepEqual({
+      guid:fs.existsSync(file(guid)),
+      named:fs.existsSync(file(name)),
+      contents:fs.existsSync(file(guid))?fs.readFileSync(file(guid),"utf8"):null,
+      receipts:fs.existsSync(ledger)?JSON.parse(fs.readFileSync(ledger)).length:0,
+    },{guid:true,named:false,contents:"mine",receipts:0});
+  } finally {await tabs.close();}
+});

@@ -227,9 +227,10 @@ impl Partial {
         }
         let folder = folder(home).ok()?;
         let (file, temporary) = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && previous.is_some() => {
                 (open_payload_in(&folder, guid).ok()?, false)
             }
+            Err(_) => return None,
             result => (result.ok()?, true),
         };
         let stamp = opened_file_stamp(&file).ok()?;
@@ -281,15 +282,15 @@ impl Partial {
         let file = open_payload_in(folder, guid).ok()?;
         let stamp = opened_file_stamp(&file).ok()?;
         let created = file.metadata().ok()?.created().ok();
-        if created.is_some_and(|time| time < started)
-            || partial.as_ref().is_some_and(|first| !first.matches(&stamp))
-        {
+        // A file no progress identity was seen for is not adopted: it may have
+        // been sitting under the GUID name before the download began.
+        let Some(first) = partial else { return None };
+        if created.is_some_and(|time| time < started) || !first.matches(&stamp) {
             return None;
         }
-        // Missing progress, birth time or byte count leaves a usable download
-        // with no authority for Storage to remove it.
-        let verified =
-            partial.is_some() && created.is_some() && received == Some(stamp.size as f64);
+        // Missing birth time or byte count leaves a usable download with no
+        // authority for Storage to remove it.
+        let verified = created.is_some() && received == Some(stamp.size as f64);
         Some(Completion {
             file,
             verified: verified.then_some(stamp),
