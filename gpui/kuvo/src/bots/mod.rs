@@ -1412,7 +1412,7 @@ impl BotsView {
                 field.error = Some(key.unsaved(field.generation));
             }
             // The window may have closed while the computer was accepting the edit.
-            if confirmed && field.pending.is_none() && field.queued.is_none()
+            if confirmed && field.pending.is_none() && field.queued.is_none() && !box_holds
                 && field.generation != field.clean_generation && saved.as_ref() == Some(&field.text)
             {
                 key.forget(&id, &field.text, cx);
@@ -1457,23 +1457,30 @@ impl BotsView {
             TextFieldEvent::Submit(_) => self.queue_profile(&[field], true, cx),
             TextFieldEvent::Cancel => {
                 self.capture_profile(cx);
-                let Some(id) = self.profile_shown.as_ref() else { return };
-                let Some(draft) = self.profiles.get_mut(id) else { return };
-                let draft = &mut draft[field as usize];
-                field.forget(id, &draft.text, cx);
+                let Some(id) = self.profile_shown.clone() else { return };
+                let Some(draft) = self.profiles.get_mut(&id).map(|draft| &mut draft[field as usize]) else { return };
+                let reverting_held = draft.held.is_some() && draft.pending.is_none();
+                field.forget(&id, &draft.text, cx);
                 draft.generation += 1;
-                draft.text = if let Some(pending) = &mut draft.pending {
+                if let Some(pending) = &mut draft.pending {
                     pending.generation = draft.generation;
-                    pending.text.clone()
+                    draft.text = pending.text.clone();
                 } else {
-                    draft.clean_generation = draft.generation;
-                    draft.saved.clone().unwrap_or_default()
-                };
+                    if !reverting_held {
+                        draft.clean_generation = draft.generation;
+                    }
+                    draft.text = draft.saved.clone().unwrap_or_default();
+                }
                 draft.queued = None;
-                draft.held = None;
+                if !reverting_held {
+                    draft.held = None;
+                }
                 draft.error = None;
                 self.draw_profile_fields(cx);
                 cx.notify();
+                if reverting_held {
+                    self.queue_profile(&[field], true, cx);
+                }
             }
         }
     }
