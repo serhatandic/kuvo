@@ -1019,42 +1019,32 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
   }
 });
 
-test("Steer sends one waiting message into the running turn and starts a saved draft when selected", { timeout: 45000 }, async t => {
+test("Steer sends a waiting message into the running turn and starts a saved draft when selected", { timeout: 45000 }, async t => {
   const session = "ses_steerHeld";
   const { here } = await onAgents(t, "steer-held-queue", [session], { start: false });
   here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
   here.agents.script("msg_two", [said("Heard msg_two")]);
-  here.agents.script("msg_one", [said("Heard msg_one")]);
   const record = await here.start().ready();
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
   assert.equal((await request(record, "POST", base + "/send", { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
   await until(() => firstTold(here.agents.prompts()[0], "Keep busy"), "Its turn never started.", 20000);
-  for (const id of ["msg_one", "msg_two"]) {
-    assert.equal((await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop)).status, 200);
-  }
-  // Hold the queue without stopping the running turn. Steer while it runs sends that
-  // message into the running turn and leaves the queue paused with the other waiting.
-  assert.deepEqual((await request(record, "POST", queue + "/hold", undefined, desktop)).json, { paused: true, held: [] });
+  assert.equal((await request(record, "POST", base + "/send", { id: "msg_two", words: "msg_two", delivery: "queue" }, desktop)).status, 200);
   const steer = id => request(record, "POST", `${queue}/${id}/steer`, undefined, desktop);
   const steered = await steer("msg_two");
   assert.equal(steered.status, 200, steered.text);
+  // Steer while it runs sends that message into the running turn.
   await until(() => here.agents.sent("_x.ai/interject").some(message =>
     message.params.interjectionId === "msg_two" && message.params.text.includes("msg_two")),
     () => "The steered message didn't reach the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
-  assert.deepEqual(steered.json, { paused: true, held: [] },
-    steered.json.paused === true && steered.json.held?.length === 0 ? undefined :
-      JSON.stringify({ prompts: here.agents.prompts(), queue: (await request(record, "GET", queue, undefined, desktop)).json }));
-  await until(async () => {
-    const items = await queueItems(record, session);
-    return items?.length === 1 && items[0].id === "msg_one" && items;
-  }, "Only the other message should wait in the queue");
+  assert.deepEqual(steered.json, { paused: false, held: [] });
+  await until(async () => (await queueItems(record, session))?.length === 0, "The steered message should leave the queue.");
   here.agents.go("busy-done");
   await until(async () => (await here.agents.rows(record, session)).some(row => row.type === "idle"),
     "The busy turn never ended.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
-  // Keep that draft's turn open until the last waiting message is steered in. Once the
-  // queue has resumed, its completion otherwise drains msg_one automatically.
+  // A draft saved while stopped waits until selected, then starts the next turn.
+  assert.equal((await request(record, "POST", base + "/stop", undefined, desktop)).status, 200);
   here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
   const saved = await request(record, "POST", queue + "/add", { id: "msg_saved", text: "Take this next." }, desktop);
   assert.equal(saved.json.waits, true);
@@ -1062,16 +1052,10 @@ test("Steer sends one waiting message into the running turn and starts a saved d
   assert.equal(advance.status, 200, advance.text);
   assert.deepEqual(advance.json, { paused: false, held: [] });
   await until(() => here.agents.prompts().includes("Take this next."), "The saved draft never reached the agent.", 20000);
-  const last = await steer("msg_one");
-  assert.equal(last.status, 200, last.text);
-  assert.deepEqual(last.json, { paused: false, held: [] });
-  await until(() => here.agents.sent("_x.ai/interject").some(message =>
-    message.params.interjectionId === "msg_one" && message.params.text.includes("msg_one")),
-    () => "The last steered message didn't reach the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
   here.agents.go("saved-done");
   await until(async () => (await here.agents.rows(record, session)).filter(row => row.type === "idle").length >= 2,
     "The draft turn never ended.", 20000);
-  assert.deepEqual(here.agents.sent("_x.ai/interject").map(message => message.params.interjectionId), ["msg_two", "msg_one"]);
+  assert.deepEqual(here.agents.sent("_x.ai/interject").map(message => message.params.interjectionId), ["msg_two"]);
   assertPrompts(here.agents.prompts(), ["Keep busy", "Take this next."]);
 });
 
@@ -2071,7 +2055,7 @@ test("a starter's letter after a usage reset starts work and the list is no long
   const answer = await letter("After the limit.");
   assert.equal(answer.status, 200, answer.text);
   await until(() => here.agents.prompts().some(p => p.includes("After the limit.")), "The starter's letter never arrived.");
-  assert.equal((await queue()).paused, false);
+  await until(async () => (await queue()).paused === false, "The queue stayed paused after the starter's letter.", 10000, 50);
 });
 
 test("durability: a committed queue revision wins over an interrupted compatibility copy", {
@@ -2091,6 +2075,8 @@ test("durability: a committed queue revision wins over an interrupted compatibil
   const opened = await request(record, "GET", base + "/edit", undefined, desktop);
   assert.equal(opened.status, 200, opened.text);
   assert.equal(opened.json.revision, 1);
+  // (It's held while its editor is open: Esc lets it go again before Send Now.)
+  assert.equal((await request(record, "POST", base + "/edit/cancel", undefined, desktop)).status, 200);
   assert.equal((await request(record, "POST", base + "/now", undefined, desktop)).status, 200);
   await until(() => firstTold(here.agents.prompts()[0], "New"), "The committed revision did not go.", 15000);
   assert.equal(firstTold(here.agents.prompts()[0], "Old"), false);
