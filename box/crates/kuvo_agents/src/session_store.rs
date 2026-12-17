@@ -2014,7 +2014,7 @@ fn write_messages_retaining(
                 }
             }
             let encoded = serde_json::to_string(&body)?;
-            if references.is_none() && encoded.contains("attachments") {
+            if references.is_none() && kuvo_store::attachment_changes::may_reference(encoded.as_bytes()) {
                 references = Some(kuvo_store::attachment_changes::begin());
             }
             write

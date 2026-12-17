@@ -602,3 +602,32 @@ fn startup_keeps_attachments_in_pending_drafts_held_inputs_and_forwarded_message
         assert_eq!(fs::read_to_string(path).unwrap(), id);
     }
 }
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn startup_keeps_a_queued_attachment_whose_uri_percent_encodes_a_path_letter() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    let pipe = home.join("run/sweep.pipe");
+    fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let (_process, _record) = start(&home, &scratch.path().join("user"));
+    let writer = hold_reader(pipe);
+    let path = home.join("attachments/ses_encoded/copy/file.txt");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "encoded").unwrap();
+    let uri = format!("file://{}", path.display()).replace("/attachments/", "/%61ttachments/");
+    put(&home, "run/waiting/msg_encoded.json", json!({"files":[{"uri":uri,"name":"file.txt"}]}));
+    let orphan = home.join("attachments/ses_zgone");
+    fs::create_dir_all(&orphan).unwrap();
+    drop(writer);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(Instant::now() < deadline, "the attachments were never swept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "encoded");
+    let prompt: Value = serde_json::from_slice(&fs::read(home.join("run/waiting/msg_encoded.json")).unwrap()).unwrap();
+    assert_eq!(prompt["files"][0]["uri"], uri);
+}
