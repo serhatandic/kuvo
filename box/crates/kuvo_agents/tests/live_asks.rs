@@ -61,13 +61,13 @@ async fn cancellation_and_answers_belong_to_the_turn_that_asked() {
         turn: "turn_2".into(),
         id: "same_id".into(),
     };
-    asks.reply(key.clone(), Reply::Permission(Decision::Once))
+    asks.reply(key.clone(), Reply::Permission(Decision::Once.into()))
         .await
         .unwrap();
     assert_eq!(second_reply.await.unwrap().unwrap(), Decision::Once);
     assert!(pending.borrow().is_empty());
     assert_eq!(
-        asks.reply(key, Reply::Permission(Decision::Always))
+        asks.reply(key, Reply::Permission(Decision::Always.into()))
             .await
             .unwrap_err()
             .kind(),
@@ -191,7 +191,7 @@ async fn the_turn_sink_waits_for_a_checkpoint_and_saves_the_native_conversation(
         .unwrap();
     assert_eq!(context.state["nativeID"], "saved");
     let ask = pending.borrow().keys().next().unwrap().clone();
-    asks.reply(ask, Reply::Permission(Decision::Once))
+    asks.reply(ask, Reply::Permission(Decision::Once.into()))
         .await
         .unwrap();
     assert_eq!(reporting.await.unwrap(), Decision::Once);
@@ -224,7 +224,7 @@ async fn a_saved_permission_is_not_an_approval_for_a_different_turn() {
         .unwrap()
         .clone();
     first
-        .reply(key.clone(), Reply::Permission(Decision::Once))
+        .reply(key.clone(), Reply::Permission(Decision::Once.into()))
         .await
         .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);
@@ -254,7 +254,7 @@ async fn a_saved_permission_is_not_an_approval_for_a_different_turn() {
         .unwrap()
         .clone();
     assert_ne!(key, other_key);
-    next.reply(other_key, Reply::Permission(Decision::Reject))
+    next.reply(other_key, Reply::Permission(Decision::Reject.into()))
         .await
         .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), Decision::Reject);
@@ -278,7 +278,7 @@ async fn a_future_answer_format_is_kept_and_cannot_be_overwritten() {
         .next()
         .unwrap()
         .clone();
-    asks.reply(key, Reply::Permission(Decision::Once))
+    asks.reply(key, Reply::Permission(Decision::Once.into()))
         .await
         .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);
@@ -306,7 +306,7 @@ async fn a_future_answer_format_is_kept_and_cannot_be_overwritten() {
     .unwrap()
     .clone();
     let error = next
-        .reply(key, Reply::Permission(Decision::Reject))
+        .reply(key, Reply::Permission(Decision::Reject.into()))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
@@ -364,7 +364,7 @@ async fn a_recovered_rejection_is_not_replaced_by_an_automatic_approval() {
     .unwrap()
     .clone();
     first
-        .reply(key, Reply::Permission(Decision::Reject))
+        .reply(key, Reply::Permission(Decision::Reject.into()))
         .await
         .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), Decision::Reject);
@@ -403,14 +403,14 @@ async fn an_answer_is_not_confirmed_until_its_record_can_be_saved() {
     .unwrap()
     .clone();
     assert!(
-        asks.reply(key.clone(), Reply::Permission(Decision::Once))
+        asks.reply(key.clone(), Reply::Permission(Decision::Once.into()))
             .await
             .is_err()
     );
     assert!(pending.borrow().contains_key(&key));
     assert!(!waiting.is_finished());
     std::fs::remove_file(blocked).unwrap();
-    asks.reply(key, Reply::Permission(Decision::Once))
+    asks.reply(key, Reply::Permission(Decision::Once.into()))
         .await
         .unwrap();
     assert_eq!(waiting.await.unwrap().unwrap(), Decision::Once);

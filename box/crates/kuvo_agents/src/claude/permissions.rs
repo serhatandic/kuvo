@@ -192,12 +192,12 @@ impl Request {
                     tool_use_id.clone(),
                     title.or(description),
                 );
-                let decision = sink.permission(ask).await?;
-                if decision == Decision::Reject {
-                    return Ok(deny("The user declined this.", tool_use_id));
+                let reply = sink.permission(ask).await?;
+                if reply.decision == Decision::Reject {
+                    return Ok(deny(reply.words().unwrap_or("The user declined this."), tool_use_id));
                 }
                 let mut response = allow(input, tool_use_id);
-                if decision == Decision::Always {
+                if reply.decision == Decision::Always {
                     response["updatedPermissions"] = Value::Array(
                         permission_suggestions
                             .into_iter()

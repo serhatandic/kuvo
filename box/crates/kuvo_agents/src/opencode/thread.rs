@@ -23,9 +23,9 @@ use crate::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
-        FormOption, ModelRef, Outcome, PermissionAsk, Preflight, Prompt, QuestionAsk, Steer,
-        SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
-        VendorState,
+        FormOption, ModelRef, Outcome, PermissionAsk, PermissionReply, Preflight, Prompt,
+        QuestionAsk, Steer, SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
+        TurnResult, TurnSink, VendorState,
     },
     subagent::{ChildTurn, Messages, Task},
 };
@@ -2042,25 +2042,20 @@ impl Listener {
             unclassified: false,
         };
         self.asks.spawn(async move {
-            let decision = match sink.preflight(ask.clone(), false).await {
-                Ok(Preflight::Deny) => Ok(Decision::Reject),
+            let reply = match sink.preflight(ask.clone(), false).await {
+                Ok(Preflight::Deny) => Ok(PermissionReply::denied(None)),
                 _ => sink.permission(ask).await,
             };
             // (The box going away: it's asked again by the next one.)
-            let Ok(decision) = decision else {
+            let Ok(reply) = reply else {
                 return;
-            };
-            let decision = match decision {
-                Decision::Once => "once",
-                Decision::Always => "always",
-                Decision::Reject => "reject",
             };
             let _ = turn
                 .caller
                 .call(
                     Method::POST,
                     &format!("api/session/{session}/permission/{id}/reply"),
-                    Some(&json!({"decision": decision})),
+                    Some(&permission_reply(&reply)),
                     None,
                 )
                 .await;
@@ -2166,6 +2161,23 @@ fn field(field: &Value) -> Option<Field> {
         required: field["required"] == true,
         kind,
     })
+}
+
+/// OpenCode's reply to a permission event: the decision, and a denial's words when it has them.
+fn permission_reply(reply: &PermissionReply) -> Value {
+    let mut body = json!({
+        "decision": match reply.decision {
+            Decision::Once => "once",
+            Decision::Always => "always",
+            Decision::Reject => "reject",
+        }
+    });
+    if reply.decision == Decision::Reject
+        && let Some(words) = reply.words()
+    {
+        body["message"] = json!(words);
+    }
+    body
 }
 
 fn envelope(event: TurnEvent) -> EventEnvelope {
@@ -2488,7 +2500,7 @@ mod tests {
     struct Sink;
     impl AskSink for Sink {
         fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
-        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> { Box::pin(async { Ok(Decision::Once) }) }
+        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
         fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
         fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
     }
@@ -2639,7 +2651,7 @@ mod tests {
     struct Recorder(Arc<std::sync::Mutex<Vec<(String, &'static str, Option<String>)>>>);
     impl AskSink for Recorder {
         fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
-        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> { Box::pin(async { Ok(Decision::Once) }) }
+        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
         fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
         fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
     }
@@ -2873,6 +2885,23 @@ mod tests {
             Some(json!({"providerID": "standin", "id": "scripted"}))
         );
         assert_eq!(chosen(&model("opencode-agent", "default", None)), None);
+    }
+
+    #[test]
+    fn a_denials_reason_travels_with_the_reject_reply() {
+        let denied = PermissionReply::denied(Some("Lead: Not now.".into()));
+        assert_eq!(
+            permission_reply(&denied),
+            json!({"decision": "reject", "message": "Lead: Not now."})
+        );
+        assert_eq!(
+            permission_reply(&PermissionReply::denied(None)),
+            json!({"decision": "reject"})
+        );
+        assert_eq!(
+            permission_reply(&PermissionReply::new(Decision::Once)),
+            json!({"decision": "once"})
+        );
     }
 
     #[test]

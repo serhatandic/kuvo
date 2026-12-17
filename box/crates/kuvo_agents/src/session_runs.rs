@@ -11,7 +11,7 @@ use crate::{
     },
     resident::ResidentAgents,
     runtime::AdoptedTurn,
-    session::{Decision, Outcome, PermissionMode, Prompt, Thread, TurnInput, TurnKind},
+    session::{Decision, Outcome, PermissionMode, PermissionReply, Prompt, Thread, TurnInput, TurnKind},
     session_store::SessionStore,
     turn_projection::{Projection, record_failed_start},
     turn_runtime::RunningTurn,
@@ -830,7 +830,7 @@ impl SessionRuns {
                 sink.cancel_ask(&id).await?;
                 Ok(false)
             }
-            decision = sink.permission(ask) => Ok(decision? != Decision::Reject && !cancel.is_cancelled()),
+            decision = sink.permission(ask) => Ok(decision?.decision != Decision::Reject && !cancel.is_cancelled()),
         }
     }
 
@@ -939,14 +939,18 @@ impl SessionRuns {
     pub async fn reply_permission(
         &self,
         key: AskKey,
-        answer: Decision,
+        answer: impl Into<PermissionReply>,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<()> {
+        let answer = answer.into();
         if cancelled() {
             return Err(ErrorKind::Interrupted.into());
         }
-        if answer == Decision::Reject {
-            return self.asks.reply(key, AskReply::Permission(answer)).await;
+        if answer.decision == Decision::Reject {
+            return self
+                .asks
+                .reply(key, AskReply::Permission(PermissionReply::denied(answer.message)))
+                .await;
         }
         let ask = {
             let pending = self.asks.pending();
@@ -962,9 +966,9 @@ impl SessionRuns {
             return Err(ErrorKind::Interrupted.into());
         }
         self.asks
-            .reply(key.clone(), AskReply::Permission(answer))
+            .reply(key.clone(), AskReply::Permission(PermissionReply::new(answer.decision)))
             .await?;
-        if answer != Decision::Always {
+        if answer.decision != Decision::Always {
             return Ok(());
         }
         let saved = remember(&ask);
@@ -989,7 +993,7 @@ impl SessionRuns {
                 other_policy.remember(&ask);
                 let _ = self
                     .asks
-                    .reply(other, AskReply::Permission(Decision::Once))
+                    .reply(other, AskReply::Permission(PermissionReply::new(Decision::Once)))
                     .await;
             }
         }

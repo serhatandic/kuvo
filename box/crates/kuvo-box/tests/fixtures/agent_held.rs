@@ -212,7 +212,7 @@ async fn follow(rpc: Rpc, mut incoming: tokio::sync::mpsc::Receiver<Incoming>, s
                     tokio::spawn(async move {
                         // (No answer: the resident is going, and the next asks again.)
                         let Ok(decision) = sink.permission(ask).await else { return };
-                        let allow = matches!(decision, Decision::Once | Decision::Always);
+                        let allow = matches!(decision.decision, Decision::Once | Decision::Always);
                         rpc.respond(id, Ok(json!({ "allow": allow }))).await;
                     });
                 }

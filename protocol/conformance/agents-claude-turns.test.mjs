@@ -1048,6 +1048,24 @@ describe("Claude Code's permissions", () => {
     assert.ok(texts(rows).includes("Leaving it as it is."));
   });
 
+  test("Deny with a lead's reason: Claude Code hears the reason as the denial's message", async () => {
+    const session = box.next({ ask: true });
+    const file = path.join(session.folder, "b.ts");
+    fs.writeFileSync(file, "const b = 1\n");
+    const edit = { file_path: file, old_string: "const b = 1", new_string: "const b = 2" };
+    const { id } = await box.begin([
+      ...streams("$UUID", [{ type: "tool_use", id: "toolu_1", name: "Edit", input: edit }]),
+      canUse("c1", "Edit", edit, "toolu_1"), { reply: "c1" },
+      toolResult("toolu_1", "Lead: Not now.", { error: true }),
+      ...streams("$UUID", [{ type: "text", text: "Understood." }]),
+      result(["$UUID"]),
+    ], {}, session);
+    const [card] = await cards(id);
+    await box.claude.replyPermission(id, card.id, "reject", "Lead: Not now.");
+    assert.deepEqual((await box.claude.answered(id, "c1")).response, { behavior: "deny", message: "Lead: Not now.", toolUseID: "toolu_1" });
+    await box.claude.idles(id);
+  });
+
   test("Approve All: what it asks about runs without a card, but reading a .env file still asks", async () => {
     const session = box.next();
     const edit = { file_path: path.join(session.folder, "a.ts"), old_string: "1", new_string: "2" };

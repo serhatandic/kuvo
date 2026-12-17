@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
 - Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
 - Checking whether a grouped routine message was already delivered no longer reads every saved message in a long conversation, so messages and wake-ups reach busy bots faster.
 - Adding a link that takes an API key shows four simple fields with no header settings; Kuvo tries the usual headers itself and asks for a header name only if both are refused.

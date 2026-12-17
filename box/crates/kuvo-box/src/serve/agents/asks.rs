@@ -5,7 +5,7 @@ use kuvo_agents::{
     feed::Feed,
     live_asks::{Ask, AskKey, Ended, PendingAsk, Reply},
     permissions::remember,
-    session::{Answer, Decision, Field, FieldKind},
+    session::{Answer, Decision, Field, FieldKind, PermissionReply},
     session_runs::SessionRuns,
     session_store::SessionStore,
 };
@@ -81,7 +81,12 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
                     ));
                 }
             };
-            runs.reply_permission(key, decision, || call.cancel.is_cancelled())
+            let reply = if decision == Decision::Reject {
+                PermissionReply::denied(denial_message(&call.body))
+            } else {
+                PermissionReply::new(decision)
+            };
+            runs.reply_permission(key, reply, || call.cancel.is_cancelled())
                 .await
                 .map_err(refuse)?;
             Ok(RouteReply::json::<200>(answer_permission::Status200 {}))
@@ -290,7 +295,16 @@ pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &
         Some("always") => Decision::Always,
         _ => Decision::Reject,
     };
-    runs.reply_permission(key, decision, || false).await
+    let reply = if decision == Decision::Reject {
+        PermissionReply::denied(denial_message(body))
+    } else {
+        PermissionReply::new(decision)
+    };
+    runs.reply_permission(key, reply, || false).await
+}
+
+fn denial_message(body: &Value) -> Option<String> {
+    body.get("message").and_then(Value::as_str).map(str::to_owned)
 }
 
 fn pending(
