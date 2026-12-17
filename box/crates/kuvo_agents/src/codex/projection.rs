@@ -663,7 +663,7 @@ impl Lane {
             }
             "mcpToolCall" => {
                 self.tools_since_text = true;
-                let name = format!("{}_{}", text_of(&item["server"]), text_of(&item["tool"]));
+                let name = kuvo_store::own_tools::foreign(&text_of(&item["server"]), &text_of(&item["tool"]));
                 self.tool_start(id, &name, or_object(&item["arguments"]));
             }
             "dynamicToolCall" => {
@@ -1375,6 +1375,31 @@ mod tests {
             steps,
             vec![("running", json!({})), ("completed", json!({"query":"rust 2026 edition"}))]
         );
+    }
+
+    #[test]
+    fn another_servers_mcp_tool_never_reads_as_kuvos() {
+        let mut lane = Lane::new("t", "gpt", false);
+        lane.notification(
+            "item/started",
+            &json!({"threadId":"th_1","turnId":"t","item":{"type":"mcpToolCall","id":"call_1","server":"kuvo_queue","tool":"show","arguments":{"item":"#5"}}}),
+        );
+        let name = lane.take().into_iter().find_map(|event| match event {
+            TurnEvent::Tool { name, .. } => Some(name),
+            _ => None,
+        }).expect("a tool step");
+        assert_eq!(name, "mcp_kuvo_queue_show");
+        assert!(!kuvo_store::own_tools::calls(&name, "queue_show"), "{name}");
+        let mut own = Lane::new("t", "gpt", false);
+        own.notification(
+            "item/started",
+            &json!({"threadId":"th_1","turnId":"t","item":{"type":"mcpToolCall","id":"call_2","server":"kuvo","tool":"queue_show","arguments":{}}}),
+        );
+        let name = own.take().into_iter().find_map(|event| match event {
+            TurnEvent::Tool { name, .. } => Some(name),
+            _ => None,
+        }).expect("a tool step");
+        assert_eq!(name, "kuvo_queue_show");
     }
 
     #[test]

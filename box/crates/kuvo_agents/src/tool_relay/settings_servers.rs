@@ -317,6 +317,7 @@ fn good_name(name: &str) -> bool {
     name.len() <= 64
         && bytes.next().is_some_and(|first| first.is_ascii_alphanumeric())
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        && !kuvo_store::own_tools::reserved_server(name)
 }
 
 /// The marketplace apps a folder's scope keeps (none: all of them).
@@ -334,4 +335,19 @@ fn located(path: &str, directory: &Path) -> String {
 
 fn encode(name: &str) -> String {
     percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names beginning with `kuvo_` are Kuvo's own (a server `kuvo_queue` with tool `show` would
+    /// make `kuvo_queue_show`): no agent is given such a server.
+    #[test]
+    fn a_server_whose_name_begins_with_kuvo_is_never_given_to_an_agent() {
+        let server = json!({"type":"local","command":["echo"]});
+        let layers = [json!({"kuvo_queue": server.clone(), "Kuvo_Other": server.clone(), "kuvo": server.clone(), "other": server})];
+        let names: Vec<_> = servers_in(&layers, &None, false).into_iter().map(|(server, _)| server.name).collect();
+        assert_eq!(names, ["other"]);
+    }
 }

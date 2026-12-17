@@ -418,6 +418,38 @@ test("connected and up to date, the page is confirmed at the first read", holdab
   assert.ok(took < 1500, `Desk's page took ${took} ms`);
 });
 
+test("a connection lost for a few seconds leaves the list unconfirmed after reconnect until the main's update arrives", holdable, async t => {
+  const pair = await twoComputers(t);
+  await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "example"),
+    "Desk never confirmed its list.", 30000);
+  const boxes = readJSON(path.join(pair.studio.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
+  const address = name => Buffer.from(boxes.find(box => box.name === name).address, "base64url");
+  // Desk loses its relay connection for a few seconds while the main adds an integration and
+  // nothing on Desk reads its page.
+  const back = pair.relay.disconnect(address("Desk"));
+  let hold;
+  try {
+    await until(() => !pair.relay.has(address("Desk")), "The relay never saw Desk leave.", 10000, 20);
+    const added = await pair.main("POST", "kuvo/marketplace/apps/cloudflare-docs/add", {}, fromApp);
+    assert.equal(added.status, 200, added.text);
+    await delay(2500);
+    // Hold the main's answer back so its ordinary update can't arrive first: right after
+    // reconnecting Desk must not call the old list confirmed.
+    hold = pair.relay.intercept(address("Studio"), address("Desk"), () => true);
+    back();
+    await until(() => pair.relay.has(address("Desk")), "Desk never reconnected.", 30000, 20);
+    const answer = await pair.member("GET", page, undefined, fromApp, 30000);
+    assert.equal(answer.status, 200, answer.text);
+    assert.notEqual(answer.json.listState, "confirmed", `Desk called its old list confirmed after a short connection loss: ${answer.text.slice(0, 400)}`);
+    assert.ok(!offersAdd(answer, "cloudflare-docs"), `Desk offered to add what the main added while it was away: ${answer.text.slice(0, 400)}`);
+  } finally {
+    back();
+    hold?.();
+  }
+  await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "cloudflare-docs"),
+    "Desk never confirmed the main's list after reconnecting.", 40000);
+});
+
 test("right after a start the page is loading or lists what's added, never an empty list", holdable, async t => {
   const pair = await twoComputers(t);
   pair.hold();

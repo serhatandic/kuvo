@@ -552,7 +552,11 @@ impl Records {
                         }
                     }
                 }
-                if step.kind != Kind::InvokeSubagent {
+                // (agy names a started subagent with an INVOKE_SUBAGENT step, or with a GENERIC
+                // step saying "Created the following subagent: {...}".)
+                if step.kind != Kind::InvokeSubagent
+                    && !(step.kind == Kind::Other && step.content.contains("Created the following subagent"))
+                {
                     continue;
                 }
                 for capture in self.child_ids.captures_iter(&step.content) {

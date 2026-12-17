@@ -211,6 +211,7 @@ impl MarketplaceService {
                     Ok(()) => self.list.woke(),
                     Err(_) => std::future::pending::<()>().await,
                 },
+                () = self.peers.changed() => {}
                 () = self.list.wanted.notified() => {}
                 () = tokio::time::sleep(CHECK_EVERY) => {}
             }

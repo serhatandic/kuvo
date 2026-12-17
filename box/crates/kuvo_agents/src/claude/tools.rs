@@ -101,7 +101,7 @@ pub(super) fn kuvo_tool(name: &str, input: &Value) -> (String, Value) {
                 .and_then(|qualified| qualified.split_once("__"))
                 .map_or_else(
                     || name.to_lowercase(),
-                    |(server, tool)| format!("{server}_{tool}"),
+                    |(server, tool)| kuvo_store::own_tools::foreign(server, tool),
                 );
             return (kind, input.clone());
         }
@@ -177,5 +177,10 @@ mod tests {
             ("files_read__all".into(), json!({"q":1}))
         );
         assert_eq!(kuvo_tool("LS", &json!({})).0, "ls");
+        // A server named kuvo_queue with a show tool never reads as Kuvo's own queue_show.
+        let (name, _) = kuvo_tool("mcp__kuvo_queue__show", &json!({"item":"#5"}));
+        assert_eq!(name, "mcp_kuvo_queue_show");
+        assert!(!kuvo_store::own_tools::calls(&name, "queue_show"), "{name}");
+        assert_eq!(kuvo_tool("mcp__kuvo__queue_show", &json!({"item":"#5"})).0, "kuvo_queue_show");
     }
 }
