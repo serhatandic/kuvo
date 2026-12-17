@@ -664,7 +664,9 @@ impl MarketplaceService {
                 };
                 state.skills.retain(|s| s.name != id);
                 let rems = state.removed_skills.get_or_insert_with(Vec::new);
-                rems.retain(|r| r.name != id);
+                // Keep earlier restored removal keys: their archives stay visible as conflicts
+                // in Recently Deleted, while only the current removal is active.
+                rems.retain(|r| r.name != id || r.restored == Some(true));
                 rems.push(removed);
                 Ok(state)
             }
@@ -1250,7 +1252,7 @@ fn install_skill(state: &mut Installations, skill: InstalledSkill) {
 // identify this installation, even when Restore brought back identical bytes.
 fn installation_revision(state: &Installations, skill: &InstalledSkill) -> String {
     let revision = skill_revision(skill);
-    match state.removed_skills.iter().flatten().find(|r| r.name == skill.name && r.restored == Some(true)) {
+    match state.removed_skills.iter().flat_map(|list| list.iter().rev()).find(|r| r.name == skill.name && r.restored == Some(true)) {
         Some(r) => sha256_hex(format!("{revision}:{}", r.key).as_bytes()),
         None => revision,
     }

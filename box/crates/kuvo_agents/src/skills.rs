@@ -1192,4 +1192,42 @@ mod antigravity_tests {
         assert_eq!(text(&computer.native("unrelated")), words("unrelated", "the user's"));
         assert_eq!(fs::read(computer.native(".kuvo-code")).unwrap(), record);
     }
+
+    #[test]
+    fn an_interrupted_update_recovers_its_files_without_claiming_a_users_edit() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "v1");
+        computer.deliver();
+        let copy = computer.native("notes");
+        // The update to v2 wrote SKILL.md, then stopped before replacing the manifest.
+        fs::write(copy.join("SKILL.md"), words("notes", "v2")).unwrap();
+        // Meanwhile the user edited another file of the managed copy.
+        fs::write(copy.join("scripts/helper.txt"), "mine").unwrap();
+        computer.own("notes", "v2");
+        computer.deliver();
+        assert_eq!(text(&copy), words("notes", "v2"));
+        fs::remove_dir_all(&own).unwrap();
+        computer.deliver();
+        assert!(!copy.join("SKILL.md").exists());
+        assert_eq!(fs::read_to_string(copy.join("scripts/helper.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn an_interrupted_manifest_publish_keeps_ownership_and_removes_the_copy() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "v1");
+        computer.deliver();
+        let copy = computer.native("notes");
+        let old_stamp = fs::read_to_string(copy.join(COPY_MARKER)).unwrap();
+        computer.own("notes", "v2");
+        computer.deliver();
+        // A stop between the new manifest and its marker leaves the old marker beside it.
+        fs::write(copy.join(COPY_MARKER), old_stamp).unwrap();
+        computer.deliver();
+        assert!(!computer.native("notes-kuvo-2").exists());
+        assert_eq!(text(&copy), words("notes", "v2"));
+        fs::remove_dir_all(&own).unwrap();
+        computer.deliver();
+        assert!(!copy.exists());
+    }
 }
