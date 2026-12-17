@@ -90,7 +90,7 @@ impl Bots {
             // for its models. Where the rule can't say yet, Chief is made with none, as a primary
             // may be, and starts on the rule's model when it first works.)
             let model = match self.inner.engine.bot_engine() {
-                Some(engine) => engine.starting_model("").await.flatten(),
+                Some(engine) => engine.starting_model_known("").await.flatten(),
                 None => None,
             };
             let mut given = json!({
