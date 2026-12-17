@@ -265,6 +265,9 @@ impl Bots {
     /// A bot here as `kuvo/bots` lists it, without what it's doing now; none should it not list.
     fn listed_one(&self, id: &str) -> Option<Value> {
         let here = here::BotHere::read(&self.inner.bots, id)?;
+        if !matches!(edit::deleting(&here.folder), Ok(false)) {
+            return None;
+        }
         Some(Value::Object(list::listed(&self.place(), here).value))
     }
 
