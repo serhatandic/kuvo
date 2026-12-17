@@ -969,6 +969,16 @@ impl AgentSessionSource for Archivable {
         Box::pin(async move { Ok((id == SESSION).then(|| self.0.lock().unwrap().clone())) })
     }
 
+    fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(false);
+            }
+            self.0.lock().unwrap().insert("deleted".into(), json!(true));
+            Ok(true)
+        })
+    }
+
     fn update<'a>(
         &'a self,
         id: &'a str,
@@ -1130,6 +1140,53 @@ async fn unarchiving_with_a_revision_from_before_a_message_enters_the_paused_que
     .await;
     assert_eq!(status, StatusCode::OK, "{said}");
     assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(false));
+}
+
+/// An older client's `was` has no queue state: its delete is still accepted when the
+/// rest of what it read is unchanged.
+#[tokio::test]
+async fn an_older_client_without_queue_state_can_delete_as_it_read() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Archivable::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        "kuvo/sessions/deletes",
+        json!({"sessions": [SESSION], "each": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let mut old = said["each"][SESSION]["was"].clone();
+    let fields = old.as_object_mut().unwrap();
+    assert!(fields.remove("queue").is_some());
+    fields.remove("running");
+    fields.remove("sides");
+    let (status, said) = call(
+        &dispatcher,
+        Method::DELETE,
+        &format!("kuvo/sessions/{SESSION}"),
+        json!({"was": old}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(agents.0.lock().unwrap().get("deleted"), Some(&json!(true)));
+}
+
+/// Queue followers hear every queue write, for archive snapshots and pages that
+/// carry its state in their revision.
+#[tokio::test]
+async fn queue_changes_tell_followers_when_a_queue_is_written() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let mut changes = engine.queue_changes();
+    changes.borrow_and_update();
+    engine.queues.put(SESSION, |state| state.paused = true).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), changes.changed())
+        .await
+        .expect("the queue change was not told")
+        .unwrap();
 }
 
 #[tokio::test]
