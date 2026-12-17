@@ -227,6 +227,9 @@ fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
 /// it comes, with nothing read again by hand.
 #[gpui::test]
 fn the_faces_follow_the_box_live(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -249,6 +252,9 @@ fn the_faces_follow_the_box_live(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_failed_sessions_list_leaves_each_bots_source_independent(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -300,6 +306,9 @@ fn a_failed_sessions_list_leaves_each_bots_source_independent(cx: &mut TestAppCo
 /// its box says the computer answers again, the row is live with no step of yours.
 #[gpui::test]
 fn a_bot_on_a_computer_that_comes_back_goes_live_as_its_box_says(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -331,6 +340,9 @@ fn a_bot_on_a_computer_that_comes_back_goes_live_as_its_box_says(cx: &mut TestAp
 /// "Updating…", never greyed or "seen now" (the user, 11-23, beta.45 to 46).
 #[gpui::test]
 fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
