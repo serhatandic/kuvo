@@ -16,6 +16,9 @@ use kuvo_ui::bot::State;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
+mod support;
+use support::until;
+
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -362,28 +365,4 @@ fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx:
     until(cx, &workspace, |cx| bounds(cx, "elsewhere-bot_release").is_some() && drawn(cx, "bot_release").is_some());
     assert_ne!(drawn(cx, "bot_release"), Some(State::Offline), "not greyed as away");
     assert!(bounds(cx, "bot-said-bot_release-Updating…").is_some(), "says it's updating");
-}
-
-/// Waits, as the live follows hand on what they read, until `done`.
-fn until<T: 'static>(cx: &mut VisualTestContext, view: &Entity<T>, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    use futures::StreamExt as _;
-    cx.executor().allow_parking();
-    let mut told = cx.notifications(view);
-    // A guard, not a clock the test leans on: a follow that never hands anything on would leave it
-    // waiting for good, so the run ends, saying so, rather than hanging unseen.
-    let (finished, guard) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if guard.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!("the live follow handed nothing on for a minute: the test stops here");
-            std::process::exit(101);
-        }
-    });
-    let _finished = finished;
-    loop {
-        cx.run_until_parked();
-        if done(cx) {
-            return;
-        }
-        cx.foreground_executor().block_test(told.next());
-    }
 }
