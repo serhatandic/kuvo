@@ -79,10 +79,16 @@ async fn account(
             continue;
         }
         // Only a confirmed new sign-in, never a changed plan label or token refresh.
-        if now.signed_in && !now.ended && seen.as_ref().is_some_and(|old| {
+        let connected = now.signed_in && !now.ended && seen.as_ref().is_some_and(|old| {
             !old.signed_in || old.ended || matches!((&old.identity, &now.identity), (Some(a), Some(b)) if a != b)
-        }) {
+        });
+        if connected {
             kuvo_store::plan_refusal::set(&run, &provider.to_string(), false);
+            crate::turn_facts::provider_changed(provider.kind, true);
+        } else if seen.as_ref().is_some_and(|old| old.signed_in && !old.ended)
+            && (!now.signed_in || now.ended)
+        {
+            crate::turn_facts::provider_changed(provider.kind, false);
         }
         seen = Some(now);
         entry.credentials_changed().await;
