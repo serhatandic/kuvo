@@ -279,7 +279,7 @@ impl ResidentPeers {
         devices: Option<Devices>,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, clock, None, &[], false).await
+        Self::start_with_bridge(home, roster, relay, devices, clock, None, &[], false, false).await
     }
 
     /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
@@ -293,6 +293,7 @@ impl ResidentPeers {
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
         wait_for_notice_asks: bool,
+        wait_for_routes: bool,
     ) -> io::Result<Self> {
         kuvo_os::ssh_address::Destinations::prepare().await;
         let run = home.join("run");
@@ -323,6 +324,7 @@ impl ResidentPeers {
             change_rx,
             waiting_updates,
             clock.clone(),
+            wait_for_routes,
         ));
         Ok(Self {
             reader: Reader {
@@ -670,6 +672,7 @@ impl Resident {
         mut changes: mpsc::Receiver<Change>,
         mut waiting_updates: watch::Receiver<Arc<BTreeSet<String>>>,
         clock: Clock,
+        wait_for_routes: bool,
     ) {
         let PublishedViews {
             views: publish,
@@ -686,7 +689,7 @@ impl Resident {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut publisher = relay
             .as_ref()
-            .map(|relay| Publisher::start(relay.sender.clone(), self.run.clone(), sent_agents, clock.clone()));
+            .map(|relay| Publisher::start(relay.sender.clone(), self.run.clone(), sent_agents, clock.clone(), wait_for_routes));
         let mut grants = devices.as_ref().map_or_else(HashMap::new, Devices::grants);
         let mut legacy = devices.as_ref().map(Devices::legacy_watch);
         if let Some(legacy) = &legacy {
@@ -804,7 +807,13 @@ impl Resident {
                             }
                         }
                     },
-                    Some(Change::Dispatch(dispatcher)) => dispatch = Some(dispatcher),
+                    Some(Change::Dispatch(dispatcher)) => {
+                        let first = dispatch.is_none();
+                        dispatch = Some(dispatcher);
+                        if first && let Some(publisher) = &mut publisher {
+                            publisher.release();
+                        }
+                    }
                     Some(Change::ReachAgain(key, done)) => {
                         if !self.view.relay_connected || self.view.roster.member(&key).is_none() {
                             let _ = done.send(false);
