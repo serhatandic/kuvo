@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.
+- A linked Work Queue item stays in Needs you while the conversation has an open question, even if the agent finished its turn before you answered.
 - If an integration's key is saved but turning it on for this computer fails, the key field clears and the failure is shown beside the added integration.
 - When a question card can't be saved, the agent is told and its turn continues instead of hanging.
 - A project placement that failed or was stopped no longer keeps messages sent to its session waiting.
