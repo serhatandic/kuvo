@@ -140,6 +140,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             Field { name:"address".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
             Field { name:"keySupported".into(), optional:true, shape:serde_json::from_value(json!("bool"))? },
             Field { name:"suggestedKey".into(), optional:true, shape:serde_json::from_value(json!({"object":{"id":"string","name":"string","changed":"number","shared":"bool","computer?":"string"}}))? },
+            Field { name:"savedKey".into(), optional:true, shape:serde_json::from_value(json!({"object":{"id":"string","name":"string","changed":"number","shared":"bool","computer?":"string"}}))? },
+            Field { name:"enableError".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
             Field { name:"host".into(), optional:true, shape:serde_json::from_value(json!("string"))? },
             Field {
                 name: "duplicates".into(),
