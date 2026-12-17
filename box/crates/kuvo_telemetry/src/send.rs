@@ -35,6 +35,7 @@ const DURABLE: &[&str] = &[
     "system_operation_failed",
     "system_stalled",
     "agent_crashed",
+    "update_step",
 ];
 
 /// Why a computer doesn't send.
@@ -198,6 +199,11 @@ pub fn record(event: impl Into<Event>) {
 /// The sender, where one runs in this process.
 pub fn current() -> Option<&'static Analytics> {
     RECORDER.get()
+}
+
+/// Whether analytics are on and this computer is sending now.
+pub fn sending() -> bool {
+    current().is_some_and(|analytics| analytics.status().sending)
 }
 
 impl Analytics {
@@ -593,6 +599,10 @@ impl Sender {
         self.queue.clear();
         self.due = None;
         let _ = self.store.keep_queue(&[]);
+        crate::limits::forget(&self.store);
+        crate::routines::forget(&self.store);
+        crate::tasks::forget(&self.store);
+        let _ = self.store.remove_named("update-seen");
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {

@@ -649,7 +649,6 @@ pub async fn run(
     };
     let analytics_follow = analytics.as_ref().map(|analytics| {
         analytics::register(analytics.clone(), setup_routes.clone(), &mut routes);
-        analytics::updates(home, analytics);
         analytics::inventory(analytics, &setup_routes, home, agent_shutdown.clone());
         analytics::follow_computers(analytics.clone(), peers.reader());
         analytics::follow(analytics.clone(), setup_routes.clone())
@@ -1522,7 +1521,8 @@ pub async fn run(
     let finishing = setup.handle();
     if let Some(analytics) = &analytics {
         steps.push(("server", std::time::Instant::now()));
-        analytics::started(analytics, &steps, began);
+        let process_began = *crate::PROCESS_STARTED.get().unwrap_or(&began);
+        analytics::started(analytics, &steps, began, process_began);
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");

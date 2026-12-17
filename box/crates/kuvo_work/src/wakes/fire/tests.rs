@@ -95,6 +95,13 @@ fn engine_with(sessions: &[(&str, Value)]) -> Stand {
 
 const NOW: i64 = 1_893_456_000;
 
+#[test]
+fn lateness_keeps_milliseconds_after_the_due_second() {
+    assert_eq!(late_ms(NOW as f64, NOW as i64 * 1000 + 250), Some(250));
+    assert_eq!(late_ms(1_700_000_000.5, 1_700_000_001_250), Some(750));
+    assert_eq!(late_ms(NOW as f64, (NOW - 1) as i64 * 1000), Some(0));
+}
+
 #[tokio::test]
 async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart() {
     let home = home();

@@ -231,6 +231,9 @@ impl ResidentAgents {
             }
             let step = if ended == Status::Complete { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
             crate::sign_in::signed_in(&provider, step, Some(method));
+            if ended == Status::Complete {
+                crate::turn_facts::provider_changed(provider.kind, true);
+            }
             drop(_gate);
             completion.outcome.send_replace(Some(ended));
             if let Some(tracked) = tracked.upgrade() {
@@ -322,6 +325,7 @@ impl ResidentAgents {
             let step = if signed.is_ok() { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
             crate::sign_in::signed_in(&provider, step, Some(method));
             signed?;
+            crate::turn_facts::provider_changed(provider.kind, true);
             feed.tell_clients(&provider, false);
             Ok(())
         }).await?
@@ -343,6 +347,7 @@ impl ResidentAgents {
         self.account_changed(provider);
         self.feed.tell_clients(provider, true);
         crate::sign_in::signed_in(provider, kuvo_telemetry::catalog::SignInStep::SignedOut, None);
+        crate::turn_facts::provider_changed(provider.kind, false);
         Ok(())
     }
 
@@ -398,7 +403,6 @@ impl ResidentAgents {
         let account = self.ask(|reply| Command::Add(kind, label, reply)).await?;
         self.account_changed(&account.provider());
         self.feed.tell_clients(&account.provider(), false);
-        crate::turn_facts::provider_changed(kind, true);
         Ok(account)
     }
 
@@ -502,7 +506,10 @@ impl ResidentAgents {
             .await?;
         self.account_changed(&provider);
         self.feed.tell_clients(&provider, true);
-        crate::turn_facts::provider_changed(provider.kind, false);
+        // An unfinished added account was never connected, so dropping it is no disconnect.
+        if !only_unsigned {
+            crate::turn_facts::provider_changed(provider.kind, false);
+        }
         Ok(())
     }
 

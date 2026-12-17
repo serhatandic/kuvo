@@ -151,6 +151,24 @@ impl Store {
         files::write_atomic(&self.path("switch.json"), &serde_json::to_vec(&switch)?)
     }
 
+    pub(crate) fn read_named<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
+        files::read(&self.path(name))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    }
+
+    pub(crate) fn write_named<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> io::Result<()> {
+        files::write_atomic_unflushed(&self.path(name), &serde_json::to_vec(value)?)
+    }
+
+    pub(crate) fn remove_named(&self, name: &str) -> io::Result<()> {
+        match fs::remove_file(self.path(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     /// The failures waiting, without those over a week old.
     pub fn queue(&self, now: u64) -> Vec<Outgoing> {
         let text = files::text_of(&self.path("queue.jsonl")).unwrap_or_default();
