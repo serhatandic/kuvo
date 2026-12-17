@@ -385,7 +385,7 @@ impl Writer {
         .map_err(internal)??;
         let writer = self.clone();
         let guard = self.lock().await?;
-        tokio::task::spawn_blocking(move || {
+        let added = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
@@ -458,7 +458,11 @@ impl Writer {
             document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
             Ok((answer, id))
-        }).await.map_err(internal)?
+        }).await.map_err(internal)?;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+            feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
+        });
+        added
     }
 
     fn current_name(&self, row: &Value) -> Result<String, Refusal> {

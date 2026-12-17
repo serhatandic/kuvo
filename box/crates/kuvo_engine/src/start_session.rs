@@ -1582,22 +1582,17 @@ impl Engine {
     /// The same creation path used by a session starter, without starting a session.
     /// The checkout is made by Git on this computer, not by the retired engine.
     pub async fn create_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        use kuvo_telemetry::catalog::{Code, Feature, FeatureUsed, Operation};
+        use kuvo_telemetry::catalog::{Code, Operation};
         let made = self.make_worktree(project).await;
-        match &made {
-            Ok(_) => kuvo_telemetry::record(FeatureUsed {
-                feature: Some(Feature::WorktreeCreated),
-            }),
-            Err(refusal) => {
-                let code = match refusal.status().as_u16() {
-                    404 => Code::NotFound,
-                    409 => Code::Conflict,
-                    400 | 422 => Code::Invalid,
-                    503 => Code::Unavailable,
-                    _ => Code::Other,
-                };
-                kuvo_telemetry::classify::failed(Operation::WorktreeCreate, code);
-            }
+        if let Err(refusal) = &made {
+            let code = match refusal.status().as_u16() {
+                404 => Code::NotFound,
+                409 => Code::Conflict,
+                400 | 422 => Code::Invalid,
+                503 => Code::Unavailable,
+                _ => Code::Other,
+            };
+            kuvo_telemetry::classify::failed(Operation::WorktreeCreate, code);
         }
         made
     }
@@ -1804,6 +1799,9 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
         undo_tree(engine, &tree).await;
         return Err(failed(error.to_string()));
     }
+    kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+        feature: Some(kuvo_telemetry::catalog::Feature::WorktreeCreated),
+    });
     Ok(tree)
 }
 

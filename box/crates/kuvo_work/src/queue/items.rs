@@ -199,9 +199,6 @@ pub(super) fn register(
                 .create(&call.request.headers, body, local_work_queue_app(&call.request.caller))
                 .await?;
             here.copies.confirm().await;
-            kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
-                feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
-            });
             typed(created)
         }
     });
@@ -981,7 +978,7 @@ impl Writer {
             compaction.numbered(&all);
         }
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let answer = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let owner = document.owner.clone();
             let published =
@@ -1003,7 +1000,11 @@ impl Writer {
             Ok(answer)
         })
         .await
-        .map_err(internal)?
+        .map_err(internal)?;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+            feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
+        });
+        answer
     }
 
     fn new_row(
