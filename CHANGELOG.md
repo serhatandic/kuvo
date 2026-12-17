@@ -8,6 +8,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
 - Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
+- The work watcher keeps its state files on a background lane, so waiting on their lock or rewriting them no longer pauses replies and wake-ups.
+- Long-running coding-agent conversations forget old tool commands and tasks instead of holding them for the whole thread.
+- Answered questions and permission requests leave the notice history as soon as they're settled, so old requests stop piling up.
 - Checking whether a grouped routine message was already delivered no longer reads every saved message in a long conversation, so messages and wake-ups reach busy bots faster.
 - Adding a link that takes an API key shows four simple fields with no header settings; Kuvo tries the usual headers itself and asks for a header name only if both are refused.
 - When switching to a new release fails, Kuvo says what went wrong instead of stopping silently.
