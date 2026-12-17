@@ -745,6 +745,9 @@ impl QueueView {
             _ => Shown::List(Scope::All),
         };
         if self.shown != shown {
+            if matches!(self.shown, Shown::Item(_)) {
+                self.leave_live_page(cx);
+            }
             if let Shown::List(scope) = &shown {
                 self.scope = scope.clone();
             }
@@ -1271,6 +1274,7 @@ impl QueueView {
                 self.change(&item, move |client| client.restore_work_item(&asked), cx);
             }
             Act::New if self.return_to_draft.is_none() => {
+                self.leave_live_page(cx);
                 self.title.update(cx, |field, cx| field.set_text("", cx));
                 // (Files go with a new one where this computer keeps them.)
                 let attaching = self.client.gate().has("work-queue.attachments");
