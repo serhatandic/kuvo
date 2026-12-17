@@ -2249,20 +2249,6 @@ impl Composer {
         self.item_keys.iter().copied().zip(&self.attached)
     }
 
-    /// Puts back an item draft's attached files with their draft keys, as they were left.
-    pub(crate) fn restore_item_attachments(&mut self, keys: Vec<usize>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.sync_names();
-        if keys.len() != paths.len() {
-            return;
-        }
-        if let Some(last) = keys.iter().max() {
-            self.item_key = self.item_key.max(last.saturating_add(1));
-        }
-        self.item_keys.extend(keys);
-        self.attached.extend(paths);
-        cx.notify();
-    }
-
     /// What its box said of each file it holds, which a conversation reads too, for the files its
     /// messages carry: one tile, in the composer and in what was sent.
     pub fn previews(&self) -> &Entity<tiles::Previews> {
