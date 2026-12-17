@@ -1125,7 +1125,8 @@ async function archiveAfterTurn(t) {
   const box = await computer("Archive");
   const id = "ses_manualArchive";
   box.agents.seed(id);
-  const ask = box.connect(await box.start().ready());
+  const record = await box.start().ready();
+  const ask = box.connect(record);
   await box.agents.holdTurn(id);
   await box.agents.finishTurn(id);
   const archive = async () => {
@@ -1140,7 +1141,7 @@ async function archiveAfterTurn(t) {
     assert.equal(page.status, 200, page.text);
     return item(page.json, "session-" + id) && page.json;
   }, id);
-  return { box, id, ask, archive, read };
+  return { box, id, ask, archive, read, record };
 }
 
 test("Archived Sessions can unarchive and delete a session archived by hand after a turn", async t => {
@@ -1159,6 +1160,32 @@ test("Archived Sessions can unarchive and delete a session archived by hand afte
   const remove = await perform(ask, "archived", item(await read(), "session-" + id), "delete");
   assert.equal(remove.status, 200, remove.text);
   assert.deepEqual(keptAll(box).map(s => s.id), []);
+});
+
+test("Archived Sessions follows a queued message and unarchives with the revision it shows", async t => {
+  const { box, id, ask, read, record } = await archiveAfterTurn(t);
+  const before = item(await read(), "session-" + id);
+  const followed = await openLine(record, "", "kuvo/settings/archived/events", {}, 45000);
+  try {
+    const frames = followed.frames();
+    assert.equal(item((await frames.next()).value, "session-" + id).revision, before.revision);
+    // A message waits in a stopped queue while the conversation stays archived.
+    const stopped = await ask("POST", `kuvo/sessions/${id}/stop`, {});
+    assert.equal(stopped.status, 200, stopped.text);
+    const sent = await ask("POST", `kuvo/sessions/${id}/send`, { id: "msg_archivedQueue", words: "Later.", delivery: "queue" });
+    assert.equal(sent.status, 200, sent.text);
+    const fresh = await until(async () => {
+      const current = item((await read()), "session-" + id);
+      return current && current.revision !== before.revision && current;
+    }, "Archived Sessions did not show the queued message");
+    let next, current;
+    do { next = await frames.next(); assert.equal(next.done, false); current = item(next.value, "session-" + id); } while (current?.revision !== fresh.revision);
+    assert.notEqual(current.value.queue, before.value.queue);
+    assert.equal((await perform(ask, "archived", before, "unarchive")).status, 409);
+    const restored = await perform(ask, "archived", current, "unarchive");
+    assert.equal(restored.status, 200, restored.text);
+    assert.equal(kept(box, id).metadata["kuvo.archived"], false);
+  } finally { followed.close(); }
 });
 
 test("Archived Sessions refuses stale actions after a change that leaves last use alone", async t => {
@@ -1216,7 +1243,22 @@ test("Archived Sessions publishes owner menus and checks a remote change again o
   try {
     const frames=followed.frames();
     assert.ok(item((await frames.next()).value,remoteId));
-    const restored=await perform(near,"archived",copied,"unarchive");
+    // Queue a message on Lab: its archive snapshot changes, so Studio sees a fresh revision.
+    const stopped=await far("POST",`kuvo/sessions/${session.id}/stop`,{});
+    assert.equal(stopped.status,200,stopped.text);
+    const queued=await far("POST",`kuvo/sessions/${session.id}/send`,{id:"msg_archiveWaiting",words:"Later.",delivery:"queue"});
+    assert.equal(queued.status,200,queued.text);
+    const latest=await until(async()=>{
+      const ownerPage=item((await far("GET","kuvo/settings/archived")).json,"session-"+session.id);
+      const reply=await near("GET","kuvo/settings/archived");
+      const current=item(reply.json,remoteId);
+      return ownerPage&&current&&current.value.revision===ownerPage.revision&&current;
+    },"Studio did not see Lab's queued message update the archived snapshot.",30000);
+    let updated;
+    do { const frame=await frames.next(); assert.equal(frame.done,false); updated=item(frame.value,remoteId); } while(updated?.revision!==latest.revision);
+    assert.notEqual(updated.value.revision,copied.value.revision);
+    assert.equal((await perform(near,"archived",copied,"unarchive")).status,409);
+    const restored=await perform(near,"archived",latest,"unarchive");
     assert.equal(restored.status,200,restored.text);
     let next;
     do { next=await frames.next(); assert.equal(next.done,false); } while(item(next.value,remoteId));

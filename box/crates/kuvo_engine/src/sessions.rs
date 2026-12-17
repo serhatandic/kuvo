@@ -420,12 +420,16 @@ fn check_was(
     };
     let same = match read {
         Some(mut now) => {
-            // (Its side chats, and whether any is at work, only where the client read them.)
-            if was.get("running").is_none()
-                && let Some(now) = now.as_object_mut()
-            {
-                now.remove("running");
-                now.remove("sides");
+            // (Its side chats, whether any is at work, and its queue's state, only where
+            // the client read them.)
+            if let Some(now) = now.as_object_mut() {
+                if was.get("running").is_none() {
+                    now.remove("running");
+                    now.remove("sides");
+                }
+                if was.get("queue").is_none() {
+                    now.remove("queue");
+                }
             }
             *was == now
         }
