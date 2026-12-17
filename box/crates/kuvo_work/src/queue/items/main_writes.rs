@@ -777,9 +777,15 @@ impl Writer {
             (true, Some(title)) => format!("\"{title}\", added while it was away"),
             _ => "a Work Queue change made while it was away".to_owned(),
         };
-        let line = format!("{} didn't take {what}: {message}", entry.main);
+        let recovery = self.store.root.join("refused").join(format!("{}.json", entry.id));
+        let line = format!(
+            "{} didn't take {what}: {message} The original change is kept at {}.",
+            entry.main,
+            recovery.display()
+        );
         let home = self.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
         let mut data = serde_json::Map::new();
+        data.insert("recovery".into(), recovery.display().to_string().into());
         if let Some(session) = &entry.session {
             data.insert("session".into(), session.clone().into());
         } else if !entry.shown.create && !entry.shown.item.is_empty() {

@@ -2131,6 +2131,7 @@ test("a waiting Work Queue change the main refuses is kept locally and reported 
     ?.find(entry => entry.notice?.category === "work-queue"), "Lab did not tell of the refused change.", 15000, 100);
   assert.equal(notice.notice.title, "Studio didn't take a Work Queue change");
   assert.equal(notice.notice.data?.session, editor.id);
+  assert.equal(notice.notice.data?.recovery, path.join(queueRoot(lab), "refused", file));
   assert.match(notice.notice.body, /^Studio didn't take a Work Queue change made while it was away: ./);
   await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo Code] Studio didn't take a Work Queue change")),
     () => `The conversation was never told: ${JSON.stringify(lab.agents.prompts())}`, 30000, 100);
