@@ -860,6 +860,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
     // (At work as its box says: a subagent by its one rule, never for a command it only left running.)
     let running = facts.as_ref().is_some_and(Facts::is_at_work);
+    let stalled = facts.as_ref().and_then(|facts| facts.stalled.as_ref());
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
     // (Its own reply, or one of its subagents' not listed under it.)
     let unread = workspace.listing().session_unread(id) || (section != "subagent" && unread_subagent_hidden(workspace, id));
@@ -896,16 +897,21 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     };
 
     // (Each mark says what it means on hover, in the words the bots' marks use.)
-    let (leading, means): (AnyElement, Option<&'static str>) = if unsent {
-        (status_dot(on_row(c.danger, APCA_MARK)).into_any_element(), Some("Not sent yet"))
+    let (leading, means): (AnyElement, Option<SharedString>) = if unsent {
+        (status_dot(on_row(c.danger, APCA_MARK)).into_any_element(), Some("Not sent yet".into()))
+    } else if let Some(stalled) = stalled {
+        (
+            Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(c.warning, APCA_MARK)).into_any_element(),
+            Some(SharedString::from(stalled.words().to_owned())),
+        )
     } else if running {
-        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, on_row(c.text_muted, APCA_MUTED)).into_any_element(), Some("At work"))
+        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, on_row(c.text_muted, APCA_MUTED)).into_any_element(), Some("At work".into()))
     } else if asked {
-        (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some("Waiting on you"))
+        (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some("Waiting on you".into()))
     } else if unread && !selected {
-        (row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)), Some("New reply"))
+        (row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)), Some("New reply".into()))
     } else if pinned {
-        (Icon::new(IconName::Pin).size(IconSize::Nav).color(on_row(if selected { c.icon_on } else { c.text_faint }, APCA_FAINT)).into_any_element(), Some("Pinned"))
+        (Icon::new(IconName::Pin).size(IconSize::Nav).color(on_row(if selected { c.icon_on } else { c.text_faint }, APCA_FAINT)).into_any_element(), Some("Pinned".into()))
     } else {
         (div().into_any_element(), None)
     };
@@ -914,7 +920,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             .id(SharedString::from(format!("mark-{section}-{id}")))
             .flex()
             .items_center()
-            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words).build(cx))
+            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
             .child(leading)
             .into_any_element(),
         None => leading,

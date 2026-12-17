@@ -257,6 +257,24 @@ fn extend_session_unread(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// The box names the stalled sessions (a stuck command or silent agent): the visible row's
+// optional fact, with the box's own short words. Additive; older clients ignore it.
+fn extend_session_stalled(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    const STALL: &str = r#"{"object":{"reason":"string","since":"number","at?":"number","command?":"string","commandId?":"string","words?":"string"}}"#;
+    for route in &mut answers.routes {
+        let path: &[&str] = match route.route.as_str() {
+            "GET kuvo/sessions/list"
+            | "GET kuvo/sessions/list/events"
+            | "GET kuvo/setup/sessions/list/events" => &["sessions", "*"],
+            "GET kuvo/setup/sessions/events" => &["sessions", "*", "facts"],
+            _ => continue,
+        };
+        let Some(answer) = route.answers.get_mut(&200) else { continue };
+        reply_fields::add(answer, path, "stalled", STALL)?;
+    }
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
@@ -295,6 +313,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;
     extend_session_unread(&mut answers)?;
+    extend_session_stalled(&mut answers)?;
     session_prs::extend(&mut answers)?;
     bell_notices::extend(&mut answers)?;
     bot_import::extend(&mut answers)?;

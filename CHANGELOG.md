@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo notices a stuck session or subagent whose command stopped printing or ran far too long, or whose agent produced nothing with no command running, marks its row as stuck, and wakes whoever oversees it once with the command, output and CPU; the new `stop_command` tool stops only that command so the session can carry on. A long build that keeps printing is not flagged.
 - When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
 - Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
 - The work watcher keeps its state files on a background lane, so waiting on their lock or rewriting them no longer pauses replies and wake-ups.

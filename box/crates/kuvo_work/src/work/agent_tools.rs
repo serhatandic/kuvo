@@ -34,6 +34,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "start_session",
     "list_sessions",
     "stop_session",
+    "stop_command",
     "compact_session",
     "answer_ask",
     "group_pass",
@@ -686,7 +687,7 @@ impl Work {
                 None => refused("Only a conversation on this computer makes projects here."),
                 Some(caller) => self.make_project_tool(caller, args).await,
             },
-            "list_sessions" | "stop_session" | "compact_session" | "answer_ask" => {
+            "list_sessions" | "stop_session" | "stop_command" | "compact_session" | "answer_ask" => {
                 let (Some(caller), Some(engine)) = (&caller, &engine) else {
                     return Ok(refused(
                         "Only a conversation on this computer has sessions of its own.",
@@ -722,6 +723,12 @@ impl Work {
                     matches.into_iter().next()
                 } else { None };
                 let session = named.as_deref().unwrap_or(session);
+                if name == "stop_command" {
+                    if !session_id(session) || !self.has_session_here(engine, session).await {
+                        return Ok(refused(format!("There’s no session {session} here.")));
+                    }
+                    return Ok(self.stop_command_tool(&caller.session, args).await);
+                }
                 if session_id(session) && !self.has_session_here(engine, session).await {
                     return Ok(self.elsewhere_tool(name, caller, args, session).await);
                 }

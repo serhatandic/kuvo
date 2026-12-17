@@ -112,6 +112,10 @@ pub struct Facts {
     /// `limit`; a word a newer box may add to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// Its turn is stuck: a command with no new output, a command far too long, or an agent
+    /// producing nothing; with the box's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled: Option<Stalled>,
     /// It's retrying what stopped it (a limit, an error), as its engine says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrying: Option<bool>,
@@ -128,6 +132,30 @@ pub struct Facts {
     /// Another of your computers' session, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<OnComputer>,
+}
+
+/// A stuck session's facts, as its box words them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stalled {
+    /// `noOutput`, `longRunning` or `silent`; a word a newer box may add to.
+    pub reason: String,
+    /// Since when it has been stuck (ms).
+    #[serde(default)]
+    pub since: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, rename = "commandId", skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+}
+
+impl Stalled {
+    pub fn words(&self) -> &str {
+        self.words.as_deref().unwrap_or("Stuck")
+    }
 }
 
 /// A session's pull request, as its computer reads it (`docs/architecture/session-prs.md`). The

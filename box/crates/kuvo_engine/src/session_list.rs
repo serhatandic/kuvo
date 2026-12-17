@@ -2373,7 +2373,7 @@ async fn background_changes(edits: &mut Option<Subscription>, has_agent_asks: bo
             Notice::Changed { paths }
                 if paths
                     .iter()
-                    .any(|path| path == Path::new("background.json") || (has_agent_asks && (path == Path::new("told.json") || path == Path::new("stopped.json")))) =>
+                    .any(|path| path == Path::new("background.json") || path == Path::new("stalls.json") || (has_agent_asks && (path == Path::new("told.json") || path == Path::new("stopped.json")))) =>
             {
                 return Some(());
             }

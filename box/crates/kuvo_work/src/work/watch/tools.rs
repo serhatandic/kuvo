@@ -463,6 +463,24 @@ impl Work {
         said(format!("Stopped and archived \"{title}\"."))
     }
 
+    /// stop_command: stops only the stuck command (its process tree) in one of `lead`'s sessions,
+    /// not the session, and tells the session's agent to carry on.
+    pub async fn stop_command_tool(&self, lead: &str, args: &Map<String, Value>) -> Said {
+        let engine = self.list.engine().work_engine();
+        let session = args.get("session").and_then(Value::as_str);
+        let data = match self.one_of_mine(&engine, lead, session, "stop its command").await {
+            Ok(data) => data,
+            Err(said) => return said,
+        };
+        let id = data["id"].as_str().unwrap_or_default();
+        let title = title_of(&data).to_owned();
+        let selector = args.get("command").and_then(Value::as_str);
+        match self.stalls().stop_command(id, &title, selector).await {
+            Ok(text) => said(text),
+            Err(why) => refused(why),
+        }
+    }
+
     /// compact_session: one of `lead`'s sessions summarizes its conversation to free up its
     /// context, as its `/compact` does.
     pub async fn compact_session_tool(

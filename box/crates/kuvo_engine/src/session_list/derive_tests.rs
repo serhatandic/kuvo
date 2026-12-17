@@ -472,3 +472,56 @@ async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it
     list.refresh();
     until(&list, "a missed end no longer at work", holds((false, true), (false, true))).await;
 }
+
+/// A stalled session's row says so from `run/work/stalls.json`, in the box's words, and clears
+/// when the stall does.
+#[tokio::test]
+async fn a_stalled_row_carries_the_stalled_fact_and_clears_it_after() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |path: &str, value: Value| {
+        let file = home.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    write("box/projects.json", json!({"projects": [{"directory": "/work/app", "name": "App"}]}));
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_stuck", "Stuck one", "/work/app", json!({})));
+    stand.run("ses_stuck", true);
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(stand.clone());
+    let list = LocalSessions::start(engine.clone());
+    until(&list, "the session listed", |list| {
+        list.row("ses_stuck").is_some_and(|row| row.fact("atWork") == Some(&json!(true)))
+    })
+    .await;
+    let stall = json!({
+        "ses_stuck": {
+            "reason": "noOutput",
+            "since": 1_700_000_000_000u64,
+            "at": 1_700_000_600_000u64,
+            "command": "find ~ -name x",
+            "commandId": "shl_1",
+            "words": "Stuck: command has no new output"
+        }
+    });
+    write("run/work/stalls.json", stall.clone());
+    list.refresh();
+    let shown = until(&list, "the stalled row", |list| {
+        list.row("ses_stuck").and_then(|row| row.fact("stalled")) == Some(&stall["ses_stuck"])
+    })
+    .await;
+    assert_eq!(
+        said(&shown),
+        fresh(&engine, "the stalled row", |list| {
+            list.row("ses_stuck").and_then(|row| row.fact("stalled")) == Some(&stall["ses_stuck"])
+        })
+        .await
+    );
+    write("run/work/stalls.json", json!({}));
+    list.refresh();
+    until(&list, "the row clear again", |list| {
+        list.row("ses_stuck").is_some_and(|row| row.fact("stalled").is_none())
+    })
+    .await;
+}
