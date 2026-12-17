@@ -259,19 +259,15 @@ impl Placements {
         Some(folder)
     }
 
-    /// Whether `folder` is empty or not there yet.
+    /// Whether `folder` is empty or not there yet (a Finder `.DS_Store` alone doesn't count).
     fn empty(folder: &Path) -> bool {
         match std::fs::read_dir(folder) {
-            Ok(mut entries) => entries.next().is_none(),
+            Ok(mut entries) => entries.all(|entry| {
+                entry.is_ok_and(|entry| entry.file_name() == ".DS_Store")
+            }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(_) => false,
         }
-    }
-
-    /// Empties `folder` after a first try that failed, keeping it for the sessions in it.
-    fn emptied(folder: &Path) {
-        let _ = std::fs::remove_dir_all(folder);
-        let _ = std::fs::create_dir_all(folder);
     }
 
     /// This computer's projects as another sees them for a start there: `{name, directory,
@@ -531,7 +527,11 @@ impl Placements {
         let id = &placement.id;
         let remote = facts.and_then(|f| f.remote.clone()).or_else(|| placement.remote.clone());
         let clean = facts.is_some_and(|f| f.git && !f.dirty && !f.unpushed);
-        if let Some(remote) = remote.as_deref().filter(|_| clean || !checked) {
+        if let Some(remote) = remote
+            .as_deref()
+            .filter(|remote| kuvo_services::git::remote::cloneable(remote))
+            .filter(|_| clean || !checked)
+        {
             match self.clone_here(placement, remote).await {
                 Ok(()) => return,
                 Err(why) if !checked => {
@@ -553,43 +553,74 @@ impl Placements {
         self.copy_here(placement).await;
     }
 
+    /// Moves a staged project into its reserved folder only while that folder is still empty
+    /// (a Finder `.DS_Store` alone doesn't count). Leaves the folder untouched otherwise.
+    fn place_staged(staged: &Path, folder: &Path) -> Result<(), String> {
+        if !Self::empty(folder) {
+            return Err(FOLDER_HAS_WORK.into());
+        }
+        let _ = std::fs::remove_file(folder.join(".DS_Store"));
+        if folder.exists() {
+            match std::fs::remove_dir(folder) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(FOLDER_HAS_WORK.into()),
+            }
+        }
+        if !Self::empty(folder) {
+            return Err(FOLDER_HAS_WORK.into());
+        }
+        if let Some(parent) = folder.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        kuvo_store::files::replace_synced(staged, folder).map_err(|error| error.to_string())
+    }
+
     async fn clone_here(&self, placement: &Placement, remote: &str) -> Result<(), String> {
         let reserved = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
         let folder = reserved.clone().unwrap_or_else(|| self.new_folder(&placement.name));
         // (Anything in the reserved folder now is the person's or an agent's: never empty it.)
-        let started_empty = Self::empty(&folder);
-        if !started_empty {
+        if !Self::empty(&folder) {
             return Err(FOLDER_HAS_WORK.into());
         }
         self.update(&placement.id, |p| { p.state = State::Cloning; p.how = Some(How::Clone); p.directory = Some(folder.to_string_lossy().into_owned()); });
+        // (The clone runs in this placement's staging folder: a failed or killed clone never
+        // touches the reserved folder, and a retry starts from a clean staging folder.)
+        let staging = self.staging(&placement.id);
+        let staged = staging.join("clone");
+        let _ = std::fs::remove_dir_all(&staging);
+        if let Err(why) = projects::clone_folder(remote, &staged, &self.home).await {
+            let _ = std::fs::remove_dir_all(&staging);
+            match reserved {
+                Some(_) => { self.update(&placement.id, |p| p.how = None); }
+                None => { self.update(&placement.id, |p| { p.directory = None; p.how = None; }); }
+            }
+            return Err(why);
+        }
+        if let Err(why) = Self::place_staged(&staged, &folder) {
+            let _ = std::fs::remove_dir_all(&staging);
+            match reserved {
+                Some(_) => { self.update(&placement.id, |p| p.how = None); }
+                None => { self.update(&placement.id, |p| { p.how = None; if !folder.exists() { p.directory = None; } }); }
+            }
+            return Err(why);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
         let mut given = Map::new();
         given.insert("name".into(), json!(placement.name));
         given.insert("folder".into(), json!(folder.to_string_lossy()));
-        given.insert("clone".into(), json!(remote));
-        match projects::make_project(&given, None, &self.settings, &self.home).await {
-            Ok(_) => {
-                self.placed_from(&folder, placement);
-                let head = projects::git(&folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
-                self.update(&placement.id, |p| {
-                    p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
-                    p.current = p.from_checked.then_some(true);
-                    p.behind_reason = None;
-                    p.placed = Some(Placed { head, files: Default::default() });
-                });
-                Ok(())
-            }
-            Err((_, why)) => {
-                match reserved {
-                    Some(folder) => {
-                        // This attempt started with an empty folder: only its own partial work goes.
-                        if started_empty { Self::emptied(&folder); }
-                        self.update(&placement.id, |p| p.how = None);
-                    }
-                    None => { self.update(&placement.id, |p| { p.directory = None; p.how = None; }); }
-                }
-                Err(why)
-            }
+        if let Err((_, why)) = projects::make_project(&given, None, &self.settings, &self.home).await {
+            return Err(why);
         }
+        self.placed_from(&folder, placement);
+        let head = projects::git(&folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
+        self.update(&placement.id, |p| {
+            p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
+            p.current = p.from_checked.then_some(true);
+            p.behind_reason = None;
+            p.placed = Some(Placed { head, files: Default::default() });
+        });
+        Ok(())
     }
 
     fn staging(&self, id: &str) -> PathBuf { self.home.join("box/placements").join(id) }
@@ -725,13 +756,21 @@ impl Placements {
         };
         let staging = self.staging(id);
         // (The pull took time: never apply into a folder that gained work meanwhile.)
-        let started_empty = !first || Self::empty(&folder);
-        if first && !started_empty {
+        if first && !Self::empty(&folder) {
             let _ = std::fs::remove_dir_all(&staging);
             self.update(id, |p| p.pulling = None);
             return self.copy_failed(id, FOLDER_HAS_WORK.into());
         }
-        let applied = pack::apply(&part, &staging, &folder, placed.as_ref(), placement.remote.as_deref()).await;
+        // (A first copy is unpacked in staging and moved into the reserved folder only while
+        // that is still empty; a refresh applies to the project already here.)
+        let staged = staging.join("project");
+        let apply_target = if first {
+            let _ = std::fs::remove_dir_all(&staged);
+            staged.clone()
+        } else {
+            folder.clone()
+        };
+        let applied = pack::apply(&part, &staging, &apply_target, placed.as_ref(), placement.remote.as_deref()).await;
         let applied = match applied {
             Ok(Some(applied)) => applied,
             // (Changed here while the pack came: its own work stays, and it says so.)
@@ -741,14 +780,17 @@ impl Placements {
                 return;
             }
             Err(why) => {
-                // (A first copy leaves nothing behind; a folder its sessions are in stays, empty.
-                // Only a folder this attempt started empty, or made, is ever emptied.)
-                if first && made_here { let _ = std::fs::remove_dir_all(&folder); } else if first && started_empty { Self::emptied(&folder); }
+                // (First copy was made in staging: the reserved folder was never touched.)
                 let _ = std::fs::remove_dir_all(&staging);
-                self.update(id, |p| { p.pulling = None; if first { p.how = None; if made_here { p.directory = None; } } });
+                self.update(id, |p| { p.pulling = None; if first { p.how = None; if made_here && !folder.exists() { p.directory = None; } } });
                 return self.copy_failed(id, why);
             }
         };
+        if first && let Err(why) = Self::place_staged(&apply_target, &folder) {
+            let _ = std::fs::remove_dir_all(&staging);
+            self.update(id, |p| { p.pulling = None; p.how = None; if made_here && !folder.exists() { p.directory = None; } });
+            return self.copy_failed(id, why);
+        }
         let _ = std::fs::remove_dir_all(&staging);
         if first {
             let mut given = Map::new();
@@ -1241,6 +1283,118 @@ mod tests {
         assert_eq!(error.code, FailCode::CopyFailed);
         assert!(error.message.contains("the folder has work in it now"), "{}", error.message);
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "agent work\n");
+    }
+
+    fn local_repo(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        let settings = folder.with_extension("no-settings");
+        std::fs::write(&settings, "").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder)
+                .env("GIT_CONFIG_GLOBAL", &settings)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(folder.join("README.md"), "hello\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_clone_in_staging_is_cleared_and_retried() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let source = home.path().join("source");
+        local_repo(&source);
+        let reserved = home.path().join("reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        // A killed clone's partial .git stays in staging, not in the reserved folder.
+        let staging = home.path().join("box/placements/plc_interrupted/clone");
+        std::fs::create_dir_all(staging.join(".git")).unwrap();
+        std::fs::write(staging.join(".git/HEAD"), "partial").unwrap();
+        let placement = json!({
+            "id": "plc_interrupted", "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
+            "remote": "https://example.invalid/app.git", "directory": reserved, "state": "failed",
+            "error": {"code": "clone_failed", "message": "Interrupted."}, "sessions": ["ses_held"],
+        });
+        let kept = json!({"formatVersion": 1, "placements": [placement]});
+        std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let here = placements(home.path());
+        let placement = here.get("plc_interrupted").unwrap();
+        let remote = source.to_string_lossy().into_owned();
+        here.clone_here(&placement, &remote).await.unwrap();
+        let ended = here.get("plc_interrupted").unwrap();
+        assert_eq!(ended.state, State::Ready);
+        assert!(ended.placed.is_some());
+        assert_eq!(std::fs::read_to_string(reserved.join("README.md")).unwrap(), "hello\n");
+        assert!(reserved.join(".git").exists());
+        assert!(!home.path().join("box/placements/plc_interrupted").exists(), "staging is cleaned");
+        let listed = kuvo_services::git::read_projects(home.path()).unwrap();
+        let reserved_shown = reserved.to_string_lossy();
+        assert!(listed.iter().any(|project| project["directory"].as_str() == Some(reserved_shown.as_ref())));
+    }
+
+    #[tokio::test]
+    async fn an_agent_file_in_the_reserved_folder_survives_a_failed_clone() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let reserved = home.path().join("reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        let placement = json!({
+            "id": "plc_failed_clone", "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
+            "remote": "https://example.invalid/app.git", "directory": reserved, "state": "failed",
+            "error": {"code": "clone_failed", "message": "Interrupted."}, "sessions": ["ses_held"],
+        });
+        let kept = json!({"formatVersion": 1, "placements": [placement]});
+        std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let here = placements(home.path());
+        let placement = here.get("plc_failed_clone").unwrap();
+        let mut changed = here.changed();
+        let remote = home.path().join("not-a-repository").to_string_lossy().into_owned();
+        let task = {
+            let (here, placement) = (here.clone(), placement.clone());
+            tokio::spawn(async move { here.clone_here(&placement, &remote).await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), changed.changed()).await.unwrap().unwrap();
+        let note = reserved.join("agent.txt");
+        std::fs::write(&note, "agent work\n").unwrap();
+        assert!(task.await.unwrap().is_err(), "the clone fails");
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "agent work\n");
+        assert!(!reserved.join(".git").exists());
+    }
+
+    #[tokio::test]
+    async fn a_dot_ds_store_alone_counts_as_empty() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let source = home.path().join("source");
+        local_repo(&source);
+        let reserved = home.path().join("reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        std::fs::write(reserved.join(".DS_Store"), "finder note").unwrap();
+        assert!(Placements::empty(&reserved));
+        let placement = json!({
+            "id": "plc_ds_store", "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
+            "directory": reserved, "state": "failed", "sessions": ["ses_held"],
+        });
+        let kept = json!({"formatVersion": 1, "placements": [placement]});
+        std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let here = placements(home.path());
+        let placement = here.get("plc_ds_store").unwrap();
+        let remote = source.to_string_lossy().into_owned();
+        here.clone_here(&placement, &remote).await.unwrap();
+        assert_eq!(here.get("plc_ds_store").unwrap().state, State::Ready);
+        assert_eq!(std::fs::read_to_string(reserved.join("README.md")).unwrap(), "hello\n");
+        assert!(!reserved.join(".DS_Store").exists());
     }
 
     #[tokio::test]
