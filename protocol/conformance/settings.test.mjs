@@ -2794,7 +2794,8 @@ test("Permissions picking what applies with no rule writes none, so Plan mode's 
     assert.equal(row((await frames.next()).value,"when-webfetch").value,"allow");
     rules([{action:"webfetch",resource:"*",effect:"deny"}]);
     let next;
-    do { next=(await frames.next()).value; } while(row(next,"when-webfetch").value!=="deny");
+    do { next=(await frames.next()).value; } while(row(next,"when-webfetch")?.value!=="deny");
+    assert.equal(row(next,"when-webfetch").value,"deny");
   } finally { events.close(); }
 });
 

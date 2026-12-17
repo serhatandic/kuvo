@@ -160,6 +160,26 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
+/// Some questions are answered by the guide itself, and an app control that
+/// merely shares an action word would send the agent to the wrong place.
+fn guide_answers(question: &str, query: &BTreeSet<String>, docs: &[Value]) -> bool {
+    let Some(top) = docs.first() else {
+        return false;
+    };
+    let title = words(top["section"].as_str().unwrap_or_default());
+    let about_kuvo = question
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("kuvo"));
+    let installing =
+        about_kuvo && (query.contains("install") || query.contains("uninstall"))
+            && (title.contains("install") || title.contains("uninstall"));
+    let bot_sessions = query.contains("bot")
+        && query.contains("session")
+        && title.contains("bot")
+        && title.contains("session");
+    installing || bot_sessions
+}
+
 fn excerpts(question: &str) -> Vec<Value> {
     let query = words(question);
     let mut sections = Vec::new();
@@ -266,11 +286,15 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
         return super::tools::text("Version must be a string.", true);
     }
     let version = &corpus().0.version;
-    let paths = map_paths(question, platform);
+    let query = words(question);
     let docs = excerpts(question);
+    let paths = if guide_answers(question, &query, &docs) {
+        Vec::new()
+    } else {
+        map_paths(question, platform)
+    };
     // Only look up live sign-in facts for questions where they could help.
     // Passive account reads never start OpenCode.
-    let query = words(question);
     let about_accounts = overlap(
         &query,
         "account sign provider model login Claude Codex ChatGPT OpenCode Cursor Grok Gemini Anthropic OpenAI API key subscription",
