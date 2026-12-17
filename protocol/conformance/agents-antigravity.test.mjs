@@ -793,7 +793,10 @@ describe("What an Antigravity turn used", () => {
       ]);
       await acp.prompt(id, "Count it");
       await acp.idles(id);
-      const header = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
+      const header = await until(async () => {
+        const reply = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
+        return reply.json?.data?.tokens?.input === 5904 && reply.json?.data?.context?.used === 14304 && reply;
+      }, "The turn's usage never reached the conversation header.", 10000, 50);
       assertMatch(header.json?.data?.tokens, { input: 5904, output: 118, reasoning: 40, cache: { read: 22550, write: 0 } });
       // (The ring still reads what the conversation fills.)
       assert.equal(header.json?.data?.context?.used, 14304, header.text);
