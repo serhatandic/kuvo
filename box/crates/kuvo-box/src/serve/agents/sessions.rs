@@ -83,19 +83,33 @@ impl kuvo_engine::AttachmentSource for AttachmentInventory {
     fn transcript<'a>(
         &'a self,
         session: &'a str,
-    ) -> kuvo_engine::AttachmentRead<'a, Vec<Value>> {
+        visit: kuvo_engine::AttachmentVisitor,
+    ) -> kuvo_engine::AttachmentRead<'a, ()> {
         Box::pin(async move {
-            let saved = self.store.retention_transcript(session).await?;
-            let older = self.opencode.retention_transcript(session).await?;
+            let visit = std::sync::Arc::new(std::sync::Mutex::new(visit));
+            let saved = {
+                let visit = visit.clone();
+                self.store
+                    .visit_retention_transcript(session, move |rows| {
+                        visit.lock().expect("attachment visitor")(rows);
+                    })
+                    .await?
+            };
+            let older = {
+                let visit = visit.clone();
+                self.opencode
+                    .visit_retention_transcript(session, move |rows| {
+                        visit.lock().expect("attachment visitor")(rows);
+                    })
+                    .await?
+            };
             if saved.is_none() && older.is_none() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     "A conversation changed during attachment retention.",
                 ));
             }
-            let mut messages = saved.unwrap_or_default();
-            messages.extend(older.unwrap_or_default());
-            Ok(messages)
+            Ok(())
         })
     }
 

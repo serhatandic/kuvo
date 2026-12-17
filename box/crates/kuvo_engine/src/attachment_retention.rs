@@ -14,12 +14,17 @@ use serde_json::Value;
 use crate::{Engine, attachments::session_folder};
 
 pub type AttachmentRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
+pub type AttachmentVisitor = Box<dyn FnMut(&[Value]) + Send + 'static>;
 
 /// The coding-agent runtime supplies its own complete roster and transcripts.
 /// Move protection is read at deletion as well as during inventory.
 pub trait AttachmentSource: Send + Sync {
     fn conversations(&self) -> AttachmentRead<'_, BTreeSet<String>>;
-    fn transcript<'a>(&'a self, session: &'a str) -> AttachmentRead<'a, Vec<Value>>;
+    fn transcript<'a>(
+        &'a self,
+        session: &'a str,
+        visit: AttachmentVisitor,
+    ) -> AttachmentRead<'a, ()>;
     fn protected(&self, session: &str) -> bool;
 }
 
@@ -68,7 +73,7 @@ pub(crate) async fn sweep(
         // Copied paths can also appear outside a branch's recorded lineage.
         let home = engine.home.clone();
         let pending = candidates.clone();
-        let mut referenced = tokio::task::spawn_blocking(move || {
+        let referenced = tokio::task::spawn_blocking(move || {
             let mut retained = BTreeSet::new();
             attachment_changes::saved_payloads(&home, |text| {
                 find_text(text, &pending, &mut retained);
@@ -79,13 +84,34 @@ pub(crate) async fn sweep(
         if referenced.len() == candidates.len() {
             return Ok(());
         }
+        // Transcripts may be larger than memory allows as a whole. Read them in
+        // bounded batches, still stopping on any unreadable data.
+        let found = std::sync::Arc::new(std::sync::Mutex::new(referenced));
         for id in inventory {
-            for row in source.transcript(&id).await? {
-                find_references(&row, &candidates, &mut referenced);
+            let retain = std::sync::Arc::clone(&found);
+            let pending = candidates.clone();
+            source
+                .transcript(
+                    &id,
+                    Box::new(move |rows: &[Value]| {
+                        let mut retain = retain.lock().expect("attachment references");
+                        for row in rows {
+                            find_references(row, &pending, &mut retain);
+                        }
+                    }),
+                )
+                .await?;
+            if found.lock().expect("attachment references").len() == candidates.len() {
+                break;
             }
-            if referenced.len() == candidates.len() {
-                return Ok(());
-            }
+        }
+        let referenced = std::sync::Arc::try_unwrap(found)
+            .map(|found| found.into_inner().expect("attachment references"))
+            .unwrap_or_else(|found| {
+                found.lock().expect("attachment references").clone()
+            });
+        if referenced.len() == candidates.len() {
+            return Ok(());
         }
         let mut changed = false;
         for session in candidates.difference(&referenced) {

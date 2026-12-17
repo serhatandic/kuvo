@@ -503,6 +503,34 @@ impl SessionStore {
         .await?
     }
 
+    /// Read every saved message in bounded batches during the sweep, without
+    /// loading an arbitrarily large transcript into memory.
+    pub async fn visit_retention_transcript(
+        &self,
+        id: &str,
+        mut visit: impl FnMut(&[Value]) + Send + 'static,
+    ) -> io::Result<Option<()>> {
+        let Some(folder) = self.folder(id) else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if read_header(&folder, &id)?.is_none() {
+                return Ok(None);
+            }
+            let db = folder.join(TRANSCRIPT);
+            if db.try_exists()? {
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1))
+                    .map_err(io::Error::other)?;
+                visit_retention_rows(&db, "SELECT body FROM message", [], &mut visit)?;
+            } else {
+                visit_legacy_retention(&folder, &mut visit)?;
+            }
+            Ok(Some(()))
+        })
+        .await?
+    }
+
     /// What a turn of `provider`'s agent opens the conversation with: its
     /// own slot of the saved state, beside the inbox and the other agents'.
     /// Older automatic selections used the last actual maker.
@@ -1700,6 +1728,92 @@ impl RetentionRows {
         }
         Ok(())
     }
+}
+
+const RETENTION_BATCH_ROWS: usize = 256;
+const RETENTION_BATCH_BYTES: usize = 1024 * 1024;
+
+/// Visit every transcript row in bounded batches. A malformed row stops the
+/// sweep so files referenced by unreadable data stay in place.
+pub(crate) fn visit_retention_rows(
+    db: &rusqlite::Connection,
+    sql: &str,
+    parameters: impl rusqlite::Params,
+    visit: &mut impl FnMut(&[Value]),
+) -> io::Result<()> {
+    let mut query = db.prepare(sql).map_err(io::Error::other)?;
+    let mut rows = query.query(parameters).map_err(io::Error::other)?;
+    let mut batch = Vec::new();
+    let mut bytes = 0usize;
+    let mut done = false;
+    while !done {
+        while batch.len() < RETENTION_BATCH_ROWS && bytes < RETENTION_BATCH_BYTES {
+            let Some(row) = rows.next().map_err(io::Error::other)? else {
+                done = true;
+                break;
+            };
+            let raw = row.get_ref(0).map_err(io::Error::other)?;
+            let data = raw.as_str().map_err(io::Error::other)?;
+            let value: Value = serde_json::from_str(data)?;
+            if !value.is_object() {
+                return Err(io::Error::new(ErrorKind::InvalidData, "Unreadable conversation message."));
+            }
+            bytes = bytes.saturating_add(data.len());
+            batch.push(value);
+        }
+        if !batch.is_empty() {
+            visit(&batch);
+            batch.clear();
+            bytes = 0;
+        }
+    }
+    Ok(())
+}
+
+fn visit_legacy_retention(
+    folder: &Path,
+    visit: &mut impl FnMut(&[Value]),
+) -> io::Result<()> {
+    use serde::de::{SeqAccess, Visitor};
+    use std::fmt;
+
+    struct Stream<'a, F: FnMut(&[Value])> {
+        visit: &'a mut F,
+        batch: Vec<Value>,
+    }
+    impl<'de, F: FnMut(&[Value])> Visitor<'de> for Stream<'_, F> {
+        type Value = ();
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a saved conversation array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<(), A::Error> {
+            while let Some(row) = rows.next_element::<Value>()? {
+                if !row.is_object() {
+                    return Err(serde::de::Error::custom("Unreadable conversation message."));
+                }
+                self.batch.push(row);
+                if self.batch.len() >= RETENTION_BATCH_ROWS {
+                    (self.visit)(&self.batch);
+                    self.batch.clear();
+                }
+            }
+            if !self.batch.is_empty() {
+                (self.visit)(&self.batch);
+            }
+            Ok(())
+        }
+    }
+    let file = match fs::File::open(folder.join("messages.json")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
+    serde::de::Deserializer::deserialize_seq(
+        &mut reader,
+        Stream { visit, batch: Vec::new() },
+    )
+    .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))
 }
 
 fn query_messages(
