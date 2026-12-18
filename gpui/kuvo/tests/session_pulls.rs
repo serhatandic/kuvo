@@ -133,8 +133,9 @@ fn the_card_is_the_sessions_with_its_folder_branch_model_and_where_it_stands(cx:
     assert!(bounds(cx, "session-card-added-+31").is_some());
     assert!(bounds(cx, "session-card-removed-−19").is_some());
     assert!(bounds(cx, "session-card-bar-3-2").is_some());
+    assert!(bounds(cx, "session-card-row-status").is_some());
+    assert!(bounds(cx, "session-card-status-dot").is_some());
     assert!(bounds(cx, "pull-card-ses_webhook-approved").is_some());
-    assert!(bounds(cx, "pull-number-315").is_some());
     assert!(bounds(cx, "pull-words-Ready to merge").is_some());
     assert!(bounds(cx, "session-card-model-Claude Opus 5.5").is_some());
     assert!(bounds(cx, "session-card-updated-5h ago").is_some());
@@ -154,7 +155,7 @@ fn a_local_session_without_a_pull_request_or_branch_shows_only_its_known_rows(cx
     for row in ["folder", "model", "updated"] {
         assert!(bounds(cx, &format!("session-card-row-{row}")).is_some(), "{row} row is shown");
     }
-    for row in ["branch", "changes", "pull"] {
+    for row in ["branch", "changes", "status"] {
         assert!(bounds(cx, &format!("session-card-row-{row}")).is_none(), "{row} row is left out");
     }
     assert!(bounds(cx, "session-card-folder-~/Projects/mobile").is_some());
@@ -171,7 +172,7 @@ fn a_local_session_waiting_on_you_says_so_on_its_header(cx: &mut TestAppContext)
     let (_workspace, cx) = open(cx, stand_in);
     hover(cx, "ses_push");
     assert!(bounds(cx, "session-card-subtitle-This Mac · Waiting on you").is_some());
-    assert!(bounds(cx, "session-card-row-pull").is_none());
+    assert!(bounds(cx, "session-card-row-status").is_none());
 }
 
 #[gpui::test]
@@ -225,7 +226,7 @@ fn a_remote_sessions_card_names_its_computer_and_shows_the_rows_it_has(cx: &mut 
     for row in ["folder", "model", "updated"] {
         assert!(bounds(cx, &format!("session-card-row-{row}")).is_some(), "{row} row is shown");
     }
-    for row in ["branch", "changes", "pull"] {
+    for row in ["branch", "changes", "status"] {
         assert!(bounds(cx, &format!("session-card-row-{row}")).is_none(), "{row} row is left out");
     }
 }

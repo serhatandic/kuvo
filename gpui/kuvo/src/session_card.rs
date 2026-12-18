@@ -15,6 +15,7 @@ use kuvo_box::sessions::{Pull, PullState};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     anchor::{Placement, Popover},
+    status_dot,
     theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
 
@@ -440,18 +441,18 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
         }
     }
 
-    if let Some(pull) = seen.pull {
+    if let Some(display) = display {
         let mut lines = div().flex().flex_col().gap(space::S0_5).min_w_0();
-        let number_selector = format!("pull-number-{}", pull.number);
-        let mut first = div()
+        let selector = format!("pull-words-{}", display.words);
+        let card_selector = format!("pull-card-{}-{}", seen.session, display.state.wire());
+        let first = div()
+            .debug_selector(move || card_selector)
             .flex()
             .items_center()
             .gap(space::S2)
             .min_w_0()
-            .child(div().debug_selector(move || number_selector).flex_none().child(format!("#{}", pull.number)));
-        if let Some(display) = display {
-            let selector = format!("pull-words-{}", display.words);
-            first = first.child(
+            .child(div().debug_selector(|| "session-card-status-dot".into()).flex_none().child(status_dot(tint(display.state, cx))))
+            .child(
                 div()
                     .debug_selector(move || selector)
                     .min_w_0()
@@ -459,28 +460,21 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
                     .text_color(words_color(display.state))
                     .child(display.words.clone()),
             );
-        }
         lines = lines.child(first);
-        if let Some(display) = display {
-            for said in &display.also {
-                let selector = format!("pull-card-also-{said}");
-                lines = lines.child(
-                    div()
-                        .debug_selector(move || selector)
-                        .text_role(TextRole::RowDetail)
-                        .text_color(c.warning_text)
-                        .min_w_0()
-                        .truncate()
-                        .child(said.clone()),
-                );
-            }
+        for said in &display.also {
+            let selector = format!("pull-card-also-{said}");
+            lines = lines.child(
+                div()
+                    .debug_selector(move || selector)
+                    .pl(px(7.) + space::S2)
+                    .text_role(TextRole::RowDetail)
+                    .text_color(c.warning_text)
+                    .min_w_0()
+                    .truncate()
+                    .child(said.clone()),
+            );
         }
-        let mut pull_row = row("pull", "Pull request", lines.into_any_element());
-        if let Some(display) = display {
-            let selector = format!("pull-card-{}-{}", seen.session, display.state.wire());
-            pull_row = pull_row.debug_selector(move || selector);
-        }
-        rows.push(pull_row.into_any_element());
+        rows.push(row("status", "Status", lines.into_any_element()).into_any_element());
     }
 
     if let Some(model) = seen.model {
