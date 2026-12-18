@@ -387,7 +387,7 @@ which the stand-in `test/fake-boat.ts` answers with):
 | Stop | `POST /sandboxes/:id/stop` → 202 (saving its disk) or 200 (already stopped) |
 | Start | `POST /sandboxes/:id/resume {type, ttlSeconds}` → 202; `409 sandbox_stopping` while a stop finishes |
 | Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202, can't be undone |
-| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour) |
+| Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour); each generation becomes one file of the export, `generation-NNNNNN.tar.zst`, base first; the whole chain with every chunk's size and digest, or nothing; boat's inventory (no size or digest) is left out |
 | Alarms | `GET /limits`: `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
 
 Errors are `{ok: false, code, error: {code, message, details}}`; every 429 carries `Retry-After`,
@@ -711,6 +711,15 @@ main computer, the sandbox also says `erasesAt` (ISO), when it's erased anyway; 
 ended one says `resumable`: whether Resubscribe brings it back now (its machine kept, its old plan
 over for good, and its grant still standing or its plan on sale), apart from whether a new one is on
 sale.
+
+`GET /v1/rentals/:id/export?format=chunks-v1` (an ended plan's stopped machine, inside its export
+window) gives the files the owner's box downloads, whatever provider holds the disk, naming none:
+`{format: "chunks-v1", entries: [{name, size, chunks: [{size, sha256, url}]}]}`, each file its chunks'
+bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a signed, time-limited
+https link. The service checks every provider's manifest whole before passing it on
+(`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 1024
+files, 8192 chunks and 1 TiB) and never fetches the bytes. Without `format` it answers in the shape
+boxes released before chunks-v1 read (interim, for them only).
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is

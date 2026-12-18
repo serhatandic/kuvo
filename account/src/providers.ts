@@ -4,6 +4,7 @@
 
 import type { Db } from "./db.ts";
 import type { PlanId } from "./plans.ts";
+import type { ExportManifest } from "./export-manifest.ts";
 
 export type ProviderId = string;
 
@@ -82,8 +83,11 @@ export interface SandboxProvider {
   wake?(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void>;
   /** With capabilities.leaseTtl. */
   renewLease?(machineId: string, ttlSeconds: number): Promise<void>;
-  /** With capabilities.export: what the owner's box downloads, passed on as the provider gives it. */
-  exportManifest?(machineId: string): Promise<unknown>;
+  /**
+   * With capabilities.export: the files of a stopped machine's disk the owner's box downloads, in
+   * the provider-neutral shape (export-manifest.ts), naming no provider. Checked before it's passed on.
+   */
+  exportManifest?(machineId: string): Promise<ExportManifest>;
   /** The machine and its disk go for good. One that's already gone is fine. */
   release(machineId: string, reason: ReleaseReason): Promise<void>;
   /** What should pause new rentals on it, checked every minute. */

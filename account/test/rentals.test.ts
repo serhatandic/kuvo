@@ -1,7 +1,7 @@
 // The account service, real SQLite, Creem and Boat HTTP stand-ins, and a simulated guest identity.
 // Guest activity and actual peer enrollment/delivery need their own real-box scenarios.
 import assert from "node:assert/strict";
-import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac } from "node:crypto";
+import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac, createHash } from "node:crypto";
 import { it } from "node:test";
 import { FAILED_MAKES } from "../src/rentals.ts";
 import { boat, buy, call, clock, creem, DAY, deliver, HOUR, MINUTE, mail, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
@@ -127,13 +127,37 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   boat().exportWrongHost=true;
   assert.notEqual((await call("GET", `${path}/export`, { token })).status,200);
   boat().exportWrongHost=false;
-  const exportResult = await call("GET", `${path}/export`, { token });
+  // The export as a box reads it: files, each its chunks in order, naming no provider. A chain of
+  // two generations is two archives, base first; boat's inventory (no size, no digest) is left out.
+  boat().exportGenerations = 2;
+  const exportResult = await call("GET", `${path}/export?format=chunks-v1`, { token });
   assert.equal(exportResult.status, 200, exportResult.text);
-  assert.equal(exportResult.json.sandboxId, machine.id);
-  assert.equal(exportResult.json.chunks[0].signedUrl, `${boat().base}/export-chunks/0?sig=fixture`);
-  const chunk = await fetch(exportResult.json.chunks[0].signedUrl);
+  const half = Math.floor(boat().exportBytes.length / 2);
+  const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const chunks = [boat().exportBytes.subarray(0, half), boat().exportBytes.subarray(half)].map((bytes, index) =>
+    ({ size: bytes.length, sha256: digest(bytes), url: `${boat().base}/export-chunks/${index}?sig=fixture` }));
+  assert.deepEqual(exportResult.json, { format: "chunks-v1", entries: [
+    { name: "generation-000000.tar.zst", size: boat().exportBytes.length, chunks },
+    { name: "generation-000001.tar.zst", size: boat().exportBytes.length, chunks },
+  ] });
+  assert.doesNotMatch(exportResult.text, /boat|snapshot|inventory/i);
+  const chunk = await fetch(chunks[0]!.url);
   assert.equal(chunk.status, 200);
-  assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,Math.floor(boat().exportBytes.length / 2)));
+  assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,half));
+  // A box released before chunks-v1 gets the same chunks in the shape it reads.
+  const released = await call("GET", `${path}/export`, { token });
+  assert.equal(released.status, 200, released.text);
+  assert.deepEqual([released.json.generation, released.json.inventory], [1, null]);
+  assert.deepEqual(released.json.chunks.map((c: any) => [c.snapshotId, c.generation, c.chunkIndex, c.sizeBytes, c.sha256, c.signedUrl]),
+    [0, 1].flatMap((generation) => chunks.map((c, index) => ["export", generation, index, c.size, c.sha256, c.url])));
+  // A chain that isn't whole, or a chunk without its digest, exports nothing.
+  boat().exportMissingBase = true;
+  assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200);
+  boat().exportMissingBase = false;
+  boat().exportNullDigest = true;
+  assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200);
+  boat().exportNullDigest = false;
+  boat().exportGenerations = 1;
   const stranger = await signIn("stranger@example.com");
   assert.equal((await call("GET", `${path}/export`, { token: stranger })).status, 404);
   // The window is three days: one more mail on its last day, then it's deleted.

@@ -131,9 +131,9 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   assert.equal(endedSub.sandbox.exportUntil, new Date(clock.now() + 3 * DAY).toISOString(), "the app counts the days to export from it");
   assert.equal(mail.to("owner@example.com").filter((m) => m.subject.endsWith("has ended")).length, 1);
   assert.equal((await call("POST", `${path}/wake`, { token })).status, 409);
-  const exported = await call("GET", `${path}/export`, { token });
+  const exported = await call("GET", `${path}/export?format=chunks-v1`, { token });
   assert.equal(exported.status, 200, exported.text);
-  assert.equal(exported.json.sandboxId, machine.id);
+  assert.deepEqual(exported.json.entries.map((entry: any) => entry.name), ["generation-000000.tar.zst"]);
   assert.equal((await call("GET", "/v1/availability", { token })).json.sales, "paused", "a revoked grant shows nothing on sale");
   clock.advance(3 * DAY);
   await minuteJob();

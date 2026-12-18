@@ -397,7 +397,8 @@ export function createService(deps: Deps): Service {
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
-  route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"))));
+  // `?format=chunks-v1`: the provider-neutral shape (export-manifest.ts); without it, as released boxes read it.
+  route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
   route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
   route("POST", "/v1/rentals/:id/joined", async c => json(requireRentals().confirm(c.signedIn(), c.param("id"), await c.body())));

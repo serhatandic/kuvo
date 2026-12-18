@@ -1,5 +1,7 @@
-//! Export Boat's verified snapshot generations directly to the buying computer. The account
-//! broker never receives the disk bytes. An archive is data, never executed or auto-extracted.
+//! Export a plan-ended rental's files directly to the buying computer. The account service says what
+//! they are, whatever provider holds the disk: its `chunks-v1` manifest lists the files, each its
+//! chunks in order with their sizes, SHA-256s and signed links. The service never receives the
+//! bytes. A file is data, never executed or auto-extracted.
 //!
 //! Two ways: into this box's own `exports` folder ([`download`], the first route), or as one tar
 //! stream that a client on this computer writes to the file its user picked ([`Exports`]). The
@@ -19,27 +21,24 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 const LIMIT: u64 = 1024 * 1024 * 1024 * 1024;
-const INVENTORY_LIMIT: u64 = 64 * 1024 * 1024;
-const README: &str = "This is a Boat snapshot export. The generation-*.tar.zst archives are in ascending order. Restore only into a new empty folder using a trusted archive reader; inspect links and paths before extracting. The optional inventory describes the final snapshot.\n";
+/// The manifest's one format, asked for by name (without it the service answers as boxes before it read).
+pub(super) const MANIFEST_FORMAT: &str = "chunks-v1";
+const MAX_FILES: usize = 1024;
+const MAX_CHUNKS: usize = 8192;
+/// Beside the files, named for no provider (the manifest can't name a file this).
+const README: &str = "This is an export of a Kuvo Sandbox's files. Every file beside this one was checked against the size and SHA-256 of each of its parts as it was downloaded. Archives numbered in sequence (…-000000.tar.zst, …-000001.tar.zst and so on) are layers: extract them in ascending order into the same new, empty folder, each over the one before. Use a trusted archive reader, and inspect links and paths before extracting.\n";
 /// The export's file format, and so its name's extension.
 pub(super) const FORMAT: &str = "tar";
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Manifest {
-    snapshot_id: String,
-    generation: u32,
-    chunks: Vec<Chunk>,
-    inventory: Option<Inventory>,
-}
+struct Manifest { format: String, entries: Vec<Listed> }
+/// One file of the export: its bytes are its chunks' bytes, in order.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Chunk { snapshot_id: String, generation: u32, chunk_index: u32, size_bytes: u64, sha256: String, signed_url: String }
+struct Listed { name: String, size: u64, chunks: Vec<Chunk> }
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Inventory { signed_url: String }
+struct Chunk { size: u64, sha256: String, url: String }
 
-fn invalid() -> io::Error { io::Error::other("The snapshot export could not be verified.") }
+fn invalid() -> io::Error { io::Error::other("The export could not be verified.") }
 
 fn url(text: &str) -> io::Result<reqwest::Url> {
     let url = reqwest::Url::parse(text).map_err(|_| invalid())?;
@@ -56,28 +55,40 @@ fn client() -> io::Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(60)).build().map_err(|_| invalid())
 }
 
-/// The manifest, checked: its chunks in order, each generation whole, all of one snapshot.
+/// A plain file name any computer can write, that fits a tar header whole (100 bytes): no folders,
+/// no leading or trailing dot, no Windows device name, and not the README's.
+fn plain_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    let device = ["con", "prn", "aux", "nul"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.as_bytes()[3].is_ascii_digit());
+    (1..=100).contains(&bytes.len()) && bytes[0].is_ascii_alphanumeric() && bytes[bytes.len() - 1] != b'.'
+        && bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && !device && !name.eq_ignore_ascii_case("README.txt")
+}
+
+/// The manifest, checked whole: its format, every file named once with at least one chunk and its
+/// size its chunks' sizes, every chunk's digest and link well formed, all within the bounds.
 fn checked(manifest: serde_json::Value) -> io::Result<Manifest> {
-    let mut manifest: Manifest = serde_json::from_value(manifest).map_err(|_| invalid())?;
-    if manifest.chunks.is_empty() || manifest.chunks.len() > 8192 || manifest.generation >= 8192 { return Err(invalid()); }
-    manifest.chunks.sort_by_key(|chunk| (chunk.generation, chunk.chunk_index));
-    let mut total = 0u64;
-    let mut expected = (0, 0);
-    let mut snapshot = None;
-    for chunk in &manifest.chunks {
-        if expected.1 != 0 && chunk.generation != expected.0 && chunk.generation == expected.0 + 1 && chunk.chunk_index == 0 {
-            expected = (chunk.generation, 0); snapshot = None;
+    let manifest: Manifest = serde_json::from_value(manifest).map_err(|_| invalid())?;
+    if manifest.format != MANIFEST_FORMAT || manifest.entries.is_empty() || manifest.entries.len() > MAX_FILES { return Err(invalid()); }
+    let mut names = std::collections::BTreeSet::new();
+    let (mut total, mut chunks) = (0u64, 0usize);
+    for entry in &manifest.entries {
+        // (Names that differ only in case are one file on most computers.)
+        if !plain_name(&entry.name) || !names.insert(entry.name.to_ascii_lowercase()) || entry.chunks.is_empty() { return Err(invalid()); }
+        chunks += entry.chunks.len();
+        if chunks > MAX_CHUNKS { return Err(invalid()); }
+        let mut size = 0u64;
+        for chunk in &entry.chunks {
+            if chunk.size == 0 || chunk.sha256.len() != 64
+                || !chunk.sha256.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) { return Err(invalid()); }
+            self::url(&chunk.url)?;
+            size = size.checked_add(chunk.size).ok_or_else(invalid)?;
         }
-        if (chunk.generation, chunk.chunk_index) != expected || chunk.size_bytes == 0 || chunk.sha256.len() != 64
-            || !chunk.sha256.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-            || snapshot.is_some_and(|id: &str| id != chunk.snapshot_id) { return Err(invalid()); }
-        self::url(&chunk.signed_url)?;
-        snapshot = Some(chunk.snapshot_id.as_str());
-        expected.1 = expected.1.checked_add(1).ok_or_else(invalid)?;
-        total = total.checked_add(chunk.size_bytes).filter(|total| *total <= LIMIT).ok_or_else(invalid)?;
+        if size != entry.size { return Err(invalid()); }
+        total = total.checked_add(size).filter(|total| *total <= LIMIT).ok_or_else(invalid)?;
     }
-    if expected.0 != manifest.generation || snapshot != Some(manifest.snapshot_id.as_str()) { return Err(invalid()); }
-    if let Some(inventory) = &manifest.inventory { self::url(&inventory.signed_url)?; }
     Ok(manifest)
 }
 
@@ -94,6 +105,8 @@ async fn transfer(http: &reqwest::Client, url: &str, file: &mut tokio::fs::File,
     Ok((count, format!("{:x}", digest.finalize())))
 }
 
+/// Downloads the export into a new folder of this box's `exports`, each file checked chunk by chunk;
+/// any failure removes the folder whole. Its path and how many files it holds (the README aside).
 pub(super) async fn download(home: &Path, manifest: serde_json::Value, cancel: CancellationToken) -> io::Result<(PathBuf, u32)> {
     let manifest = checked(manifest)?;
     let root = home.join("exports");
@@ -102,32 +115,22 @@ pub(super) async fn download(home: &Path, manifest: serde_json::Value, cancel: C
     let folder = tempfile::Builder::new().prefix("rental-").tempdir_in(&root)?;
     let http = client()?;
     let job = async {
-        let mut current = None;
-        for chunk in &manifest.chunks {
-            if current.as_ref().is_none_or(|(generation, _)| *generation != chunk.generation) {
-                if let Some((_, file)) = current.take() { let file: tokio::fs::File = file; file.sync_all().await?; }
-                let path = folder.path().join(generation_name(chunk.generation));
-                current = Some((chunk.generation, tokio::fs::OpenOptions::new().create_new(true).write(true).open(path).await?));
+        for entry in &manifest.entries {
+            let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(folder.path().join(&entry.name)).await?;
+            for chunk in &entry.chunks {
+                let (bytes, digest) = transfer(&http, &chunk.url, &mut file, chunk.size).await?;
+                if bytes != chunk.size || digest != chunk.sha256 { return Err(invalid()); }
             }
-            let (_, file) = current.as_mut().expect("opened generation");
-            let (bytes, digest) = transfer(&http, &chunk.signed_url, file, chunk.size_bytes).await?;
-            if bytes != chunk.size_bytes || digest != chunk.sha256 { return Err(invalid()); }
-        }
-        if let Some((_, file)) = current.take() { file.sync_all().await?; }
-        if let Some(inventory) = &manifest.inventory {
-            let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(folder.path().join("inventory.json.zst")).await?;
-            transfer(&http, &inventory.signed_url, &mut file, INVENTORY_LIMIT).await?;
             file.sync_all().await?;
         }
-        // Do not retain signed URLs. The verified archive files are exported data, not backups.
+        // Do not retain signed URLs. The verified files are exported data, not backups.
         tokio::fs::write(folder.path().join("README.txt"), README).await?;
         Ok::<_, io::Error>(())
     };
     tokio::select! { result = job => result?, () = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted,"Export cancelled")) }
-    Ok((folder.keep(), manifest.generation + 1))
+    let files = u32::try_from(manifest.entries.len()).map_err(|_| invalid())?;
+    Ok((folder.keep(), files))
 }
-
-fn generation_name(generation: u32) -> String { format!("generation-{generation:06}.tar.zst") }
 
 // ------------------------------------------------------------------------------------------------
 // The export as one stream, for a client to save where its user picked.
@@ -167,27 +170,13 @@ pub(super) struct Archive { entries: Vec<Entry>, total: u64, http: reqwest::Clie
 fn padded(size: u64) -> u64 { size.div_ceil(512) * 512 }
 
 impl Archive {
-    /// The manifest checked, and its small parts (the inventory) read now, so the whole length is
-    /// known before the first byte.
-    pub(super) async fn prepare(manifest: serde_json::Value) -> io::Result<Self> {
+    /// The manifest checked, so the whole length is known before the first byte: the README, then
+    /// the manifest's files in its order.
+    pub(super) fn prepare(manifest: serde_json::Value) -> io::Result<Self> {
         let manifest = checked(manifest)?;
         let http = client()?;
         let mut entries = vec![Entry { name: "README.txt".into(), size: README.len() as u64, from: From::Bytes(Bytes::from_static(README.as_bytes())) }];
-        if let Some(inventory) = &manifest.inventory {
-            let mut response = http.get(url(&inventory.signed_url)?).send().await.map_err(|_| invalid())?.error_for_status().map_err(|_| invalid())?;
-            let mut bytes = Vec::new();
-            while let Some(part) = response.chunk().await.map_err(|_| invalid())? {
-                if (bytes.len() + part.len()) as u64 > INVENTORY_LIMIT { return Err(invalid()); }
-                bytes.extend_from_slice(&part);
-            }
-            entries.push(Entry { name: "inventory.json.zst".into(), size: bytes.len() as u64, from: From::Bytes(bytes.into()) });
-        }
-        let mut generations: BTreeMap<u32, Vec<Chunk>> = BTreeMap::new();
-        for chunk in manifest.chunks { generations.entry(chunk.generation).or_default().push(chunk); }
-        for (generation, chunks) in generations {
-            let size = chunks.iter().map(|chunk| chunk.size_bytes).sum();
-            entries.push(Entry { name: generation_name(generation), size, from: From::Chunks(chunks) });
-        }
+        entries.extend(manifest.entries.into_iter().map(|listed| Entry { name: listed.name, size: listed.size, from: From::Chunks(listed.chunks) }));
         let total = entries.iter().map(|entry| 512 + padded(entry.size)).sum::<u64>() + 1024;
         let mtime = kuvo_store::since_epoch().as_secs();
         Ok(Self { entries, total, http, mtime })
@@ -291,8 +280,8 @@ impl Exports {
                     From::Bytes(bytes) => { done += bytes.len() as u64; yield bytes; }
                     From::Chunks(chunks) => for chunk in chunks {
                         if cancel.is_cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled"))?; }
-                        let mut response = http.get(url(&chunk.signed_url)?).send().await.map_err(|_| invalid())?.error_for_status().map_err(|_| invalid())?;
-                        if response.content_length().is_some_and(|length| length != chunk.size_bytes) { Err(invalid())?; }
+                        let mut response = http.get(url(&chunk.url)?).send().await.map_err(|_| invalid())?.error_for_status().map_err(|_| invalid())?;
+                        if response.content_length().is_some_and(|length| length != chunk.size) { Err(invalid())?; }
                         let mut count = 0u64;
                         let mut digest = Sha256::new();
                         loop {
@@ -301,13 +290,13 @@ impl Exports {
                                 () = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled")),
                             };
                             let Some(part) = part? else { break };
-                            count = count.checked_add(part.len() as u64).filter(|count| *count <= chunk.size_bytes).ok_or_else(invalid)?;
+                            count = count.checked_add(part.len() as u64).filter(|count| *count <= chunk.size).ok_or_else(invalid)?;
                             digest.update(&part);
                             done += part.len() as u64;
                             yield part;
                             progress(done, &mut told, false);
                         }
-                        if count != chunk.size_bytes || format!("{:x}", digest.finalize()) != chunk.sha256 { Err(invalid())?; }
+                        if count != chunk.size || format!("{:x}", digest.finalize()) != chunk.sha256 { Err(invalid())?; }
                     },
                 }
                 let pad = padded(entry.size) - entry.size;
@@ -434,6 +423,134 @@ mod tests {
         }
         assert_eq!(exports.shown("sbx_2").map(|shown| shown.words).as_deref(), Some("Download failed"));
         assert!(exports.reserve("sbx_2").is_some(), "and can be tried again");
+    }
+
+    /// Object storage on this machine: each path's bytes, and how often each was asked for.
+    async fn storage(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let files: std::collections::HashMap<_, _> = files.into_iter().collect();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let files = files.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let Ok(n) = socket.read(&mut buffer).await else { return };
+                        if n == 0 { return; }
+                        request.extend_from_slice(&buffer[..n]);
+                    }
+                    let path = String::from_utf8_lossy(&request).split(' ').nth(1).unwrap_or_default().to_owned();
+                    let reply = match files.get(path.as_str()) {
+                        Some(bytes) => [format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len()).into_bytes(), bytes.clone()].concat(),
+                        None => b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec(),
+                    };
+                    let _ = socket.write_all(&reply).await;
+                });
+            }
+        });
+        base
+    }
+
+    fn digest(bytes: &[u8]) -> String { use sha2::Digest; format!("{:x}", sha2::Sha256::digest(bytes)) }
+
+    /// A provider's export, as the account service passes it on: two files, the first in two chunks.
+    fn manifest(base: &str, home: &[u8], notes: &[u8], tampered: bool) -> serde_json::Value {
+        let half = home.len() / 2;
+        let chunk = |path: &str, bytes: &[u8]| serde_json::json!({"size":bytes.len(),"sha256":digest(bytes),"url":format!("{base}{path}?sig=x")});
+        let mut second = chunk("/c/2", &home[half..]);
+        if tampered { second["sha256"] = digest(b"something else").into(); }
+        serde_json::json!({"format":"chunks-v1","entries":[
+            {"name":"home.tar","size":home.len(),"chunks":[chunk("/c/1", &home[..half]), second]},
+            {"name":"notes.txt","size":notes.len(),"chunks":[chunk("/c/3", notes)]},
+        ]})
+    }
+
+    #[tokio::test]
+    async fn a_providers_export_downloads_checked_into_its_files() {
+        let (home, notes) = ((0..5000u32).flat_map(u32::to_le_bytes).collect::<Vec<u8>>(), b"remember the milk".to_vec());
+        let half = home.len() / 2;
+        let base = storage(vec![("/c/1?sig=x", home[..half].to_vec()), ("/c/2?sig=x", home[half..].to_vec()), ("/c/3?sig=x", notes.clone())]).await;
+        let folder = tempfile::tempdir().unwrap();
+        let (path, files) = super::download(folder.path(), manifest(&base, &home, &notes, false), Default::default()).await.expect("downloaded");
+        assert_eq!(files, 2);
+        let mut names: Vec<_> = std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["README.txt", "home.tar", "notes.txt"]);
+        assert_eq!(std::fs::read(path.join("home.tar")).unwrap(), home);
+        assert_eq!(std::fs::read(path.join("notes.txt")).unwrap(), notes);
+        let readme = std::fs::read_to_string(path.join("README.txt")).unwrap();
+        assert!(!readme.to_lowercase().contains("boat") && readme.contains("Kuvo Sandbox"), "{readme}");
+
+        // One chunk that isn't what the manifest says: no export at all, not part of one.
+        let failed = super::download(folder.path(), manifest(&base, &home, &notes, true), Default::default()).await;
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_dir(folder.path().join("exports")).unwrap().count(), 1, "only the first export's folder");
+    }
+
+    #[tokio::test]
+    async fn a_providers_export_streams_as_one_checked_tar() {
+        use futures_util::StreamExt;
+        let (home, notes) = ((0..5000u32).flat_map(u32::to_le_bytes).collect::<Vec<u8>>(), b"remember the milk".to_vec());
+        let half = home.len() / 2;
+        let base = storage(vec![("/c/1?sig=x", home[..half].to_vec()), ("/c/2?sig=x", home[half..].to_vec()), ("/c/3?sig=x", notes.clone())]).await;
+        let exports = Exports::new(|| {});
+
+        let archive = super::Archive::prepare(manifest(&base, &home, &notes, false)).expect("checked");
+        let total = archive.total();
+        let mut stream = std::pin::pin!(exports.stream(exports.reserve("sbx_1").unwrap(), archive));
+        let mut bytes = Vec::new();
+        while let Some(part) = stream.next().await { bytes.extend(part.expect("every chunk checks out")); }
+        assert_eq!(bytes.len() as u64, total);
+        let mut files = Vec::new();
+        for entry in tar::Archive::new(bytes.as_slice()).entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let mut content = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
+            files.push((entry.path().unwrap().to_string_lossy().into_owned(), content));
+        }
+        assert_eq!(files.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["README.txt", "home.tar", "notes.txt"]);
+        assert_eq!((&files[1].1, &files[2].1), (&home, &notes));
+        assert_eq!(exports.saved("sbx_1", total, None).map(|shown| shown.words.starts_with("✓ Saved")), Some(true));
+
+        // A tampered chunk ends the stream with an error before the archive's end is sent.
+        let archive = super::Archive::prepare(manifest(&base, &home, &notes, true)).expect("checked");
+        let total = archive.total();
+        // (Boxed, so dropping it ends it, as a server does with a body that failed.)
+        let mut stream = Box::pin(exports.stream(exports.reserve("sbx_1").unwrap(), archive));
+        let (mut sent, mut failed) = (0u64, false);
+        while let Some(part) = stream.next().await {
+            match part { Ok(part) => sent += part.len() as u64, Err(_) => { failed = true; break } }
+        }
+        assert!(failed && sent < total);
+        drop(stream);
+        assert_eq!(exports.shown("sbx_1").map(|shown| shown.words).as_deref(), Some("Download failed"));
+    }
+
+    #[test]
+    fn only_a_whole_plain_chunks_v1_manifest_is_taken() {
+        let base = "https://files.example";
+        let good = manifest(base, b"0123456789", b"n", false);
+        assert!(super::checked(good.clone()).is_ok());
+        assert!(super::super::account_plans::EXPORT_TAIL.ends_with(&format!("format={}", super::MANIFEST_FORMAT)), "the box asks for the shape it reads");
+        let changed = |change: &dyn Fn(&mut serde_json::Value)| { let mut manifest = good.clone(); change(&mut manifest); super::checked(manifest).is_err() };
+        // The shape released boxes read (a provider's own snapshot), or another format.
+        assert!(changed(&|m| *m = serde_json::json!({"snapshotId":"s","generation":0,"chunks":[],"inventory":null})));
+        assert!(changed(&|m| m["format"] = "chunks-v2".into()));
+        assert!(changed(&|m| m["entries"] = serde_json::json!([])));
+        for name in ["../home.tar", "a/b", ".hidden", "home.", "README.txt", "readme.TXT", "NUL", "com1.tar", "", "notes.TXT"] {
+            assert!(changed(&|m| m["entries"][0]["name"] = name.into()), "{name}");
+        }
+        assert!(!changed(&|m| m["entries"][0]["name"] = "generation-000000.tar.zst".into()));
+        assert!(!changed(&|m| m["entries"][0]["name"] = "a".repeat(100).into()) && changed(&|m| m["entries"][0]["name"] = "a".repeat(101).into()), "it fits a tar header");
+        assert!(changed(&|m| m["entries"][0]["size"] = 11.into()), "a size that isn't its chunks'");
+        assert!(changed(&|m| m["entries"][0]["chunks"] = serde_json::json!([])));
+        assert!(changed(&|m| m["entries"][1]["chunks"][0]["sha256"] = "A".repeat(64).into()));
+        assert!(changed(&|m| m["entries"][1]["chunks"][0]["url"] = "http://files.example/3".into()));
+        assert!(changed(&|m| m["entries"][1]["chunks"][0]["url"] = "https://user:pass@files.example/3".into()));
     }
 
     #[test]

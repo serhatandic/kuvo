@@ -8,11 +8,15 @@ import type { PlanId } from "../src/plans.ts";
 import type {
   MachineState, ProviderAlarm, ProviderCapabilities, ProviderMachine, ProvisionRequest, ReleaseReason, SandboxProvider,
 } from "../src/providers.ts";
+import type { ExportManifest } from "../src/export-manifest.ts";
 import { admin, boat, buy, call, clock, creem, DAY, db, deliver, hold, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
 
 class PoolProvider implements SandboxProvider {
   readonly id = "pool";
-  readonly capabilities: ProviderCapabilities = { sleep: false, leaseTtl: false, stoppedRefreshDays: null, resize: false, export: false };
+  capabilities: ProviderCapabilities = { sleep: false, leaseTtl: false, stoppedRefreshDays: null, resize: false, export: false };
+  /** With capabilities.export: what it gives as a stopped machine's export (anything, to check it's checked). */
+  manifest: unknown = null;
+  async exportManifest(): Promise<ExportManifest> { return this.manifest as ExportManifest; }
   machines = new Map<string, { rental: string; plan: PlanId; state: MachineState; key: string; claim: string }>();
   released: [string, ReleaseReason][] = [];
   alarmList: ProviderAlarm[] = [];
@@ -144,6 +148,56 @@ it("a full refund and a revoke with erase mark the machine for erasing, under th
   assert.equal(rental(grantedSandbox), undefined);
   assert.equal((await admin("POST", `/grants/${grantId}/revoke`, { erase: true })).status, 200);
   assert.deepEqual({ ...rental(grantedSandbox) }, { provider: "boat", erase_requested: 1 });
+});
+
+it("another provider's export reaches the box in the same shape, checked, with nothing of the provider's own", async () => {
+  await setCapacity(20);
+  assert.equal((await admin("POST", "/providers/boat/pauses", { reason: "moving to the pool" })).status, 201);
+  const token = await signIn("pool-export@example.com");
+  const { sandboxId, subscriptionId } = await buy(token, "pro");
+  assert.equal((await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-pool-export" } })).status, 200);
+  await minuteJob();
+  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await minuteJob();
+  assert.equal((await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase, "export");
+  const path = `/v1/rentals/${sandboxId}/export?format=chunks-v1`;
+  assert.equal((await call("GET", path, { token })).json.error, "subscription_ended", "a provider that can't export exports nothing");
+
+  pool.capabilities = { ...pool.capabilities, export: true };
+  [...pool.machines.values()][0]!.state = "stopped";
+  const sha = (letter: string) => letter.repeat(64);
+  const files = [
+    { name: "home.tar", size: 5, chunks: [{ size: 2, sha256: sha("a"), url: "https://files.example/1?sig=x" }, { size: 3, sha256: sha("b"), url: "https://files.example/2?sig=x" }] },
+    { name: "notes.txt", size: 1, chunks: [{ size: 1, sha256: sha("c"), url: "https://files.example/3?sig=x" }] },
+  ];
+  pool.manifest = { format: "chunks-v1", entries: files.map((file) => ({ ...file, poolDisk: "disk-7" })), poolRegion: "eu" };
+  const exported = await call("GET", path, { token });
+  assert.equal(exported.status, 200, exported.text);
+  assert.deepEqual(exported.json, { format: "chunks-v1", entries: files }, "only the shape's own fields");
+  const released = await call("GET", `/v1/rentals/${sandboxId}/export`, { token });
+  assert.deepEqual(released.json.chunks.map((c: any) => [c.generation, c.chunkIndex, c.sizeBytes]), [[0, 0, 2], [0, 1, 3], [1, 0, 1]]);
+
+  // Anything a box would refuse, or that could reach outside the export's folder, isn't passed on.
+  const broken: [string, (entries: any[]) => unknown][] = [
+    ["another format", (entries) => ({ format: "chunks-v2", entries })],
+    ["no files", () => ({ format: "chunks-v1", entries: [] })],
+    ["a folder in a name", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "../home.tar" }] })],
+    ["a Windows device's name", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "nul.tar" }] })],
+    ["a name too long for a tar header", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "a".repeat(101) }] })],
+    ["a name ending in a dot", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "home." }] })],
+    ["the box's own README", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], name: "readme.TXT" }] })],
+    ["a name twice", (entries) => ({ format: "chunks-v1", entries: [entries[0], { ...entries[1], name: "HOME.tar" }] })],
+    ["a size that isn't its chunks'", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], size: 6 }] })],
+    ["a file with no chunks", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[0], size: 0, chunks: [] }] })],
+    ["an uppercase digest", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[1], chunks: [{ ...entries[1].chunks[0], sha256: sha("C") }] }] })],
+    ["an empty chunk", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[1], size: 0, chunks: [{ ...entries[1].chunks[0], size: 0 }] }] })],
+    ["a plain http link", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[1], chunks: [{ ...entries[1].chunks[0], url: "http://files.example/3" }] }] })],
+    ["a link with a password", (entries) => ({ format: "chunks-v1", entries: [{ ...entries[1], chunks: [{ ...entries[1].chunks[0], url: "https://a:b@files.example/3" }] }] })],
+  ];
+  for (const [what, make] of broken) {
+    pool.manifest = make(structuredClone(files));
+    assert.notEqual((await call("GET", path, { token })).status, 200, what);
+  }
 });
 
 it("only boat's own file and the list of providers name boat", async () => {

@@ -21,6 +21,10 @@ export class FakeBoat {
   exportBadDigest = false;
   exportWrongHost = false;
   exportMissingBase = false;
+  /** boat may give a chunk with no digest (its schema allows null). */
+  exportNullDigest = false;
+  /** Generations in the snapshot's chain, base included. */
+  exportGenerations = 1;
   base = "";
   loseCreate = false;
   hideMachines = false;
@@ -144,13 +148,16 @@ export class FakeBoat {
       const sandboxId = id!.replace("snapshot-", "");
       if (!this.machines.has(sandboxId)) return fail(404, "not_found");
       const half = Math.floor(this.exportBytes.length / 2);
-      const generation=this.exportMissingBase?1:0;
-      const chunks = [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
-        snapshotId:id,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
-        sha256:this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
-        signedUrl:`${this.exportWrongHost ? "https://wrong.test" : this.base}/export-chunks/${index}?sig=fixture`,
-      }));
-      return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation, chunks, inventory:null });
+      const last = this.exportGenerations - 1;
+      // Every generation the same two chunks (the base's left out with exportMissingBase), newest first.
+      const chunks = Array.from({ length: this.exportGenerations }, (_, generation) => generation).filter((g) => !(this.exportMissingBase && g === 0)).reverse()
+        .flatMap((generation) => [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
+          snapshotId:generation === last ? id : `${id}-${generation}`,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
+          sha256:this.exportNullDigest ? null : this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
+          signedUrl:`${this.exportWrongHost ? "https://wrong.test" : this.base}/export-chunks/${index}?sig=fixture`,
+        })));
+      return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, chunks,
+        inventory: { r2Key: "chains/x/inventory-0.json.zst", signedUrl: `${this.base}/export-inventory?sig=fixture` } });
     }
     if (resource !== "sandboxes") return fail(404, "not_found");
     const machine = this.machines.get(id!);
