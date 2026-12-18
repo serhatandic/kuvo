@@ -59,6 +59,16 @@ pub fn set_mode_at(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether metadata from `symlink_metadata` names a real folder, not a link.
+pub fn plain_directory(path: &Path, meta: &Metadata) -> bool {
+    meta.is_dir() && matches!(path_is_link(path, meta), Ok(false))
+}
+
+/// Whether metadata from `symlink_metadata` names a real file, not a link.
+pub fn plain_file(path: &Path, meta: &Metadata) -> bool {
+    meta.is_file() && matches!(path_is_link(path, meta), Ok(false))
+}
+
 /// The read and write bits a backup keeps: read-only or not.
 pub fn permission_bits(info: &Metadata) -> u16 {
     if info.permissions().readonly() {
@@ -405,7 +415,65 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
     single_file(file)
 }
 
+fn is_link_tag(attributes: u32, tag: u32) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    use windows_sys::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && matches!(tag, IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
+}
+
+fn handle_info(handle: &File) -> io::Result<windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TAG_INFO> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle is live and info is valid writable storage for its metadata.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+fn handle_is_link(handle: &File) -> io::Result<bool> {
+    let info = handle_info(handle)?;
+    Ok(is_link_tag(info.FileAttributes, info.ReparseTag))
+}
+
+fn path_is_link(path: &Path, meta: &fs::Metadata) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
+    };
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(false);
+    }
+    let handle = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    handle_is_link(&handle)
+}
+
 fn single_file(file: File) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let info = handle_info(&file)?;
+    if !file.metadata()?.is_file() || info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Managed payload is not a regular file"));
+    }
+    Ok(file)
+}
+
+fn removal_file(file: File) -> io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
     };
@@ -548,6 +616,36 @@ pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
 }
 
 impl super::PinnedDirectory {
+    pub fn entries(&self) -> io::Result<Vec<(std::ffi::OsString, super::EntryKind)>> {
+        self.check()?;
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let meta = fs::symlink_metadata(entry.path())?;
+            let kind = if path_is_link(&entry.path(), &meta)? {
+                super::EntryKind::Link
+            } else if meta.is_dir() {
+                super::EntryKind::Directory
+            } else if meta.is_file() {
+                super::EntryKind::File
+            } else {
+                super::EntryKind::Other
+            };
+            entries.push((entry.file_name(), kind));
+        }
+        Ok(entries)
+    }
+
+    pub fn open_dir(&self, name: &str) -> io::Result<Self> {
+        self.check_child(name)?;
+        Self::open(&self.path.join(name))
+    }
+
+    pub fn open_entry(&self, name: &str) -> io::Result<File> {
+        self.check_child(name)?;
+        open_payload(&self.path.join(name))
+    }
+
     pub fn open_file(&self, name: &str) -> io::Result<File> {
         self.check_child(name)?;
         open_payload(&self.path.join(name))
@@ -576,7 +674,6 @@ impl super::PinnedDirectory {
 }
 
 pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
@@ -586,7 +683,7 @@ pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let meta = handle.metadata()?;
-    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+    if !meta.is_dir() || handle_is_link(&handle)? {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(handle)
@@ -595,7 +692,7 @@ pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
 /// Keep each directory open without delete sharing so it cannot be replaced by
 /// a junction while the exact entry beneath it is being removed.
 pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> io::Result<()> {
-    use std::{os::windows::fs::MetadataExt, path::Component};
+    use std::path::Component;
     let mut path = anchor.to_owned();
     let mut held = Vec::new();
     let mut parts = relative.components().peekable();
@@ -610,7 +707,7 @@ pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> 
             continue;
         }
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_attributes() & 0x400 != 0 {
+        if path_is_link(&path, &meta)? {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         return if directory && meta.is_dir() {
@@ -686,7 +783,7 @@ fn remove_checked_file(
         }
         result => result?,
     };
-    let file = single_file(file)?;
+    let file = removal_file(file)?;
     if &opened_file_stamp(&file)? != expected || !verify(&file)? {
         return Ok(false);
     }

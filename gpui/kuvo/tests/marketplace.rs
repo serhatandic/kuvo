@@ -2003,13 +2003,37 @@ fn importing_skills_shows_a_partial_failure_with_copies_and_refreshes(cx: &mut T
     click(cx, "pick-claude-accessibility-audit");
     click(cx, "source-codex");
     click(cx, "pick-codex-playwright");
+    click(cx, "source-cursor");
+    click(cx, "pick-cursor-component-tests");
     click(cx, "import-next");
-    // The copy already made is shown beside the failure.
+    // The copy already made is shown beside the failure, and the pick after it was not tried.
     assert!(shown(cx, "import-step-receipt"));
     assert!(shown(cx, "import-copied-0") && !shown(cx, "import-copied-1"));
     assert!(shown(cx, "import-not-copied-0") && shown(cx, "import-partial-failure-0"));
+    assert!(shown(cx, "import-not-tried-0"));
     click(cx, "import-dismiss");
     assert!(!shown(cx, "import-skills"));
     // The list refreshed: what was copied is in Kuvo, what failed is not.
     assert!(shown(cx, "market-item-accessibility-audit") && !shown(cx, "market-item-playwright"));
+}
+
+#[gpui::test]
+fn importing_skills_lists_a_cannot_import_row_with_its_reason_and_keeps_it_unpickable(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    click(cx, "market-import");
+    click(cx, "source-cursor");
+    assert!(shown(cx, "pick-cursor-linked-notes"));
+    assert!(shown(cx, "pick-cursor-linked-notes-disabled"));
+    assert!(shown(cx, "import-reason-cursor-linked-notes"));
+    click(cx, "pick-cursor-linked-notes");
+    click(cx, "import-next");
+    assert!(shown(cx, "import-step-pick"), "the row cannot be picked");
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/skill-import").is_empty());
+    click(cx, "pick-cursor-component-tests");
+    click(cx, "import-next");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/skill-import");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["picks"], json!([{ "agent": "cursor", "skill": "component-tests" }]));
 }

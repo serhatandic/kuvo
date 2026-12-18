@@ -5,12 +5,18 @@ pub(crate) struct Source {
     pub service: &'static str,
     pub title: &'static str,
     pub skills: &'static [Skill],
+    pub blocked: &'static [Blocked],
 }
 
 pub(crate) struct Skill {
     pub name: &'static str,
     pub synced: bool,
     pub alternative: Option<&'static str>,
+}
+
+pub(crate) struct Blocked {
+    pub name: &'static str,
+    pub state: &'static str,
 }
 
 const fn skill(name: &'static str) -> Skill {
@@ -25,6 +31,7 @@ pub(crate) const SOURCES: &[Source] = &[
     Source {
         service: "claude",
         title: "Claude Code",
+        blocked: &[],
         skills: &[
             skill("accessibility-audit"),
             synced("brand-guidelines"),
@@ -51,6 +58,7 @@ pub(crate) const SOURCES: &[Source] = &[
     Source {
         service: "codex",
         title: "Codex",
+        blocked: &[],
         skills: &[
             skill("figma-implement-design"),
             skill("fix-github-actions"),
@@ -58,8 +66,13 @@ pub(crate) const SOURCES: &[Source] = &[
             Skill { alternative: Some("release-codex"), ..skill("release") },
         ],
     },
-    Source { service: "cursor", title: "Cursor", skills: &[skill("component-tests"), skill("tailwind-migration")] },
-    Source { service: "grok", title: "Grok", skills: &[] },
-    Source { service: "antigravity", title: "Antigravity", skills: &[skill("android-build")] },
-    Source { service: "opencode", title: "OpenCode", skills: &[skill("logs"), skill("triage-issue")] },
+    Source {
+        service: "cursor",
+        title: "Cursor",
+        skills: &[skill("component-tests"), skill("tailwind-migration")],
+        blocked: &[Blocked { name: "linked-notes", state: "linked" }],
+    },
+    Source { service: "grok", title: "Grok", skills: &[], blocked: &[] },
+    Source { service: "antigravity", title: "Antigravity", skills: &[skill("android-build")], blocked: &[] },
+    Source { service: "opencode", title: "OpenCode", skills: &[skill("logs"), skill("triage-issue")], blocked: &[] },
 ];

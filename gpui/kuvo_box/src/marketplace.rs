@@ -45,7 +45,7 @@ pub struct SkillImport {
 
 impl SkillImport {
     pub fn has_skills(&self) -> bool {
-        self.agents.iter().any(|agent| !agent.skills.is_empty())
+        self.agents.iter().any(|agent| !agent.skills.is_empty() || !agent.blocked.is_empty())
     }
 }
 
@@ -55,6 +55,28 @@ pub struct ImportAgent {
     pub title: String,
     #[serde(default)]
     pub skills: Vec<ImportSkill>,
+    #[serde(default)]
+    pub blocked: Vec<ImportBlocked>,
+}
+
+/// Why a skill found in another agent's folder can't be imported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportState {
+    Linked,
+    TooLarge,
+    ContainsLink,
+    Unreadable,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportBlocked {
+    pub name: String,
+    #[serde(default)]
+    pub state: ImportState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -87,6 +109,8 @@ pub struct ImportResult {
     pub skipped: Vec<ImportSkipped>,
     #[serde(default)]
     pub failed: Vec<ImportFailed>,
+    #[serde(default, rename = "notTried")]
+    pub not_tried: Vec<ImportSkipped>,
     #[serde(default)]
     pub problems: Vec<String>,
 }
