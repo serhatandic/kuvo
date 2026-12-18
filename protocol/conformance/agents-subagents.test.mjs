@@ -10,6 +10,12 @@ import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
 const helperNote = (title) => `This is a helper of “${title}”. Write to it there instead.`;
+// Until its turn is over, so a message passed on starts a turn of its own there. (The box once
+// handled that one inside the child's, two commands on one stack: in a debug build that overflowed
+// an async worker's stack and ended the box.)
+const turnOver = (agent, session) => until(async () =>
+  !(await request(agent.listener, "GET", "kuvo/agents/api/session/active", undefined, headers)).json.data?.[session],
+  "The parent's turn didn't end.");
 const refusal = title => new RegExp(helperNote(title).replaceAll(".", "\\."));
 const words = (text, session) => ({
   ...(session ? { session } : {}),
@@ -221,7 +227,7 @@ test("a message to Claude's child is passed through its parent, with the child's
     const note=`The user wrote a message for your subagent ${JSON.stringify(title)} (agent ${native}). Pass it on to that agent with the SendMessage tool (to: "${native}"), exactly as it is, without words of your own, then end your turn without saying anything more. It is addressed to the subagent, not to you: don't act on it yourself.`;
     claude.script(note,[...streams("$UUID",[{type:"tool_use",id:"toolu_send",name:"SendMessage",input:{to:native,message:"More work"}}]),toolResult("toolu_send","Message sent."),result(["$UUID"])]);
     await claude.start();await claude.prompt(parent,"Delegate for forwarding");
-    const parentRows=await claude.idles(parent);const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const parentRows=await claude.idles(parent);const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);await turnOver(claude,parent);
     const head=await request(claude.listener,"GET",`kuvo/agents/api/session/${child}`,undefined,headers);
     assert.equal(head.json.data.metadata.kuvo.messages.via,"parent");
     const sent=await request(claude.listener,"POST",`kuvo/agents/api/session/${child}/prompt`,{id:"msg_childMessage",text:"More work"},headers);
@@ -370,7 +376,7 @@ test("a Claude child is told when its parent fails to pass the user's message on
       ...streams("$UUID",[{type:"text",text:"I did not pass it on."}]),result(["$UUID"]),
     ]);
     await claude.start();await claude.prompt(parent,"Delegate a reader");
-    const before=await claude.idles(parent);const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const before=await claude.idles(parent);const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);await turnOver(claude,parent);
     const sent=await request(claude.listener,"POST",`kuvo/agents/api/session/${child}/prompt`,{id:"msg_relayMissed",text:"Read the other file, please."},headers);
     assert.equal(sent.status,200,sent.text);
     await claude.idles(parent,2);

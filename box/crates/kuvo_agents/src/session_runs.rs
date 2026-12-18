@@ -1571,6 +1571,11 @@ struct State {
     parked: BTreeMap<String, Parked>,
     /// The last wait given out to a parked set.
     parked_waits: u64,
+    /// Commands a command passed on (a subagent's message, for the conversation that started
+    /// it), handled next by the actor's loop (`Service::pass_on`). Never from inside the command
+    /// that passed them on: in a debug build each command's frames take most of a megabyte of
+    /// stack, and two at once overflowed the 2 MiB of an async worker, ending the box.
+    passed_on: VecDeque<Command>,
 }
 
 impl State {
@@ -1608,6 +1613,7 @@ impl Service {
             after_end_waits: 0,
             parked: BTreeMap::new(),
             parked_waits: 0,
+            passed_on: VecDeque::new(),
         };
         for entry in self.agents.roster().all() {
             if let Ok(sessions) = entry.agent.open_sessions().await {
@@ -1659,8 +1665,13 @@ impl Service {
                 } => self.close_idle(&mut state).await,
                 next = commands.recv() => {
                     let Some(command) = next else {
-                        // (What waited for a busy conversation goes before the resident stops.)
+                        // (What waited for a busy conversation goes before the resident stops,
+                        // and what that passed on.)
                         self.unpark_all(&mut state).await;
+                        while !state.passed_on.is_empty() {
+                            self.pass_on(&mut state).await;
+                            self.unpark_all(&mut state).await;
+                        }
                         break;
                     };
                     self.handle(&mut state, command).await;
@@ -1681,6 +1692,14 @@ impl Service {
                     }
                 }
             }
+            self.pass_on(&mut state).await;
+        }
+    }
+
+    /// What commands passed on (`State::passed_on`), in order, each as if it came next.
+    async fn pass_on(&self, state: &mut State) {
+        while let Some(command) = state.passed_on.pop_front() {
+            self.handle(state, command).await;
         }
     }
 
