@@ -9,7 +9,7 @@ use std::{
     fs,
     io::{BufRead as _, BufReader, Write as _},
     net::TcpListener,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
@@ -75,9 +75,13 @@ fn releases(files: HashMap<String, String>) -> (String, mpsc::Receiver<String>) 
 }
 
 fn keeper(dir: &Path, home: &Path, releases: &str) -> Child {
+    keeper_from(Path::new(env!("CARGO_BIN_EXE_kuvo-keeper")), dir, home, releases)
+}
+
+fn keeper_from(program: &Path, dir: &Path, home: &Path, releases: &str) -> Child {
     let profile = dir.join("profile");
     fs::create_dir_all(&profile).unwrap();
-    Command::new(PathBuf::from(env!("CARGO_BIN_EXE_kuvo-keeper")))
+    Command::new(program)
         .args(["keep", "updates"])
         .env_clear()
         .env("HOME", &profile)
@@ -132,6 +136,106 @@ fn a_computer_before_0_8_0_never_takes_a_box2_release_from_its_feed() {
     assert_eq!(last["message"], "This computer updates to Kuvo 0.8.0 first, then to this release.");
     assert!(!home.join("run/keeper-feed.json").exists(), "it's no offer");
     assert!(!home.join("run/fleet-ready.json").exists(), "nothing was prepared");
+}
+
+/// A keeper as released before 0.8.0 (`KUVO_TEST_RELEASED_KEEPER` names its program, for example
+/// beta.66's kuvo-keeper for this system) refuses a box/2 release outright: a publisher's mistake on
+/// the frozen feed never reaches it. Skipped where none is named.
+#[test]
+fn a_released_keeper_before_0_8_0_refuses_a_box2_release() {
+    let Some(program) = std::env::var_os("KUVO_TEST_RELEASED_KEEPER") else {
+        eprintln!("Skipped: KUVO_TEST_RELEASED_KEEPER names no released keeper.");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::create_dir_all(home.join("bin")).unwrap();
+    fs::write(home.join("bin/box-version"), "0.8.0-beta.66\n").unwrap();
+    let feed = "/releases/download/beta/boxes.json".to_owned();
+    let (address, paths) = releases(HashMap::from([(feed.clone(), signed(&release("box/2", "0.8.1", "cd")))]));
+    let keeper = keeper_from(Path::new(&program), dir.path(), &home, &address);
+    let asked = paths.recv_timeout(Duration::from_secs(60)).ok();
+    // (Its check is noted once it's done: what it says isn't this test's, only that nothing came of it.)
+    let end = Instant::now() + Duration::from_secs(30);
+    while !fs::read(home.join("run/update.json")).is_ok_and(|bytes| {
+        serde_json::from_slice::<Value>(&bytes).is_ok_and(|status| status.get("last").is_some())
+    }) && Instant::now() < end
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    thread::sleep(Duration::from_secs(2));
+    stop(keeper, &home);
+    assert_eq!(asked, Some(feed));
+    assert!(!home.join("run/keeper-feed.json").exists(), "it's no offer");
+    assert!(!home.join("run/fleet-ready.json").exists(), "nothing was prepared");
+}
+
+/// The second update: 0.8.0 on trial reads the frozen feed; the moment it's confirmed, the keeper
+/// looks at the live one, well before its next regular check (five minutes on), and keeps what's
+/// newer there as its offer. (Here the confirmed release's keeper is the one already running.)
+#[test]
+fn once_0_8_0_is_confirmed_the_keeper_looks_at_the_live_feed_at_once() {
+    // (Its packs on GitHub, as a public release's are: a pack elsewhere names a private feed.)
+    let public = |format: &str, version: &str, digest: &str| {
+        let body = release(format, version, digest).to_string();
+        serde_json::from_str::<Value>(&body.replace("http://127.0.0.1:9/", &format!("https://github.com/serhatandic/kuvo/releases/download/v{version}/"))).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let digest = "ab";
+    let selected = format!("versions/0.8.0-{}/bin", &digest.repeat(32)[..12]);
+    let folder = home.join(selected.trim_end_matches("/bin"));
+    fs::create_dir_all(folder.join("bin")).unwrap();
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::write(folder.join("boxes.json"), signed(&public("box/1", "0.8.0", digest))).unwrap();
+    fs::write(home.join(kuvo_keeper::SELECTOR), &selected).unwrap();
+    fs::write(home.join("folder-version.json"), format!("{{\"version\":{}}}\n", kuvo_store::layout::VERSION)).unwrap();
+    // On trial: the release before it (a beta, so its channel's) is what's confirmed.
+    fs::write(home.join("run/previous"), format!("versions/0.8.0-beta.66-{}/bin", &"cd".repeat(32)[..12])).unwrap();
+    let frozen = "/releases/download/beta/boxes.json".to_owned();
+    let live = "/releases/latest/download/boxes-current.json".to_owned();
+    let (address, paths) = releases(HashMap::from([
+        (frozen.clone(), signed(&public("box/1", "0.8.0", digest))),
+        (live.clone(), signed(&public("box/2", "0.8.1", "ef"))),
+    ]));
+    let keeper = keeper(dir.path(), &home, &address);
+    let asked = |path: &str, within: Duration| {
+        let end = Instant::now() + within;
+        let mut before = Vec::new();
+        while let Ok(each) = paths.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if each == path {
+                return Ok(before);
+            }
+            before.push(each);
+        }
+        Err(before)
+    };
+    let first = asked(&frozen, Duration::from_secs(60));
+    // (Confirmed: the trial's record goes, as the keeper's own confirmation does.)
+    let confirmed = Instant::now();
+    fs::remove_file(home.join("run/previous")).unwrap();
+    let second = asked(&live, Duration::from_secs(90));
+    let took = confirmed.elapsed();
+    let offer = (|| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(offer) = fs::read(home.join("run/keeper-feed.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) {
+                return Some(offer);
+            }
+            if Instant::now() >= end {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    })();
+    stop(keeper, &home);
+    let first = first.expect("on trial it reads the frozen feed");
+    assert!(!first.contains(&live), "not the live feed while on trial: {first:?}");
+    second.expect("confirmed, it reads the live feed well before its next regular check");
+    eprintln!("The live feed was read {took:?} after the confirmation.");
+    let offer = offer.expect("the newer release is its offer");
+    assert!(offer["channel"].as_str().is_some_and(|channel| channel.ends_with(&live)), "{offer}");
 }
 
 #[test]
