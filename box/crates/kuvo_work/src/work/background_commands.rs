@@ -35,6 +35,20 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+/// How long a wake that couldn't be delivered waits each time before it's tried again: about nine
+/// minutes in all.
+const WAKE_AGAIN: [Duration; 6] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+
+/// How long a command's record and log stay after it ended and its conversation was told.
+const KEPT_FOR_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
 /// What the tool answers at once: the command's id and its log file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Started {
@@ -361,6 +375,9 @@ impl BackgroundCommands {
             let woke = self.wake_finished(&engine, &record).await;
             record.woken = woke;
             let _ = write_record(&record_path, &record);
+            if !woke {
+                self.wake_again(engine, record.clone(), record_path);
+            }
         }
         {
             let mut running = self
@@ -431,6 +448,13 @@ impl BackgroundCommands {
             {
                 continue;
             }
+            // (One that ended and was told about more than a week ago goes, with its log.)
+            let ended = record.started.saturating_add(record.duration_ms.unwrap_or(0));
+            if record.state != State::Running && record.woken && now().saturating_sub(ended) > KEPT_FOR_MS {
+                let _ = std::fs::remove_file(path.with_extension("log"));
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
             match record.state {
                 State::Running => {
                     if let (Some(pid), Some(start)) = (record.pid, record.start_identity.clone()) {
@@ -446,19 +470,43 @@ impl BackgroundCommands {
                     let woke = self.wake_interrupted(engine, &record).await;
                     record.woken = woke;
                     let _ = write_record(&path, &record);
+                    if !woke {
+                        self.wake_again(engine.clone(), record, path);
+                    }
                 }
-                State::Done if !record.woken => {
-                    let woke = self.wake_finished(engine, &record).await;
-                    record.woken = woke;
-                    let _ = write_record(&path, &record);
-                }
-                State::Interrupted if !record.woken => {
-                    let woke = self.wake_interrupted(engine, &record).await;
-                    record.woken = woke;
-                    let _ = write_record(&path, &record);
+                State::Done | State::Interrupted if !record.woken => {
+                    if self.wake(engine, &record).await {
+                        record.woken = true;
+                        let _ = write_record(&path, &record);
+                    } else {
+                        self.wake_again(engine.clone(), record, path);
+                    }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// A wake that couldn't be delivered (its conversation moving, its rented computer paused)
+    /// is tried again a few times while the box runs, and once more on its next start after that.
+    fn wake_again(&self, engine: Engine, mut record: Record, path: PathBuf) {
+        let commands = self.clone();
+        tokio::spawn(async move {
+            for delay in WAKE_AGAIN {
+                tokio::time::sleep(delay).await;
+                if commands.wake(&engine, &record).await {
+                    record.woken = true;
+                    let _ = write_record(&path, &record);
+                    return;
+                }
+            }
+        });
+    }
+
+    async fn wake(&self, engine: &Engine, record: &Record) -> bool {
+        match record.state {
+            State::Interrupted => self.wake_interrupted(engine, record).await,
+            _ => self.wake_finished(engine, record).await,
         }
     }
 

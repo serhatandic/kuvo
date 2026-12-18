@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a background command ends and its conversation can't be woken right then (it's moving, or its sandbox is paused), Kuvo tries again over the next few minutes instead of waiting for its next start; records of commands it was told about over a week ago go with their output.
 - A project copied to another computer keeps an edit a session makes there while a refresh's new commits are still arriving, instead of the refresh writing over it. Bringing changes back works where the project already has a branch named from-<computer>, and a copy's package (with any .env files) is removed from disk a day later even if no other copy is made.
 - Deleting a conversation in Storage finishes once it has begun, even if the app disconnects partway, instead of leaving the conversation closed until Kuvo restarts.
 - After paying for a sandbox, the browser tab shows "Payment received." and says the sandbox is getting ready in Kuvo, instead of a missing page.
