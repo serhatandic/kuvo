@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A project copied to another computer keeps an edit a session makes there while a refresh's new commits are still arriving, instead of the refresh writing over it. Bringing changes back works where the project already has a branch named from-<computer>, and a copy's package (with any .env files) is removed from disk a day later even if no other copy is made.
 - Deleting a conversation in Storage finishes once it has begun, even if the app disconnects partway, instead of leaving the conversation closed until Kuvo restarts.
 - After paying for a sandbox, the browser tab shows "Payment received." and says the sandbox is getting ready in Kuvo, instead of a missing page.
 - A sandbox's exported data comes as its archives and a README that names no hosting service, each file checked as it downloads; any file that can't be checked fails the whole export instead of leaving a partial one.

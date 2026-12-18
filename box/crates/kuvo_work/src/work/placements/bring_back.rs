@@ -91,13 +91,20 @@ fn slug(name: &str) -> String {
 }
 
 /// The branch the changes go on: `from-<computer>/<project>`, with a number after it where that's
-/// taken.
+/// taken. Where a branch is named `from-<computer>` itself, git can't have one under it, so it's
+/// `from-<computer>-<project>`.
 async fn free_branch(folder: &Path, computer: &str, project: &str) -> Result<String, String> {
-    let base = format!("from-{}/{}", slug(computer), slug(project));
+    let (computer, project) = (slug(computer), slug(project));
+    let parent = git(folder, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/from-{computer}")], &[]).await.is_some();
+    let base = if parent { format!("from-{computer}-{project}") } else { format!("from-{computer}/{project}") };
     for n in 1..100 {
         let name = if n == 1 { base.clone() } else { format!("{base}-{n}") };
-        let taken = git(folder, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")], &[]).await.is_some();
-        if !taken { return Ok(name); }
+        // (Taken by a branch of that name, or by branches under it; git's own look-up also
+        // catches one whose name differs only in case where the disk doesn't tell them apart.)
+        let listed = git(folder, &["for-each-ref", "--count=1", "--format=%(refname)", &format!("refs/heads/{name}")], &[]).await
+            .ok_or("Its branches couldn't be read.")?;
+        let named = git(folder, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")], &[]).await.is_some();
+        if listed.is_empty() && !named { return Ok(name); }
     }
     Err("Every branch name for it is taken.".into())
 }
@@ -444,6 +451,34 @@ mod tests {
 
     fn said(folder: &Path, args: &[&str]) -> String {
         String::from_utf8(std::process::Command::new("git").args(args).current_dir(folder).output().unwrap().stdout).unwrap().trim().to_owned()
+    }
+
+    /// A branch already named for the computer (`from-mini`) leaves no room for one under it: the
+    /// changes still come back, on `from-mini-website`, and that branch is left as it was.
+    #[tokio::test]
+    async fn a_branch_named_for_the_computer_doesnt_stop_a_bring_back() {
+        let test = tempfile::tempdir().unwrap();
+        let (mac, there, home) = (test.path().join("mac"), test.path().join("there"), test.path().join("home"));
+        repo(&mac).await;
+        commit(&mac, "README.md", "one\n");
+        let base = said(&mac, &["rev-parse", "HEAD"]);
+        assert!(std::process::Command::new("git").args(["branch", "from-mini"]).current_dir(&mac).status().unwrap().success());
+        assert!(std::process::Command::new("git").args(["clone", "-q", mac.to_str().unwrap(), there.to_str().unwrap()]).status().unwrap().success());
+        for args in [vec!["config", "user.email", "t@t"], vec!["config", "user.name", "T"]] {
+            std::process::Command::new("git").args(&args).current_dir(&there).status().unwrap();
+        }
+        commit(&there, "lib.rs", "fn main() {}\n");
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), files: Default::default() }).await.unwrap();
+        let path = pack::pack_path(&home, &built.id);
+        for (n, branch) in [(1, "from-mini-website"), (2, "from-mini-website-2")] {
+            let made = onto_branch(&path, &test.path().join(format!("staging{n}")), &mac, Some(&base), "Mini", "website").await.unwrap();
+            assert_eq!(made.branch, branch);
+        }
+        assert_eq!(said(&mac, &["show", "from-mini-website:lib.rs"]), "fn main() {}");
+        assert_eq!(said(&mac, &["rev-parse", "from-mini"]), base);
     }
 
     /// The computer it came from has unsaved work of its own: it stays as it is, and the changes

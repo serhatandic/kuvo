@@ -345,7 +345,7 @@ fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &
 }
 
 /// Packs made more than a day ago, gone.
-fn forget_old(home: &Path) {
+pub(super) fn forget_old(home: &Path) {
     let Ok(entries) = std::fs::read_dir(packs(home)) else { return };
     let now = SystemTime::now();
     for entry in entries.flatten() {
@@ -454,17 +454,35 @@ type ApplyHold = (tokio::sync::mpsc::UnboundedSender<()>, tokio::sync::oneshot::
 
 /// (By folder: tests running side by side each hold their own.)
 #[cfg(test)]
-static APPLY_HOLD: std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>> = std::sync::Mutex::new(BTreeMap::new());
+type Holds = std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>>;
+#[cfg(test)]
+static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
+#[cfg(test)]
+static FETCHED_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 
 /// Test-only: pauses the next `apply` for `folder` right after commits are checked out.
 #[cfg(test)]
 pub(super) fn hold_apply_at(folder: &Path) -> (tokio::sync::mpsc::UnboundedReceiver<()>, tokio::sync::oneshot::Sender<()>) {
+    hold_at(&APPLY_HOLD, folder)
+}
+
+#[cfg(test)]
+fn hold_at(holds: &Holds, folder: &Path) -> (tokio::sync::mpsc::UnboundedReceiver<()>, tokio::sync::oneshot::Sender<()>) {
     let (reached, reached_rx) = tokio::sync::mpsc::unbounded_channel();
     let (release, release_rx) = tokio::sync::oneshot::channel();
-    if let Ok(mut slot) = APPLY_HOLD.lock() {
+    if let Ok(mut slot) = holds.lock() {
         slot.insert(folder.to_owned(), (reached, release_rx));
     }
     (reached_rx, release)
+}
+
+#[cfg(test)]
+async fn held(holds: &Holds, folder: &Path) {
+    let hold = holds.lock().ok().and_then(|mut slot| slot.remove(folder));
+    if let Some((reached, release)) = hold {
+        let _ = reached.send(());
+        let _ = release.await;
+    }
 }
 
 /// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
@@ -483,6 +501,23 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         let _ = std::fs::remove_dir_all(&unpacked);
         return Err("The placement was cancelled.".into());
     }
+    let previous = placed.map(|placed| &placed.files);
+    let first = previous.is_none() && !folder.join(".git").exists();
+    let bundle = unpacked.join("bundle").to_string_lossy().into_owned();
+    // The new commits come in first: that only adds to what git keeps, changes no file, and can
+    // take a while, so it's done before the project is looked at again, not between that and
+    // the write. (Only where the project has its own `.git`, so git never walks up into a
+    // repository around it. A Stop during the fetch can leave a temporary pack inside `.git`
+    // until git's own cleanup takes it.)
+    if manifest.git && !first && manifest.bundle && folder.join(".git").exists() {
+        git_long(
+            folder,
+            &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &bundle, "HEAD"],
+        )
+        .await?;
+    }
+    #[cfg(test)]
+    held(&FETCHED_HOLD, folder).await;
     // (Looked at again just before anything here is written: a session's edits since stay.)
     if let Some(placed) = placed && own_changes(folder, placed).await {
         let _ = std::fs::remove_dir_all(&unpacked);
@@ -492,8 +527,6 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         let _ = std::fs::remove_dir_all(&unpacked);
         return Err("The placement was cancelled.".into());
     }
-    let previous = placed.map(|placed| &placed.files);
-    let first = previous.is_none() && !folder.join(".git").exists();
     // (What's there already and goes on as it is, kept aside before git changes the folder.)
     let keep = staging.join("keep");
     let _ = std::fs::remove_dir_all(&keep);
@@ -513,7 +546,6 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
             return Err("The placement was cancelled.".into());
         }
     }
-    let bundle = unpacked.join("bundle").to_string_lossy().into_owned();
     if manifest.git {
         let head = manifest.head.as_deref().ok_or("The copy has no commit.")?;
         if first {
@@ -526,8 +558,6 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
                 Some(remote) => git_long(folder, &["remote", "set-url", "origin", remote]).await?,
                 None => git_long(folder, &["remote", "remove", "origin"]).await?,
             };
-        } else if manifest.bundle {
-            git_long(folder, &["fetch", "--quiet", "--no-tags", &bundle, "HEAD"]).await?;
         }
         let now = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         if first || now.as_deref() != Some(head) {
@@ -540,13 +570,7 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
     #[cfg(test)]
-    {
-        let hold = APPLY_HOLD.lock().ok().and_then(|mut slot| slot.remove(folder));
-        if let Some((reached, release)) = hold {
-            let _ = reached.send(());
-            let _ = release.await;
-        }
-    }
+    held(&APPLY_HOLD, folder).await;
     // Put back as the commit has it (or take away) what's no longer changed there.
     let mut back: BTreeSet<&str> = manifest.files.iter().filter(|(_, entry)| entry.digest == DELETED).map(|(path, _)| path.as_str()).collect();
     for path in previous.into_iter().flat_map(BTreeMap::keys) {
@@ -661,6 +685,45 @@ mod tests {
         let went = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await.unwrap();
         assert!(went.is_some());
         assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the mac's edit\n");
+    }
+
+    /// A session here edits a committed file while a refresh's new commits are still coming in:
+    /// the edit stays, and the refresh is left for later instead of checking the commit out over it.
+    #[tokio::test]
+    async fn an_edit_made_while_a_refresh_fetches_its_commits_is_kept() {
+        let test = tempfile::tempdir().unwrap();
+        let (mac, there, home) = (test.path().join("mac"), test.path().join("there"), test.path().join("home"));
+        std::fs::create_dir_all(&mac).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&mac).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(mac.join("README.md"), "app\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version": 1, "projects": [{"directory": mac.to_string_lossy(), "name": "app"}]});
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let source = mac.to_str().unwrap();
+        let first = build(&home, source, "x", &Ask::default()).await.unwrap();
+        let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false)), None).await.unwrap().unwrap();
+        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+
+        // The Mac commits; its refresh comes, and while its commits are fetched a session edits.
+        std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
+        git(&["commit", "-qam", "second"]);
+        let refresh = build(&home, source, "x", &Ask { have: placed.head.clone(), files: placed.files.clone() }).await.unwrap();
+        let (mut reached, release) = hold_at(&FETCHED_HOLD, &there);
+        let applying = {
+            let (pack, staging, there, placed) = (pack_path(&home, &refresh.id), test.path().join("staging"), there.clone(), placed.clone());
+            tokio::spawn(async move { apply(&pack, &staging, &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), reached.recv()).await.expect("the refresh never fetched").unwrap();
+        std::fs::write(there.join("README.md"), "the session's edit\n").unwrap();
+        release.send(()).unwrap();
+        let applied = applying.await.unwrap().unwrap();
+        assert!(applied.is_none(), "the refresh went over an edit made here");
+        assert_eq!(std::fs::read_to_string(there.join("README.md")).unwrap(), "the session's edit\n");
     }
 
     /// Every kind of `.env`-style file, ignored or not, at the top or in a folder, stays out of a

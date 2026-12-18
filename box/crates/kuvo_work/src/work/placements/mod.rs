@@ -217,8 +217,10 @@ impl Placements {
         }))
     }
 
-    /// One pass of the look-again loop: never asks a stopped run to go again.
+    /// One pass of the look-again loop: never asks a stopped run to go again. Packs made here more
+    /// than a day ago go too (a `.env` in one never stays for want of another copy being made).
     fn look_again(&self) {
+        pack::forget_old(&self.home);
         let again: Vec<String> = self.all().into_iter()
             .filter(|p| looks_again(p, || self.reachable(&p.from)))
             .map(|p| p.id).collect();
@@ -1542,6 +1544,22 @@ mod tests {
 
     fn placements(home: &Path) -> Placements {
         Placements::new(home, WorkSettings::new(home, &home.join("account"), false))
+    }
+
+    /// A pack made here (a `.env` may be in it) is gone a day later, though no other copy is made
+    /// that day: the look-again loop takes it.
+    #[test]
+    fn a_pack_older_than_a_day_goes_without_another_being_made() {
+        let home = tempfile::tempdir().unwrap();
+        let packs = home.path().join("box/packs");
+        std::fs::create_dir_all(&packs).unwrap();
+        let (old, fresh) = (packs.join("pk_old.tgz"), packs.join("pk_fresh.tgz"));
+        for pack in [&old, &fresh] { std::fs::write(pack, "TOKEN=secret\n").unwrap(); }
+        std::fs::File::options().write(true).open(&old).unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60)).unwrap();
+        placements(home.path()).look_again();
+        assert!(!old.exists(), "a pack from two days ago is still here");
+        assert!(fresh.exists());
     }
 
     fn not_cancelled() -> Arc<AtomicBool> {
