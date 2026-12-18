@@ -1454,9 +1454,7 @@ impl Living {
                     }
                 };
                 let blocked_by_preview = preview.as_ref().is_some_and(|folder| {
-                    let network = parsed.as_ref().is_some_and(|url| {
-                        matches!(url.scheme(), "http" | "https" | "ws" | "wss")
-                    });
+                    let network = parsed.as_ref().is_some_and(|url| !preview_scheme_allowed(url));
                     let loopback = parsed.as_ref().is_some_and(access::is_loopback);
                     network
                         || loopback
@@ -2222,6 +2220,13 @@ fn preview_request_malformed(parsed: Option<&url::Url>) -> bool {
     }
 }
 
+/// Whether a preview page may ask for an address of this kind at all: only what stays on this
+/// computer (its own files, and what the page makes itself). Anything else, the web or a kind
+/// Chrome adds later, is refused here rather than left to the proxy beneath.
+fn preview_scheme_allowed(url: &url::Url) -> bool {
+    matches!(url.scheme(), "file" | "data" | "blob" | "about")
+}
+
 /// The real file and its folder for a local HTML preview: a regular `.html` or `.htm` file on this
 /// computer, never a network path or anything else.
 fn preview_target_folder(path: &str) -> io::Result<(PathBuf, PathBuf)> {
@@ -2308,6 +2313,16 @@ mod tests {
         assert!(!preview_request_malformed(Some(&valid)));
         let web = url::Url::parse("https://example.com/").unwrap();
         assert!(!preview_request_malformed(Some(&web)));
+    }
+
+    #[test]
+    fn a_preview_asks_only_for_what_stays_on_this_computer() {
+        for allowed in ["file:///work/photo.png", "data:text/plain,hi", "blob:file:///0b1c", "about:blank"] {
+            assert!(preview_scheme_allowed(&url::Url::parse(allowed).unwrap()), "{allowed}");
+        }
+        for refused in ["https://example.com/", "http://127.0.0.1:9/", "wss://example.com/", "ftp://example.com/a", "chrome-extension://abc/page.html", "filesystem:https://example.com/temporary/a"] {
+            assert!(!preview_scheme_allowed(&url::Url::parse(refused).unwrap()), "{refused}");
+        }
     }
 }
 
