@@ -87,7 +87,10 @@ and fleet rules at a safe point; jitter catch-up downloads, skip intermediate re
 the owner rents through the normal flow without paying; the template build
 (`account/boat-template/`); the broker host; and the acceptance checklist, all in
 [the account README](../../account/README.md#rented-computers-on-boatdev). Existing
-Computers/session screens draw these states; boxes supply them.
+Computers/session screens draw these states; boxes supply them. Interim, for testing only while
+boat's trial won't save a template: rentals can start without one, each running the template's
+setup script itself and downloading a pack the broker host publishes (`BOAT_SETUP_*`); production
+starts them from the saved template.
 
 **To confirm with boat before sales:** stopped-disk retention/refresh and snapshot restore,
 extra-start charges and quotas ([limits](https://docs.boat.dev/limits)), and host-enforced tenant

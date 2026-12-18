@@ -12,7 +12,7 @@ import { productId } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { PLAN_IDS, type Billing, type PlanId } from "./plans.ts";
+import type { Billing, PlanId } from "./plans.ts";
 import { createHold, endSandbox, recordSale, requestErase, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -73,9 +73,22 @@ function standingGrant(deps: Deps, email: string, plan: PlanId, quantity = 1): s
   )?.id ?? null;
 }
 
-/** The plans the account may take on a grant right now (shown on sale to it, even while paused). */
-export function grantedPlans(deps: Deps, who: Signedin): Set<PlanId> {
-  return new Set(PLAN_IDS.filter((plan) => standingGrant(deps, who.email, plan) !== null));
+/**
+ * The plans the account may take on a grant right now (shown on sale to it, even while paused), each
+ * with the most sandboxes one grant still has room for (what one rent can take on it at once).
+ */
+export function grantedPlans(deps: Deps, who: Signedin): Map<PlanId, number> {
+  const room = new Map<PlanId, number>();
+  for (const row of deps.db.all<{ plan: PlanId; room: number }>(
+    `SELECT g.plan, MAX(g.count - ${USED}) AS room FROM grants g WHERE g.email = ?1 AND g.revoked_at IS NULL GROUP BY g.plan`, who.email)) {
+    if (row.room > 0) room.set(row.plan, row.room);
+  }
+  return room;
+}
+
+/** Whether `grantId` still stands for `plan`: a sandbox made on it comes back on it again. */
+export function grantStands(deps: Deps, grantId: string | null, plan: PlanId): boolean {
+  return grantId !== null && deps.db.get("SELECT 1 FROM grants WHERE id = ?1 AND plan = ?2 AND revoked_at IS NULL", grantId, plan) !== undefined;
 }
 
 /**
@@ -90,7 +103,7 @@ export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Bill
   return deps.db.transaction(() => {
     // A sandbox coming back uses its own grant again, if that still stands for this plan; else it's paid for.
     const grant = resumes
-      ? (resumes.grantId !== null && deps.db.get("SELECT 1 FROM grants WHERE id = ?1 AND plan = ?2 AND revoked_at IS NULL", resumes.grantId, plan) ? resumes.grantId : null)
+      ? (grantStands(deps, resumes.grantId, plan) ? resumes.grantId : null)
       : standingGrant(deps, who.email, plan, quantity);
     if (!grant) return null;
     const now = deps.clock.now();

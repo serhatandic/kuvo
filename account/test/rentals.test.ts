@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac } from "node:crypto";
 import { it } from "node:test";
+import { FAILED_MAKES } from "../src/rentals.ts";
 import { boat, buy, call, clock, creem, DAY, deliver, HOUR, MINUTE, mail, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
@@ -297,6 +298,40 @@ it("a machine that fails before joining is made again; a joined one is never rep
   assert.notEqual(second.env.KUVO_RENTAL_CLAIM,first.env.KUVO_RENTAL_CLAIM);
 });
 
+it("a machine whose setup failed before it claimed is made again, a few times in a row at most", async () => {
+  await setCapacity(2);
+  const token=await signIn("setup-fails@example.com");
+  const {sandboxId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-fails"}});
+  await minuteJob();
+  const made:string[]=[];
+  for(let i=0;i<FAILED_MAKES;i++){
+    assert.equal(boat().machines.size,1,`machine ${i+1} is made`);
+    const machine=[...boat().machines.values()][0];
+    made.push(machine.id);
+    // boat keeps a machine whose setup script failed (say, on apt's lock), and calls it ready.
+    machine.state="ready";machine.setupStatus="failed";
+    await minuteJob();
+    assert.equal(boat().machines.has(machine.id),false,"the machine that will never claim is deleted");
+    assert.equal((await call("GET",path,{token})).json.phase,"getting_ready");
+    await minuteJob();
+  }
+  assert.equal(new Set(made).size,FAILED_MAKES,"each a new machine, with a fresh claim");
+  assert.equal(boat().machines.size,0,`no more after ${FAILED_MAKES} in a row`);
+  clock.advance(HOUR);await minuteJob();
+  assert.equal(boat().machines.size,0,"not later either, until the service restarts");
+  // A setup still running, or done, is left alone.
+  const other=await signIn("setup-runs@example.com");
+  const second=await buy(other,"starter");
+  await call("POST",`/v1/rentals/${second.sandboxId}/bind`,{token:other,body:{setupId:"setup-runs"}});
+  await minuteJob();
+  const running=[...boat().machines.values()][0];
+  running.state="ready";running.setupStatus="running";
+  await minuteJob();clock.advance(MINUTE);await minuteJob();
+  assert.equal(boat().machines.has(running.id),true);
+});
+
 it("a rental whose machine boat already deleted ends as deleted, in the export window too", async () => {
   await setCapacity(2);
   const token=await signIn("vanished@example.com");
@@ -325,4 +360,61 @@ it("a lost create that never shows up is given up an hour after its claim, so re
   assert.equal((await call("GET",path,{token})).json.phase,"deleting");
   clock.advance(2*HOUR);await minuteJob();
   assert.equal((await call("GET",path,{token})).json.phase,"deleted");
+});
+
+it("a guest woken for work may work while boat still reads it as resuming; a refresh-only wake stays fenced", async () => {
+  await setCapacity(2);
+  const token = await signIn("cold-wake@example.com");
+  const { sandboxId } = await buy(token, "starter");
+  const path = `/v1/rentals/${sandboxId}`;
+  await call("POST", `${path}/bind`, { token, body: { setupId: "setup-cold" } });
+  await minuteJob();
+  const machine = [...boat().machines.values()][0];
+  const guest = generateKeyPairSync("x25519");
+  const computerKey = guest.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
+  const registered = await call("POST", `${path}/claim`, { body: { claim: machine.env.KUVO_RENTAL_CLAIM, computerKey } });
+  assert.equal(registered.status, 200, registered.text);
+  assert.equal((await call("POST", `${path}/bind`, { token, body: { setupId: "setup-cold", computerKey, invitation: "opaque" } })).status, 200);
+  const brokerKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b656e032100", "hex"), Buffer.from(registered.json.brokerKey, "base64url")]), format: "der", type: "spki" });
+  const key = diffieHellman({ privateKey: guest.privateKey, publicKey: brokerKey }).toString("hex");
+  let nonce = 0, demandRevision = 0;
+  const heartbeat = async (drained: boolean) => {
+    const at = clock.now();
+    nonce++;
+    const proof = createHmac("sha256", key).update(JSON.stringify(["rental-heartbeat-v1", sandboxId, nonce, at, 0, null, drained, true, demandRevision])).digest("hex");
+    const answer = await call("POST", `${path}/heartbeat`, { body: { nonce, at, revision: 0, deadline: null, drained, joined: true, demandRevision, proof } });
+    assert.equal(answer.status, 200, answer.text);
+    demandRevision = answer.json.demandRevision;
+    return answer.json;
+  };
+  await heartbeat(false);
+  assert.equal((await call("POST", `${path}/joined`, { token, body: { setupId: "setup-cold", computerKey } })).status, 200);
+  await heartbeat(false);
+  await minuteJob();
+  // Idle, it's stopped.
+  clock.advance(15 * MINUTE);
+  await heartbeat(true);
+  await minuteJob();
+  await minuteJob();
+  assert.equal(machine.state, "archived");
+  boat().slowResumes = true;
+  // Its owner wakes it: boat answers "resuming", and its guest's first heartbeat comes before boat says ready.
+  assert.equal((await call("POST", `${path}/wake`, { token })).status, 202);
+  await minuteJob();
+  assert.equal(machine.state, "resuming");
+  assert.equal((await call("GET", path, { token })).json.phase, "resuming");
+  assert.equal((await heartbeat(false)).mayWork, true, "a cold-woken resident starts working, not exiting once");
+  boat().finishResumes();
+  await minuteJob();
+  assert.equal((await heartbeat(false)).mayWork, true);
+  // Back to sleep; a week on, its disk is refreshed with no one asking: that wake never works.
+  clock.advance(15 * MINUTE);
+  await heartbeat(true);
+  await minuteJob();
+  await minuteJob();
+  assert.equal(machine.state, "archived");
+  clock.advance(7 * DAY);
+  await minuteJob();
+  assert.equal(machine.state, "resuming");
+  assert.equal((await heartbeat(false)).mayWork, false, "retention-only boot must stay fenced");
 });

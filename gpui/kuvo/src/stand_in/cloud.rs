@@ -93,6 +93,9 @@ pub struct Cloud {
     pub no_words: bool,
     /// A plan sold out (`available: false`).
     pub sold_out: Option<&'static str>,
+    /// An admin's grant of one sandbox of this plan: on sale to the account while sales are
+    /// paused for everyone else, and its hold comes back paid, with nothing to pay.
+    pub granted: Option<&'static str>,
     /// How every checkout stands when it's read (`pending` until a test moves it on).
     pub checkout: &'static str,
     /// The checkouts asked for, by plan (or `licence`), and those let go.
@@ -158,7 +161,11 @@ fn say_plans(availability: &mut Value, rented: u64) {
         "monthlyShort": format!("{}/mo", money(licence["monthlyCents"].as_u64().unwrap_or_default())), "yearlyShort": format!("{}/yr", money(licence["yearlyCents"].as_u64().unwrap_or_default())) });
     availability["from"] = json!("$19 a month");
     availability["saving"] = json!("2 months free");
-    availability["room"] = json!(availability["sandboxLimit"].as_u64().unwrap().saturating_sub(rented).min(10));
+    let room = availability["sandboxLimit"].as_u64().unwrap().saturating_sub(rented).min(10);
+    availability["room"] = json!(room);
+    for plan in availability["plans"].as_array_mut().into_iter().flatten() {
+        plan["most"] = json!(plan["most"].as_u64().map_or(room, |most| most.min(room)));
+    }
 }
 
 impl Cloud {
@@ -174,7 +181,14 @@ impl Cloud {
     fn availability(&self) -> Value {
         let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
             let (cpus, memory, disk) = size(id);
-            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": !self.paused && self.sold_out != Some(id), "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
+            let granted = self.signed_in && self.granted == Some(id);
+            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": (!self.paused && self.sold_out != Some(id)) || granted, "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
+            if !self.no_words {
+                plan["paused"] = json!(self.paused && !granted);
+            }
+            if granted {
+                plan["most"] = json!(1);
+            }
             if !self.no_words {
                 plan["pitch"] = json!(pitch(id));
                 plan["recommended"] = json!(id == "pro");
@@ -185,7 +199,8 @@ impl Cloud {
         if !self.no_words {
             licence["available"] = json!(!self.paused);
         }
-        let mut availability = json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
+        let open = !self.paused || (self.signed_in && self.granted.is_some());
+        let mut availability = json!({ "sales": if open { "open" } else { "paused" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
             "plans": [plan("starter", "Small", 1900, true), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
             "licence": licence });
         if !self.no_words {
@@ -233,13 +248,14 @@ impl Cloud {
 
     /// What the box says of a rented computer's plan for its page (`rental_shown::say_plan`
     /// there): its price and renewal, what needs doing, cancelling it, its size. Not for an ended
-    /// or granted plan, which say their own.
+    /// plan, which says its own; a granted one says its grant, and is cancelled the same way.
     fn say_rental(&self, sandbox: &Sandbox, rental: &mut Value) {
         let (cpus, memory, disk) = size(sandbox.plan);
         rental["size"] = json!(format!("{cpus} CPUs · {memory} GB memory · {disk} GB disk"));
-        if sandbox.state == "ended" || sandbox.said.get("banner").is_some() || sandbox.said.get("grant").is_some() {
+        if sandbox.state == "ended" || sandbox.said.get("banner").is_some() {
             return;
         }
+        let granted = sandbox.said.get("grant").is_some();
         let availability = self.availability();
         let offer = |plan: &str| availability["plans"].as_array().and_then(|plans| plans.iter().find(|offer| offer["id"] == plan)).cloned().unwrap_or_default();
         let name = |plan: &str| offer(plan)["name"].as_str().map(str::to_owned).unwrap_or_else(|| plan.to_owned());
@@ -263,9 +279,13 @@ impl Cloud {
         let words = words.join(" · ");
         let mut chars = words.chars();
         let words: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
-        rental["planLine"] = json!({ "title": title, "words": words });
+        // (A granted plan says its grant instead, and has nothing to pay; it's cancelled all the same.)
+        if !granted {
+            rental["planLine"] = json!({ "title": title, "words": words });
+        }
         let billing = |title: &str, words: &str| json!({ "title": title, "words": words, "billingLabel": "Open Billing" });
         match sandbox.state {
+            _ if granted => {}
             "renewal_failed" => rental["notice"] = billing("Its renewal didn’t go through", "Update your payment method before it’s paused."),
             "paused" => rental["notice"] = billing("It’s paused", "Its renewal wasn’t paid. Pay it to start it again."),
             "failed" => rental["notice"] = json!({ "title": "It couldn’t be made", "words": "" }),
@@ -319,6 +339,13 @@ impl Cloud {
             }
             (_, _) if !self.signed_in => signed_out(),
             // (Paused, nothing is sold, as the service refuses it.)
+            ("POST", "holds") if self.granted.is_some() && body["plan"].as_str() == self.granted => {
+                let plan = body["plan"].as_str().unwrap_or_default().to_owned();
+                self.holds.push(plan.clone());
+                self.counts.push(body["count"].as_u64().unwrap_or(1));
+                self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
+                ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": "https://kuvo.run/sandbox/paid", "state": "paid" })), false)
+            }
             ("POST", "holds" | "licence/checkout") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
             ("POST", "holds") if self.refuse_hold.is_some() => {
                 let (status, reason, message) = self.refuse_hold.unwrap_or_default();

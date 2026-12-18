@@ -237,7 +237,7 @@ impl PlansView {
                 .gap(space::S2)
                 .child(div().text_ui(TypeSize::Title).semibold().text_color(c.text).child(plan.price.name.clone()))
                 .children(plan.pitch.clone().map(|words| div().debug_selector(move || usage).text_ui(pitch).text_color(c.text_muted).min_h(pitch.line_height() * lines).child(words)));
-            let sold_out = offers.open() && !plan.available;
+            let sold_out = offers.open() && !plan.available && !plan.paused;
             let rate = plan
                 .shown
                 .as_ref()
@@ -333,7 +333,7 @@ impl PlansView {
     /// The count and its total above the purchase action, or the action for a plan off sale.
     fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let id = plan.id.clone();
-        let most = room.unwrap_or(1).max(1);
+        let most = plan.most.or(room).unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
         let style = ButtonStyle::Primary;
         let busy = self.changing_busy;
@@ -360,7 +360,7 @@ impl PlansView {
             }
             Buy::Notify { told: true } => Notice::inline(SharedString::from(format!("plans-waitlisted-{id}")), Tone::Success, "You’re on the list").into_any_element(),
             Buy::Notify { told: false } => {
-                let label = if availability.open() { "Tell Me When It’s Back" } else { "Notify Me" };
+                let label = if availability.open() && !plan.paused { "Tell Me When It’s Back" } else { "Notify Me" };
                 let plan = id.clone();
                 Button::new(SharedString::from(format!("plans-waitlist-{id}")), label)
                     .style(style)

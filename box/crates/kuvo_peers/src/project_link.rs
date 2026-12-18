@@ -70,6 +70,8 @@ pub struct Link {
     reader: Reader,
     relay: RelayHandle,
     waiting: Waiting,
+    /// Rented computers on standby, woken for what the person asks of their projects.
+    rentals: Option<crate::ownership::Handle>,
 }
 
 fn envelope(contents: Value) -> Envelope {
@@ -92,7 +94,7 @@ impl Link {
     /// relay runs. None without a relay connection.
     pub fn start(reader: Reader, relay: RelayHandle, source: Arc<dyn Source>) -> Option<(Self, tokio::task::JoinHandle<()>)> {
         let mut events = relay.subscribe()?;
-        let link = Self { reader, relay, waiting: Arc::default() };
+        let link = Self { reader, relay, waiting: Arc::default(), rentals: None };
         let serving = link.clone();
         let task = tokio::spawn(async move {
             let (limit, chunks) = (Arc::new(Semaphore::new(ANSWERING)), Arc::new(Semaphore::new(CHUNKS)));
@@ -213,4 +215,23 @@ impl Link {
     }
 
     pub fn reader(&self) -> &Reader { &self.reader }
+
+    /// Rented computers on standby are woken through `rentals` for what the person asks of their
+    /// projects ([`Link::wake_for`]).
+    pub fn with_rentals(mut self, rentals: crate::ownership::Handle) -> Self {
+        self.rentals = Some(rentals);
+        self
+    }
+
+    /// `peer`, where it's a rented computer on standby, woken for what the person asks of it now
+    /// (its projects to start in, its changes brought back, an action on a project there) and
+    /// waited for until it takes projects again, at most as long as work sent there waits. Any
+    /// other goes at once; one that doesn't wake in time is then asked as an away one is.
+    pub async fn wake_for(&self, peer: &ComputerKey) {
+        if let Some(rentals) = &self.rentals
+            && rentals.sleeping_rental(peer)
+        {
+            rentals.wake_and_wait(*peer, &[FEATURE], crate::ownership::WakeStatus::WORK_WAITS).await;
+        }
+    }
 }

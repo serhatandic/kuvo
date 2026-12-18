@@ -30,6 +30,9 @@ export class FakeBoat {
   failNext: { prefix: string; status: number; code: string; retryAfter?: number } | null = null;
   /** The next rental create is refused with this code (nothing made). */
   refuseCreate: string | null = null;
+  /** Resumes as boat's live API does: 202 "resuming", the machine reading "resuming" until `finishResumes()`. */
+  slowResumes = false;
+  finishResumes() { for (const machine of this.machines.values()) if (machine.state === "resuming") machine.state = "ready"; }
   /** How a template build's setup script ends. */
   setupResult: "done" | "failed" = "done";
   /** A template build's setup script that waits for a file written through the API runs until it's there. */
@@ -95,7 +98,7 @@ export class FakeBoat {
     }
     if (url.pathname === "/sandboxes" && method === "POST") {
       const id = `bx_${++this.made}`;
-      if (body.setupScript !== undefined) {
+      if (body.labels?.["kuvo-template-build"] !== undefined) {
         // A template build: an ordinary sandbox whose setup script runs once after it's ready.
         const waits = this.setupWaitsFor !== null;
         const machine = { id, state: "ready", ...body, setupStatus: waits ? "running" : this.setupResult, ...(this.setupResult === "failed" && !waits ? { setupError: "exit 1" } : {}) };
@@ -109,10 +112,15 @@ export class FakeBoat {
       assert.equal(body.visibility, undefined, "visibility is for organization sandboxes only");
       assert.deepEqual(body.network, this.expectNetwork);
       assert.deepEqual(body.files.map((f: any) => f.path), ["/tmp/kuvo-rental.env"]);
+      // From the template, or (INTERIM, BOAT_SETUP_*) from boat's default image with the setup script: never both.
+      assert.equal((body.from === undefined) !== (body.setupScript === undefined), true, "a template or a setup script");
+      if (body.setupScript !== undefined) assert.ok(Buffer.byteLength(body.setupScript) <= 64 * 1024, "boat's setup script limit");
+      assert.ok(body.files.reduce((n: number, f: any) => n + Buffer.byteLength(f.content), 0) <= 256 * 1024, "boat's limit on files at create");
       if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
       // What the guest reads from its file, kept as `env` for the scenarios.
       const env = Object.fromEntries(body.files[0].content.trim().split("\n").map((line: string) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-      const machine = { id, state: "provisioning", ...body, env };
+      // A setup script (INTERIM, BOAT_SETUP_*) runs in the background once the machine is up; a scenario sets how it ends.
+      const machine = { id, state: "provisioning", ...body, env, setupStatus: body.setupScript === undefined ? null : "running" };
       this.machines.set(id, machine);
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
       return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
@@ -184,7 +192,7 @@ export class FakeBoat {
       return reply(already ? 200 : 202, { ...sample("stop-sandbox.202"), id, status: "archived", sandbox: shown(machine) });
     }
     if (method === "POST" && action === "resume") {
-      assert.equal(machine.state, "archived"); machine.state = "ready"; machine.ttlSeconds = body.ttlSeconds;
+      assert.equal(machine.state, "archived"); machine.state = this.slowResumes ? "resuming" : "ready"; machine.ttlSeconds = body.ttlSeconds;
       const gate=this.resumeGate; this.resumeGate=null;
       if(gate){gate.arrived();await gate.release;}
       return reply(202, { ...sample("resume-sandbox.202"), id, sandbox: shown(machine) });

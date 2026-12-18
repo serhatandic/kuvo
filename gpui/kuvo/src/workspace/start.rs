@@ -389,7 +389,22 @@ impl Workspace {
         let place = carry.and_then(|(source, picked)| {
             read.iter().flatten().find(|row| matches!(&row.start, kuvo_box::project_place::Start::Placed(placed) if placed.source == source)).map(|row| (row.start_in(&computer), picked))
         });
+        let answered = read.is_some();
         self.startable = read.map(|rows| (computer, rows));
+        // (Its box answers once the computer does, one asleep on standby woken for it: what it
+        // offers, not read while it slept, is read now rather than at the next try.)
+        if answered && place.is_none() {
+            self.landing.update(cx, |composer, cx| {
+                if composer.models_unsaid() {
+                    if composer.reads() {
+                        composer.read_models(cx);
+                    } else {
+                        #[cfg(feature = "stand-in")]
+                        composer.read_at_once(cx);
+                    }
+                }
+            });
+        }
         if let Some((place, picked)) = place {
             self.landing_place = Some(place.clone());
             self.landing_picked = picked;

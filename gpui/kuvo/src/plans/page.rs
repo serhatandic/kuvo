@@ -172,8 +172,10 @@ impl PlansView {
     /// Continue to Payment: signed in, to checkout; else signing in first.
     pub fn go_on(&mut self, cx: &mut Context<Self>) {
         let Some(choice) = self.choice.clone() else { return };
-        // (Nothing is bought while sales are paused, whatever was picked before.)
-        if !self.on_sale(cx) {
+        // (Nothing new is bought while sales are paused, whatever was picked before. A sandbox
+        // brought back isn't a new one: the box offered Resubscribe only where it can come back,
+        // and the service says no itself where that's changed since.)
+        if self.resubscribing.is_none() && !self.on_sale(cx) {
             return;
         }
         self.problem = None;
@@ -257,6 +259,11 @@ impl PlansView {
             Choice::Licence => client.licence_checkout(billing),
         }, |this, done, cx| {
             match done {
+                // Paid already (a grant): no checkout to open, straight to the sandbox.
+                Ok(checkout) if checkout.paid => {
+                    this.step = Step::Paying { checkout, state: CheckoutState::Pending, problem: None };
+                    this.take_state(Ok(CheckoutState::Paid), cx);
+                }
                 Ok(checkout) => {
                     this.open(&checkout.url, cx);
                     this.step = Step::Paying { checkout, state: CheckoutState::Pending, problem: None };

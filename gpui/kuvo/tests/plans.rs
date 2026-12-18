@@ -532,10 +532,10 @@ fn sandbox_saying(said: serde_json::Value, row: serde_json::Value, state: &'stat
     vec![Sandbox::new("Sandbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, row)]
 }
 
-/// A granted plan draws no button whose only behaviour is an error: no Change Plan, no Cancel
-/// Sandbox, only its one plain line.
+/// A granted plan draws no button whose only behaviour is an error: no Change Plan, only its one
+/// plain line. It's cancelled as a paid one is, from its page.
 #[gpui::test]
-fn a_granted_plan_says_so_and_offers_no_cancel_or_change(cx: &mut TestAppContext) {
+fn a_granted_plan_says_so_and_offers_cancel_but_no_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let grant = serde_json::json!({ "granted": true, "grant": { "title": "Medium sandbox · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } });
     stand_in.cloud(Cloud::signed_in(sandbox_saying(grant, serde_json::json!({}), "ready"), Licence::Included));
@@ -544,7 +544,57 @@ fn a_granted_plan_says_so_and_offers_no_cancel_or_change(cx: &mut TestAppContext
     click(cx, "settings-computer-key_sb_Sandbox");
     assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Medium sandbox · Complimentary grant".into(), "Managed outside billing, no renewal or charge.".into())));
     assert!(!shown(cx, "sandbox-change-plan"), "no Change Plan on a granted plan");
-    assert!(!shown(cx, "action-cancel-sandbox-button"), "no Cancel Sandbox on a granted plan");
+    assert!(shown(cx, "action-cancel-sandbox-button"), "a grant is cancelled from its page");
+}
+
+/// While sales are paused for everyone else, a grant puts its plan on sale to its account: one at a
+/// time, the other sizes not on sale yet (not sold out), and taking it opens no checkout: the hold
+/// is paid already, so it's straight back among your computers, where it's getting ready.
+#[gpui::test]
+fn a_granted_plan_is_taken_at_once_with_nothing_to_pay(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut cloud = Cloud::signed_in(Vec::new(), Licence::None);
+    cloud.paused = true;
+    cloud.granted = Some("starter");
+    stand_in.cloud(cloud);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "plans-buy-starter"));
+    assert!(!shown(cx, "plans-sold-out"), "the other sizes are paused, not sold out");
+    assert!(shown(cx, "plans-waitlist-pro") && shown(cx, "plans-waitlist-max"));
+    click(cx, "plans-count-starter-more");
+    assert!(shown(cx, "plans-total-starter-monthly-1") && !shown(cx, "plans-total-starter-monthly-2"), "a grant of one: one at a time");
+    click(cx, "plans-buy-starter");
+    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["starter".to_owned()]);
+    assert_eq!(opened(&page, cx), None, "nothing to pay: no checkout in the browser");
+    assert_eq!(sheet(&page, cx), None, "never \"Finish paying\"");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+}
+
+/// Ended on a grant while sales are paused, its plan isn't on sale again, but Resubscribe (offered
+/// by the box because the service says it can come back) brings it back all the same.
+#[gpui::test]
+fn resubscribe_on_a_grant_goes_on_while_sales_are_paused(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let ended = serde_json::json!({ "granted": true, "line": { "words": "Ended · 12 days to export", "tone": "quiet" },
+        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+    let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
+    let mut cloud = Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included);
+    cloud.paused = true;
+    stand_in.cloud(cloud);
+    let (_, page, cx) = open(cx, stand_in.clone());
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_Sandbox");
+    // (Its grant was used: the stand-in's service takes the hold back on it.)
+    let mut cloud = stand_in.cloud_now().unwrap();
+    cloud.granted = Some("pro");
+    stand_in.cloud(cloud);
+    click(cx, "sandbox-resubscribe");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]), "brought back, not stopped at \"not on sale\"");
+    assert_eq!(opened(&page, cx), None);
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
 }
 
 /// On standby a sandbox is available, never away: no "away" on its row, its page says so quietly.

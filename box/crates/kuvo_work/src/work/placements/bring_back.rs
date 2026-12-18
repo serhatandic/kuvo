@@ -210,6 +210,8 @@ impl Placements {
         let from = if key == here {
             self.whose(directory)
         } else {
+            // (One on standby is woken for it, here and where the project came from.)
+            link.wake_for(&key).await;
             let asked = link.ask(key, json!({"whose": {"directory": directory}}), FACTS_WITHIN).await.map_err(unanswered)?;
             asked["from"].as_str().map(str::to_owned)
         };
@@ -219,6 +221,7 @@ impl Placements {
             return Ok(self.bring_told(&record));
         }
         let source = decode_exact::<32>(&from).ok_or((404, "There's no such computer in this setup.".to_owned()))?;
+        link.wake_for(&source).await;
         let asked = json!({"bringBackFor": {"computer": computer, "directory": directory}});
         let answer = link.ask(source, asked, FACTS_WITHIN).await.map_err(unanswered)?;
         Ok(answer["bringBack"].clone())
@@ -234,6 +237,7 @@ impl Placements {
 
     async fn bring(&self, key: ComputerKey, record: &mut Record) -> Result<(), BringFailure> {
         let link = self.link.get().cloned().ok_or_else(|| failure(BringCode::ComputerAway, "Not connected to your other computers."))?;
+        link.wake_for(&key).await;
         let asked = json!({"bringBack": {"directory": record.directory, "id": record.back.id}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(|unanswered| match unanswered {
             Unanswered::Away | Unanswered::Unknown => failure(BringCode::ComputerAway, "It isn't answering."),

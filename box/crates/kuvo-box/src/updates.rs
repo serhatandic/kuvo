@@ -171,6 +171,12 @@ pub fn sweep_backups(home: Home, _own_mac: bool) -> JoinHandle<()> {
     })
 }
 
+/// Whether this computer updates itself. A rented computer doesn't (for now): it's made again
+/// from its template's release, and its own updater would keep it from sleeping.
+fn updates_itself(home: &Home) -> bool {
+    !kuvo_setup::leaving::rented(home.root())
+}
+
 pub fn start(
     home: Home,
     profile: &Path,
@@ -178,6 +184,9 @@ pub fn start(
     setup: SetupHandle,
     _engine: kuvo_engine::Engine,
 ) -> Option<Worker> {
+    if !updates_itself(&home) {
+        return None;
+    }
     let (key, scratch) = update_config(&home, profile)?;
     let (checks, mut requests) = mpsc::channel(8);
     let compat_updater = start_compat_updater(&home, scratch);
@@ -853,6 +862,16 @@ impl StatusPublisher {
 #[cfg(test)]
 mod feed_tests {
     use super::*;
+
+    #[test]
+    fn a_rented_computer_runs_no_updater() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        assert!(updates_itself(&home));
+        std::fs::create_dir_all(folder.path().join("run")).unwrap();
+        std::fs::write(folder.path().join("run/rental-broker.json"), b"{}").unwrap();
+        assert!(!updates_itself(&home), "no updater on a rental: it would keep it from sleeping");
+    }
 
     #[test]
     fn a_computer_behind_the_newest_version_its_setup_knows_is_told_why_it_cant_update() {

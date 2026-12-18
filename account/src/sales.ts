@@ -114,7 +114,7 @@ export interface Resume { sandboxId: string; provider: string; grantId: string |
  * machine still kept (inside the export window, not being erased), at a provider that's set up,
  * and the same plan unless that provider can change the machine's size.
  */
-export function resumable(deps: Deps, who: Signedin, sandboxId: string, plan: PlanId): Resume {
+export function resumable(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): Resume {
   const row = deps.db.get<{ plan: PlanId; state: string; ended_reason: string | null; billing_end: number | null; grant_id: string | null;
     provider: string | null; machine_id: string | null; erase_requested: number | null; deleted_at: number | null; rental_end: number | null;
     billed_by: string | null }>(
@@ -122,7 +122,7 @@ export function resumable(deps: Deps, who: Signedin, sandboxId: string, plan: Pl
        r.deleted_at, r.ended_at AS rental_end, sub.status AS billed_by
      FROM sandboxes s JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id
        LEFT JOIN subscriptions sub ON sub.id = s.subscription_id
-     WHERE s.id = ?1 AND s.account_id = ?2`, sandboxId, who.accountId);
+     WHERE s.id = ?1 AND s.account_id = ?2`, sandboxId, accountId);
   if (!row) throw new ApiError("not_found");
   const ended = row.rental_end ?? row.billing_end;
   const provider = row.provider === null ? undefined : deps.providers.get(row.provider);
@@ -147,8 +147,10 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
     // Where its rental will be made: undefined while rentals are off, null when no provider can.
     // A sandbox coming back stays where its machine is.
     const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
+    // (A grant is only a rental: with rentals off, there's nowhere to make it.)
+    const placeable = provider !== null && (provider !== undefined || grantId === null);
     const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
-      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, provider === null ? 0 : 1, provider ?? null, resumes?.sandboxId ?? null, quantity] as const;
+      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, placeable ? 1 : 0, provider ?? null, resumes?.sandboxId ?? null, quantity] as const;
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
        INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes, quantity)
@@ -311,6 +313,16 @@ export interface Availability {
     monthlyCents: number;
     yearlyCents: number;
     available: boolean;
+    /**
+     * Not on sale only because sales are paused (not full): the app shows it as not on sale yet,
+     * not sold out, also to an account that a grant shows other plans on sale to.
+     */
+    paused: boolean;
+    /**
+     * The most of it one rent can take now, where a grant is what puts it on sale (its room, and
+     * the capacity's): said only to that grant's account. No unit counts otherwise.
+     */
+    most?: number;
     /** The machine it runs on. */
     cpus: number;
     memoryGb: number;
@@ -331,10 +343,13 @@ export interface Availability {
  * service. A signed-in account with an admin's grant sees its granted plans on sale, even while
  * sales are paused for everyone else (the grant skips the pause, not capacity).
  */
-export function availability(deps: Deps, granted: ReadonlySet<PlanId> = new Set()): Availability {
+export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = new Map()): Availability {
   const state = salesState(deps);
-  const fits = (id: PlanId) => planFits(state, id) ||
-    (granted.has(id) && PLANS[id].units <= state.freeUnits && deps.providers.place(deps.db, id, true) !== null);
+  const grantFits = (id: PlanId) => granted.has(id) && PLANS[id].units <= state.freeUnits && typeof deps.providers.place(deps.db, id, true) === "string";
+  const fits = (id: PlanId) => planFits(state, id) || grantFits(id);
+  // (On sale only through its grant: as many as that grant and the capacity have room for.)
+  const most = (id: PlanId) => !planFits(state, id) && grantFits(id)
+    ? { most: Math.min(granted.get(id)!, Math.floor(state.freeUnits / PLANS[id].units)) } : {};
   return {
     sales: (state.paused || state.providersPaused) && !PLAN_IDS.some((id) => granted.has(id) && fits(id)) ? "paused" : "open",
     plans: PLAN_IDS.map((id) => {
@@ -347,6 +362,8 @@ export function availability(deps: Deps, granted: ReadonlySet<PlanId> = new Set(
         monthlyCents: plan.cents.monthly,
         yearlyCents: plan.cents.yearly,
         available: fits(id),
+        paused: !fits(id) && (state.paused || state.providersPaused),
+        ...most(id),
         cpus: plan.spec.vcpu,
         memoryGb: plan.spec.memoryGb,
         diskGb: plan.spec.diskGb,

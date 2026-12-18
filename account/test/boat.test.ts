@@ -120,7 +120,7 @@ describe("boat client", () => {
   let client: BoatClient;
   before(async () => {
     await boat.start();
-    const config: BoatConfig = { live: false, base: new URL(boat.base), apiKey: boat.key, template: "kuvo-test",
+    const config: BoatConfig = { live: false, base: new URL(boat.base), apiKey: boat.key, start: { from: "kuvo-test" },
       inboundBoatOnly: true, exportHosts: ["127.0.0.1"] };
     client = new BoatClient(config);
   });
@@ -207,7 +207,7 @@ describe("boat client", () => {
   });
 
   it("a transport failure is a retryable boat error that names nothing", async () => {
-    const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, template: "kuvo-test",
+    const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, start: { from: "kuvo-test" },
       inboundBoatOnly: false, exportHosts: [] };
     const error = await new BoatClient(config).get("bx_1").catch((e) => e);
     assert.ok(error instanceof BoatError);

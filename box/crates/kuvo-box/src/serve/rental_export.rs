@@ -51,7 +51,8 @@ fn url(text: &str) -> io::Result<reqwest::Url> {
 }
 
 fn client() -> io::Result<reqwest::Client> {
-    reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+    // (The service sits behind a proxy that may turn away requests naming no client.)
+    reqwest::Client::builder().no_proxy().user_agent("Kuvo").redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(60)).build().map_err(|_| invalid())
 }
 
@@ -394,6 +395,11 @@ fn reveal_label() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{Exports, Instant, SAVE_WITHIN, State, size, sizes};
+
+    #[tokio::test]
+    async fn it_names_itself_to_the_service() {
+        assert_eq!(super::super::rental::user_agent_of(super::client().unwrap()).await.as_deref(), Some("Kuvo"));
+    }
 
     #[test]
     fn one_export_at_a_time_and_a_save_short_of_it_fails() {

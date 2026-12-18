@@ -28,28 +28,12 @@
 import { createPublicKey, verify, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+// The script itself, shared with the account service's interim no-template rentals.
+import { TARGET, SETUP_SCRIPT_LIMIT, manifestPack, downloadPack, setupScript as sharedSetupScript } from "./setup-script.ts";
 
 const FEED = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
 
-// ── Baseline packages, as the owner decided them. ─────────────────────────────────────────────
-// `kuvo` has no sudo, so it can't apt install: whatever building needs must be in the template.
-// Rust (rustup), Node and Bun install into kuvo's own home without root; these are what they and
-// ordinary builds need underneath. No coding agent is preinstalled. nftables isn't optional: the
-// outbound rules need it.
-const BASELINE_PACKAGES = [
-  "ca-certificates", "curl", "git", "unzip", "xz-utils", // fetching, Git, Node's .tar.xz releases
-  "build-essential", "pkg-config", "libssl-dev",          // compilers and linker for Rust and native modules
-  "python3", "python3-venv", "python3-pip",               // Python projects
-  "cmake", "clang", "lld",                                // native builds
-  "jq", "ripgrep", "zip", "sqlite3", "libsqlite3-dev",    // everyday tools agents reach for
-  "openssh-client", "tmux", "less", "file", "procps",
-  // What Kuvo's own Linux app needs to compile.
-  "libxkbcommon-dev", "libxkbcommon-x11-dev", "libwayland-dev", "libvulkan-dev", "libfontconfig-dev",
-  "libfreetype-dev", "libasound2-dev", "libx11-xcb-dev", "libxcb1-dev", "libzstd-dev",
-];
-const REQUIRED_PACKAGES = ["nftables"];
-// ─────────────────────────────────────────────────────────────────────────────────────────
-const TARGET = { x86_64: "x86_64-unknown-linux-musl", aarch64: "aarch64-unknown-linux-musl" };
+// The baseline packages and the script are in setup-script.ts.
 const here = (name) => new URL(name, import.meta.url);
 
 function options(argv) {
@@ -142,17 +126,9 @@ function release(bytes, keys, target, downloaded) {
   const manifest = Buffer.from(String(signed.manifest ?? ""), "base64");
   const publicKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), key]), format: "der", type: "spki" });
   if (!verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), publicKey, Buffer.from(String(signed.signature ?? ""), "base64"))) fail("the release feed's signature doesn't check out");
-  const body = JSON.parse(manifest.toString("utf8"));
-  if (body.kuvo !== "box/1" || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) fail("the release feed isn't a Rust box release");
-  const pack = body.packs?.[target];
-  // Everything that goes into the shell script is plain: no quotes, spaces or $ can come from the feed.
-  if (!pack || typeof pack.url !== "string" || !URL.canParse(pack.url) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || pack.size <= 0 || pack.size > 1_000_000_000) fail(`the release has no ${target} pack`);
-  // Downloaded on the builder: an https address of plain characters (a port is fine).
-  if (downloaded && !/^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?\/[A-Za-z0-9.\/_~%+-]+$/.test(pack.url)) fail(`the ${target} pack's address isn't a plain https one`);
-  const name = new URL(pack.url).pathname.split("/").pop();
-  // The installer finds the pack in its folder by this name.
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$/.test(name)) fail("the pack's name is unexpected");
-  return { version: body.version, pack: { url: pack.url, sha256: pack.sha256, size: pack.size, name }, envelope: bytes };
+  let found;
+  try { found = manifestPack(manifest, target, downloaded); } catch (error) { fail(error.message); }
+  return { ...found, envelope: bytes };
 }
 
 // A pack from this machine goes to the builder in parts through boat's file write (at most 5 MiB
@@ -163,7 +139,7 @@ const partNames = (size) => Array.from({ length: Math.ceil(size / PART_BYTES) },
 
 /** How the builder gets the pack: downloads it itself, or waits for this machine's upload. */
 function packFetch(pack, uploaded) {
-  if (!uploaded) return `sudo -u kuvo curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$M/${pack.name}" '${pack.url}'`;
+  if (!uploaded) return downloadPack(pack);
   return `# The pack comes from the machine running the build, through boat's API, in parts; the last
 # file says they're all there. Its SHA-256 and size are checked here again below.
 waited=0
@@ -176,81 +152,10 @@ sudo cat ${partNames(pack.size).join(" ")} | sudo -u kuvo tee "$M/${pack.name}" 
 sudo rm -f ${UPLOAD}.*`;
 }
 
-/** The builder's one-time setup script. Everything it writes is fixed here; nothing is evaluated. */
-function setupScript({ version, pack, envelope }, arch, unconfined, uploaded) {
-  const file = (name) => readFileSync(here(name), "utf8");
-  // Without it the box can't tell its own work from anything else and never sleeps; with it, it
-  // counts every process in this service's cgroup (Docker containers run outside it: README).
-  const unit = file("kuvo-rental.service").replace("#CONFINED#", unconfined ? "# KUVO_RENTAL_CGROUP_CONFINED is off (--unconfined): it never idle-stops." : "Environment=KUVO_RENTAL_CGROUP_CONFINED=1");
-  const installed = [["kuvo-rental.service", unit], ["prepare", file("prepare")], ["run", file("run")],
-    ["firewall.nft", file("firewall.nft")], ["kuvo-firewall.service", file("kuvo-firewall.service")]];
-  for (const [name, text] of installed) {
-    if (/^(BOXES|PREPARE|RUN|UNIT|FIREWALL|FIREWALL_UNIT)$/m.test(text)) fail(`${name} holds a heredoc delimiter`);
-  }
-  const packages = [...REQUIRED_PACKAGES, ...BASELINE_PACKAGES];
-  if (packages.some((name) => !/^[a-z0-9][a-z0-9.+-]{0,62}$/.test(name))) fail("a package name isn't plain");
-  return `#!/bin/bash
-# Kuvo's rental template, ${version}: made by account/boat-template/build.mjs. Runs once as boat's
-# \`user\` (sudo needs no password). Installs only the verified release and the service.
-set -euo pipefail
-cd /
-. /etc/os-release
-echo "template base: \${PRETTY_NAME:-unknown} $(uname -m)"
-[ "$(uname -m)" = "${arch}" ] || { echo "this machine isn't ${arch}" >&2; exit 1; }
-sudo DEBIAN_FRONTEND=noninteractive apt-get update -q
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ${packages.join(" ")}
-# Kuvo and its agents run as \`kuvo\`: no sudo, in no admin group, and boat's \`user\` home (with
-# boat's key) closed to it.
-id kuvo > /dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash --user-group kuvo
-for group in sudo admin wheel adm; do sudo gpasswd -d kuvo "$group" > /dev/null 2>&1 || true; done
-sudo rm -f /etc/sudoers.d/kuvo
-sudo chmod 0700 /home/user
-sudo chmod 0750 /home/kuvo
-if sudo -l -U kuvo 2>/dev/null | grep -q '(ALL'; then echo "kuvo may use sudo" >&2; exit 1; fi
-M=/opt/kuvo-rental/media
-sudo install -d -m 0755 /opt/kuvo-rental
-sudo install -d -m 0755 -o kuvo -g kuvo "$M"
-sudo -u kuvo tee "$M/boxes.json" > /dev/null < <(base64 -d <<'BOXES'
-${envelope.toString("base64").replace(/(.{76})/g, "$1\n")}
-BOXES
-)
-${packFetch(pack, uploaded)}
-echo '${pack.sha256}  '"$M/${pack.name}" | sha256sum -c -
-[ "$(stat -c %s "$M/${pack.name}")" = "${pack.size}" ]
-tar -xzOf "$M/${pack.name}" ./bin/kuvo-box | sudo -u kuvo tee "$M/kuvo-install-bin" > /dev/null
-sudo chmod 0700 "$M/kuvo-install-bin"
-sudo tee /opt/kuvo-rental/prepare > /dev/null <<'PREPARE'
-${file("prepare").trimEnd()}
-PREPARE
-sudo tee /opt/kuvo-rental/run > /dev/null <<'RUN'
-${file("run").trimEnd()}
-RUN
-sudo tee /opt/kuvo-rental/firewall.nft > /dev/null <<'FIREWALL'
-${file("firewall.nft").trimEnd()}
-FIREWALL
-sudo chmod 0755 /opt/kuvo-rental/prepare /opt/kuvo-rental/run
-sudo chmod 0644 /opt/kuvo-rental/firewall.nft
-sudo nft -c -f /opt/kuvo-rental/firewall.nft
-sudo tee /etc/systemd/system/kuvo-firewall.service > /dev/null <<'FIREWALL_UNIT'
-${file("kuvo-firewall.service").trimEnd()}
-FIREWALL_UNIT
-sudo tee /etc/systemd/system/kuvo-rental.service > /dev/null <<'UNIT'
-${unit.trimEnd()}
-UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable kuvo-firewall.service kuvo-rental.service
-# The rules apply now too, and the builder proves they load.
-sudo systemctl start kuvo-firewall.service
-# systemd supervises Kuvo here. Cron's @reboot and rescue jobs could start a second keeper outside
-# the service (without its settings or cgroup), so cron is off on rented computers.
-if systemctl list-unit-files cron.service > /dev/null 2>&1; then sudo systemctl disable --now cron.service || true; sudo systemctl mask cron.service; fi
-# Nothing of a computer's own is in the template.
-test ! -e /home/kuvo/.kuvo-code
-test ! -e /home/user/.kuvo-code
-test ! -e /var/lib/kuvo-rental
-sudo rm -f /tmp/kuvo-rental.env
-echo "kuvo rental template ready: ${version}"
-`;
+/** The builder's one-time setup script: installs and enables Kuvo without starting it. */
+function setupScript(found, arch, unconfined, uploaded) {
+  try { return sharedSetupScript(found, { arch, unconfined, fetchPack: packFetch(found.pack, uploaded), purpose: "template" }); }
+  catch (error) { fail(error.message); }
 }
 
 async function boat(base, key, method, path, body, headers = {}, timeout = 30_000) {
@@ -286,7 +191,7 @@ const found = release(await readFeed(source), pinnedKeys(base), TARGET[given.arc
 // A pack from this machine is checked here, before boat sees anything.
 const packBytes = uploaded ? await localPack(source, found.pack) : null;
 const script = setupScript(found, given.arch, given.unconfined, uploaded);
-if (Buffer.byteLength(script) > 64 * 1024) fail("the setup script is over boat's 64 KB");
+if (Buffer.byteLength(script) > SETUP_SCRIPT_LIMIT) fail("the setup script is over boat's 64 KB");
 if (given.printScript) {
   process.stdout.write(script);
   process.exit(0);

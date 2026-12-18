@@ -155,3 +155,37 @@ it("once its old subscription is cancelled a sandbox can be resubscribed, and th
   await minuteJob();
   assert.deepEqual(sandboxes(), after);
 });
+
+it("with sales paused, a grant's ended sandbox says it can come back, though its plan isn't on sale again", async () => {
+  await setCapacity(10);
+  assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
+  const grant = await admin("POST", "/grants", { email: "owner@example.com", plan: "starter" });
+  assert.equal(grant.status, 201, grant.text);
+  const token = await signIn("owner@example.com");
+  // On sale to it through the grant: one at a time; the other sizes are paused, not sold out.
+  const offered = (await call("GET", "/v1/availability", { token })).json;
+  assert.deepEqual(offered.plans.map((p: any) => [p.id, p.available, p.paused, p.most]), [["starter", true, false, 1], ["pro", false, true, undefined], ["max", false, true, undefined]]);
+  assert.equal((await call("GET", "/v1/availability")).json.plans[0].most, undefined, "no counts to anyone else");
+  const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: SETUP } });
+  assert.equal(held.status, 201, held.text);
+  const [subscription] = await subscriptions(token);
+  const sandboxId: string = subscription.sandbox.id;
+  await minuteJob();
+  assert.equal(subscription.sandbox.resumable, false, "running: nothing to bring back");
+  assert.equal((await call("POST", `/v1/subscriptions/${subscription.id}/cancel`, { token })).status, 200);
+  clock.advance(31 * DAY);
+  await minuteJob();
+  await minuteJob();
+  const ended = (await subscriptions(token))[0];
+  assert.equal(ended.sandbox.state, "ended");
+  // Its grant is used: no new one on sale, but this one comes back on it.
+  const now = (await call("GET", "/v1/availability", { token })).json;
+  assert.equal(now.sales, "paused");
+  assert.equal(now.plans[0].available, false);
+  assert.equal(ended.sandbox.resumable, true);
+  assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM grants")!.n, 1);
+  // Revoked, it would be paid for, and sales are paused: it can't.
+  assert.equal((await admin("POST", `/grants/${grant.json.id}/revoke`, {})).status, 200);
+  assert.equal((await subscriptions(token))[0].sandbox.resumable, false);
+  assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } })).json.error, "sales_paused");
+});

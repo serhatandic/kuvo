@@ -4,6 +4,12 @@
 !account/package.json
 !account/migrations/**
 !account/src/**
+!account/boat-template/setup-script.ts
+!account/boat-template/prepare
+!account/boat-template/run
+!account/boat-template/firewall.nft
+!account/boat-template/kuvo-rental.service
+!account/boat-template/kuvo-firewall.service
 !docs/telemetry.md
 !box/resources/usage/pricing/pricing_litellm_snapshot.json
 !box/resources/usage/pricing/pricing_models_dev_snapshot.json

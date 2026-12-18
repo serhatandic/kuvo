@@ -1440,7 +1440,7 @@ pub async fn run(
     let _project_link = peers.relay_handle().and_then(|relay| {
         let source = Arc::new(kuvo_work::work::placements::Given(work.placements.clone()));
         let (link, answering) = kuvo_peers::project_link::Link::start(peers.reader(), relay, source)?;
-        let looking = work.placements.attach(link);
+        let looking = work.placements.attach(link.with_rentals(owners.clone()));
         // (A key added, or one shared with every bot: those waiting for one try again.)
         let (mut keys, placements) = (vault.changes(), work.placements.clone());
         let keys = tokio::spawn(async move {

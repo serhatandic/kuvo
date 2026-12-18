@@ -1568,9 +1568,9 @@ impl ComputersView {
             let button = Quiet { key: what.row(), title, line, removes, label, act, busy: busy(what.row()) };
             if removes { last.push(button) } else { quiet.push(button) }
         }
-        // A rented sandbox is cancelled, not removed (a granted one has no payment to cancel, an
-        // ended one nothing left to).
-        if let Some((subscription, cancel)) = computer.sandbox.as_ref().filter(|sandbox| sandbox.grant.is_none() && sandbox.banner.is_none()).and_then(|sandbox| Some((sandbox.subscription_id.clone()?, sandbox.cancel.clone()?))) {
+        // A rented sandbox is cancelled, not removed, a granted one too (an ended one has nothing
+        // left to cancel). The box offers it where it can be.
+        if let Some((subscription, cancel)) = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none()).and_then(|sandbox| Some((sandbox.subscription_id.clone()?, sandbox.cancel.clone()?))) {
             let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone() };
             let cancelling = self.busy.get(&(subscription.clone(), What::CancelSandbox.row())).map(|(words, _)| words.clone());
             let line = Some(cancel.line).filter(|line| !line.is_empty());

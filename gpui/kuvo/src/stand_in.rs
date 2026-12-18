@@ -105,6 +105,9 @@ struct State {
     name: Option<String>,
     /// The boxes of your other computers it reaches, by key.
     peers: HashMap<String, StandIn>,
+    /// Your other computers asleep on standby, by key: reached once its box wakes one (as it does
+    /// when asked what a session can start in there, `kuvo/projects/startable`).
+    asleep: HashMap<String, StandIn>,
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
     /// Its lists are behind your other computers': it finds a conversation there only where it's
@@ -504,11 +507,12 @@ impl StandIn {
     }
 
     /// Where a new session can run, as `kuvo/setup/runs-on/events` says it: this computer, then
-    /// its peers, an away one with when it was last seen.
+    /// its peers, an away one with when it was last seen (one asleep on standby isn't away: it's
+    /// woken for what's started there).
     fn runs_on(&self) -> Value {
         let state = self.state();
         let mut computers = vec![json!({ "computer": { "id": "key_stand_in", "name": state.name() }, "here": true, "offered": { "models": [], "known": { "engine": true, "agents": true } }, "agents": [] })];
-        let mut peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
+        let mut peers: Vec<(String, StandIn)> = state.peers.iter().chain(&state.asleep).map(|(key, peer)| (key.clone(), peer.clone())).collect();
         peers.sort_by(|a, b| a.0.cmp(&b.0));
         let standing = state.setup_standing.clone();
         drop(state);
@@ -573,6 +577,14 @@ impl StandIn {
     /// `kuvo/computers`): what a test changes or reads there.
     pub fn peer_box(&self, key: &str) -> Option<StandIn> {
         self.state().peers.get(key).cloned()
+    }
+
+    /// Your computer `key` is a rented one asleep on standby: not reached until its box wakes it.
+    pub fn peer_asleep(&self, key: &str) {
+        let mut state = self.state();
+        if let Some(peer) = state.peers.remove(key) {
+            state.asleep.insert(key.to_owned(), peer);
+        }
     }
 
     /// It reaches none of your other computers' boxes, as the app does for now against a real one.
@@ -4599,10 +4611,19 @@ impl StandIn {
                 // (What its box says of it comes as the page's `project` again.)
                 answer(200, json!({ "placement": null }))
             }
-            ("GET", ["kuvo", "projects", "startable"]) => match query(path, "computer").map(decoded).and_then(|computer| state.startable.get(&computer).cloned()) {
-                Some(projects) => answer(200, json!({ "projects": projects })),
-                None => answer(503, json!({ "message": "That computer isn’t answering." })),
-            },
+            ("GET", ["kuvo", "projects", "startable"]) => {
+                let computer = query(path, "computer").map(decoded);
+                // (One asleep on standby is woken for it, and answers once it's back.)
+                if let Some(computer) = &computer
+                    && let Some(woken) = state.asleep.remove(computer)
+                {
+                    state.peers.insert(computer.clone(), woken);
+                }
+                match computer.and_then(|computer| state.startable.get(&computer).cloned()) {
+                    Some(projects) => answer(200, json!({ "projects": projects })),
+                    None => answer(503, json!({ "message": "That computer isn’t answering." })),
+                }
+            }
             ("POST", ["kuvo", "projects", "bring-back"]) => {
                 state.project_calls.push(json!({ "route": route, "body": body }));
                 answer(202, json!({ "bringBack": { "id": "bb_1", "state": "fetching", "branch": null, "commits": 0, "files": 0, "error": null,

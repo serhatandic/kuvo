@@ -915,6 +915,61 @@ test('what was done to a Mac project on the sandbox is brought back to the Mac o
   } finally { await pair.cleanup(); }
 });
 
+test('a sleeping sandbox wakes for what is asked of its projects: those to start in, its changes brought back, and a project’s .env files', {timeout:900000}, async () => {
+  const run=(cwd,...args)=>execFileSync('git',['-c','init.defaultBranch=main','-c','user.name=Test','-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(cwd,'.no-config')}}).trim();
+  // Awake while its project is put there, then asleep after a minute idle, as its broker says.
+  const idle={seconds:null};
+  const broker=await brokerSaying(idle);
+  let made={};
+  const pair=await grantedPair('projects-wake',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'broker'},main=>{
+    const folder=path.join(path.dirname(main.home),'Projects','app');fs.mkdirSync(folder,{recursive:true});
+    run(folder,'init','-q');write(path.join(folder,'README.md'),'app\n');run(folder,'add','.');run(folder,'commit','-qm','first');
+    made={folder};
+  });
+  const {main,guest,machine,key,row}=pair;
+  let shown;
+  const asleep=()=>until(async()=>machine.state==='archived'&&!guest.running()&&(shown=await row())?.reach==='away',()=>`the sandbox went to sleep: ${JSON.stringify({state:machine.state,running:!!guest.running(),reach:shown?.reach})}`,180000,500);
+  const provider=followProvider(pair);
+  try {
+    const added=await main.ask('POST','kuvo/projects/new',{name:'app',folder:made.folder});assert.equal(added.status,201,added.text);
+    const placed=await guest.ask('POST','kuvo/projects/place',{from:pair.mainKey,source:made.folder});
+    assert.equal(placed.status,202,placed.text);
+    const id=placed.json.placement.id;
+    let placement;
+    await until(async()=>{
+      placement=(await guest.ask('GET','kuvo/projects/placements')).json?.placements?.find(each=>each.id===id);
+      return placement&&['ready','waiting','failed','cancelled'].includes(placement.state);
+    },()=>`the placement settled: ${JSON.stringify(placement)}`,180000,300);
+    assert.equal(placement.state,'ready',JSON.stringify(placement));
+    write(path.join(placement.directory,'new.md'),'made on the sandbox\n');
+    await until(async()=>(await guest.ask('GET','kuvo/projects/placements')).json?.placements?.find(each=>each.id===id)?.changes?.files>0,'the sandbox sees its change',60000,300);
+    idle.seconds=60;
+
+    // Picked to start a session on while it sleeps: woken, and its projects listed.
+    await asleep();
+    const startable=await main.ask('GET',`kuvo/projects/startable?computer=${encodeURIComponent(key)}`,undefined,150000);
+    assert.equal(startable.status,200,startable.text);
+    assert.ok(startable.json.projects.some(project=>project.computer===key&&project.directory===placement.directory),startable.text);
+
+    // Its changes brought to the Mac while it sleeps: woken, and brought.
+    await asleep();
+    const asked=await main.ask('POST','kuvo/projects/bring-back',{from:key,directory:placement.directory},150000);
+    assert.equal(asked.status,202,asked.text);
+    let back;
+    await until(async()=>{
+      back=(await main.ask('GET',`kuvo/projects/bring-back/${asked.json.bringBack.id}`)).json?.bringBack;
+      return back&&['done','failed'].includes(back.state);
+    },()=>`the bring-back ended: ${JSON.stringify(back)}`,180000,300);
+    assert.equal(back.state,'done',JSON.stringify(back));
+    assert.equal(run(made.folder,'show',`${back.branch}:new.md`),'made on the sandbox');
+
+    // Its .env files asked for from the Mac while it sleeps: woken, and asked there.
+    await asleep();
+    const env=await main.ask('POST',`kuvo/projects/placements/${id}/action`,{computer:key,action:'copy_env',copy:true},150000);
+    assert.equal(env.status,200,env.text);
+  } finally { await provider.stop(); await pair.cleanup(); await broker.close(); }
+});
+
 const stored=(home,title)=>{
   const folder=path.join(home,'agents','sessions');
   return (fs.existsSync(folder)?fs.readdirSync(folder):[]).flatMap(id=>{
