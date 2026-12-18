@@ -44,7 +44,6 @@ use crate::sidebar::{FocusSearch, Line};
 use crate::panel::{self, Kind, PanelEvent, Place, SidePanel};
 use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
 
-#[path = "quick_search.rs"]
 mod quick_search;
 
 /// How long typing pauses before the box is asked to search conversations.
