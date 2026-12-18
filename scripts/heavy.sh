@@ -507,11 +507,11 @@ number() {
 # Legacy entries have no identity; retain their old expiry rule. For new
 # ones check process identity, not the heartbeat, to decide whether to skip a job.
 stale_identity() {
-    if [ ! -f "identity-$1" ]; then
+    started=$(cat "identity-$1" 2>/dev/null)
+    if [ -z "$started" ]; then
         [ "$((now - $2))" -gt 30 ]
         return
     fi
-    started=$(cat "identity-$1")
     process=$(ps -o stat= -o lstart= -p "$3" 2>/dev/null | sed "s/^ *//")
     # A killed process may still exist as a zombie until its parent reaps it.
     case "$process" in Z*) return 0 ;; esac
@@ -521,7 +521,7 @@ stale_identity() {
 for n in 1 2; do
     owner=
     since=
-    [ ! -f "claim-$n" ] || read -r owner since < "claim-$n" || true
+    read -r owner since 2>/dev/null < "claim-$n" || true
     [ "$owner" = "$me" ] || continue
     number "$since"
     if [ "$num" -gt 0 ] && ! stale_identity "claim-$n" "$num" "$me"; then
@@ -540,12 +540,11 @@ last=0
 number "$last"
 last=$num
 for entry in [01]-*; do
-    [ -f "$entry" ] || continue
     rest=${entry#?-}
     owner=${rest#*-}
     owner=${owner%-*}
     seen=
-    read -r seen < "$entry" || true
+    read -r seen 2>/dev/null < "$entry" || true
     number "$seen"
     seen=$num
     if gone "$owner" || [ "$seen" = 0 ] || stale_identity "$entry" "$seen" "$owner"; then
@@ -574,18 +573,18 @@ for n in 1 2; do
     lock=$lock1
     [ "$n" = 1 ] || lock=$lock2
     [ -n "$lock" ] || continue
-    if [ -f "claim-$n" ]; then
-        owner=
-        since=
-        read -r owner since < "claim-$n" || true
+    owner=
+    since=
+    read -r owner since 2>/dev/null < "claim-$n" || true
+    if [ -n "$owner" ]; then
         number "$since"
         since=$num
-        if [ -n "$owner" ] && ! gone "$owner"; then
+        if ! gone "$owner"; then
             stale_identity "claim-$n" "$since" "$owner" || continue
             lockf -ks -t 0 "$lock" true || continue
         fi
-        rm -f "claim-$n" "identity-claim-$n"
     fi
+    rm -f "claim-$n" "identity-claim-$n"
     lockf -ks -t 0 "$lock" true || continue
     # The Rust command may still be unwinding after its outer lockf was cancelled.
     [ ! -f "$lock.running" ] || lockf -ks -t 0 "$lock.running" true || continue
@@ -773,7 +772,9 @@ if [ -n "$TAKEN" ]; then
     # (Nothing else claims a slot whose lock is held, so this reads and removes it safely.)
     claim="$QUEUE/claim-1"
     [ "$TAKEN" = "$LOCK" ] || claim="$QUEUE/claim-2"
-    if [ -f "$claim" ] && read -r owner since < "$claim" 2>/dev/null && [ "$owner" = "$PPID" ]; then
+    owner=
+    since=
+    if read -r owner since 2>/dev/null < "$claim" && [ "$owner" = "$PPID" ]; then
         rm -f "$claim" "$QUEUE/identity-${claim##*/}"
     fi
     unset KUVO_HEAVY_HOLDING
