@@ -30,6 +30,16 @@ pub fn private_on_create(options: &mut OpenOptions) -> &mut OpenOptions {
     options.mode(0o600)
 }
 
+/// Whether metadata from `symlink_metadata` names a real folder, not a link.
+pub fn plain_directory(_path: &Path, meta: &Metadata) -> bool {
+    meta.is_dir()
+}
+
+/// Whether metadata from `symlink_metadata` names a real file, not a link.
+pub fn plain_file(_path: &Path, meta: &Metadata) -> bool {
+    meta.is_file()
+}
+
 /// The file's Unix mode, where the system keeps one.
 pub fn mode(info: &Metadata) -> Option<u32> {
     Some(info.mode())

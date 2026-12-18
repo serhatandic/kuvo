@@ -50,7 +50,7 @@ pub(crate) struct SourceAgent {
 }
 
 fn host_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| kuvo_store::skills::real_directory(&meta))
+    std::fs::symlink_metadata(path).is_ok_and(|meta| kuvo_os::files::plain_directory(path, &meta))
 }
 
 fn program_on_path(name: &str, env: &Environment, account_home: &Path, extra: &[&str]) -> bool {
@@ -173,8 +173,9 @@ fn read_failure(account_home: &Path, folder: &Path, error: &std::io::Error) -> (
 }
 
 fn is_real_skill_dir(folder: &Path) -> bool {
-    let dir = std::fs::symlink_metadata(folder).is_ok_and(|meta| kuvo_store::skills::real_directory(&meta));
-    let readme = std::fs::symlink_metadata(folder.join("SKILL.md")).is_ok_and(|meta| kuvo_store::skills::real_file(&meta));
+    let dir = std::fs::symlink_metadata(folder).is_ok_and(|meta| kuvo_os::files::plain_directory(folder, &meta));
+    let readme_path = folder.join("SKILL.md");
+    let readme = std::fs::symlink_metadata(&readme_path).is_ok_and(|meta| kuvo_os::files::plain_file(&readme_path, &meta));
     dir && readme
 }
 
@@ -296,7 +297,7 @@ fn collect_root(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(read_failure(account_home, root, &error)),
     };
-    if !kuvo_store::skills::real_directory(&meta) {
+    if !kuvo_os::files::plain_directory(root, &meta) {
         if meta.file_type().is_symlink() || meta.is_dir() {
             let label = shown_folder(account_home, root);
             insert_blocked(root, root, label.clone(), label, ImportState::Linked, seen);
