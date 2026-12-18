@@ -414,14 +414,8 @@ fn single_file(file: File) -> io::Result<File> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    if !file.metadata()?.is_file()
-        || info.nNumberOfLinks != 1
-        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Managed payload is not a regular file with one link",
-        ));
+    if !file.metadata()?.is_file() || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Managed payload is not a regular file"));
     }
     Ok(file)
 }

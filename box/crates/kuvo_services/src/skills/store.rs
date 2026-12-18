@@ -715,26 +715,14 @@ fn refused(status: StatusCode, message: impl Into<String>) -> (StatusCode, Value
 mod tests {
     use super::*;
 
-    fn write_skill(folder: &Path) {
-        fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join("SKILL.md"), "---\nname: test-skill\ndescription: Test\n---\n\nBody\n").unwrap();
-    }
-
     #[cfg(unix)]
     #[test]
-    fn copying_refuses_a_hard_linked_file_and_a_folder_swapped_for_a_link() {
+    fn a_folder_swapped_for_a_link_is_not_followed() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("secret.txt"), b"secret").unwrap();
-        let skill = tmp.path().join("hardlinked");
-        write_skill(&skill);
-        fs::hard_link(outside.join("secret.txt"), skill.join("extra.txt")).unwrap();
-        let error = local_skill(&skill).unwrap_err();
-        assert_eq!(error.status, 422);
-        assert_eq!(error.reason, Some(SkillFailureReason::ContainsLink));
-
         let parent = tmp.path().join("parent");
         let child = parent.join("child");
         fs::create_dir_all(&child).unwrap();

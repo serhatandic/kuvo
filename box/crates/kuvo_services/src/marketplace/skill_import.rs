@@ -926,6 +926,29 @@ mod tests {
         assert!(state.skills.iter().any(|skill| skill.name == "notes" && skill.origin == "folder"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_skill_with_a_hard_linked_file_imports_fine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let shared = tmp.path().join("shared.txt");
+        std::fs::write(&shared, b"shared bytes").unwrap();
+        let source = tmp.path().join("home/.cursor/skills/hardlinked-notes");
+        write_skill(&source, "hardlinked-notes", "Notes", &[]);
+        std::fs::hard_link(&shared, source.join("shared.txt")).unwrap();
+        let (status, scan) = scan(&svc).await;
+        assert_eq!(status, 200, "{scan}");
+        let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        assert_eq!(cursor["skills"][0]["id"], "hardlinked-notes");
+        let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "hardlinked-notes" }] })).await;
+        assert_eq!(status, 200, "{out}");
+        assert_eq!(out["copied"][0]["name"], "hardlinked-notes");
+        assert_eq!(
+            std::fs::read(tmp.path().join("box/config/opencode/skills/hardlinked-notes/shared.txt")).unwrap(),
+            b"shared bytes"
+        );
+    }
+
     #[tokio::test]
     async fn clash_keep_both_renames_skip_copies_nothing_and_never_overwrites() {
         let tmp = tempfile::tempdir().unwrap();

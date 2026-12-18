@@ -452,11 +452,8 @@ pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
 
 fn single_file(file: File) -> io::Result<File> {
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Managed payload is not a regular file with one link",
-        ));
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Managed payload is not a regular file"));
     }
     Ok(file)
 }
