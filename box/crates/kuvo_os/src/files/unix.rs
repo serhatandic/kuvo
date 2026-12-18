@@ -357,6 +357,48 @@ pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
 }
 
 impl super::PinnedDirectory {
+    pub fn entries(&self) -> io::Result<Vec<(std::ffi::OsString, super::EntryKind)>> {
+        use rustix::fs::{self as rfs, AtFlags, FileType};
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let mut entries = Vec::new();
+        for entry in rfs::Dir::read_from(&self.handle)? {
+            let entry = entry?;
+            let raw = entry.file_name();
+            if matches!(raw.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let stat = rfs::statat(&self.handle, raw, AtFlags::SYMLINK_NOFOLLOW)?;
+            let kind = match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => super::EntryKind::Directory,
+                FileType::RegularFile => super::EntryKind::File,
+                FileType::Symlink => super::EntryKind::Link,
+                _ => super::EntryKind::Other,
+            };
+            entries.push((OsString::from_vec(raw.to_bytes().to_vec()), kind));
+        }
+        Ok(entries)
+    }
+
+    pub fn open_dir(&self, name: &str) -> io::Result<Self> {
+        use rustix::fs::{Mode, OFlags, openat};
+        if Path::new(name).file_name() != Some(name.as_ref()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let handle: File = openat(&self.handle, name, flags, Mode::empty())?.into();
+        Ok(Self { handle, path: self.path.join(name) })
+    }
+
+    pub fn open_entry(&self, name: &str) -> io::Result<File> {
+        use rustix::fs::{Mode, OFlags, openat};
+        if Path::new(name).file_name() != Some(name.as_ref()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        single_file(openat(&self.handle, name, flags, Mode::empty())?.into())
+    }
+
     pub fn open_file(&self, name: &str) -> io::Result<File> {
         use rustix::fs::{Mode, OFlags, openat};
         self.check_child(name)?;

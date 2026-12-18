@@ -548,6 +548,37 @@ pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
 }
 
 impl super::PinnedDirectory {
+    pub fn entries(&self) -> io::Result<Vec<(std::ffi::OsString, super::EntryKind)>> {
+        use std::os::windows::fs::MetadataExt;
+        self.check()?;
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let meta = fs::symlink_metadata(entry.path())?;
+            let kind = if meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0 {
+                super::EntryKind::Link
+            } else if meta.is_dir() {
+                super::EntryKind::Directory
+            } else if meta.is_file() {
+                super::EntryKind::File
+            } else {
+                super::EntryKind::Other
+            };
+            entries.push((entry.file_name(), kind));
+        }
+        Ok(entries)
+    }
+
+    pub fn open_dir(&self, name: &str) -> io::Result<Self> {
+        self.check_child(name)?;
+        Self::open(&self.path.join(name))
+    }
+
+    pub fn open_entry(&self, name: &str) -> io::Result<File> {
+        self.check_child(name)?;
+        open_payload(&self.path.join(name))
+    }
+
     pub fn open_file(&self, name: &str) -> io::Result<File> {
         self.check_child(name)?;
         open_payload(&self.path.join(name))
