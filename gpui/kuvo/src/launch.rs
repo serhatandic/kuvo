@@ -10,7 +10,9 @@
 //!   their sessions.
 //! - A new Mac sees the Welcome card, its row saying it's being set up, then the same card's
 //!   "Ready" from the first run itself.
-//! - A refusal or failure is the box's own words under the row, with Try Again (Return).
+//! - A refusal or failure is the box's own words under the row, with Try Again (Return); or,
+//!   where the box offers something to download instead (an earlier Kuvo Code's Mac given an app
+//!   past 0.8.0), its one button for that, which opens the box's link in the browser.
 //! - Someone with an earlier Kuvo Code's sessions sees a card of its own ahead of the Welcome:
 //!   the move's steps as the box lists them, where it is, where it stopped and why in the box's
 //!   words with Try Again, then that this Mac is ready, then, where this Mac's Kuvo says macOS
@@ -23,7 +25,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::Boxes;
-use kuvo_box::install::{End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Step, Verb};
+use kuvo_box::install::{Download, End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Step, Verb};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::space};
 
 use crate::first_run::{card_alone, card_frame, heading, icon_tile, list, two_lines};
@@ -88,8 +90,9 @@ pub enum Stage {
     /// The local computer can start a new setup after its last wipe.
     ReinstallOffered,
     /// It went no further: `line` says what, `message` why, in the box's words where it gave
-    /// any; `note` a second, quieter line.
-    Stopped { line: SharedString, message: SharedString, note: Option<SharedString> },
+    /// any; `note` a second, quieter line; `download`: what the box offers to download instead,
+    /// the one way on in place of Try Again (which would only be refused again).
+    Stopped { line: SharedString, message: SharedString, note: Option<SharedString>, download: Option<Download> },
     /// Its Kuvo answers, with something to say before the app opens (the way on is a button).
     Said { what: Said, boxes: Boxes, first: BoxClient },
     /// After a move: what macOS doesn't allow the program this Mac's agents run under yet, each
@@ -285,7 +288,7 @@ impl Launch {
             Ok(installer) => installer,
             // A build that installs nothing only attaches, and says so where there's nothing to
             // attach to.
-            Err(OnlyAttaches(why)) => return self.attach(None, None, Some(why.into()), window, cx),
+            Err(OnlyAttaches(why)) => return self.attach(None, None, Some(why.into()), None, window, cx),
         };
         let (said, drawn) = async_channel::unbounded();
         let work = cx.background_spawn(async move { installer.set_up(&mut |progress| drop(said.send_blocking(progress))) });
@@ -366,7 +369,7 @@ impl Launch {
             // said once its Kuvo answers, before the app opens.
             End::Attach => {
                 self.left = said.clone().filter(|_| outcome.verdict.as_deref() == Some("two"));
-                self.attach(None, said, None, window, cx)
+                self.attach(None, said, None, None, window, cx)
             }
             End::OfferReinstall => {
                 self.stage = Stage::ReinstallOffered;
@@ -383,7 +386,7 @@ impl Launch {
             }
             // Whatever stopped it, a box that answers here is still the user's to use (an earlier
             // build's that keeps running until it's moved; one whose update couldn't be checked).
-            End::NotStarted => self.attach(Some("Kuvo is set up, but isn’t running".into()), said, None, window, cx),
+            End::NotStarted => self.attach(Some("Kuvo is set up, but isn’t running".into()), said, None, None, window, cx),
             // A move the box still runs in a process of its own (the app quit while it worked):
             // drawn where it is, and asked about again until it's done.
             // Something else holds this computer's Kuvo: a move the box still runs in a process of
@@ -428,18 +431,18 @@ impl Launch {
                     moving.finishing = false;
                 }
                 let line = if stuck { "Couldn’t finish moving" } else { "Couldn’t move your sessions" };
-                self.attach(Some(line.into()), said, None, window, cx)
+                self.attach(Some(line.into()), said, None, outcome.download, window, cx)
             }
-            End::Stopped => self.attach(Some("Couldn’t set up Kuvo".into()), said, None, window, cx),
+            End::Stopped => self.attach(Some("Couldn’t set up Kuvo".into()), said, None, outcome.download, window, cx),
             // (An installer that broke under a move's card: said there.)
-            End::Broken if self.moving.is_some() => self.attach(Some("Couldn’t move your sessions".into()), Some(format!("Kuvo couldn’t go on with the move on {HERE_IN_WORDS}. {}", outcome.message.unwrap_or_default()).trim().to_owned().into()), None, window, cx),
-            End::Broken => self.attach(Some("Couldn’t set up Kuvo".into()), Some(format!("Kuvo couldn’t be set up on {HERE_IN_WORDS}. {}", outcome.message.unwrap_or_default()).trim().to_owned().into()), None, window, cx),
+            End::Broken if self.moving.is_some() => self.attach(Some("Couldn’t move your sessions".into()), Some(format!("Kuvo couldn’t go on with the move on {HERE_IN_WORDS}. {}", outcome.message.unwrap_or_default()).trim().to_owned().into()), None, None, window, cx),
+            End::Broken => self.attach(Some("Couldn’t set up Kuvo".into()), Some(format!("Kuvo couldn’t be set up on {HERE_IN_WORDS}. {}", outcome.message.unwrap_or_default()).trim().to_owned().into()), None, None, window, cx),
         }
     }
 
     /// Reaches what's here, once. `line` and `message`: what stopped setting up, said where
     /// nothing answers; `note`: a second line.
-    fn attach(&mut self, line: Option<SharedString>, message: Option<SharedString>, note: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+    fn attach(&mut self, line: Option<SharedString>, message: Option<SharedString>, note: Option<SharedString>, download: Option<Download>, window: &mut Window, cx: &mut Context<Self>) {
         let attach = self.opens.attach.clone();
         let reached = cx.background_spawn(async move { attach() });
         self._work = Some(cx.spawn_in(window, async move |this, cx| {
@@ -447,14 +450,14 @@ impl Launch {
             this.update_in(cx, |this, window, cx| match reached {
                 // (What stopped setting up here isn't passed over for another computer's
                 // sessions: it's said, with Try Again.)
-                Ok((boxes, _)) if line.is_some() && boxes.nearest().is_none() => this.stop(line.unwrap_or_default(), message.unwrap_or_else(|| NOT_ANSWERING.into()), note, cx),
+                Ok((boxes, _)) if line.is_some() && boxes.nearest().is_none() => this.stop_offering(line.unwrap_or_default(), message.unwrap_or_else(|| NOT_ANSWERING.into()), note, download, cx),
                 // (An earlier build's Kuvo still answers while its move can't be made: it's used.)
                 Ok((boxes, first)) if line.is_some() => {
                     this.moving = None;
                     this.open(boxes, first, window, cx)
                 }
                 Ok((boxes, first)) => this.reached(boxes, first, window, cx),
-                Err(why) => this.stop(line.unwrap_or_else(|| "Kuvo isn’t running".into()), message.unwrap_or_else(|| why.into()), note, cx),
+                Err(why) => this.stop_offering(line.unwrap_or_else(|| "Kuvo isn’t running".into()), message.unwrap_or_else(|| why.into()), note, download, cx),
             })
             .ok();
         }));
@@ -493,7 +496,11 @@ impl Launch {
     }
 
     fn stop(&mut self, line: SharedString, message: SharedString, note: Option<SharedString>, cx: &mut Context<Self>) {
-        self.stage = Stage::Stopped { line, message, note };
+        self.stop_offering(line, message, note, None, cx);
+    }
+
+    fn stop_offering(&mut self, line: SharedString, message: SharedString, note: Option<SharedString>, download: Option<Download>, cx: &mut Context<Self>) {
+        self.stage = Stage::Stopped { line, message, note, download };
         self.wants_focus = true;
         cx.notify();
     }
@@ -665,7 +672,12 @@ impl Launch {
         }
     }
 
+    /// The way on once it stopped: what the box offers to download instead, else Try Again.
     fn try_again(&self, cx: &mut Context<Self>) -> Button {
+        if let Stage::Stopped { download: Some(download), .. } = &self.stage {
+            let url = download.url.clone();
+            return Button::new("launch-download", download.label.clone()).primary().shortcut("↵").size(ButtonSize::Medium).on_click(move |_, _, cx| cx.open_url(&url));
+        }
         Button::new("launch-again", "Try Again").primary().shortcut("↵").size(ButtonSize::Medium).on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)))
     }
 
@@ -738,7 +750,7 @@ impl Launch {
     fn move_card(&self, moving: &Moving, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
         let stopped = match &self.stage {
-            Stage::Stopped { line, message, note } => Some((line.clone(), message.clone(), note.clone())),
+            Stage::Stopped { line, message, note, .. } => Some((line.clone(), message.clone(), note.clone())),
             _ => None,
         };
         let head = match &stopped {
@@ -947,7 +959,8 @@ impl Render for Launch {
                 if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
                     return;
                 }
-                match this.stage {
+                match &this.stage {
+                    Stage::Stopped { download: Some(download), .. } => cx.open_url(&download.url),
                     Stage::Stopped { .. } => this.begin(window, cx),
                     Stage::Said { .. } | Stage::Allow { .. } => this.go_on(window, cx),
                     Stage::ReinstallOffered => this.reinstall(window, cx),
