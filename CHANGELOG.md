@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Saving an edit to a waiting message that's still being handed to the agent says to try again after 20 seconds, instead of waiting until the agent answers; the message stays as it was.
 - A session's sidebar hover card shows a tinted state tile, its title, and a panel of rows for its folder, branch, changes, pull request, model and when it was updated.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
