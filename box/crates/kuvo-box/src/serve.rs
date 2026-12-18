@@ -811,6 +811,8 @@ pub async fn run(
     let skills = kuvo_services::skills::ResidentSkills::start(&mut routes, home, &account, Some(engine.clone()));
     stamp("Restoring Marketplace integrations and skills");
     kuvo_keeper::note_startup(home, generation, "Restoring Marketplace integrations and skills");
+    let skill_notices = kuvo_work::notices::Notices::new(home);
+    let skill_notices_told = skill_notices.clone();
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,
@@ -827,6 +829,17 @@ pub async fn run(
             memory.clone(),
             vault.clone(),
         )),
+        Arc::new(move |notice: kuvo_services::marketplace::SkillUpdatesNotice| {
+            let mut data = serde_json::Map::new();
+            data.insert("open".into(), serde_json::json!("marketplace-skills"));
+            skill_notices_told.tell(kuvo_work::notices::Notice {
+                title: notice.title,
+                body: Some(notice.body),
+                category: "skill-updates".into(),
+                data,
+                ..Default::default()
+            })
+        }),
     )
     .await;
     stamp("marketplace started");
@@ -920,6 +933,7 @@ pub async fn run(
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
         bots.clone(),
     )
+    .with_notices(skill_notices)
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
     .with_reset_asks(reset_asks)

@@ -161,9 +161,9 @@ type BellAction = GetKuvoSetupNoticesEventsStatus200BellItemAction;
 type BellProgress = GetKuvoSetupNoticesEventsStatus200BellItemProgress;
 type UpdateAll = GetKuvoSetupNoticesEventsStatus200UpdateAll;
 
-/// The kinds of bell news a device has set to show nowhere (`hide=needsYou,finished,bots`, by the
-/// names of its Notifications settings): the bell it's served, and its counts, leave them out.
-/// Agents' updates and usage warnings are always listed.
+/// The kinds of bell news a device has set to show nowhere (`hide=needsYou,finished,bots,
+/// skillUpdates`, by the names of its Notifications settings): the bell it's served, and its
+/// counts, leave them out. Agents' updates and usage warnings are always listed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hidden(BTreeSet<String>);
 
@@ -171,7 +171,7 @@ impl Hidden {
     /// From a request's `hide` (comma-separated); names it doesn't know are let be.
     pub fn of(asked: Option<&str>) -> Self {
         Self(asked.into_iter().flat_map(|names| names.split(',')).map(str::trim)
-            .filter(|name| matches!(*name, "needsYou" | "finished" | "bots")).map(str::to_owned).collect())
+            .filter(|name| matches!(*name, "needsYou" | "finished" | "bots" | "skillUpdates")).map(str::to_owned).collect())
     }
 
     fn hides(&self, category: &str) -> bool {
@@ -179,6 +179,7 @@ impl Hidden {
             "update" | "usage" | "bot-import" => return false,
             "permission" | "question" => "needsYou",
             "report" | "message" => "bots",
+            "skill-updates" => "skillUpdates",
             _ => "finished",
         };
         self.0.contains(setting)
