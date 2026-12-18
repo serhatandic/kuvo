@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -28,6 +28,9 @@ struct Agent {
     prompts: Mutex<Vec<Value>>,
     approvals: Mutex<Vec<Value>>,
     allow: AtomicBool,
+    /// While set, the conversation isn't here (moved away a moment, say): each read of it counts.
+    away: AtomicBool,
+    misses: AtomicUsize,
 }
 
 impl Agent {
@@ -59,6 +62,10 @@ impl AgentSessionSource for Agent {
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move {
+            if self.away.load(Ordering::SeqCst) {
+                self.misses.fetch_add(1, Ordering::SeqCst);
+                return Ok(None);
+            }
             Ok(json!({
                 "id": id,
                 "model": { "providerID": "opencode-go", "id": "test" }
@@ -669,4 +676,76 @@ async fn a_wake_during_a_limit_pause_is_delivered_after_the_conversation_resumes
     let text = prompts[0]["text"].as_str().unwrap_or_default();
     assert!(text.contains("Note: Limit paused"), "{text}");
     assert!(text.contains("Background command ended"), "{text}");
+}
+
+/// A wake that can't be delivered when the command ends (its conversation away a moment) is tried
+/// again while the box runs, not only on its next start.
+#[tokio::test]
+async fn a_wake_that_could_not_be_delivered_is_tried_again() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(Background::default());
+    agent.away.store(true, Ordering::SeqCst);
+    let started = commands
+        .run_tool(
+            &engine,
+            &args("exit 0", "Build it"),
+            "ses_test",
+            "ses_test",
+            &full_access_data(&folder),
+            false,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    until(
+        || agent.misses.load(Ordering::SeqCst) > 0 && record(home.path(), &started.id)["state"] == "done",
+        "the command never ended and tried to wake its conversation",
+    )
+    .await;
+    assert!(agent.prompts().is_empty());
+    agent.away.store(false, Ordering::SeqCst);
+    until(
+        || agent.prompts().len() == 1 && settled(home.path(), &started.id, "done"),
+        "the wake was never tried again",
+    )
+    .await;
+}
+
+/// A command that ended and was told about more than a week ago goes at the next start, with its
+/// log; a recent one stays, and an old one its conversation was never told about is told first.
+#[tokio::test]
+async fn records_told_about_over_a_week_ago_go_with_their_logs() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dir = home.path().join("run/background-commands");
+    std::fs::create_dir_all(&dir).unwrap();
+    let day = 24 * 60 * 60 * 1000;
+    let now = kuvo_agents::background::now();
+    for (id, started, woken) in [("bg_old", now - 10 * day, true), ("bg_recent", now - day, true), ("bg_untold", now - 10 * day, false)] {
+        std::fs::write(dir.join(format!("{id}.log")), "output\n").unwrap();
+        let kept = json!({
+            "id": id, "session": "ses_test", "command": "make", "note": "Build", "folder": folder,
+            "log": dir.join(format!("{id}.log")), "started": started, "durationMs": 1000,
+            "state": "done", "exit": 0, "woken": woken
+        });
+        std::fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&kept).unwrap()).unwrap();
+    }
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    BackgroundCommands::new(home.path()).recover(&engine).await;
+    assert!(!dir.join("bg_old.json").exists() && !dir.join("bg_old.log").exists(), "a week-old record stayed");
+    assert!(dir.join("bg_recent.json").exists() && dir.join("bg_recent.log").exists());
+    assert_eq!(agent.prompts().len(), 1, "the untold one is told");
+    assert_eq!(record(home.path(), "bg_untold")["woken"], true);
+    assert!(dir.join("bg_untold.log").exists());
 }
