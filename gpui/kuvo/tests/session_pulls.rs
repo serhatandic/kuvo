@@ -121,21 +121,113 @@ fn the_card_is_the_sessions_with_its_folder_branch_model_and_where_it_stands(cx:
     assert!(bounds(cx, "session-card-ses_webhook").is_none(), "no card until the pointer is on the row");
     hover(cx, "ses_webhook");
     assert!(bounds(cx, "session-card-ses_webhook").is_some());
-    // Its folder from its computer's home, its branch, its model with its effort, and the
-    // computer's own words for where it stands.
+    assert!(bounds(cx, "session-card-tile").is_some());
+    assert!(bounds(cx, "session-card-panel").is_some());
+    assert!(bounds(cx, "session-card-title-Flaky webhook retry test").is_some());
+    assert!(bounds(cx, "session-card-subtitle-sam/api#315 · open").is_some());
+    // Its folder from its computer's home, its branch and base, its changes, its model with its
+    // effort, the computer's own words for where its pull request stands, and when it changed.
     assert!(bounds(cx, "session-card-folder-~/Projects/api").is_some());
     assert!(bounds(cx, "session-card-branch-webhook-retry-test").is_some());
+    assert!(bounds(cx, "session-card-base-main").is_some());
+    assert!(bounds(cx, "session-card-added-+31").is_some());
+    assert!(bounds(cx, "session-card-removed-−19").is_some());
+    assert!(bounds(cx, "session-card-bar-3-2").is_some());
+    assert!(bounds(cx, "pull-card-ses_webhook-approved").is_some());
+    assert!(bounds(cx, "pull-number-315").is_some());
+    assert!(bounds(cx, "pull-words-Ready to merge").is_some());
     assert!(bounds(cx, "session-card-model-Claude Opus 5.5").is_some());
-    assert!(bounds(cx, "session-card-pill-Ready to merge").is_some());
-    // Waiting on you, and at work, are its own.
-    hover(cx, "ses_limits");
-    assert!(bounds(cx, "session-card-pill-Waiting on you").is_some());
-    hover(cx, "ses_signup");
-    assert!(bounds(cx, "session-card-pill-At work").is_some());
+    assert!(bounds(cx, "session-card-updated-5h ago").is_some());
     // Moving off the row takes it away.
     cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
     cx.run_until_parked();
-    assert!(bounds(cx, "session-card-ses_signup").is_none());
+    assert!(bounds(cx, "session-card-ses_webhook").is_none());
+}
+
+#[gpui::test]
+fn a_local_session_without_a_pull_request_or_branch_shows_only_its_known_rows(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open(cx, every_state());
+    hover(cx, "ses_push");
+    assert!(bounds(cx, "session-card-ses_push").is_some());
+    assert!(bounds(cx, "session-card-title-Push notifications on Android 15").is_some());
+    assert!(bounds(cx, "session-card-subtitle-This Mac · Idle").is_some());
+    for row in ["folder", "model", "updated"] {
+        assert!(bounds(cx, &format!("session-card-row-{row}")).is_some(), "{row} row is shown");
+    }
+    for row in ["branch", "changes", "pull"] {
+        assert!(bounds(cx, &format!("session-card-row-{row}")).is_none(), "{row} row is left out");
+    }
+    assert!(bounds(cx, "session-card-folder-~/Projects/mobile").is_some());
+    assert!(bounds(cx, "session-card-updated-2d ago").is_some());
+    assert!(bounds(cx, "pull-card-ses_push-running").is_none());
+}
+
+#[gpui::test]
+fn a_local_session_waiting_on_you_says_so_on_its_header(cx: &mut TestAppContext) {
+    let stand_in = every_state();
+    stand_in.set_facts("ses_push", |facts| {
+        facts["asked"] = json!(NOW - 60_000.0);
+    });
+    let (_workspace, cx) = open(cx, stand_in);
+    hover(cx, "ses_push");
+    assert!(bounds(cx, "session-card-subtitle-This Mac · Waiting on you").is_some());
+    assert!(bounds(cx, "session-card-row-pull").is_none());
+}
+
+#[gpui::test]
+fn a_local_session_at_work_says_so_on_its_header(cx: &mut TestAppContext) {
+    let stand_in = every_state();
+    stand_in.set_facts("ses_push", |facts| {
+        facts["running"] = json!(true);
+    });
+    let (_workspace, cx) = open(cx, stand_in);
+    hover(cx, "ses_push");
+    assert!(bounds(cx, "session-card-subtitle-This Mac · At work").is_some());
+}
+
+#[gpui::test]
+fn a_remote_sessions_card_names_its_computer_and_shows_the_rows_it_has(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.set_facts("ses_releases", |facts| {
+        facts["branch"] = json!("release/this-week");
+        facts["pull"] = json!({
+            "number": 42,
+            "url": "https://github.com/acme/billing/pull/42",
+            "title": "Release this week’s billing changes",
+            "branch": "release/this-week",
+            "baseBranch": "main",
+            "additions": 27,
+            "deletions": 8,
+            "display": { "state": "running", "words": "Checks running", "also": [] }
+        });
+    });
+    let (_workspace, cx) = open(cx, stand_in);
+    hover(cx, "ses_releases");
+    assert!(bounds(cx, "session-card-ses_releases").is_some());
+    assert!(bounds(cx, "session-card-title-Plan this week’s releases").is_some());
+    assert!(bounds(cx, "session-card-subtitle-acme/billing#42 · open").is_some());
+    assert!(bounds(cx, "session-card-folder-/home/sam/billing").is_some());
+    assert!(bounds(cx, "session-card-branch-release/this-week").is_some());
+    assert!(bounds(cx, "session-card-base-main").is_some());
+    assert!(bounds(cx, "session-card-added-+27").is_some());
+    assert!(bounds(cx, "session-card-removed-−8").is_some());
+    assert!(bounds(cx, "session-card-bar-4-1").is_some());
+    assert!(bounds(cx, "pull-card-ses_releases-running").is_some());
+    assert!(bounds(cx, "pull-words-Checks running").is_some());
+    assert!(bounds(cx, "session-card-model-Claude Opus 5.5").is_some());
+    assert!(bounds(cx, "session-card-updated-4m ago").is_some());
+    // Its sibling has no pull request or branch: none of those rows, and its computer and state.
+    hover(cx, "ses_invoices");
+    assert!(bounds(cx, "session-card-ses_invoices").is_some());
+    assert!(bounds(cx, "session-card-subtitle-devbox · Idle").is_some());
+    for row in ["folder", "model", "updated"] {
+        assert!(bounds(cx, &format!("session-card-row-{row}")).is_some(), "{row} row is shown");
+    }
+    for row in ["branch", "changes", "pull"] {
+        assert!(bounds(cx, &format!("session-card-row-{row}")).is_none(), "{row} row is left out");
+    }
 }
 
 #[gpui::test]
