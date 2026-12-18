@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A work licence paid from a checkout you opened before buying a sandbox that includes one now stops renewing too, instead of charging you for both.
 - Kuvo notices a session whose command has printed nothing for ten minutes while using almost no CPU (half an hour where its agent shows a command's output only at the end), or whose agent has produced nothing with no command running, and wakes whoever oversees it once with the command, output and CPU. A quiet command's row says how long it has been quiet; an agent producing nothing is marked stuck. The new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A command that keeps printing or using CPU is never flagged however long it runs, a working subagent or long thinking isn't taken for silence, and time the computer slept doesn't count.
 - In Settings › a computer › Accounts, each signed-in account row leads with a person or key glyph, shows the email or account name, and puts a known plan or “API key” in a quiet chip; an unknown plan shows nothing instead of “Plan not checked”.
 - A sandbox on standby now wakes when you pick it in Runs on, bring its changes to this computer, or copy a project's .env files to it, instead of saying it isn't answering.
