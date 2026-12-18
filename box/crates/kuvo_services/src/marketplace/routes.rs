@@ -120,6 +120,9 @@ impl MarketplacePeers for StandalonePeers {
 }
 
 struct PreviewEntry { skill: InstalledSkill, expires: Instant }
+/// A newer version of a skill, as the daily check or the catalog found it.
+#[derive(Clone)]
+struct AvailableUpdate { version: String, skill: InstalledSkill }
 struct SkillsHere { can_switch: bool, denied: HashSet<String>, deleted: Vec<Value>, places: Vec<String> }
 
 pub struct MarketplaceService {
@@ -136,6 +139,8 @@ pub struct MarketplaceService {
     pub config: ConfigPaths,
     pub peers: Arc<dyn MarketplacePeers>,
     previews: Mutex<HashMap<String, PreviewEntry>>,
+    /// Newer versions found by the once-a-day check of skills from GitHub, by skill name.
+    skill_updates: Mutex<HashMap<String, AvailableUpdate>>,
     pub editor: Arc<skill_editor::Editor>,
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
@@ -159,7 +164,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(),
         }
     }
@@ -247,6 +252,90 @@ impl MarketplaceService {
 
     fn offer_skill(item: &CatalogSkill) -> InstalledSkill {
         InstalledSkill { name: item.id.clone(), files: item.files.clone(), source: None, origin: "catalog".into(), version: Some(item.version.clone()) }
+    }
+
+    /// Whether this computer owns the shared skill library: the main computer of a setup, or a
+    /// computer with no setup. Members receive the list from their main and don't check it.
+    fn owns_skill_library(&self) -> bool {
+        match self.installations.setup_state() {
+            Some(setup) => setup.main_here,
+            None => !self.installations.has_setup_handle(),
+        }
+    }
+
+    /// The newer version of a GitHub skill found by the daily check, while it's still newer
+    /// than what's installed.
+    fn source_update(&self, skill: &InstalledSkill) -> Option<AvailableUpdate> {
+        let update = self.skill_updates.lock().ok()?.get(&skill.name).cloned()?;
+        (skill_revision(&update.skill) != skill_revision(skill)).then_some(update)
+    }
+
+    /// The catalog's current offer, where it differs from what's installed.
+    fn catalog_update(skill: &InstalledSkill, listed: &CatalogSkill) -> Option<AvailableUpdate> {
+        let offered = Self::offer_skill(listed);
+        (skill_revision(&offered) != skill_revision(skill)).then_some(AvailableUpdate { version: listed.version.clone(), skill: offered })
+    }
+
+    /// The newer version known for an installed skill.
+    fn skill_update(&self, skill: &InstalledSkill, listed: Option<&CatalogSkill>) -> Option<AvailableUpdate> {
+        if skill.source.is_some() {
+            self.source_update(skill)
+        } else {
+            listed.and_then(|listed| Self::catalog_update(skill, listed))
+        }
+    }
+
+    /// `available` as the skill's details carry it: the newer version and its files, what it
+    /// changes, and for a GitHub skill its staged preview so the update installs those exact bytes.
+    fn available_card(&self, skill: &InstalledSkill, update: &AvailableUpdate) -> Value {
+        let mut available = json!({
+            "version": update.version,
+            "revision": skill_revision(&update.skill),
+            "files": &update.skill.files,
+        });
+        let changes = skill_changes(&skill.files, &update.skill.files);
+        if !changes.is_empty() {
+            available["changes"] = json!(changes);
+        }
+        if skill.source.is_some() {
+            let (_, preview) = self.stage_preview(update.skill.clone());
+            if let Some(id) = preview.get("preview").cloned() {
+                available["preview"] = id;
+            }
+        }
+        available
+    }
+
+    /// The once-a-day check of installed skills. Skills from GitHub are fetched with the same
+    /// check "Check for Update" uses; catalog skills come from the catalog refresh and are
+    /// compared when read. A failed fetch leaves what was known before. Only the computer that
+    /// owns the shared list checks, so a setup's members don't fetch too.
+    pub async fn check_skill_updates(&self) {
+        self.wait_for_setup().await;
+        if !self.owns_skill_library() { return; }
+        let state = match self.read_state() { Ok(state) => state, Err(_) => return };
+        let previous = self.skill_updates.lock().map(|updates| updates.clone()).unwrap_or_default();
+        let mut next = HashMap::new();
+        for skill in &state.skills {
+            let Some(src) = &skill.source else { continue };
+            match self.skill_library.github_skill(&github_source_body(src, None), false).await {
+                Ok(p) => {
+                    let offered = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+                    if skill_revision(&offered) != skill_revision(skill) {
+                        let version = offered.source.as_ref().map(|source| source.commit.clone()).unwrap_or_default();
+                        next.insert(skill.name.clone(), AvailableUpdate { version, skill: offered });
+                    }
+                }
+                Err(_) => {
+                    if let Some(known) = previous.get(&skill.name) {
+                        next.insert(skill.name.clone(), known.clone());
+                    }
+                }
+            }
+        }
+        if let Ok(mut updates) = self.skill_updates.lock() {
+            *updates = next;
+        }
     }
 
     fn catalog_app(&self, id: &str) -> Option<InstalledApp> {
@@ -425,6 +514,9 @@ impl MarketplaceService {
             let mut v = json!({ "id": s.id, "title": s.title, "category": s.category, "summary": s.summary, "version": s.version, "origin": "catalog", "installed": inst_map.contains_key(s.id.as_str()) });
             if let Some(inst) = inst_map.get(s.id.as_str()) {
                 if let Some(ver) = &inst.version { v["installedVersion"] = json!(ver); }
+                if known && Self::catalog_update(*inst, s).is_some() {
+                    v["actions"] = json!([{ "id": "update", "title": "Update" }]);
+                }
             } else if known { v["actions"] = json!([{ "id": "add", "title": "Install" }]); }
             v
         }).collect();
@@ -437,6 +529,9 @@ impl MarketplaceService {
             card["category"] = json!(YOUR_SKILLS);
             // (This computer kept an older one by its name, different: its agents use that.)
             if self.files_on_this_box(&s.name) { card["detail"] = json!(format!("{} uses its own version", self.computer_name)); }
+            if known && s.source.is_some() && self.source_update(s).is_some() {
+                card["actions"] = json!([{ "id": "update", "title": "Update" }]);
+            }
             skill_cards.push(card);
         }
 
@@ -1051,7 +1146,14 @@ impl MarketplaceService {
             card["files"] = json!(skill_md_first(&info.files));
             card["actions"] = Value::Array(actions);
             if let Some(words) = &different { card["status"] = json!({"words": words, "tone": "quiet"}); }
-            if let Some(l) = &listed { card["available"] = json!({ "version": l.version, "revision": skill_revision(&Self::offer_skill(l)), "files": l.files }); }
+            if let Some(sk) = skill {
+                if let Some(update) = self.skill_update(sk, listed.as_ref()) {
+                    card["available"] = self.available_card(sk, &update);
+                }
+            } else if let Some(l) = &listed {
+                let offered = Self::offer_skill(l);
+                card["available"] = json!({ "version": l.version, "revision": skill_revision(&offered), "files": &offered.files });
+            }
             return (200, card);
         }
         if let Some(rem) = removal_for(&state, id) && !self.installations.kept_own(&state).iter().any(|f| f.id == id) {
@@ -1273,6 +1375,52 @@ fn skill_text(skill: &InstalledSkill) -> String {
     skill.files.iter().find(|f| f.path == "SKILL.md")
         .and_then(|f| STANDARD.decode(&f.data).ok())
         .map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// The GitHub check's request for an installed skill's source, at `r#ref` or the source's own.
+fn github_source_body(source: &crate::skills::store::SkillSource, r#ref: Option<&str>) -> Value {
+    let mut given = json!({ "repository": source.repository, "path": source.path });
+    if let Some(r#ref) = r#ref.or(source.r#ref.as_deref()) {
+        given["ref"] = json!(r#ref);
+    }
+    given
+}
+
+fn skill_file_text(file: &SkillFile) -> Option<String> {
+    STANDARD.decode(&file.data).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+/// The files an update adds, changes or removes (`SKILL.md` first), each with its unified diff
+/// where it's text.
+fn skill_changes(before: &[SkillFile], after: &[SkillFile]) -> Vec<Value> {
+    let old: HashMap<&str, &SkillFile> = before.iter().map(|f| (f.path.as_str(), f)).collect();
+    let new: HashMap<&str, &SkillFile> = after.iter().map(|f| (f.path.as_str(), f)).collect();
+    let mut paths: Vec<&str> = after.iter().map(|f| f.path.as_str()).collect();
+    for file in before {
+        if !new.contains_key(file.path.as_str()) { paths.push(file.path.as_str()); }
+    }
+    paths.sort_by(|a, b| (!a.eq_ignore_ascii_case("SKILL.md"), *a).cmp(&(!b.eq_ignore_ascii_case("SKILL.md"), *b)));
+    paths.dedup();
+    let mut changes = Vec::new();
+    for path in paths {
+        let (was, now) = (old.get(path).copied(), new.get(path).copied());
+        if let (Some(a), Some(b)) = (was, now) && a.data == b.data && a.sha256 == b.sha256 { continue; }
+        let (before_text, after_text) = (was.and_then(skill_file_text), now.and_then(skill_file_text));
+        let status = match (was, now) { (None, _) => "added", (_, None) => "deleted", _ => "modified" };
+        let change = if before_text.is_some() || after_text.is_some() {
+            let mut change = kuvo_agents::file_change::file_change(path, before_text.as_deref(), after_text.as_deref());
+            if let Some(obj) = change.as_object_mut() {
+                let file = obj.remove("file").unwrap_or_else(|| json!(path));
+                obj.insert("path".into(), file);
+                obj.insert("status".into(), json!(status));
+            }
+            change
+        } else {
+            json!({ "path": path, "status": status })
+        };
+        changes.push(change);
+    }
+    changes
 }
 
 pub fn skill_document(name: &str, description: &str, body: &str, existing: &str) -> String {
@@ -1735,7 +1883,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Err(e) => e,
         Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| x.source) {
             None => no(404, MISSING),
-            Some(src) => match s.skill_library.github_skill(&json!({ "repository": src.repository, "path": src.path, "ref": opt(&b, "ref").or(src.r#ref.as_deref()) }), false).await {
+            Some(src) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
                 Ok(p) => s.stage_preview(InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None }),
                 Err(e) => no(e.status, &e.message),
             },
@@ -1761,6 +1909,10 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, patch_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, b| s.skill_patch(&id, &b).await);
     reg!(routes, svc, delete_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, b| s.skill_delete(&id, &b).await);
 }
+
+#[cfg(test)]
+#[path = "skill_update_tests.rs"]
+mod skill_update_tests;
 
 #[cfg(test)]
 mod tests {

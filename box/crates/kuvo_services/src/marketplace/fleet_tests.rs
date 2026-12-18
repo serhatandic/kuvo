@@ -1565,6 +1565,10 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
     let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client, Some(member.handle())).await;
+    // Only the computer that owns the shared library checks skills for updates.
+    assert!(a.owns_skill_library() && !b.owns_skill_library());
+    b.check_skill_updates().await;
+    assert!(b.skill_updates.lock().unwrap().is_empty());
     let body = json!({"title":"Example","url":"https://example.test/mcp","auth":"open"});
     assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
     assert!(b.installations.read().unwrap().apps.is_empty(), "the member is deliberately behind");

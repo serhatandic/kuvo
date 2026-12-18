@@ -80,6 +80,11 @@ impl SkillLibrary {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_endpoints(store: &SkillStore, api: String, raw: String) -> Self {
+        Self { api, raw, ..Self::for_store(store) }
+    }
+
     pub fn repositories() -> Vec<SkillRepository> {
         WELL_KNOWN.iter().map(|&(owner, name, title, summary)| SkillRepository {
             id: format!("{owner}/{name}"), owner: owner.into(), name: name.into(), title: title.into(), summary: summary.into(), branch: "main".into(),

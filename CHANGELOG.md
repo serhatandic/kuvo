@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.
 - Routine wake-ups on every coding agent, not only Claude Code and Codex, are first checked by that agent's cheapest model, so a bot wakes in full only when the news really needs it.
 - The Library's list, the Work Queue's rows and lanes, and the Files tree now share the other lists' row spacing, hairlines, hover and focus ring.
 - Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.

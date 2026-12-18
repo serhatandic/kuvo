@@ -31,6 +31,8 @@ pub struct ResidentMarketplace {
     sharing: tokio::task::JoinHandle<()>,
     /// Keeps this computer's copy of the list confirmed with the main computer.
     confirming: tokio::task::JoinHandle<()>,
+    /// Once a day, checks installed skills for newer versions (only on the computer that owns them).
+    skill_updates: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -126,6 +128,7 @@ impl ResidentMarketplace {
         });
         let sharing = tokio::spawn(share_older_skills(service.clone()));
         let confirming = tokio::spawn(service.clone().keep_list_confirmed());
+        let skill_updates = tokio::spawn(check_skill_updates(service.clone()));
         Self {
             service,
             relay,
@@ -133,6 +136,7 @@ impl ResidentMarketplace {
             projection,
             sharing,
             confirming,
+            skill_updates,
         }
     }
 
@@ -142,9 +146,23 @@ impl ResidentMarketplace {
         self.projection.abort();
         self.sharing.abort();
         self.confirming.abort();
+        self.skill_updates.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }
+    }
+}
+
+/// One timer for the box: once a day, at start and every day after, check installed skills for
+/// newer versions. The service does nothing on a computer that doesn't own the shared list.
+async fn check_skill_updates(service: Arc<routes::MarketplaceService>) {
+    use kuvo_os::timer_fires::{self, Timer};
+    use std::time::Duration;
+    let mut daily = timer_fires::interval(Timer::SkillsUpdateCheck, Duration::from_secs(24 * 60 * 60));
+    daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        daily.tick().await;
+        service.check_skill_updates().await;
     }
 }
 

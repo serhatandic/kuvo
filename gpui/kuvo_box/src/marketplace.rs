@@ -902,10 +902,31 @@ pub struct SkillDetails {
     pub text: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Available {
     pub version: String,
     pub revision: String,
+    #[serde(default)]
+    pub files: Vec<SkillFile>,
+    #[serde(default)]
+    pub changes: Vec<SkillChange>,
+    /// A GitHub skill update's staged preview, to install those exact bytes.
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+/// One file an update adds, changes or removes, with its unified diff where it's text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SkillChange {
+    pub path: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
 }
 
 /// One of a skill's files in its editor: SKILL.md's text is the instructions; another's text is
