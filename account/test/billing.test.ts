@@ -405,6 +405,24 @@ describe("the work licence", () => {
     });
   }
 
+  it("a licence checkout paid after Starter stops its own renewal", async () => {
+    await setCapacity(10);
+    const token = await signIn("late-licence@example.com");
+    const checkout = await call("POST", "/v1/licence/checkout", { token, body: { billing: "monthly" } });
+    assert.equal(checkout.status, 201, checkout.text);
+    const { subscriptionId: sandbox } = await buy(token, "starter");
+    const paid = creem().pay(checkoutIdOf(checkout.json.checkoutUrl));
+    // Only the first event of the payment arrives: Creem may send the others late, or never.
+    assert.equal((await deliver(paid.events[0]!)).status, 200);
+    const licence = paid.subscriptionId;
+    await checkOverlap(token, licence, sandbox);
+    assert.deepEqual(creem().calls.filter(c => c.path.endsWith("/cancel")).map(c => [c.path, c.body]),
+      [[`/v1/subscriptions/${licence}/cancel`, { mode: "scheduled" }]]);
+    for (const event of paid.events.slice(1)) assert.equal((await deliver(event)).status, 200);
+    await minuteJob();
+    assert.equal(creem().calls.filter(c => c.path.endsWith("/cancel")).length, 1);
+  });
+
   async function existingOverlap(licenceBilling = "yearly", sandboxBilling = "monthly") {
     await setCapacity(10);
     const token = await signIn("overlap@example.com");
