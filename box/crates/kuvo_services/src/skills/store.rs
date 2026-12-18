@@ -109,8 +109,13 @@ fn read_package(folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFail
     if !folder.is_absolute() || !fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
         return Err(SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md."));
     }
-    let dir = kuvo_os::files::PinnedDirectory::open(folder)
-        .map_err(|_| SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md."))?;
+    let dir = kuvo_os::files::PinnedDirectory::open(folder).map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            SkillFailure::new(400, format!("Could not read skill folder: {error}")).because(SkillFailureReason::Unreadable)
+        } else {
+            SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md.")
+        }
+    })?;
     let (mut files, mut size) = (Vec::new(), 0usize);
     read_local_dir(&dir, "", &mut files, &mut size, kind)?;
     let fb = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

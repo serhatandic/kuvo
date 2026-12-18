@@ -167,9 +167,21 @@ fn shown_folder(account_home: &Path, folder: &Path) -> String {
     }
 }
 
-fn read_failure(account_home: &Path, folder: &Path, error: &std::io::Error) -> (u16, String) {
-    let where_ = shown_folder(account_home, folder);
-    (403, format!("Kuvo couldn’t read the skills folder at {where_}. Check its permissions. ({error})"))
+#[cfg(test)]
+thread_local! {
+    static FAIL_ENTRY_TYPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn entry_file_type(entry: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType> {
+    #[cfg(test)]
+    {
+        let name = entry.file_name();
+        let failing = FAIL_ENTRY_TYPE.with(|slot| slot.borrow().as_deref().is_some_and(|wanted| name.to_str() == Some(wanted)));
+        if failing {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "entry type failed"));
+        }
+    }
+    entry.file_type()
 }
 
 fn is_real_skill_dir(folder: &Path) -> bool {
@@ -209,7 +221,6 @@ fn walk_skills(
     root: &Path,
     folder: &Path,
     depth: usize,
-    account_home: &Path,
     seen: &mut BTreeMap<String, SourceSkill>,
     names: &mut HashSet<String>,
 ) -> Result<(), (u16, String)> {
@@ -269,9 +280,15 @@ fn walk_skills(
         if name.starts_with('.') {
             continue;
         }
-        let kind = entry.file_type().map_err(|error| read_failure(account_home, folder, &error))?;
-        // entry.file_type() doesn't follow links: linked folders are listed but never entered.
         let child = entry.path();
+        let kind = match entry_file_type(&entry) {
+            Ok(kind) => kind,
+            Err(_) => {
+                insert_blocked(root, &child, name.clone(), name, ImportState::Unreadable, seen);
+                continue;
+            }
+        };
+        // entry.file_type() doesn't follow links: linked folders are listed but never entered.
         if kind.is_symlink() || (kind.is_dir() && !host_dir(&child)) {
             if std::fs::metadata(&child).is_ok_and(|meta| meta.is_dir()) {
                 insert_blocked(root, &child, name.clone(), name, ImportState::Linked, seen);
@@ -281,7 +298,7 @@ fn walk_skills(
         if !kind.is_dir() {
             continue;
         }
-        walk_skills(root, &child, depth + 1, account_home, seen, names)?;
+        walk_skills(root, &child, depth + 1, seen, names)?;
     }
     Ok(())
 }
@@ -295,7 +312,11 @@ fn collect_root(
     let meta = match std::fs::symlink_metadata(root) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(read_failure(account_home, root, &error)),
+        Err(_) => {
+            let label = shown_folder(account_home, root);
+            insert_blocked(root, root, label.clone(), label, ImportState::Unreadable, seen);
+            return Ok(());
+        }
     };
     if !kuvo_os::files::plain_directory(root, &meta) {
         if meta.file_type().is_symlink() || meta.is_dir() {
@@ -304,18 +325,28 @@ fn collect_root(
         }
         return Ok(());
     }
-    let mut entries: Vec<_> = std::fs::read_dir(root)
-        .map_err(|error| read_failure(account_home, root, &error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| read_failure(account_home, root, &error))?;
+    let mut entries: Vec<_> = match std::fs::read_dir(root).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(_) => {
+            let label = shown_folder(account_home, root);
+            insert_blocked(root, root, label.clone(), label, ImportState::Unreadable, seen);
+            return Ok(());
+        }
+    };
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if name.starts_with('.') {
             continue;
         }
-        let kind = entry.file_type().map_err(|error| read_failure(account_home, root, &error))?;
         let child = entry.path();
+        let kind = match entry_file_type(&entry) {
+            Ok(kind) => kind,
+            Err(_) => {
+                insert_blocked(root, &child, name.clone(), name, ImportState::Unreadable, seen);
+                continue;
+            }
+        };
         if kind.is_symlink() || (kind.is_dir() && !host_dir(&child)) {
             if std::fs::metadata(&child).is_ok_and(|meta| meta.is_dir()) {
                 insert_blocked(root, &child, name.clone(), name, ImportState::Linked, seen);
@@ -325,7 +356,7 @@ fn collect_root(
         if !kind.is_dir() {
             continue;
         }
-        walk_skills(root, &child, 0, account_home, seen, names)?;
+        walk_skills(root, &child, 0, seen, names)?;
     }
     Ok(())
 }
@@ -734,6 +765,18 @@ mod tests {
         Environment::new()
     }
 
+    fn with_failing_entry_type<T>(name: &str, run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FAIL_ENTRY_TYPE.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        FAIL_ENTRY_TYPE.with(|slot| *slot.borrow_mut() = Some(name.to_owned()));
+        let _reset = Reset;
+        run()
+    }
+
     fn service(root: &Path) -> Arc<MarketplaceService> {
         let home = root.join("box");
         let account = root.join("home");
@@ -895,6 +938,64 @@ mod tests {
         let states: BTreeMap<_, _> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
         assert_eq!(states.get("real-skill"), Some(&ImportState::Ready));
         assert_eq!(states.get("locked-folder"), Some(&ImportState::Unreadable));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_lists_an_unreadable_skills_root_and_continues() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        write_skill(&account.join(".claude/skills/claude-skill"), "claude-skill", "Claude", &[]);
+        let locked = account.join(".cursor/skills");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_local(&home, &account, None, &[AgentKind::Claude, AgentKind::Cursor], &clean_env());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents = result.expect("an unreadable root must not fail the scan");
+        assert_eq!(agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect::<Vec<_>>(), [("claude-skill", ImportState::Ready)]);
+        assert_eq!(agents[1].skills.len(), 1);
+        assert_eq!(agents[1].skills[0].name, "~/.cursor/skills");
+        assert_eq!(agents[1].skills[0].state, ImportState::Unreadable);
+    }
+
+    #[test]
+    fn scan_lists_an_entry_whose_type_cannot_be_read_as_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let skills = account.join(".cursor/skills");
+        write_skill(&skills.join("real-skill"), "real-skill", "Real", &[]);
+        std::fs::create_dir_all(skills.join("top-mystery")).unwrap();
+        std::fs::create_dir_all(skills.join("group/nested-mystery")).unwrap();
+        let top = with_failing_entry_type("top-mystery", || scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env())).unwrap();
+        assert_eq!(
+            top[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect::<Vec<_>>(),
+            [("real-skill", ImportState::Ready), ("top-mystery", ImportState::Unreadable)]
+        );
+        let nested = with_failing_entry_type("nested-mystery", || scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env())).unwrap();
+        assert_eq!(
+            nested[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect::<Vec<_>>(),
+            [("nested-mystery", ImportState::Unreadable), ("real-skill", ImportState::Ready)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_lists_a_skill_folder_it_cannot_open_as_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let locked = account.join(".cursor/skills/locked-skill");
+        write_skill(&locked, "locked-skill", "Locked", &[]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let result = scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents = result.expect("a skill folder that can't be opened must not fail the scan");
+        let states: BTreeMap<_, _> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
+        assert_eq!(states.get("locked-skill"), Some(&ImportState::Unreadable));
     }
 
     #[cfg(unix)]
