@@ -992,11 +992,17 @@ pub async fn run(
     bots.finish_joined_primaries().await;
     stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
-    if let Some((id, setup_id)) = primary_bot_origin {
+    // (Chief never holds up the start: one that can't be made now, say with an unreadable
+    // deletion list that mustn't bring a deleted one back, is tried again at the next start.)
+    let starting_primary = match primary_bot_origin {
         // Once a complete guide exists, seal its receipt before allowing moves or deletion.
-        bots.ensure_primary(&id, &setup_id, false).await?;
-    } else if let Some((id, setup_id)) = setup.handle().primary_bot_adoption() {
-        bots.ensure_primary(&id, &setup_id, true).await?;
+        Some((id, setup_id)) => Some((id, setup_id, false)),
+        None => setup.handle().primary_bot_adoption().map(|(id, setup_id)| (id, setup_id, true)),
+    };
+    if let Some((id, setup_id, ready)) = starting_primary
+        && let Err(error) = bots.ensure_primary(&id, &setup_id, ready).await
+    {
+        eprintln!("Kuvo could not make Chief this time: {error}");
     }
     // An existing setup's one Chief, once the setup decides it (`kuvo_setup` primary_bot): made
     // here by the computer that decided it, as soon as it does, and retried at each start until

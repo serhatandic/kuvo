@@ -163,7 +163,10 @@ test("an existing setup gets one Chief on update, ready past getting started", {
   assert.equal(listed.primaryGuide.starters, undefined);
   assert.equal(listed.primaryGuide.checklist.title, "Ready to go");
   assert.equal(listed.primaryGuide.checklist.ready, true);
-  const checklist = readJSON(path.join(a.home, "bots", bot.id, "setup-state.json"));
+  // (Chief is listed as it's made; its kept checklist follows.)
+  const kept = path.join(a.home, "bots", bot.id, "setup-state.json");
+  await until(() => fs.existsSync(kept), "Chief's checklist was never kept.");
+  const checklist = readJSON(kept);
   assert.equal(checklist.onboardingDone, true);
   assert.equal(checklist.agentSignedIn, true);
   assert.equal(checklist.firstSessionRun, true);
@@ -258,7 +261,7 @@ test("a crash between making the update Chief and its receipt recovers without a
   let ask = a.connect(await process.ready());
   const bot = await primary(ask);
   const receipt = path.join(a.home, "run", "primary-bots", bot.id + ".json");
-  assert.ok(fs.existsSync(receipt));
+  await until(() => fs.existsSync(receipt), "Chief's receipt was never written.");
   await process.stop();
   fs.unlinkSync(receipt);
   process = a.start();
@@ -267,6 +270,26 @@ test("a crash between making the update Chief and its receipt recovers without a
   assert.equal(again.id, bot.id);
   assert.deepEqual((await ask("GET", "kuvo/bots")).json.bots.map(row => row.id), [bot.id]);
   assert.ok(fs.existsSync(receipt));
+});
+
+test("an unreadable deletion list neither stops the computer nor makes a decided Chief", { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  updated(a);
+  let process = a.start();
+  let ask = a.connect(await process.ready());
+  const bot = await primary(ask);
+  await until(() => fs.existsSync(path.join(a.home, "run", "primary-bots", bot.id + ".json")), "Chief's receipt was never written.");
+  await process.stop();
+  // Decided but not yet made, with a deletion list that can't be read.
+  fs.rmSync(path.join(a.home, "bots", bot.id), { recursive: true });
+  fs.unlinkSync(path.join(a.home, "run", "primary-bots", bot.id + ".json"));
+  write(path.join(a.home, "bots/deleted.json"), "{ not json");
+  process = a.start();
+  ask = a.connect(await process.ready());
+  const listed = (await ask("GET", "kuvo/bots")).json;
+  assert.deepEqual(listed.bots, []);
+  assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
 });
 
 async function joinAndWait(b, main, bot, leases, welcomed) {
@@ -512,14 +535,17 @@ test("an existing bot named Chief is kept and a new one is made on update", { ti
   write(path.join(folder, "MEMORY.md"), "# Chief's memory\n");
   fs.mkdirSync(path.join(folder, "workspace"), { recursive: true });
   a.agents.seed(session, { title: "Chief", directory: path.join(folder, "workspace"), metadata: { kuvo: { bot: id } } });
-  const kept = fs.readFileSync(path.join(folder, "bot.json"), "utf8");
+  const kept = readJSON(path.join(folder, "bot.json"));
   const process = a.start();
   const ask = a.connect(await process.ready());
   const bot = await primary(ask);
   assert.notEqual(bot.id, id);
   const listed = (await ask("GET", "kuvo/bots")).json;
   assert.ok(listed.bots.some(row => row.id === id && row.name === "Chief"));
-  assert.equal(fs.readFileSync(path.join(folder, "bot.json"), "utf8"), kept);
+  // (The user's bot as it was; the box's own job upgrade may add its job's newer form beside it.)
+  const now = readJSON(path.join(folder, "bot.json"));
+  for (const [field, value] of Object.entries(kept)) assert.deepEqual(now[field], value, field);
+  assert.equal(now.primarySetup, undefined);
   assert.equal(fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8"), "# Chief's memory\n");
 });
 

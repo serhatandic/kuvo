@@ -400,7 +400,16 @@ impl Bots {
                 kuvo_store::files::read_json(&self.inner.bots.join(id).join(CHECKLIST)).ok().flatten()
             }).flatten().filter(|state: &Value| state["formatVersion"] == 1);
             let state = kept.unwrap_or_else(|| {
-                self.checklist_state(&crate::wakes::folder::names(&self.inner.bots), &Value::Null)
+                let mut state = self.checklist_state(&crate::wakes::folder::names(&self.inner.bots), &Value::Null);
+                // (As the sweep keeps it: a Chief here made already past its getting-started
+                // steps has the needed ones done from the moment it's listed.)
+                let made_ready = key.is_none() && BotHere::read(&self.inner.bots, id)
+                    .is_some_and(|bot| bot.described.get("onboardingDone") == Some(&Value::Bool(true)));
+                if made_ready {
+                    state["agentSignedIn"] = json!(true);
+                    state["firstSessionRun"] = json!(true);
+                }
+                state
             });
             // (A sign-in under way is this computer's to know: Chief's, where it lives here.)
             let signing_in = key.is_none().then(|| self.inner.signing_in.get()?.until(kuvo_store::now_ms_u64())).flatten();
