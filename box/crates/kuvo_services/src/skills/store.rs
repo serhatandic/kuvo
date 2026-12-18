@@ -159,7 +159,7 @@ fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &m
             read_local_dir(&child, &rel, files, size, kind)?;
             continue;
         }
-        let file = dir.open_entry(&name).map_err(|error| match error.kind() {
+        let file = dir.open_entry_allowing_links(&name).map_err(|error| match error.kind() {
             io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied => {
                 SkillFailure::new(400, format!("Could not read skill folder: {error}")).because(SkillFailureReason::Unreadable)
             }
