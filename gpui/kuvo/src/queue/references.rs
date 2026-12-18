@@ -1,8 +1,8 @@
 use std::{ops::Range, rc::Rc, time::Duration};
 
-use gpui::{App, Context, ElementId, Focusable as _, SharedString, Window};
+use gpui::{App, Context, ElementId, Entity, Focusable as _, SharedString, Window};
 use kuvo_box::work_queue::{Item, Mention};
-use kuvo_ui::text_field::FieldLink;
+use kuvo_ui::{TextField, text_field::FieldLink};
 
 use super::{Act, QueueView, Shown};
 
@@ -67,10 +67,11 @@ impl QueueView {
         cx.notify();
     }
 
-    pub(super) fn refresh_draft_mentions(&mut self, cx: &mut Context<Self>) {
+    /// Asks the box which items the description being written in `field` names.
+    pub(super) fn refresh_draft_mentions(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) {
         self.suggestion_at = 0;
         self.suggestions_dismissed = false;
-        let text = self.body.read(cx).text().to_owned();
+        let text = field.read(cx).text().to_owned();
         if self.draft_mentions.0 == text || !text.contains('#') {
             if !text.contains('#') { self.draft_mentions = (text, Vec::new()); }
             self.tasks.remove("draft-mentions");
@@ -84,12 +85,13 @@ impl QueueView {
             return;
         }
         let client = self.client.clone();
+        let field = field.downgrade();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(140)).await;
             let typed = text.clone();
             let mentions = cx.background_executor().spawn(async move { client.work_item_mentions(&typed).unwrap_or_default() }).await;
             this.update(cx, |this, cx| {
-                if this.sheet_opened == opened && this.body.read(cx).text() == text {
+                if this.sheet_opened == opened && field.upgrade().is_some_and(|field| field.read(cx).text() == text) {
                     this.draft_mentions = (text, mentions);
                     cx.notify();
                 }
@@ -131,12 +133,14 @@ impl QueueView {
         })
     }
 
-    pub(super) fn open_reference(&mut self, id: String, cx: &mut Context<Self>) {
+    /// Opens item `id`'s page: over New Item, its draft waits behind it ("Back to draft").
+    pub fn open_reference(&mut self, id: String, cx: &mut Context<Self>) {
         if self.shown == Shown::Item(id.clone()) || self.saving { return; }
         if self.sheet.is_none() {
             self.act(Act::Open(id), cx);
             return;
         }
+        self.leave_writing(cx);
         if self.return_to_draft.is_none() {
             self.return_to_draft = Some((self.shown.clone(), self.whole.clone()));
         }

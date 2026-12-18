@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Work Queue item's title and description keep what you wrote for that item alone: leaving its page saves them, New Item and items opened from it have their own, a save answered after you've moved on says what happened on its own item, and words not saved yet are still there after Kuvo restarts.
 - A session's sidebar hover card shows a tinted state tile, its title, and a panel of rows for its folder, branch, changes, pull request, model and when it was updated.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.

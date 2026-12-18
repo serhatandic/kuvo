@@ -272,13 +272,21 @@ impl SentEdit {
     }
 }
 
-/// A question's text field is reused across pages. Leave each page in the waiting map
-/// so changing pages or closing a window never joins two answers or takes a draft away.
-pub(crate) fn question_words(key: &str, cx: &App) -> Option<String> {
+/// Words kept on their own under `key`, for a field that's refilled for other things (a question's on
+/// each page, an item's title): left in the waiting map, so changing what it shows or closing a window
+/// never joins two drafts or takes one away.
+pub(crate) fn words(key: &str, cx: &App) -> Option<String> {
     Some(cx.try_global::<Unsent>()?.waits.get(key)?.written.words.clone())
 }
 
-pub(crate) fn keep_question(key: String, words: &str, cx: &mut App) {
+/// The first words kept under a key starting with `prefix`: the rest of the key, and the words.
+pub(crate) fn words_under(prefix: &str, cx: &App) -> Option<(String, String)> {
+    let waits = &cx.try_global::<Unsent>()?.waits;
+    let (key, kept) = waits.range(prefix.to_owned()..).next().filter(|(key, _)| key.starts_with(prefix))?;
+    Some((key[prefix.len()..].to_owned(), kept.written.words.clone()))
+}
+
+pub(crate) fn keep_words(key: String, words: &str, cx: &mut App) {
     if !kept(cx) {
         return;
     }
@@ -294,8 +302,9 @@ pub(crate) fn keep_question(key: String, words: &str, cx: &mut App) {
     changed(cx);
 }
 
-/// Only a successful list of pending asks or a confirmed answer retires a card.
-pub(crate) fn forget_questions(scope: &str, pending: impl Fn(&str) -> bool, cx: &mut App) {
+/// Forgets what's kept under keys starting with `scope`, but those still `pending`. (Only a
+/// successful list of pending asks or a confirmed answer retires a question's card.)
+pub(crate) fn forget_words(scope: &str, pending: impl Fn(&str) -> bool, cx: &mut App) {
     if !kept(cx) {
         return;
     }

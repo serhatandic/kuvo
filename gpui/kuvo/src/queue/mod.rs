@@ -310,7 +310,8 @@ pub struct QueueView {
     sheet_error: Option<String>,
     /// Which opening of a sheet this is: an answer is its own opening's, never a later one's.
     sheet_opened: u64,
-    /// The sheets' fields, made once: an item's title and description, a label's name.
+    /// The sheets' fields, made once: New Item's title and description, a label's name. (An item's
+    /// page has fields of its own, `pages`.)
     title: Entity<TextField>,
     body: Entity<TextField>,
     body_composer: Entity<crate::composer::Composer>,
@@ -323,6 +324,9 @@ pub struct QueueView {
     relation_picker: Option<relations::Picker>,
     /// An item's page: where it walks, and what's being written on it.
     page: item_page::Page,
+    /// Each item's title and description on its page, by its id: the shown item's, and any other
+    /// whose words aren't saved yet.
+    pages: HashMap<String, item_page::ItemWords>,
     page_scroll: ScrollHandle,
     name: Entity<TextField>,
     /// What New Item's chips say.
@@ -411,7 +415,7 @@ impl QueueView {
             cx.subscribe(&body, |this: &mut QueueView, _, event: &TextFieldEvent, cx| {
                 match event {
                     TextFieldEvent::Cancel => this.close_sheet(cx),
-                    TextFieldEvent::Changed => this.refresh_draft_mentions(cx),
+                    TextFieldEvent::Changed => this.refresh_draft_mentions(&this.body.clone(), cx),
                     _ => {}
                 }
             }),
@@ -461,6 +465,7 @@ impl QueueView {
             return_to_draft: None,
             relation_picker: None,
             page: item_page::Page::default(),
+            pages: HashMap::new(),
             page_scroll: ScrollHandle::new(),
             name,
             draft: Draft::default(),
@@ -512,14 +517,16 @@ impl QueueView {
         &self.search
     }
 
-    /// The description composer, including its shared attachment draft.
+    /// The description composer being written in now, with its files: the shown item's page's, or
+    /// New Item's.
     pub fn item_composer(&self) -> &Entity<crate::composer::Composer> {
-        &self.body_composer
+        self.page_words().map_or(&self.body_composer, |words| &words.composer)
     }
 
-    /// The fields an item is written in: its title and its description.
+    /// The fields an item is written in now, its title and its description: the shown item's
+    /// page's, or New Item's while its sheet is up.
     pub fn item_fields(&self) -> (&Entity<TextField>, &Entity<TextField>) {
-        (&self.title, &self.body)
+        self.page_words().map_or((&self.title, &self.body), |words| (&words.title, &words.body))
     }
 
     /// The field a label is named in.
@@ -686,11 +693,6 @@ impl QueueView {
         self.search(cx);
     }
 
-    /// The page's line saying a save was refused as the item changed meanwhile, if it shows.
-    pub fn changed_meanwhile(&self) -> bool {
-        self.page.meanwhile.is_some()
-    }
-
     /// Asks the box for the view narrowed by what's typed and the filters on. One at a time: what
     /// narrows it when an answer comes is asked next (so words typed quickly are a request for the
     /// first and one for the last, not one a letter), and an answer is only ever taken for what
@@ -745,6 +747,8 @@ impl QueueView {
             _ => Shown::List(Scope::All),
         };
         if self.shown != shown {
+            // (What's being written on the page it leaves is saved, for its own item.)
+            self.leave_writing(cx);
             if let Shown::List(scope) = &shown {
                 self.scope = scope.clone();
             }
@@ -1271,6 +1275,8 @@ impl QueueView {
                 self.change(&item, move |client| client.restore_work_item(&asked), cx);
             }
             Act::New if self.return_to_draft.is_none() => {
+                // (What's being written on the page under it is saved, as leaving it does.)
+                self.leave_writing(cx);
                 self.title.update(cx, |field, cx| field.set_text("", cx));
                 // (Files go with a new one where this computer keeps them.)
                 let attaching = self.client.gate().has("work-queue.attachments");
@@ -1483,7 +1489,8 @@ impl QueueView {
         if self.saving {
             return;
         }
-        if self.sheet.is_some() {
+        // (New Item's own fields: nothing else is written in them.)
+        if self.sheet == Some(Sheet::New) {
             self.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
             // (What's left in them isn't a person's any more: they let it go, or it was made.)
             for field in [&self.title, &self.body] {

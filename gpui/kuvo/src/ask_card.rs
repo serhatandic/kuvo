@@ -317,7 +317,7 @@ impl AskCard {
         }).collect();
         // (Nor against one its box says isn't all there is: what's missing may still wait.)
         if let Some(scope) = &self.scope && asks.unreadable.is_none() && !asks.asks.contains(&Ask::Unknown) {
-            crate::unsent::forget_questions(scope, |key| self.prefixes.values().any(|prefix| key.starts_with(prefix)), cx);
+            crate::unsent::forget_words(scope, |key| self.prefixes.values().any(|prefix| key.starts_with(prefix)), cx);
         }
         if let Some(group) = group {
             asks.asks.retain(|ask| ask.group() == Some(group));
@@ -384,7 +384,7 @@ impl AskCard {
         let Some(asked) = self.shown_question().filter(|asked| asked.custom) else { return };
         let Some(prefix) = self.saved_prefix() else { return };
         let words = self.drafts.get(&asked.key).map_or("", |draft| draft.written.as_str());
-        crate::unsent::keep_question(format!("{prefix}{}", self.question), words, cx);
+        crate::unsent::keep_words(format!("{prefix}{}", self.question), words, cx);
     }
 
     fn key_offer(&self) -> Option<kuvo_box::asks::AddItem> {
@@ -404,7 +404,7 @@ impl AskCard {
         self.drafts.clear();
         if let (Some(Ask::Question(question)), Some(prefix)) = (self.shown(), self.saved_prefix()) {
             self.drafts = question.questions.iter().enumerate().filter(|(_, asked)| asked.custom).filter_map(|(index, asked)| {
-                let written = crate::unsent::question_words(&format!("{prefix}{index}"), cx)?;
+                let written = crate::unsent::words(&format!("{prefix}{index}"), cx)?;
                 Some((asked.key.clone(), QuestionDraft { written, ..Default::default() }))
             }).collect();
         }
@@ -481,7 +481,7 @@ impl AskCard {
 
     fn drop_ask(&mut self, ask: &str, cx: &mut Context<Self>) {
         if let Some(prefix) = self.prefixes.remove(ask) && self.scope.is_some() {
-            crate::unsent::forget_questions(&prefix, |_| false, cx);
+            crate::unsent::forget_words(&prefix, |_| false, cx);
         }
         let before = self.asks.len();
         self.asks.retain(|each| each.id() != ask);
@@ -1142,12 +1142,12 @@ mod tests {
             card.take_for(read(serde_json::json!({ "asks": [question] })), Some("grp_blog"), cx);
             assert!(!card.is_asking(), "not this chat's");
             let key = format!("{}0", card.prefixes["frm_cms"]);
-            crate::unsent::keep_question(key.clone(), "half an answer", cx);
+            crate::unsent::keep_words(key.clone(), "half an answer", cx);
             card.take_for(read(serde_json::json!({ "asks": [question] })), Some("grp_blog"), cx);
             card.take_for(read(serde_json::json!({ "asks": [], "unreadable": "Couldn't read the vault's requests." })), Some("grp_blog"), cx);
-            assert_eq!(crate::unsent::question_words(&key, cx).as_deref(), Some("half an answer"));
+            assert_eq!(crate::unsent::words(&key, cx).as_deref(), Some("half an answer"));
             card.take_for(read(serde_json::json!({ "asks": [] })), Some("grp_blog"), cx);
-            assert_eq!(crate::unsent::question_words(&key, cx), None, "a whole list without it: it's over");
+            assert_eq!(crate::unsent::words(&key, cx), None, "a whole list without it: it's over");
         });
     }
 }
