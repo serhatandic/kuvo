@@ -269,66 +269,87 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
             crate::session_move::check_action(
                 &crate::session_move::action_state(&engine, &id).await?,
             )?;
-            let _turn = call
+            let turn = call
                 .cancel
                 .run_until_cancelled(engine.note_turn(&id))
                 .await
                 .ok_or_else(|| cancelled("deleted"))?;
-            crate::session_move::check_action(
-                &crate::session_move::action_state(&engine, &id).await?,
-            )?;
-            // (As it was read with its side chats and whether any is at work, as Storage does.)
-            let whole = given.get("was").is_some_and(|was| was.get("running").is_some());
-            if whole && let Some(source) = engine.agent_sessions.get() {
-                // (One of OpenCode's older ones is taken in before it's compared, and deleted.)
-                source.prepare_archive(&id).await.map_err(|error| undeleted(&error))?;
-            }
-            if let Some((source, header)) = engine.agent_session(&id).await? {
-                let session: Session = typed(Value::Object(header))?;
-                session.check_independent()?;
-                if given.contains_key("was") {
-                    let confirm = confirmation::one(&engine, &session).await?;
-                    let mut beside = confirmation::Beside::default();
-                    if whole {
-                        let rows = crate::session_list::agent_rows(&engine).await.ok_or_else(|| {
-                            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents aren't answering.")
-                        })?;
-                        beside = confirmation::Beside::of(&rows, &id);
-                    }
-                    let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
-                    check_was(&given, &session, Some(confirmation::as_read(&session, &confirm, running, &beside)))?;
-                    if whole {
-                        // (Never one at work, whatever was read.)
-                        if running || beside.running {
-                            return Err(stale());
-                        }
-                        delete_as_read(&engine, source.as_ref(), &call.cancel, &session, beside.changed).await?;
-                        return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
-                    }
-                }
-                // (Its side chats first: stopped partway, it's still there to delete again, and
-                // none is left without it.)
-                delete_sides(&engine, Some(&list), &id).await;
-                let deleted = source.delete(&id).await.map_err(|error| undeleted(&error))?;
-                if !deleted && given.contains_key("was") {
-                    return Err(stale());
-                }
-                forget(&engine, &id).await;
-                return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
-            }
-            // (One that isn't here is gone already, unless the client read it as it was: side
-            // chats it left are taken now.)
-            if given.contains_key("was") {
-                return Err(stale());
-            }
-            delete_sides(&engine, Some(&list), &id).await;
-            if let Err(error) = engine.queues.discard(&id).await {
-                eprintln!("Removing the deleted conversation's saved queue: {error}");
-            }
-            engine.deleted_attachments(&id).await;
-            Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
+            // From here it goes on if the caller leaves: cut short between the agents letting
+            // their conversations go and getting them back, they'd stay closed until a restart,
+            // and the queue would take messages for one that's gone. (A wait for a side chat's
+            // turn still ends with the caller, before anything is decided.)
+            let cancel = call.cancel.clone();
+            tokio::spawn(async move {
+                let _turn = turn;
+                delete_held(engine, list, id, given, cancel).await
+            })
+            .await
+            .map_err(|_| cancelled("deleted"))?
         }
     });
+}
+
+/// The rest of a delete, with the conversation's turn held.
+async fn delete_held(
+    engine: Engine,
+    list: crate::LocalSessions,
+    id: String,
+    given: Map<String, Value>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<RouteReply<delete::Spec>, Refusal> {
+    crate::session_move::check_action(
+        &crate::session_move::action_state(&engine, &id).await?,
+    )?;
+    // (As it was read with its side chats and whether any is at work, as Storage does.)
+    let whole = given.get("was").is_some_and(|was| was.get("running").is_some());
+    if whole && let Some(source) = engine.agent_sessions.get() {
+        // (One of OpenCode's older ones is taken in before it's compared, and deleted.)
+        source.prepare_archive(&id).await.map_err(|error| undeleted(&error))?;
+    }
+    if let Some((source, header)) = engine.agent_session(&id).await? {
+        let session: Session = typed(Value::Object(header))?;
+        session.check_independent()?;
+        if given.contains_key("was") {
+            let confirm = confirmation::one(&engine, &session).await?;
+            let mut beside = confirmation::Beside::default();
+            if whole {
+                let rows = crate::session_list::agent_rows(&engine).await.ok_or_else(|| {
+                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents aren't answering.")
+                })?;
+                beside = confirmation::Beside::of(&rows, &id);
+            }
+            let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
+            check_was(&given, &session, Some(confirmation::as_read(&session, &confirm, running, &beside)))?;
+            if whole {
+                // (Never one at work, whatever was read.)
+                if running || beside.running {
+                    return Err(stale());
+                }
+                delete_as_read(&engine, source.as_ref(), &cancel, &session, beside.changed).await?;
+                return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
+            }
+        }
+        // (Its side chats first: stopped partway, it's still there to delete again, and
+        // none is left without it.)
+        delete_sides(&engine, Some(&list), &id).await;
+        let deleted = source.delete(&id).await.map_err(|error| undeleted(&error))?;
+        if !deleted && given.contains_key("was") {
+            return Err(stale());
+        }
+        forget(&engine, &id).await;
+        return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
+    }
+    // (One that isn't here is gone already, unless the client read it as it was: side
+    // chats it left are taken now.)
+    if given.contains_key("was") {
+        return Err(stale());
+    }
+    delete_sides(&engine, Some(&list), &id).await;
+    if let Err(error) = engine.queues.discard(&id).await {
+        eprintln!("Removing the deleted conversation's saved queue: {error}");
+    }
+    engine.deleted_attachments(&id).await;
+    Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
 }
 
 /// Delete `session` and its side chats `sides` (each with when it was last changed), all of them or

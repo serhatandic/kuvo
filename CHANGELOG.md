@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Deleting a conversation in Storage finishes once it has begun, even if the app disconnects partway, instead of leaving the conversation closed until Kuvo restarts.
 - After paying for a sandbox, the browser tab shows "Payment received." and says the sandbox is getting ready in Kuvo, instead of a missing page.
 - A sandbox's exported data comes as its archives and a README that names no hosting service, each file checked as it downloads; any file that can't be checked fails the whole export instead of leaving a partial one.
 - Resubscribe on the banner over a conversation with an ended sandbox now brings back that sandbox, as its page's Resubscribe does, instead of only opening Plans.

@@ -868,6 +868,31 @@ async fn what_reaches_the_queue_while_a_delete_is_decided_is_kept_or_refused_nev
     assert!(super::locked(&engine.queues.leaving).is_empty());
 }
 
+/// A caller that leaves once a delete is being decided doesn't cut it short: the conversation and
+/// its side chat still go, and what reaches their queues after is refused, not kept for nothing.
+#[tokio::test]
+async fn a_delete_whose_caller_leaves_while_it_is_decided_still_finishes() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Deciding::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let decide = agents.next();
+    let was = as_read(&dispatcher).await;
+    let path = format!("kuvo/sessions/{SESSION}");
+    tokio::select! {
+        _ = call(&dispatcher, Method::DELETE, &path, was) => panic!("it was answered before it was decided"),
+        reached = tokio::time::timeout(Duration::from_secs(30), agents.reached.notified()) => reached.expect("the delete never reached the agents"),
+    }
+    // (The caller is gone: its call was dropped with the select.)
+    let late = [SIDE, SESSION].map(|session| reserves(&engine, session));
+    assert!(decide.send(true).is_ok(), "the delete was dropped with its caller");
+    for (late, session) in late.into_iter().zip([SIDE, SESSION]) {
+        let taken = tokio::time::timeout(Duration::from_secs(30), late).await.expect("the queue was never let go of").unwrap();
+        assert!(taken.is_err(), "{session}: a message was taken for a conversation that's going");
+    }
+    assert!(agents.gone.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// A message waiting in the box's queue keeps the conversation and its side chats, whichever of
 /// them it's for: the delete never gets to the agents.
 #[tokio::test]
