@@ -48,6 +48,16 @@ fn public_feed(releases: &str, version: Option<&str>, past: bool) -> String {
     )
 }
 
+/// Where Kuvo's releases are for this home: GitHub's, or in a scratch home a test's stand-in
+/// (`KUVO_TEST_RELEASES`; none where the test names only a feed).
+pub(crate) fn releases(home: &Home) -> Option<String> {
+    if crate::prepare_command::is_scratch(home).ok()? {
+        std::env::var("KUVO_TEST_RELEASES").ok()
+    } else {
+        Some(RELEASES.to_owned())
+    }
+}
+
 const CHECK: Duration = Duration::from_secs(300);
 const FEED: &str = "keeper-feed.json";
 const FEED_FAILURE: &str = "keeper-feed-failure.json";

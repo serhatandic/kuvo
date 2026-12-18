@@ -102,6 +102,48 @@ pub fn feed_name(past: bool) -> &'static str {
     if past { CURRENT_FEED } else { GATEWAY_FEED }
 }
 
+/// What a computer that runs `running` gives an older one it brings up to date (a released machine,
+/// over SSH): its own release where that's box/1, as before; where it's past 0.8.0 (box/2, which the
+/// older one refuses), 0.8.0's own, read from 0.8.0's tag and checked. The older one then goes on
+/// from 0.8.0 by itself, as every computer does.
+pub async fn for_older(
+    home: &Home,
+    running: &fleet::Candidate,
+    keys: &[String],
+    fetcher: &fleet::Fetcher,
+) -> io::Result<fleet::Candidate> {
+    if running.requires().is_none() {
+        return Ok(running.clone());
+    }
+    let releases = crate::updater::releases(home)
+        .ok_or_else(|| io::Error::other("This computer doesn't know where Kuvo's releases are."))?;
+    stone_from(&releases, keys, fetcher).await
+}
+
+/// 0.8.0's own signed record, from its tag under `releases`: a shared Rust release of 0.8.0 exactly.
+async fn stone_from(
+    releases: &str,
+    keys: &[String],
+    fetcher: &fleet::Fetcher,
+) -> io::Result<fleet::Candidate> {
+    let url = format!(
+        "{}/download/v{STONE}/{RELEASE_RECORD}",
+        releases.trim_end_matches('/')
+    );
+    let stone = fetcher
+        .check(&url, keys)
+        .await?
+        .ok_or_else(|| io::Error::other(format!("Kuvo {STONE} couldn't be found to give this computer first.")))?
+        .into_shared()?;
+    if stone.version() != STONE || stone.requires().is_some() {
+        return Err(io::Error::other(format!(
+            "Kuvo {STONE}'s tag holds another release ({}).",
+            stone.version()
+        )));
+    }
+    Ok(stone)
+}
+
 /// The name of `version`'s own signed record on its own tag.
 pub fn release_record(version: &str) -> &'static str {
     if version_order(version).is_some() && version_order(version) >= version_order(STONE) {
@@ -358,6 +400,65 @@ mod tests {
         assert!(refused(&|body| { body.as_object_mut().unwrap().remove("launch"); }), "box/2 is only Rust");
         assert!(refused(&|body| body["kuvo"] = BOX1.into()), "box/1 with requires");
         assert!(refused(&|body| body["kuvo"] = "box/3".into()), "a format to come");
+    }
+
+    /// GitHub's releases, stood in on this computer: `files` by path, anything else not found.
+    fn releases(files: Vec<(&'static str, String)>) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/releases", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let path = line.split(' ').nth(1).unwrap_or_default();
+                let answer = match files.iter().find(|(name, _)| *name == path) {
+                    Some((_, body)) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                };
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        address
+    }
+
+    /// A released machine (0.7.2, beta.1) takes 0.8.0 and nothing newer: a computer past 0.8.0 that
+    /// brings it up to date over SSH gives it 0.8.0's own signed release, from 0.8.0's tag, never its
+    /// own; one before gives its own, as before.
+    #[tokio::test]
+    async fn a_computer_past_0_8_0_gives_an_older_one_0_8_0_not_its_own() {
+        use super::{for_older, stone_from};
+        use crate::fleet::{Candidate, Fetcher};
+        let fetcher = Fetcher::default();
+        let (_dir, home) = fresh();
+
+        // Its own release is box/1 (0.8.0 or before): that, with nothing read.
+        let own = Candidate::verify(signed(&body(BOX1, "0.8.0", RUST)), &keys()).unwrap();
+        let given = for_older(&home, &own, &keys(), &fetcher).await.unwrap();
+        assert_eq!(given.envelope(), own.envelope());
+
+        // Past 0.8.0 (box/2): never its own (here, with no releases named, nothing at all).
+        let newer = Candidate::verify(signed(&body(BOX2, "0.8.1", RUST)), &keys()).unwrap();
+        assert!(for_older(&home, &newer, &keys(), &fetcher).await.is_err(), "not its own release");
+
+        // 0.8.0's own record on its tag.
+        let stone = signed(&body(BOX1, "0.8.0", "ef"));
+        let address = releases(vec![("/releases/download/v0.8.0/boxes-release.json", stone.clone())]);
+        let given = stone_from(&address, &keys(), &fetcher).await.unwrap();
+        assert_eq!((given.version(), given.envelope()), ("0.8.0", stone.as_str()));
+
+        // Anything else there is refused: another version, a box/2 release, a key this computer doesn't
+        // trust, or nothing.
+        for (record, trusted) in [
+            (signed(&body(BOX1, "0.8.0-beta.66", "ef")), keys()),
+            (signed(&body(BOX2, "0.8.0", "ef")), keys()),
+            (stone.clone(), vec![STANDARD.encode(SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes())]),
+        ] {
+            let address = releases(vec![("/releases/download/v0.8.0/boxes-release.json", record)]);
+            assert!(stone_from(&address, &trusted, &fetcher).await.is_err());
+        }
+        assert!(stone_from(&releases(Vec::new()), &keys(), &fetcher).await.is_err(), "not published");
     }
 
     #[test]

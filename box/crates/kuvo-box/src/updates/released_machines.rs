@@ -226,7 +226,10 @@ async fn upgrade(
     let Some(target) = with_saved_machine(home, destination, probe).await? else {
         return Ok(Step::Nothing);
     };
+    // It takes 0.8.0 first: where this computer runs a release past it, it gives 0.8.0's own, and the
+    // machine goes on from there by itself (kuvo_keeper::stone::for_older).
     // A slow release download must never keep the account reserved.
+    let release = kuvo_keeper::stone::for_older(home, release, &fleet::trusted_keys(home), fetcher).await?;
     let media = release.installer_media(home, target, fetcher).await?;
     with_saved_machine(home, destination, async |machine| {
         if probe(machine).await? != Some(target)
