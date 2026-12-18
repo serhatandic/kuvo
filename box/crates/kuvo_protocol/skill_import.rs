@@ -7,14 +7,15 @@ use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let state = json!({"oneOf":[
-        {"literal":"ready"},{"literal":"linked"},{"literal":"tooLarge"},{"literal":"containsLink"},{"literal":"unreadable"}
+        {"literal":"linked"},{"literal":"tooLarge"},{"literal":"containsLink"},{"literal":"unreadable"}
     ]});
     let skill = json!({"object":{
         "id":"string","name":"string","description":"string","synced":"bool",
-        "clash":"bool","alternative?":"string","state?":state
+        "clash":"bool","alternative?":"string"
     }});
+    let blocked = json!({"object":{"name":"string","state":state}});
     let agent = json!({"object":{
-        "id":"string","title":"string","skills":{"list":skill}
+        "id":"string","title":"string","skills":{"list":skill},"blocked?":{"list":blocked}
     }});
     let scan = json!({"object":{"agents":{"list":agent}}});
     let pick = json!({"object":{"agent":"string","skill":"string","choice?":"string"}});

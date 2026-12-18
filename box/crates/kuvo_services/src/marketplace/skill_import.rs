@@ -497,8 +497,12 @@ impl MarketplaceService {
             .into_iter()
             .map(|agent| {
                 let id = agent.kind.name();
-                let skills: Vec<Value> = agent
+                let title = agent.kind.display_name();
+                let (skills, blocked): (Vec<_>, Vec<_>) = agent
                     .skills
+                    .into_iter()
+                    .partition(|skill| skill.state == ImportState::Ready);
+                let skills: Vec<Value> = skills
                     .into_iter()
                     .map(|skill| {
                         let clash = existing.contains(&skill.name);
@@ -508,7 +512,6 @@ impl MarketplaceService {
                             "description": skill.description,
                             "synced": skill.synced,
                             "clash": clash,
-                            "state": skill.state.as_str(),
                         });
                         if clash {
                             value["alternative"] = json!(alternative_name(&skill.name, id, &existing));
@@ -516,7 +519,11 @@ impl MarketplaceService {
                         value
                     })
                     .collect();
-                json!({ "id": id, "title": agent.kind.display_name(), "skills": skills })
+                let blocked: Vec<Value> = blocked
+                    .into_iter()
+                    .map(|skill| json!({ "name": skill.name, "state": skill.state.as_str() }))
+                    .collect();
+                json!({ "id": id, "title": title, "skills": skills, "blocked": blocked })
             })
             .collect();
         (200, json!({ "agents": agents }))
@@ -846,6 +853,28 @@ mod tests {
         assert_eq!(states.get("many-files"), Some(&ImportState::TooLarge));
         assert_eq!(states.get("big-file"), Some(&ImportState::TooLarge));
         assert_eq!(states.get("real-skill"), Some(&ImportState::Ready));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scan_puts_cannot_import_skills_in_blocked_not_skills() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let outside = tmp.path().join("outside");
+        write_skill(&outside.join("linked-notes"), "linked-notes", "Linked", &[]);
+        let root = tmp.path().join("home/.cursor/skills");
+        write_skill(&root.join("real-notes"), "real-notes", "Real", &[]);
+        symlink(outside.join("linked-notes"), root.join("linked-notes")).unwrap();
+        let (status, scanned) = scan(&svc).await;
+        assert_eq!(status, 200, "{scanned}");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        assert_eq!(
+            cursor["skills"].as_array().unwrap().iter().map(|skill| skill["id"].as_str()).collect::<Vec<_>>(),
+            [Some("real-notes")]
+        );
+        assert!(cursor["skills"][0].get("state").is_none());
+        assert_eq!(cursor["blocked"], json!([{ "name": "linked-notes", "state": "linked" }]));
     }
 
     #[cfg(unix)]
