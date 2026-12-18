@@ -1114,6 +1114,7 @@ pub(super) fn awake_millis() -> io::Result<i64> {
     if unsafe { libc::clock_gettime(clock, time.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: clock_gettime succeeded above, so the timespec is initialized.
     let time = unsafe { time.assume_init() };
     Ok((time.tv_sec as i64).saturating_mul(1000) + (time.tv_nsec as i64 / 1_000_000))
 }

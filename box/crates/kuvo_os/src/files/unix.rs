@@ -409,6 +409,16 @@ impl super::PinnedDirectory {
         single_file(openat(&self.handle, name, flags, Mode::empty())?.into())
     }
 
+    /// Open a direct child for reading where a hard-linked file is allowed.
+    pub fn open_entry_allowing_links(&self, name: &str) -> io::Result<File> {
+        use rustix::fs::{Mode, OFlags, openat};
+        if Path::new(name).file_name() != Some(name.as_ref()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        single_file_allowing_links(openat(&self.handle, name, flags, Mode::empty())?.into())
+    }
+
     pub fn open_file(&self, name: &str) -> io::Result<File> {
         use rustix::fs::{Mode, OFlags, openat};
         self.check_child(name)?;
@@ -461,9 +471,22 @@ pub fn open_payload_in(folder: &Path, name: &str) -> io::Result<File> {
 }
 
 fn single_file(file: File) -> io::Result<File> {
+    single_file_with(file, false)
+}
+
+fn single_file_allowing_links(file: File) -> io::Result<File> {
+    single_file_with(file, true)
+}
+
+fn single_file_with(file: File, allow_hard_links: bool) -> io::Result<File> {
     let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Managed payload is not a regular file"));
+    if !meta.is_file() || (!allow_hard_links && meta.nlink() != 1) {
+        let message = if allow_hard_links {
+            "Managed payload is not a regular file"
+        } else {
+            "Managed payload is not a regular file with one link"
+        };
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
     Ok(file)
 }

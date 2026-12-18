@@ -13,9 +13,10 @@ use gpui::{AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
 use kuvo_box::models::{ModelState, effort_title};
 use kuvo_box::sessions::{Pull, PullState};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole,
+    ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     anchor::{Placement, Popover},
-    theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, space},
+    status_dot,
+    theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
 
 use crate::session_menu::session_from_row_key;
@@ -202,82 +203,147 @@ pub fn slot(session: &str, pull: Option<&Pull>, row_bg: Option<Hsla>, cx: &App) 
 /// What a card says of a session.
 pub struct Seen<'a> {
     pub session: &'a str,
+    pub title: &'a str,
+    /// The computer it runs on, as its row names it.
+    pub computer: &'a str,
     pub running: bool,
     pub asked: bool,
-    /// Since when it's been still, as a row says it (`20m`); none while it's at work.
-    pub since: Option<String>,
     pub folder: Option<&'a str>,
     pub branch: Option<&'a str>,
     pub pull: Option<&'a Pull>,
     pub model: Option<&'a Model>,
+    /// When it last changed, in the sidebar's relative words (`5h ago`).
+    pub updated: Option<&'a str>,
 }
 
-/// The card beside a row: where the session stands (a pill) and since when; its folder, branch and
-/// model; then its pull request, as one line, and one quiet line for each other thing it says.
+/// A pull request's repository as `owner/repo`, read from its GitHub page.
+fn repo_from_url(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let (_, path) = rest.split_once('/')?;
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if !parts.any(|part| part == "pull") {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// The word for a pull request's state, as GitHub names it. None for a state a newer computer
+/// names that this doesn't know.
+fn state_word(state: PullState) -> Option<&'static str> {
+    match state {
+        PullState::Draft => Some("draft"),
+        PullState::Merged => Some("merged"),
+        PullState::Closed => Some("closed"),
+        PullState::WaitingReview | PullState::Running | PullState::ChangesRequested | PullState::Approved | PullState::Failing | PullState::Conflicts => Some("open"),
+        PullState::Unknown => None,
+    }
+}
+
+/// The glyph and colour of a session with no pull request to say where it stands.
+fn state_mark(running: bool, asked: bool, cx: &App) -> (IconName, Hsla) {
+    let c = &cx.theme().colors;
+    if asked {
+        (IconName::Question, c.warning)
+    } else if running {
+        (IconName::Activity, c.accent)
+    } else {
+        (IconName::Message, c.text_muted)
+    }
+}
+
+/// The card beside a row: a header with a tinted tile of its state glyph, its title and where it
+/// is; then an inset panel of label/value rows for what's known: folder, branch, changes, pull
+/// request, model and when it last changed.
 pub fn card(seen: Seen, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let c = theme.colors.clone();
     let display = seen.pull.and_then(|pull| pull.display.as_ref());
-    let (pill, tone) = if seen.asked {
-        ("Waiting on you", Some(c.warning))
+    let pull_state = display.map(|display| display.state);
+    let session_state = if seen.asked {
+        "Waiting on you"
     } else if seen.running {
-        ("At work", None)
-    } else if display.is_some_and(|display| display.state == PullState::Approved) {
-        // (The computer's own words for it.)
-        (display.map_or("Ready to merge", |display| display.words.as_str()), Some(c.success))
+        "At work"
     } else {
-        ("Idle", None)
+        "Idle"
     };
-    let (pill_bg, pill_fg) = match tone {
-        Some(tone) => {
-            let bg = c.elevated.blend(tone.opacity(0.16));
-            (bg, ensure_minimum_contrast(tone, bg, APCA_FAINT + 15.))
+    let (state_glyph, state_tint) = match pull_state.and_then(glyph) {
+        Some(shade) => (shade, tint(pull_state.unwrap_or(PullState::Unknown), cx)),
+        None => state_mark(seen.running, seen.asked, cx),
+    };
+    let tile_bg = c.elevated.blend(state_tint.opacity(0.16));
+    let glyph_color = ensure_minimum_contrast(state_tint, tile_bg, APCA_MARK);
+    let detail = match seen.pull {
+        Some(pull) => {
+            let mut line = match pull.url.as_deref().and_then(repo_from_url) {
+                Some(repo) => format!("{repo}#{}", pull.number),
+                None => format!("#{}", pull.number),
+            };
+            if let Some(word) = pull_state.and_then(state_word) {
+                line.push_str(" · ");
+                line.push_str(word);
+            }
+            line
         }
-        None => (c.elevated.blend(c.hover), c.text_muted),
+        None => format!("{} · {session_state}", seen.computer),
     };
-    let since = match (seen.running, seen.since.as_deref()) {
-        (true, _) => "now".to_owned(),
-        (false, Some("now")) => "now".to_owned(),
-        (false, Some(since)) => format!("{since} ago"),
-        (false, None) => String::new(),
-    };
-    let line = |mark: AnyElement, words: AnyElement| {
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .min_w_0()
-            .child(div().flex().flex_none().items_center().justify_center().size(IconSize::Nav.pixels()).child(mark))
-            .child(words)
-            .into_any_element()
-    };
-    let icon = |name: IconName| Icon::new(name).size(IconSize::Nav).color(c.icon).into_any_element();
-    let text = |kind: &str, words: &str| {
-        let selector = format!("session-card-{kind}-{words}");
-        div().debug_selector(move || selector).min_w_0().truncate().text_color(c.text).child(words.to_owned()).into_any_element()
-    };
-    let model_line = seen.model.map(|model| {
-        let mark = model
-            .service
-            .as_deref()
-            .and_then(kuvo_ui::icon::provider_mark)
-            .map(|(service, path)| kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(kuvo_ui::icon::mark_color(service).unwrap_or(c.icon)).into_any_element())
-            .unwrap_or_else(|| icon(IconName::Bolt));
-        let words = div()
-            .flex()
-            .min_w_0()
-            .gap(space::S1_5)
-            .child({
-                let selector = format!("session-card-model-{}", model.name);
-                div().debug_selector(move || selector).min_w_0().truncate().text_color(c.text).child(model.name.clone())
-            })
-            .children(model.effort.clone().map(|effort| div().flex_none().text_color(c.text_faint).child(effort)))
-            .into_any_element();
-        line(mark, words)
-    });
+    let panel_bg = c.elevated.blend(c.selected);
+    let chip_bg = c.element_raised;
+    let title_text = seen.title.to_owned();
+    let title_selector = format!("session-card-title-{}", seen.title);
+    let detail_selector = format!("session-card-subtitle-{detail}");
+    let header = div()
+        .debug_selector(|| "session-card-header".into())
+        .flex()
+        .items_center()
+        .gap(space::S3)
+        .w_full()
+        .min_w_0()
+        .px(space::S3)
+        .pt(space::S2)
+        .pb(space::S4)
+        .child(
+            div()
+                .debug_selector(|| "session-card-tile".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded(radius::NAV)
+                .bg(tile_bg)
+                .child(Icon::new(state_glyph).size(IconSize::Card).color(glyph_color)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(space::S0_5)
+                .child(
+                    div()
+                        .debug_selector(move || title_selector)
+                        .text_role(TextRole::RowTitle)
+                        .text_color(c.text)
+                        .min_w_0()
+                        .truncate()
+                        .child(title_text),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || detail_selector)
+                        .text_role(TextRole::RowDetail)
+                        .text_color(c.text_muted)
+                        .min_w_0()
+                        .truncate()
+                        .child(detail),
+                ),
+        );
 
-    let red = ensure_minimum_contrast(c.danger, c.elevated, APCA_FAINT + 15.);
-    let green = ensure_minimum_contrast(c.success, c.elevated, APCA_FAINT + 15.);
+    let red = ensure_minimum_contrast(c.danger, panel_bg, APCA_FAINT + 15.);
+    let green = ensure_minimum_contrast(c.success, panel_bg, APCA_FAINT + 15.);
     let words_color = |state: PullState| match state {
         PullState::Draft | PullState::WaitingReview | PullState::Unknown => c.text_muted,
         PullState::Running | PullState::ChangesRequested => c.warning_text,
@@ -285,76 +351,191 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
         PullState::Failing | PullState::Conflicts | PullState::Closed => red,
         PullState::Merged => c.art.parts[3],
     };
-    let pull_line = seen.pull.zip(display).and_then(|(pull, display)| {
-        let mark = Icon::new(glyph(display.state)?).size(IconSize::Nav).color(tint(display.state, cx)).into_any_element();
-        let size = div()
+    let row = |key: &'static str, label: &'static str, value: AnyElement| -> gpui::Div {
+        let selector = format!("session-card-row-{key}");
+        div()
+            .debug_selector(move || selector)
             .flex()
-            .flex_none()
-            .gap(space::S1)
-            .children(pull.additions.map(|added| div().text_color(c.diff_added).child(format!("+{added}"))))
-            .children(pull.deletions.filter(|removed| *removed > 0).map(|removed| div().text_color(c.diff_removed).child(format!("−{removed}"))));
-        let words = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(space::S2)
-            .child(div().flex_none().text_color(c.text).child(format!("PR #{}", pull.number)))
-            .child({
-                let selector = format!("pull-words-{}", display.words);
-                div().debug_selector(move || selector).min_w_0().truncate().text_color(words_color(display.state)).child(display.words.clone())
-            })
-            .child(div().flex_1())
-            .child(size)
-            .into_any_element();
-        let selector = format!("pull-card-{}-{}", seen.session, display.state.wire());
-        Some(
+            .items_start()
+            .gap(space::S3)
+            .child(div().flex_none().w(px(112.)).text_role(TextRole::RowLabel).text_color(c.text_muted).child(label))
+            .child(div().flex().flex_1().min_w_0().text_role(TextRole::RowLabel).text_color(c.text).child(value))
+    };
+    let mut rows: Vec<AnyElement> = Vec::new();
+
+    if let Some(folder) = seen.folder {
+        let selector = format!("session-card-folder-{folder}");
+        let text = folder.to_owned();
+        rows.push(
+            row("folder", "Folder", div().debug_selector(move || selector).min_w_0().truncate().child(text).into_any_element()).into_any_element(),
+        );
+    }
+
+    let base = seen.pull.and_then(|pull| pull.base_branch.as_deref());
+    if let Some(head) = seen.branch.or_else(|| seen.pull.and_then(|pull| pull.branch.as_deref())) {
+        let chip = |branch: &str, selector: String, shrink: bool| -> AnyElement {
+            let text = branch.to_owned();
             div()
                 .debug_selector(move || selector)
                 .flex()
-                .flex_col()
-                .gap(space::S0_5)
-                .child(line(mark, words))
-                .children(display.also.iter().map(|said| {
-                    let said_selector = format!("pull-card-also-{said}");
-                    div()
-                        .debug_selector(move || said_selector)
-                        .pl(IconSize::Nav.pixels() + space::S2)
-                        .text_role(TextRole::Meta)
-                        .text_color(c.warning_text)
-                        .child(said.clone())
-                }))
-                .into_any_element(),
-        )
-    });
+                .items_center()
+                .min_w_0()
+                .rounded(radius::SMALL)
+                .bg(chip_bg)
+                .px(space::S1_5)
+                .py(px(1.))
+                .text_mono(TypeSize::Small)
+                .text_color(c.text)
+                .when(shrink, |d| d.overflow_hidden())
+                .when(!shrink, |d| d.flex_none())
+                .child(div().min_w_0().truncate().child(text))
+                .into_any_element()
+        };
+        let mut branches = div()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .min_w_0()
+            .child(chip(head, format!("session-card-branch-{head}"), base.is_some()));
+        if let Some(base) = base {
+            branches = branches
+                .child(div().flex_none().child(Icon::new(IconName::ArrowRight).size(IconSize::XSmall).color(c.text_faint)))
+                .child(chip(base, format!("session-card-base-{base}"), false));
+        }
+        rows.push(row("branch", "Branch", branches.into_any_element()).into_any_element());
+    }
+
+    if let Some(pull) = seen.pull {
+        let (added, removed) = (pull.additions, pull.deletions);
+        if added.is_some() || removed.is_some() {
+            let mut counts = div().flex().items_center().gap(space::S2).flex_none();
+            if let Some(added) = added {
+                let selector = format!("session-card-added-+{added}");
+                counts = counts.child(div().debug_selector(move || selector).text_color(c.diff_added).child(format!("+{added}")));
+            }
+            if let Some(removed) = removed.filter(|removed| *removed > 0) {
+                let selector = format!("session-card-removed-−{removed}");
+                counts = counts.child(div().debug_selector(move || selector).text_color(c.diff_removed).child(format!("−{removed}")));
+            }
+            let mut line = div().flex().items_center().gap(space::S3).min_w_0().child(counts);
+            if let (Some(added), Some(removed)) = (added, removed) {
+                let total = added.saturating_add(removed);
+                if total > 0 {
+                    let mut green_blocks = ((added * 5 + total / 2) / total) as usize;
+                    if added > 0 && removed > 0 {
+                        green_blocks = green_blocks.clamp(1, 4);
+                    }
+                    let red_blocks = 5 - green_blocks;
+                    let selector = format!("session-card-bar-{green_blocks}-{red_blocks}");
+                    let mut bar = div().debug_selector(move || selector).flex().items_center().gap(px(2.)).flex_none();
+                    for _ in 0..green_blocks {
+                        bar = bar.child(div().size(px(8.)).rounded(px(2.)).bg(c.diff_added));
+                    }
+                    for _ in 0..red_blocks {
+                        bar = bar.child(div().size(px(8.)).rounded(px(2.)).bg(c.diff_removed));
+                    }
+                    line = line.child(bar);
+                }
+            }
+            rows.push(row("changes", "Changes", line.into_any_element()).into_any_element());
+        }
+    }
+
+    if let Some(display) = display {
+        let mut lines = div().flex().flex_col().gap(space::S0_5).min_w_0();
+        let selector = format!("pull-words-{}", display.words);
+        let card_selector = format!("pull-card-{}-{}", seen.session, display.state.wire());
+        let first = div()
+            .debug_selector(move || card_selector)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .min_w_0()
+            .child(div().debug_selector(|| "session-card-status-dot".into()).flex_none().child(status_dot(tint(display.state, cx))))
+            .child(
+                div()
+                    .debug_selector(move || selector)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(words_color(display.state))
+                    .child(display.words.clone()),
+            );
+        lines = lines.child(first);
+        for said in &display.also {
+            let selector = format!("pull-card-also-{said}");
+            lines = lines.child(
+                div()
+                    .debug_selector(move || selector)
+                    .pl(px(7.) + space::S2)
+                    .text_role(TextRole::RowDetail)
+                    .text_color(c.warning_text)
+                    .min_w_0()
+                    .truncate()
+                    .child(said.clone()),
+            );
+        }
+        rows.push(row("status", "Status", lines.into_any_element()).into_any_element());
+    }
+
+    if let Some(model) = seen.model {
+        let mark = model
+            .service
+            .as_deref()
+            .and_then(kuvo_ui::icon::provider_mark)
+            .map(|(service, path)| {
+                kuvo_ui::icon::Mark::new(path)
+                    .icon_size(IconSize::Nav)
+                    .color(kuvo_ui::icon::mark_color(service).unwrap_or(c.icon))
+                    .into_any_element()
+            })
+            .unwrap_or_else(|| Icon::new(IconName::Bolt).size(IconSize::Nav).color(c.icon).into_any_element());
+        let name_selector = format!("session-card-model-{}", model.name);
+        let name = model.name.clone();
+        let words = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(space::S1_5)
+            .child(div().debug_selector(move || name_selector).min_w_0().truncate().text_color(c.text).child(name))
+            .children(model.effort.clone().map(|effort| div().flex_none().text_color(c.text_faint).child(effort)));
+        let value = div().flex().items_center().gap(space::S2).min_w_0().child(mark).child(words);
+        rows.push(row("model", "Model", value.into_any_element()).into_any_element());
+    }
+
+    if let Some(updated) = seen.updated.filter(|updated| !updated.is_empty()) {
+        let selector = format!("session-card-updated-{updated}");
+        let text = updated.to_owned();
+        rows.push(
+            row("updated", "Updated", div().debug_selector(move || selector).min_w_0().truncate().child(text).into_any_element()).into_any_element(),
+        );
+    }
 
     let session = seen.session.to_owned();
-    div()
+    let mut root = div()
         .debug_selector(move || format!("session-card-{session}"))
-        .w(px(320.))
-        .p(space::S3)
+        .w(px(432.))
+        .p(space::S2)
         .flex()
         .flex_col()
-        .gap(space::S2)
         .popover_surface(cx)
         .text_role(TextRole::RowLabel)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .mb(space::S0_5)
-                .child({
-                    let selector = format!("session-card-pill-{pill}");
-                    div().debug_selector(move || selector).px(space::S1_5).py(px(1.)).rounded(px(5.)).bg(pill_bg).text_role(TextRole::Meta).text_color(pill_fg).child(pill.to_owned())
-                })
-                .child(div().flex_1())
-                .child(div().text_role(TextRole::Meta).text_color(c.text_faint).child(since)),
-        )
-        .children(seen.folder.map(|folder| line(icon(IconName::Folder), text("folder", folder))))
-        .children(seen.branch.map(|branch| line(icon(IconName::Branch), text("branch", branch))))
-        .children(model_line)
-        .children(pull_line)
-        .into_any_element()
+        .child(header);
+    if !rows.is_empty() {
+        let panel = div()
+            .debug_selector(|| "session-card-panel".into())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(space::S3)
+            .p(space::S4)
+            .rounded(radius::NAV)
+            .border_1()
+            .border_color(c.border)
+            .bg(panel_bg)
+            .children(rows);
+        root = root.child(panel);
+    }
+    root.into_any_element()
 }
 
 /// Puts the card beside its row, to its right and top-aligned with it.

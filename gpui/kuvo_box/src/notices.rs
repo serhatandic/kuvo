@@ -160,6 +160,8 @@ pub enum NoticeKind {
     Bots,
     /// Your accounts' limits (set on each computer's Accounts tab).
     Usage,
+    /// Newer versions of your skills found by the daily check.
+    SkillUpdates,
 }
 
 /// A notice as the box words it.
@@ -172,7 +174,7 @@ pub struct Notice {
     #[serde(default)]
     pub body: Option<String>,
     /// `permission`, `question`, `ask`, `finished`, `failed`, `report`, `blocked`, `message`,
-    /// `update` or `usage`; a client shows one it doesn't know plainly.
+    /// `update`, `usage` or `skill-updates`; a client shows one it doesn't know plainly.
     pub category: String,
     #[serde(default)]
     pub thread: Option<String>,
@@ -237,6 +239,7 @@ impl Notice {
             "permission" | "question" => NoticeKind::NeedsYou,
             "report" | "message" => NoticeKind::Bots,
             "usage" => NoticeKind::Usage,
+            "skill-updates" => NoticeKind::SkillUpdates,
             _ => NoticeKind::Finished,
         }
     }
@@ -257,7 +260,7 @@ impl Notice {
         self.data.get("session").map(String::as_str)
     }
 
-    /// A non-session view it opens (e.g. `"bot-import"`).
+    /// A non-session view it opens (e.g. `"bot-import"` or `"marketplace-skills"`).
     pub fn open_target(&self) -> Option<&str> {
         self.data.get("open").map(String::as_str).filter(|open| !open.is_empty())
     }

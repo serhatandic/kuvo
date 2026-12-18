@@ -38,6 +38,7 @@ pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
 pub fn count() -> Option<usize> {
     #[cfg(target_os = "macos")]
     {
+        // SAFETY: proc_taskinfo is a plain C struct of integers, so all-zero is valid.
         let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
         // SAFETY: `info` is a properly sized, writable `proc_taskinfo` for this flavor.

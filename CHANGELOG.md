@@ -7,9 +7,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Kuvo notices a stuck session or subagent whose command stopped printing or ran far too long, or whose agent produced nothing with no command running, marks its row as stuck, and wakes whoever oversees it once with the command, output and CPU; the new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A long build that keeps printing is not flagged, and time the computer slept doesn't count.
+- A session's sidebar hover card shows a tinted state tile, its title, and a panel of rows for its folder, branch, changes, pull request, model and when it was updated.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
 - Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.
+- When the daily skill check finds new updates, Kuvo's notifications show one notice naming the skills, and clicking it opens Marketplace › Skills; the same versions aren't told again.
 - Routine wake-ups on every coding agent, not only Claude Code and Codex, are first checked by that agent's cheapest model, so a bot wakes in full only when the news really needs it.
 - The Library's list, the Work Queue's rows and lanes, and the Files tree now share the other lists' row spacing, hairlines, hover and focus ring.
 - Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.

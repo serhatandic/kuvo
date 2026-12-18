@@ -86,6 +86,7 @@ async fn make_marketplace_box(root: &Path) -> (Dispatcher, ResidentMarketplace, 
     let mp = ResidentMarketplace::start(
         &mut reg, &home, &account, false, "TestBox".into(), None,
         vault.clone(), skills.store.clone(), skills.library.clone(), Arc::new(StandalonePeers),
+        Arc::new(|_| true),
     ).await;
     let disp = reg.build(LineTiming::default());
     (disp, mp, skills, vault)

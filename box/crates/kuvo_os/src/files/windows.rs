@@ -415,6 +415,15 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
     single_file(file)
 }
 
+fn open_payload_allowing_links(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    single_file_allowing_links(file)
+}
+
 fn is_link_tag(attributes: u32, tag: u32) -> bool {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     use windows_sys::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
@@ -465,6 +474,27 @@ fn path_is_link(path: &Path, meta: &fs::Metadata) -> io::Result<bool> {
 }
 
 fn single_file(file: File) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file is open and info is valid writable storage for its metadata.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if !file.metadata()?.is_file()
+        || info.nNumberOfLinks != 1
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Managed payload is not a regular file with one link",
+        ));
+    }
+    Ok(file)
+}
+
+fn single_file_allowing_links(file: File) -> io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     let info = handle_info(&file)?;
     if !file.metadata()?.is_file() || info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -644,6 +674,12 @@ impl super::PinnedDirectory {
     pub fn open_entry(&self, name: &str) -> io::Result<File> {
         self.check_child(name)?;
         open_payload(&self.path.join(name))
+    }
+
+    /// Open a direct child for reading where a hard-linked file is allowed.
+    pub fn open_entry_allowing_links(&self, name: &str) -> io::Result<File> {
+        self.check_child(name)?;
+        open_payload_allowing_links(&self.path.join(name))
     }
 
     pub fn open_file(&self, name: &str) -> io::Result<File> {
