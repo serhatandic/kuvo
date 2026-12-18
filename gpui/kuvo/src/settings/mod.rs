@@ -177,6 +177,15 @@ struct Confirm {
     calm: bool,
 }
 
+/// Counts a tab asked for whole until its answer is taken (or its ask dropped).
+struct OnTheirWay(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for OnTheirWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
@@ -2139,13 +2148,13 @@ impl SettingsView {
         }
         let (sender, answer) = async_channel::bounded(1);
         let asked = tab.clone();
-        let on_their_way = self.tabs_asked.clone();
-        on_their_way.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.tabs_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let on_their_way = OnTheirWay(self.tabs_asked.clone());
         std::thread::spawn(move || {
             let _ = sender.send_blocking(client.settings_tab(&asked));
-            on_their_way.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         let task = cx.spawn(async move |this, cx| {
+            let _on_their_way = on_their_way;
             let Ok(read) = answer.recv().await else { return };
             this.update(cx, |this, cx| {
                 if this.pending.remove(&name) && this.pending.is_empty() {
