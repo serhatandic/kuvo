@@ -263,7 +263,10 @@ struct FieldSave {
 #[derive(Default)]
 struct FieldDraft {
     saved: Option<String>,
-    /// What the box holds for another computer after a Held (202) answer.
+    /// What a box holds for the bot's computer: from a Held (202) answer, then as the box
+    /// lists it. Its words stay in the field's unsent slot until that computer has them, so a
+    /// refusal later (even after a restart) never loses them, and they're never sent again
+    /// by themselves.
     held: Option<String>,
     text: String,
     generation: u64,
@@ -276,6 +279,14 @@ struct FieldDraft {
 struct FieldError {
     generation: u64,
     message: String,
+}
+
+impl FieldDraft {
+    /// What the field goes back to: a save on its way, then what a box holds for the bot's
+    /// computer, then what's saved there (none: not known yet).
+    fn baseline(&self) -> Option<&str> {
+        self.pending.as_ref().map(|save| save.text.as_str()).or(self.held.as_deref()).or(self.saved.as_deref())
+    }
 }
 
 type ProfileDraft = [FieldDraft; 3];
@@ -1385,7 +1396,7 @@ impl BotsView {
             if text != field.text {
                 field.text = text;
                 field.generation += 1;
-                let changed = field.pending.is_some() || field.saved.as_ref() != Some(&field.text);
+                let changed = field.pending.is_some() || field.held.is_some() || field.saved.as_ref() != Some(&field.text);
                 key.slot(id).keep(changed.then(|| Written { words: field.text.clone(), ..Default::default() }), cx);
             }
         }
@@ -1404,40 +1415,60 @@ impl BotsView {
             [Some(name), None, None]
         };
         let confirmed = self.bot().is_some() && !self.read_only();
-        let box_holds = self.held(&id).and_then(|held| held.change.as_ref())
-            .map(|change| ProfileField::ALL.map(|key| change.contains_key(key.key())))
-            .unwrap_or([false; 3]);
+        // What the box holds for the bot's computer, field by field; none while its list isn't
+        // known, so nothing is concluded from a list that hasn't come.
+        // A refusal the box lists for the bot: an edit it no longer holds was refused, not taken.
+        let refused = !self.refused(&id).is_empty();
+        let listed: Option<[Option<String>; 3]> = self.bots().map(|_| {
+            let change = self.held(&id).and_then(|held| held.change.as_ref());
+            ProfileField::ALL.map(|key| change.and_then(|change| change.get(key.key())?.as_str().map(str::to_owned)))
+        });
         let draft = self.profiles.entry(id.clone()).or_insert_with(|| ProfileField::ALL.map(|key| {
             let Some(edit) = key.slot(&id).read(cx) else { return FieldDraft::default() };
             // Restore as a draft, never a request to send on navigation.
             FieldDraft { text: edit.words, generation: 1, error: Some(key.unsaved(1)), ..Default::default() }
         }));
-        for (((key, field), saved), box_holds) in ProfileField::ALL.into_iter().zip(draft).zip(values).zip(box_holds) {
-            // Once the box no longer holds the edit, its computer either took it or refused
-            // it. Keep the words unsent and marked unsaved, so a blur doesn't send them again
-            // while Enter or Save can retry.
-            if field.pending.is_none() && field.queued.is_none() && !box_holds
-                && let Some(held) = field.held.take()
-                && saved.as_deref() != Some(held.as_str())
-            {
-                field.error = Some(key.unsaved(field.generation));
+        for (ix, ((key, field), saved)) in ProfileField::ALL.into_iter().zip(draft).zip(values).enumerate() {
+            field.saved = saved;
+            let idle = field.pending.is_none() && field.queued.is_none();
+            match listed.as_ref().map(|listed| listed[ix].clone()) {
+                Some(Some(holds)) if idle => {
+                    // Words the box holds aren't unsaved, also when restored after a restart.
+                    if field.text == holds && field.error.as_ref().is_some_and(|error| error.generation == field.generation) {
+                        field.error = None;
+                        field.clean_generation = field.generation;
+                    }
+                    field.held = Some(holds);
+                }
+                Some(None) if idle => if let Some(held) = field.held.clone() {
+                    if refused {
+                        // Refused: the words stay, marked unsaved, so a blur doesn't send them
+                        // again while Enter or Save can.
+                        field.held = None;
+                        if field.text == held {
+                            field.error = Some(key.unsaved(field.generation));
+                        }
+                    } else if field.saved.as_deref() == Some(held.as_str()) {
+                        // The bot's computer took it, and its copy here says so.
+                        field.held = None;
+                        key.forget(&id, &held, cx);
+                    }
+                    // (Taken, but the bot as read here is older: it stays held until that catches up.)
+                },
+                _ => {}
             }
             // The window may have closed while the computer was accepting the edit.
-            if confirmed && field.pending.is_none() && field.queued.is_none() && !box_holds
-                && field.generation != field.clean_generation && saved.as_ref() == Some(&field.text)
+            if confirmed && idle && field.held.is_none()
+                && field.generation != field.clean_generation && field.saved.as_ref() == Some(&field.text)
             {
                 key.forget(&id, &field.text, cx);
                 field.clean_generation = field.generation;
-                field.held = None;
                 field.error = None;
             }
             // A refresh can change the baseline but only replaces a field without a draft.
-            if field.pending.is_none() && field.queued.is_none() && field.error.is_none()
-                && field.generation == field.clean_generation
-            {
-                field.text = saved.as_deref().unwrap_or_default().to_owned();
+            if idle && field.error.is_none() && field.generation == field.clean_generation {
+                field.text = field.baseline().unwrap_or_default().to_owned();
             }
-            field.saved = saved;
         }
         self.profile_shown = Some(id);
         self.draw_profile_fields(cx);
@@ -1467,31 +1498,29 @@ impl BotsView {
             TextFieldEvent::Changed => self.capture_profile(cx),
             TextFieldEvent::Submit(_) => self.queue_profile(&[field], true, cx),
             TextFieldEvent::Cancel => {
+                // Escape goes back to what's on its way, held or saved, and sends nothing. A
+                // read-only field, one under a sheet, or one whose baseline isn't known is left as it is.
+                if self.read_only() || self.sheet().is_some() {
+                    return;
+                }
                 self.capture_profile(cx);
                 let Some(id) = self.profile_shown.clone() else { return };
                 let Some(draft) = self.profiles.get_mut(&id).map(|draft| &mut draft[field as usize]) else { return };
-                let reverting_held = draft.held.is_some() && draft.pending.is_none();
-                field.forget(&id, &draft.text, cx);
+                let Some(baseline) = draft.baseline().map(str::to_owned) else { return };
                 draft.generation += 1;
                 if let Some(pending) = &mut draft.pending {
                     pending.generation = draft.generation;
-                    draft.text = pending.text.clone();
                 } else {
-                    if !reverting_held {
-                        draft.clean_generation = draft.generation;
-                    }
-                    draft.text = draft.saved.clone().unwrap_or_default();
+                    draft.clean_generation = draft.generation;
                 }
+                draft.text = baseline;
                 draft.queued = None;
-                if !reverting_held {
-                    draft.held = None;
-                }
                 draft.error = None;
+                // Words on their way or held for the bot's computer keep their slot.
+                let keep = draft.pending.is_some() || draft.held.is_some();
+                field.slot(&id).keep(keep.then(|| Written { words: draft.text.clone(), ..Default::default() }), cx);
                 self.draw_profile_fields(cx);
                 cx.notify();
-                if reverting_held {
-                    self.queue_profile(&[field], true, cx);
-                }
             }
         }
     }
@@ -1514,31 +1543,24 @@ impl BotsView {
                 continue;
             }
             let text = state.text.trim();
-            // Compare against what is already on its way, then what the box holds for the
+            // Compare against what is already on its way, then what a box holds for the
             // bot's computer, then what is saved there.
-            let (baseline, using_held) = if let Some(save) = &state.pending {
-                (save.text.as_str(), false)
-            } else if let Some(held) = &state.held {
-                (held.as_str(), true)
-            } else if let Some(saved) = &state.saved {
-                (saved.as_str(), false)
-            } else {
-                continue;
-            };
+            let Some(baseline) = state.baseline().map(str::to_owned) else { continue };
             if text == baseline {
                 state.queued = None;
                 if state.pending.is_none() {
-                    if using_held {
-                        state.error = None;
-                    } else {
+                    // Held words keep their slot until the bot's computer has them.
+                    if state.held.is_none() {
                         field.forget(&id, &state.text, cx);
-                        state.text = state.saved.clone().unwrap_or_default();
-                        state.clean_generation = state.generation;
-                        state.error = None;
                     }
+                    state.text = baseline;
+                    state.clean_generation = state.generation;
+                    state.error = None;
                 }
             } else if matches!(field, ProfileField::Name) && text.is_empty() {
-                field.forget(&id, &state.text, cx);
+                // Words on their way or held for the bot's computer keep their slot.
+                let keep = state.pending.is_some() || state.held.is_some();
+                field.slot(&id).keep(keep.then(|| Written { words: baseline.clone(), ..Default::default() }), cx);
                 state.text = baseline.to_owned();
                 state.generation += 1;
                 state.queued = None;
@@ -1623,8 +1645,17 @@ impl BotsView {
                     // The change is held for the bot's computer, not saved there yet. Keep the
                     // local draft, so a later refusal doesn't lose the user's words; it is not
                     // sent again by itself.
-                    Ok(Outcome::Held(_)) => {
-                        state.held = Some(sent.text.clone());
+                    Ok(Outcome::Held(held)) => {
+                        let holds = held.change.as_ref()
+                            .and_then(|change| change.get(field.key())?.as_str().map(str::to_owned))
+                            .unwrap_or(sent.text);
+                        if state.generation == sent.generation {
+                            // The field shows, and its slot keeps, exactly what's held.
+                            field.slot(&id).keep(Some(Written { words: holds.clone(), ..Default::default() }), cx);
+                            state.text = holds.clone();
+                            state.clean_generation = state.generation;
+                        }
+                        state.held = Some(holds);
                     }
                     Ok(answer) => {
                         let saved = match answer {

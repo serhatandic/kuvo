@@ -1598,13 +1598,14 @@ mod live {
     }
 
     #[gpui::test]
-    fn escape_on_a_held_profile_edit_sends_the_saved_text(cx: &mut TestAppContext) {
+    fn escape_on_a_held_profile_edit_keeps_it_held_and_sends_nothing(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
         let local = StandIn::at(Replies::Never, NOW);
         let (page, cx) = host(cx, &local);
         page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
         cx.run_until_parked();
         click(cx, "bot-tab-settings");
-        let saved = page.read_with(cx, |page, _| page.bot().unwrap().job.clone());
         local.move_bot("bot_docs", "studio-mini");
         page.update(cx, |page, cx| {
             page.job_fields().0.update(cx, |field, cx| field.set_text("New description", cx));
@@ -1612,15 +1613,171 @@ mod live {
         });
         cx.run_until_parked();
         assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        // Typing over the held words and pressing Escape goes back to them, and sends nothing.
+        for typed in ["Something else", "New description"] {
+            page.update(cx, |page, cx| {
+                page.job_fields().0.update(cx, |field, cx| field.set_text(typed, cx));
+                page.job_fields().0.update(cx, |_, cx| cx.emit(kuvo_ui::text_field::TextFieldEvent::Cancel));
+            });
+            cx.run_until_parked();
+            assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        }
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        assert!(!shown(cx, "bot-edit-error"));
+        // The held words keep their slot, so a refusal later can't lose them.
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored: Value = serde_json::from_slice(&std::fs::read(folder.path().join("unsent.json")).unwrap()).unwrap();
+        assert_eq!(stored["sent-edit:bot:bot_docs:jobLine"]["words"], "New description");
+    }
+
+    #[gpui::test]
+    fn a_held_profile_edit_survives_a_restart_and_a_later_refusal(app: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text("New description", cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        cx.update(|window, cx| {
+            kuvo::unsent::write_now(cx).unwrap();
+            window.remove_window();
+        });
+        drop(page);
+
+        // Reload from disk, as on an app restart: the box still holds the edit, so the words
+        // show as waiting, not as unsaved, and aren't sent again.
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        assert!(shown(cx, "bot-held"));
+        assert!(!shown(cx, "bot-edit-error"));
+        click(cx, "bot-tab-job");
+        click(cx, "bot-tab-settings");
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+
+        // devbox refuses it: the words stay, unsent and marked, until Enter.
+        local.refuse_bot_edit("bot_docs", "devbox", "The description is too long.");
+        page.update(cx, |page, cx| {
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        click(cx, "bot-tab-job");
+        click(cx, "bot-tab-settings");
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        assert!(shown(cx, "bot-edit-error"));
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        assert!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").is_empty());
+        click(cx, "bot-job-line");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+    }
+
+    #[gpui::test]
+    fn a_held_profile_edit_the_bots_computer_takes_stays_saved_while_its_copy_catches_up(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text("New description", cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        // devbox takes it; the page's copy of the bot is still the one read before.
+        local.take_held_bot_edit("bot_docs");
+        let reread = |page: &Entity<BotsView>, cx: &mut VisualTestContext| {
+            page.update(cx, |page, cx| {
+                let said = BoxClient::new(local.clone()).bots_said().unwrap();
+                page.set_said(Reading::Ready(said), cx);
+            });
+            cx.run_until_parked();
+        };
+        reread(&page, cx);
+        click(cx, "bot-tab-job");
+        click(cx, "bot-tab-settings");
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        assert!(!shown(cx, "bot-edit-error"));
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").len(), 1);
+        assert!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").is_empty());
+        // Its copy catches up: the words are saved there, and their slot is let go.
+        BoxClient::new(owner.clone()).change_bot("bot_docs", &BotChange { job_line: Some("New description".into()), ..Default::default() }).unwrap();
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        reread(&page, cx);
+        click(cx, "bot-tab-settings");
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        assert!(!shown(cx, "bot-edit-error"));
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored: Value = std::fs::read(folder.path().join("unsent.json")).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        assert!(stored.get("sent-edit:bot:bot_docs:jobLine").is_none(), "{stored}");
+    }
+
+    #[gpui::test]
+    fn escape_leaves_a_read_only_profile_field_as_it_is(cx: &mut TestAppContext) {
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        let (page, cx) = host(cx, &local);
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        page.update(cx, |page, cx| page.job_fields().0.update(cx, |field, cx| field.set_text("Draft notes", cx)));
+        cx.run_until_parked();
+        page.update(cx, |page, cx| {
+            local.bot_computer_away("bot_docs", Some(NOW - 60000.));
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).is_read_only()));
         page.update(cx, |page, cx| {
             page.job_fields().0.update(cx, |_, cx| cx.emit(kuvo_ui::text_field::TextFieldEvent::Cancel));
         });
         cx.run_until_parked();
-        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_docs"), vec![
-            json!({"jobLine":"New description"}),
-            json!({"jobLine":saved}),
-        ]);
-        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), saved);
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "Draft notes");
+        // Once the computer is back, the draft can still be saved.
+        page.update(cx, |page, cx| {
+            local.bot_computer_away("bot_docs", None);
+            let said = BoxClient::new(local.clone()).bots_said().unwrap();
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        page.update(cx, |page, cx| page.save_editor(cx));
+        cx.run_until_parked();
+        assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"Draft notes"})]);
     }
 
     #[gpui::test]
