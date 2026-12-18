@@ -18,6 +18,7 @@ pub(crate) enum ImportState {
     Linked,
     TooLarge,
     ContainsLink,
+    Unreadable,
 }
 
 impl ImportState {
@@ -27,6 +28,7 @@ impl ImportState {
             Self::Linked => "linked",
             Self::TooLarge => "tooLarge",
             Self::ContainsLink => "containsLink",
+            Self::Unreadable => "unreadable",
         }
     }
 }
@@ -219,6 +221,7 @@ fn walk_skills(
                 let state = match reason {
                     SkillFailureReason::TooLarge => ImportState::TooLarge,
                     SkillFailureReason::ContainsLink => ImportState::ContainsLink,
+                    SkillFailureReason::Unreadable => ImportState::Unreadable,
                 };
                 insert_blocked(root, folder, base.clone(), base, state, seen);
                 return Ok(());
@@ -249,10 +252,15 @@ fn walk_skills(
     if depth >= 4 {
         return Ok(());
     }
-    let mut entries: Vec<_> = std::fs::read_dir(folder)
-        .map_err(|error| read_failure(account_home, folder, &error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| read_failure(account_home, folder, &error))?;
+    let entries = match std::fs::read_dir(folder).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(_) => {
+            let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            insert_blocked(root, folder, base.clone(), base, ImportState::Unreadable, seen);
+            return Ok(());
+        }
+    };
+    let mut entries = entries;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name();
@@ -827,6 +835,26 @@ mod tests {
         assert_eq!(states.get("many-files"), Some(&ImportState::TooLarge));
         assert_eq!(states.get("big-file"), Some(&ImportState::TooLarge));
         assert_eq!(states.get("real-skill"), Some(&ImportState::Ready));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_skips_an_unreadable_folder_and_lists_it_as_cannot_import() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let skills = account.join(".cursor/skills");
+        write_skill(&skills.join("real-skill"), "real-skill", "Real", &[]);
+        let locked = skills.join("locked-folder");
+        write_skill(&locked, "locked-folder", "Locked", &[]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents = result.expect("one unreadable folder must not fail the whole scan");
+        let states: BTreeMap<_, _> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
+        assert_eq!(states.get("real-skill"), Some(&ImportState::Ready));
+        assert_eq!(states.get("locked-folder"), Some(&ImportState::Unreadable));
     }
 
     #[cfg(unix)]

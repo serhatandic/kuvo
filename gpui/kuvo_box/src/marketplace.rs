@@ -66,6 +66,7 @@ pub enum ImportState {
     Linked,
     TooLarge,
     ContainsLink,
+    Unreadable,
     #[serde(other)]
     Unknown,
 }

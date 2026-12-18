@@ -347,6 +347,7 @@ fn blocked_reason(state: ImportState) -> Option<&'static str> {
         ImportState::Linked => Some("Linked folder"),
         ImportState::TooLarge => Some("Too large to import"),
         ImportState::ContainsLink => Some("Contains a link"),
+        ImportState::Unreadable => Some("Folder can’t be read"),
         ImportState::Unknown => Some("Can’t import"),
     }
 }

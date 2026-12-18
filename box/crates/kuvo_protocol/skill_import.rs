@@ -7,7 +7,7 @@ use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let state = json!({"oneOf":[
-        {"literal":"ready"},{"literal":"linked"},{"literal":"tooLarge"},{"literal":"containsLink"}
+        {"literal":"ready"},{"literal":"linked"},{"literal":"tooLarge"},{"literal":"containsLink"},{"literal":"unreadable"}
     ]});
     let skill = json!({"object":{
         "id":"string","name":"string","description":"string","synced":"bool",

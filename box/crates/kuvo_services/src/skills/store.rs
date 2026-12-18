@@ -42,6 +42,7 @@ pub struct SkillPackage {
 pub enum SkillFailureReason {
     TooLarge,
     ContainsLink,
+    Unreadable,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -118,7 +119,8 @@ fn read_package(folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFail
 
 fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, kind: ReadKind) -> Result<(), SkillFailure> {
     use kuvo_os::files::EntryKind;
-    let entries = dir.entries().map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")))?;
+    let entries = dir.entries()
+        .map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")).because(SkillFailureReason::Unreadable))?;
     for (raw_name, entry_kind) in entries {
         let name = raw_name.into_string().map_err(|_| SkillFailure::new(422, "A skill file has an unsupported name."))?;
         if name.starts_with('.') {
@@ -142,17 +144,20 @@ fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &m
             return Err(if entry_kind == EntryKind::Link { error.because(SkillFailureReason::ContainsLink) } else { error });
         }
         if entry_kind == EntryKind::Directory {
-            let child = dir.open_dir(&name)
-                .map_err(|_| SkillFailure::new(422, "Skill folders cannot contain links.").because(SkillFailureReason::ContainsLink))?;
+            let child = dir.open_dir(&name).map_err(|error| {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    SkillFailure::new(400, format!("Could not read skill folder: {error}")).because(SkillFailureReason::Unreadable)
+                } else {
+                    SkillFailure::new(422, "Skill folders cannot contain links.").because(SkillFailureReason::ContainsLink)
+                }
+            })?;
             read_local_dir(&child, &rel, files, size, kind)?;
             continue;
         }
-        let file = dir.open_entry(&name).map_err(|error| {
-            if error.kind() == io::ErrorKind::InvalidData {
-                SkillFailure::new(422, "Skill folders cannot contain linked files.").because(SkillFailureReason::ContainsLink)
-            } else {
-                SkillFailure::new(422, "Skill folders can contain regular files and folders only.")
-            }
+        let file = dir.open_entry(&name).map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => SkillFailure::new(422, "Skill folders cannot contain linked files.").because(SkillFailureReason::ContainsLink),
+            io::ErrorKind::PermissionDenied => SkillFailure::new(400, format!("Could not read skill folder: {error}")).because(SkillFailureReason::Unreadable),
+            _ => SkillFailure::new(422, "Skill folders can contain regular files and folders only."),
         })?;
         let bytes = read_regular_nofollow(file, files.len(), *size, kind)?;
         *size += bytes.len();
