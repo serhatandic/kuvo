@@ -2,25 +2,32 @@
 // Builds the boat.dev template every rented computer starts from (BOAT_TEMPLATE), once per
 // release you want new rentals to start on (running ones update themselves).
 //
-//   BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs [--name kuvo-rental] [--print-script]
+//   BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs [--name kuvo-rental] [--feed …] [--print-script]
 //
-// 1. Reads Kuvo's public release feed and checks its signature against the update keys pinned
-//    in the box (box/crates/kuvo_keeper/src/manifest.rs), then picks the Linux pack.
+// 1. Reads the release feed and checks its signature against the update keys pinned in the box
+//    (box/crates/kuvo_keeper/src/manifest.rs), then picks the Linux pack. By default the feed is
+//    Kuvo's public one; --feed names another: an https address, a file, or a server on this
+//    machine's loopback (like http://127.0.0.1:8790/boxes.json, scripts/private-feed.sh's). A
+//    loopback feed's pack (a file's with --upload) is read from beside it, checked against the
+//    signed SHA-256 and size here, and handed to the builder through boat's file API (then the key
+//    needs file.write too): for a feed the builder can't reach.
 // 2. Makes a builder sandbox on boat (no account secrets) whose one-time setup script, running as
 //    boat's `user`, installs the baseline packages (BASELINE_PACKAGES), makes `kuvo` (the user
 //    Kuvo and its agents run as: no sudo, and boat's `user` home closed to it), downloads that
-//    pack, checks its SHA-256 and size, and installs the outbound rules (firewall.nft,
-//    kuvo-firewall.service) and Kuvo's service (kuvo-rental.service, prepare, run) without
+//    pack (or waits for it to be sent), checks its SHA-256 and size, and installs the outbound
+//    rules (firewall.nft, kuvo-firewall.service) and Kuvo's service (kuvo-rental.service, prepare, run) without
 //    starting it. No Kuvo home, identity, sign-in, key or user data is made: a rental's own comes
 //    at its first start, from its claim.
 // 3. Stops the builder, saves its disk as the template, and deletes the builder.
 //
 // The key is only for this build: make a short-lived one (`boat api-key create kuvo-template
-// --ttl 1d`) with sandbox create, read, stop and delete and snapshot read and write, never the
-// account service's BOAT_API_KEY. It is sent only to BOAT_API_BASE and never printed.
+// --ttl 1d`) with sandbox create, read, stop and delete and snapshot read and write (and
+// file.write for a pack from this machine), never the account service's BOAT_API_KEY. It is
+// sent only to BOAT_API_BASE and never printed.
 // --print-script checks the feed and prints the setup script, calling nothing on boat.
 import { createPublicKey, verify, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 const FEED = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
 
@@ -46,7 +53,7 @@ const TARGET = { x86_64: "x86_64-unknown-linux-musl", aarch64: "aarch64-unknown-
 const here = (name) => new URL(name, import.meta.url);
 
 function options(argv) {
-  const given = { name: "kuvo-rental", arch: "x86_64", feed: process.env.KUVO_RELEASE_FEED || FEED, printScript: false, keepBuilder: false, unconfined: false };
+  const given = { name: "kuvo-rental", arch: "x86_64", feed: process.env.KUVO_RELEASE_FEED || FEED, printScript: false, keepBuilder: false, unconfined: false, upload: false };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = () => { const next = argv[++i]; if (next === undefined) fail(`${flag} needs a value`); return next; };
@@ -54,6 +61,7 @@ function options(argv) {
     else if (flag === "--arch") given.arch = value();
     else if (flag === "--feed") given.feed = value();
     else if (flag === "--print-script") given.printScript = true;
+    else if (flag === "--upload") given.upload = true;
     else if (flag === "--keep-builder") given.keepBuilder = true;
     else if (flag === "--unconfined") given.unconfined = true;
     else fail(`unknown option ${flag}`);
@@ -82,15 +90,51 @@ function pinnedKeys(base) {
   return keys;
 }
 
-async function readFeed(feed) {
-  if (!/^https:\/\//.test(feed)) return readFileSync(feed);
-  const response = await fetch(feed, { signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) fail(`the release feed answered ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+/**
+ * Where the feed is: on the web, in a file, or on a server on this machine's loopback. The pack of
+ * a feed on loopback (and of a file with --upload) is read from beside its boxes.json and handed
+ * to the builder through boat's API; otherwise the builder downloads it from its https address.
+ */
+function feedSource(feed) {
+  if (/^https:\/\//.test(feed)) return { kind: "web", url: new URL(feed) };
+  if (/^http:\/\//.test(feed)) {
+    const url = new URL(feed);
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) fail("--feed: https, a server on this machine (http://127.0.0.1:…), or a file");
+    return { kind: "loopback", url };
+  }
+  return { kind: "file", path: resolve(feed) };
 }
 
-/** The signed manifest's Linux pack, after checking the signature: {version, pack: {url, sha256, size}}. */
-function release(bytes, keys, target) {
+async function download(url, limit, what) {
+  // GitHub's latest/download redirects; what's trusted is the signature and SHA-256, not the address.
+  const response = await fetch(url, { signal: AbortSignal.timeout(300_000) }).catch((error) => fail(`${what} couldn't be read (${error.cause?.code ?? error.message})`));
+  if (!response.ok) fail(`${what} answered ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > limit) fail(`${what} is larger than expected`);
+  return bytes;
+}
+
+async function readFeed(source) {
+  if (source.kind === "file") { try { return readFileSync(source.path); } catch { fail(`couldn't read ${source.path}`); } }
+  return download(source.url, 1024 * 1024, "the release feed");
+}
+
+/** The pack beside a feed on this machine, checked against the signed manifest before anything uses it. */
+async function localPack(source, pack) {
+  const bytes = source.kind === "file"
+    ? (() => { try { return readFileSync(join(dirname(source.path), pack.name)); } catch { fail(`no ${pack.name} beside the feed`); } })()
+    : await download(new URL(pack.name, source.url), pack.size, `the pack beside the feed (${pack.name})`);
+  if (bytes.length !== pack.size) fail(`the pack ${pack.name} is ${bytes.length} bytes, not the ${pack.size} the release names`);
+  if (createHash("sha256").update(bytes).digest("hex") !== pack.sha256) fail(`the pack ${pack.name} doesn't match the release's SHA-256`);
+  return bytes;
+}
+
+/**
+ * The signed manifest's Linux pack, after checking the signature: {version, pack: {url, sha256,
+ * size, name}}. Read as the box reads it (kuvo_keeper's manifest.rs): a Rust release's pack for a
+ * target is `packs[target]`; `pack` is the compatibility pack older computers step through.
+ */
+function release(bytes, keys, target, downloaded) {
   let signed;
   try { signed = JSON.parse(bytes.toString("utf8")); } catch { fail("the release feed isn't JSON"); }
   const key = Buffer.from(String(signed.key ?? ""), "base64");
@@ -102,14 +146,38 @@ function release(bytes, keys, target) {
   if (body.kuvo !== "box/1" || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) fail("the release feed isn't a Rust box release");
   const pack = body.packs?.[target];
   // Everything that goes into the shell script is plain: no quotes, spaces or $ can come from the feed.
-  if (!pack || typeof pack.url !== "string" || !/^https:\/\/[A-Za-z0-9.\/_~%+-]+$/.test(pack.url) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size)) fail(`the release has no ${target} pack`);
+  if (!pack || typeof pack.url !== "string" || !URL.canParse(pack.url) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || pack.size <= 0 || pack.size > 1_000_000_000) fail(`the release has no ${target} pack`);
+  // Downloaded on the builder: an https address of plain characters (a port is fine).
+  if (downloaded && !/^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?\/[A-Za-z0-9.\/_~%+-]+$/.test(pack.url)) fail(`the ${target} pack's address isn't a plain https one`);
   const name = new URL(pack.url).pathname.split("/").pop();
-  if (!/^[A-Za-z0-9._-]+\.tar\.gz$/.test(name)) fail("the pack's name is unexpected");
-  return { version: body.version, pack: { ...pack, name }, envelope: bytes };
+  // The installer finds the pack in its folder by this name.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$/.test(name)) fail("the pack's name is unexpected");
+  return { version: body.version, pack: { url: pack.url, sha256: pack.sha256, size: pack.size, name }, envelope: bytes };
+}
+
+// A pack from this machine goes to the builder in parts through boat's file write (at most 5 MiB
+// each after decoding), then a last file saying they're all there.
+const UPLOAD = "/tmp/kuvo-template-pack";
+const PART_BYTES = 4 * 1024 * 1024;
+const partNames = (size) => Array.from({ length: Math.ceil(size / PART_BYTES) }, (_, i) => `${UPLOAD}.${String(i).padStart(3, "0")}`);
+
+/** How the builder gets the pack: downloads it itself, or waits for this machine's upload. */
+function packFetch(pack, uploaded) {
+  if (!uploaded) return `sudo -u kuvo curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$M/${pack.name}" '${pack.url}'`;
+  return `# The pack comes from the machine running the build, through boat's API, in parts; the last
+# file says they're all there. Its SHA-256 and size are checked here again below.
+waited=0
+until [ -s ${UPLOAD}.complete ]; do
+	[ "$waited" -lt 1200 ] || { echo "the pack never arrived" >&2; exit 1; }
+	sleep 5
+	waited=$((waited + 5))
+done
+sudo cat ${partNames(pack.size).join(" ")} | sudo -u kuvo tee "$M/${pack.name}" > /dev/null
+sudo rm -f ${UPLOAD}.*`;
 }
 
 /** The builder's one-time setup script. Everything it writes is fixed here; nothing is evaluated. */
-function setupScript({ version, pack, envelope }, arch, unconfined) {
+function setupScript({ version, pack, envelope }, arch, unconfined, uploaded) {
   const file = (name) => readFileSync(here(name), "utf8");
   // Without it the box can't tell its own work from anything else and never sleeps; with it, it
   // counts every process in this service's cgroup (Docker containers run outside it: README).
@@ -146,7 +214,7 @@ sudo -u kuvo tee "$M/boxes.json" > /dev/null < <(base64 -d <<'BOXES'
 ${envelope.toString("base64").replace(/(.{76})/g, "$1\n")}
 BOXES
 )
-sudo -u kuvo curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$M/${pack.name}" '${pack.url}'
+${packFetch(pack, uploaded)}
 echo '${pack.sha256}  '"$M/${pack.name}" | sha256sum -c -
 [ "$(stat -c %s "$M/${pack.name}")" = "${pack.size}" ]
 tar -xzOf "$M/${pack.name}" ./bin/kuvo-box | sudo -u kuvo tee "$M/kuvo-install-bin" > /dev/null
@@ -185,9 +253,9 @@ echo "kuvo rental template ready: ${version}"
 `;
 }
 
-async function boat(base, key, method, path, body, headers = {}) {
+async function boat(base, key, method, path, body, headers = {}, timeout = 30_000) {
   const response = await fetch(`${base.toString().replace(/\/$/, "")}${path}`, {
-    method, redirect: "error", signal: AbortSignal.timeout(30_000),
+    method, redirect: "error", signal: AbortSignal.timeout(timeout),
     headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -211,8 +279,13 @@ const given = options(process.argv.slice(2));
 const base = new URL(process.env.BOAT_API_BASE || "https://boat.dev/api/v1");
 // The build key goes only to boat (or a stand-in on this machine).
 if (!((base.protocol === "https:" && base.hostname === "boat.dev") || (base.protocol === "http:" && base.hostname === "127.0.0.1"))) fail("BOAT_API_BASE must be https://boat.dev/…");
-const found = release(await readFeed(given.feed), pinnedKeys(base), TARGET[given.arch]);
-const script = setupScript(found, given.arch, given.unconfined);
+const source = feedSource(given.feed);
+if (given.upload && source.kind === "web") fail("--upload is for a feed on this machine");
+const uploaded = source.kind === "loopback" || given.upload;
+const found = release(await readFeed(source), pinnedKeys(base), TARGET[given.arch], !uploaded);
+// A pack from this machine is checked here, before boat sees anything.
+const packBytes = uploaded ? await localPack(source, found.pack) : null;
+const script = setupScript(found, given.arch, given.unconfined, uploaded);
 if (Buffer.byteLength(script) > 64 * 1024) fail("the setup script is over boat's 64 KB");
 if (given.printScript) {
   process.stdout.write(script);
@@ -228,6 +301,18 @@ const made = await boat(base, key, "POST", "/sandboxes", {
 });
 const builder = made.sandbox.id;
 console.log(`Builder ${builder}: running the setup script…`);
+if (packBytes) {
+  // The setup script waits for these after its packages; boat writes files once the builder is up.
+  await until("the builder to start", 10, async () =>
+    ["ready", "idle", "running"].includes((await boat(base, key, "GET", `/sandboxes/${encodeURIComponent(builder)}`)).sandbox.state) ? true : undefined);
+  const parts = partNames(packBytes.length);
+  for (const [i, path] of parts.entries()) {
+    const content = packBytes.subarray(i * PART_BYTES, (i + 1) * PART_BYTES).toString("base64");
+    await boat(base, key, "PUT", `/sandboxes/${encodeURIComponent(builder)}/files`, { path, content, encoding: "base64" }, {}, 300_000);
+    console.log(`Uploaded part ${i + 1} of ${parts.length} of ${found.pack.name}`);
+  }
+  await boat(base, key, "PUT", `/sandboxes/${encodeURIComponent(builder)}/files`, { path: `${UPLOAD}.complete`, content: `${found.pack.sha256}\n`, encoding: "utf8" });
+}
 const setup = await until("the setup script", 20, async () => {
   const sandbox = (await boat(base, key, "GET", `/sandboxes/${encodeURIComponent(builder)}`)).sandbox;
   return sandbox.setupStatus === "done" || sandbox.setupStatus === "failed" ? sandbox : undefined;

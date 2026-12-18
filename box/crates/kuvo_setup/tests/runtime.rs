@@ -24,7 +24,10 @@ async fn a_machine_recovers_its_signed_identity_after_restart() {
         .start(None)
         .unwrap();
     let link = json_file(&home, "run/link.json");
-    assert_eq!(link["sharedOutcomes"], json!({}));
+    // (Its one outcome: the setup's Chief, decided as it was made. Older computers leave it out.)
+    let outcomes = link["sharedOutcomes"].as_object().unwrap();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert!(outcomes.values().all(|outcome| outcome["kind"] == "setupPrimaryBot"), "{outcomes:?}");
     let identity = link["setup"]["primary"].as_str().unwrap();
     assert_eq!(
         runtime.handle().identity(identity).unwrap(),

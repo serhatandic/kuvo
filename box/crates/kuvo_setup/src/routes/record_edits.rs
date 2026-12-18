@@ -111,6 +111,9 @@ impl SetupHandle {
                     response
                 } else {
                     let edit = Edit::read(body).map_err(refusal)?;
+                    if edit.reference.computer_only() {
+                        return Err(Refusal::new(StatusCode::BAD_REQUEST, "That is not an editable setup preference."));
+                    }
                     setup.request(Command::SubmitEdit(edit, by)).await?
                 };
                 if answer.status == 202 {
