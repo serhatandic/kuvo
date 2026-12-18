@@ -6,6 +6,7 @@
 
 mod carried;
 pub(crate) mod events;
+mod generate;
 mod native_sign_ins;
 mod migration;
 pub use migration::migrate;
@@ -287,6 +288,27 @@ impl Agent for OpenCode {
                 })
             })
             .await?
+        })
+    }
+
+    fn can_generate(&self) -> bool {
+        true
+    }
+
+    fn generate<'a>(
+        &'a self,
+        prompt: &'a str,
+        model: Option<&'a crate::session::ModelRef>,
+    ) -> AdapterCall<'a, String> {
+        let Some(server) = self.installed().cloned() else {
+            return Box::pin(async { Err(not_set_up()) });
+        };
+        let home = self.home.clone();
+        let provider = self.provider.clone();
+        let prompt = prompt.to_owned();
+        let model = model.cloned();
+        Box::pin(async move {
+            generate::answer(&server, &home, &provider, prompt, model).await
         })
     }
 

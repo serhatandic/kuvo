@@ -1,0 +1,446 @@
+//! The once-a-day skill check and what skill details carry when a newer version is known.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use http::{HeaderMap, Method};
+use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::*;
+use crate::{
+    config::ConfigPaths,
+    marketplace::{
+        catalog::CatalogStore,
+        connections::Connections,
+        installations::InstallationsStore,
+        routes::{MarketplaceService, StandalonePeers},
+    },
+    skills::{library::SkillLibrary, store::SkillStore},
+    vault::Resident as VaultResident,
+};
+
+const COMMIT_1: &str = "1111111111111111111111111111111111111111";
+const COMMIT_2: &str = "2222222222222222222222222222222222222222";
+
+struct GitHub {
+    origin: String,
+    state: Arc<std::sync::Mutex<GitHubState>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+struct GitHubState {
+    commit: String,
+    skill: String,
+    extra: Option<String>,
+    fail: bool,
+    asked: Vec<String>,
+}
+
+impl GitHub {
+    async fn with(skill: &str) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(std::sync::Mutex::new(GitHubState {
+            commit: COMMIT_1.into(),
+            skill: skill.into(),
+            extra: None,
+            fail: false,
+            asked: Vec::new(),
+        }));
+        let seen = state.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    if socket.read_buf(&mut request).await.unwrap() == 0 {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                seen.lock().unwrap().asked.push(path.clone());
+                let (status, body) = answer(&seen, &path);
+                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        Self { origin, state, server }
+    }
+
+    fn advance(&self, commit: &str, skill: &str, extra: Option<&str>) {
+        let mut state = self.state.lock().unwrap();
+        state.commit = commit.into();
+        state.skill = skill.into();
+        state.extra = extra.map(str::to_owned);
+        state.fail = false;
+    }
+
+    fn fail(&self, fail: bool) {
+        self.state.lock().unwrap().fail = fail;
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.state.lock().unwrap().asked.clone()
+    }
+
+    fn clear_asked(&self) {
+        self.state.lock().unwrap().asked.clear();
+    }
+}
+
+impl Drop for GitHub {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn answer(state: &Arc<std::sync::Mutex<GitHubState>>, path: &str) -> (&'static str, Vec<u8>) {
+    let state = state.lock().unwrap();
+    if state.fail {
+        return ("500 Internal Server Error", Vec::new());
+    }
+    let path = path.split('?').next().unwrap_or(path);
+    if path == "/repos/acme/agent-skills" {
+        return ("200 OK", json!({ "default_branch": "main" }).to_string().into_bytes());
+    }
+    if path == "/repos/acme/agent-skills/commits/main" {
+        return ("200 OK", json!({ "sha": state.commit }).to_string().into_bytes());
+    }
+    let commit = state.commit.clone();
+    if path == format!("/repos/acme/agent-skills/git/trees/{commit}") {
+        let mut tree = vec![json!({
+            "type": "blob", "mode": "100644", "path": "pr-checklist/SKILL.md", "size": state.skill.len(),
+        })];
+        if let Some(extra) = &state.extra {
+            tree.push(json!({
+                "type": "blob", "mode": "100644", "path": "pr-checklist/extra.md", "size": extra.len(),
+            }));
+        }
+        return ("200 OK", json!({ "tree": tree, "truncated": false }).to_string().into_bytes());
+    }
+    if path == format!("/acme/agent-skills/{commit}/pr-checklist/SKILL.md") {
+        return ("200 OK", state.skill.clone().into_bytes());
+    }
+    if path == format!("/acme/agent-skills/{commit}/pr-checklist/extra.md")
+        && let Some(extra) = &state.extra
+    {
+        return ("200 OK", extra.clone().into_bytes());
+    }
+    ("404 Not Found", Vec::new())
+}
+
+struct Boxes {
+    home: std::path::PathBuf,
+    account: std::path::PathBuf,
+    service: Arc<MarketplaceService>,
+    dispatcher: Dispatcher,
+    _tmp: Option<tempfile::TempDir>,
+}
+
+async fn boxes(github: Option<&GitHub>) -> Boxes {
+    boxes_in(None, github).await
+}
+
+async fn boxes_in(existing: Option<(&Path, &Path)>, github: Option<&GitHub>) -> Boxes {
+    let mut tmp = None;
+    let (home, account) = match existing {
+        Some((home, account)) => (home.to_path_buf(), account.to_path_buf()),
+        None => {
+            let folder = tempfile::tempdir().unwrap();
+            let paths = (folder.path().join("box"), folder.path().join("account"));
+            tmp = Some(folder);
+            paths
+        }
+    };
+    std::fs::create_dir_all(home.join("box")).unwrap();
+    std::fs::create_dir_all(&account).unwrap();
+    if !home.join("box/opencode.json").exists() {
+        std::fs::write(home.join("box/opencode.json"), "{}").unwrap();
+    }
+    let config = ConfigPaths::for_home(&home, false);
+    let skills = Arc::new(SkillStore::for_home(&home, &account));
+    let library = match github {
+        Some(github) => SkillLibrary::with_endpoints(&skills, github.origin.clone(), github.origin.clone()),
+        None => SkillLibrary::for_store(&skills),
+    };
+    let vault = VaultResident::new_fixture(&home, account.clone(), &account, Some("TestBox".into()));
+    let installs = Arc::new(InstallationsStore::new(&home, &account, None, skills.clone(), config.clone()));
+    let connections = Arc::new(Connections::new(installs.clone(), vault, config.clone(), "TestBox".into()));
+    let service = Arc::new(MarketplaceService::new(
+        &home,
+        &account,
+        false,
+        "TestBox".into(),
+        Arc::new(CatalogStore::new(&home, &account)),
+        installs,
+        connections,
+        skills,
+        Arc::new(library),
+        config,
+        Arc::new(StandalonePeers),
+    ));
+    let mut routes = Registry::new();
+    register(&mut routes, service.clone());
+    let dispatcher = routes.build(LineTiming::default());
+    Boxes { home, account, service, dispatcher, _tmp: tmp }
+}
+
+async fn call(dispatcher: &Dispatcher, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    let bytes = body.map(|v| serde_json::to_vec(&v).unwrap()).unwrap_or_default();
+    let reply = dispatcher
+        .dispatch(
+            DispatchRequest {
+                method: method.clone(),
+                path: path.into(),
+                headers: HeaderMap::new(),
+                body: bytes.into(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            },
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    let status = reply.status.as_u16();
+    let raw = reply.checked_body(method.as_str(), path).await;
+    (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+}
+
+async fn install_github(dispatcher: &Dispatcher) {
+    let (status, preview) = call(
+        dispatcher,
+        Method::POST,
+        "kuvo/marketplace/skills/preview",
+        Some(json!({ "from": "https://github.com/acme/agent-skills/tree/main/pr-checklist" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    let (status, installed) = call(
+        dispatcher,
+        Method::POST,
+        "kuvo/marketplace/skills/install",
+        Some(json!({ "preview": preview["preview"] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{installed}");
+}
+
+fn skill_md(text: &str) -> String {
+    format!("---\nname: pr-checklist\ndescription: Walk a pull request.\n---\n{text}\n")
+}
+
+fn row_update(page: &Value, id: &str) -> bool {
+    page["areas"].as_array().into_iter().flatten()
+        .filter(|area| area["id"] == "skills")
+        .flat_map(|area| area["items"].as_array().into_iter().flatten())
+        .find(|item| item["id"] == id)
+        .and_then(|item| item["actions"].as_array())
+        .is_some_and(|actions| actions.iter().any(|action| action["id"] == "update"))
+}
+
+#[tokio::test]
+async fn a_newer_github_skill_is_marked_with_what_changed_and_installs_its_preview() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    let (_, before) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert!(before.get("available").is_none(), "an installed unchanged skill has nothing newer: {before}");
+
+    github.advance(COMMIT_2, &skill_md("Second version."), Some("A new supporting file.\n"));
+    b.service.check_skill_updates().await;
+
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    let available = &details["available"];
+    assert_eq!(available["version"], json!(COMMIT_2), "{details}");
+    assert_ne!(available["revision"], before["revision"], "a newer package revision");
+    let files = available["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    let skill_file = files.iter().find(|file| file["path"] == "SKILL.md").unwrap();
+    let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(skill_file["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(text.contains("Second version."));
+    let changes = available["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["path"], json!("SKILL.md"));
+    assert_eq!(changes[0]["status"], json!("modified"));
+    assert!(changes[0]["patch"].as_str().unwrap().contains("+Second version."));
+    assert!(changes.iter().any(|change| change["path"] == "extra.md" && change["status"] == "added"));
+    let preview = available["preview"].as_str().expect("a staged preview of the checked version");
+
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(row_update(&page, "pr-checklist"), "{page}");
+
+    let (status, installed) = call(
+        &b.dispatcher,
+        Method::POST,
+        "kuvo/marketplace/skills/install",
+        Some(json!({ "preview": preview, "was": details["revision"] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{installed}");
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert!(details.get("available").is_none(), "once installed, nothing newer is known: {details}");
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(!row_update(&page, "pr-checklist"), "{page}");
+}
+
+#[tokio::test]
+async fn an_unchanged_sha_isnt_marked_and_downloads_no_files() {
+    let github = GitHub::with(&skill_md("Same version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    github.clear_asked();
+    b.service.check_skill_updates().await;
+    let asked = github.asked();
+    assert!(asked.iter().any(|path| path.ends_with("/commits/main")), "it compares the commit SHA first: {asked:?}");
+    assert!(
+        asked.iter().all(|path| !path.contains("/git/trees/") && !path.contains("/pr-checklist/")),
+        "an unchanged commit downloads no files: {asked:?}"
+    );
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert!(details.get("available").is_none(), "{details}");
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(!row_update(&page, "pr-checklist"), "{page}");
+}
+
+#[test]
+fn a_missing_check_time_waits_a_short_while_and_a_recent_one_waits_a_day() {
+    let now = 1_800_000_000;
+    assert_eq!(crate::marketplace::skill_check_wait(None, now, now), Duration::from_secs(600));
+    assert_eq!(crate::marketplace::skill_check_wait(Some(now - 400), now, now), Duration::from_secs(24 * 60 * 60 - 400));
+    assert_eq!(crate::marketplace::skill_check_wait(Some(now - 2 * 24 * 60 * 60), now, now), Duration::ZERO);
+    assert_eq!(crate::marketplace::skill_check_wait(Some(now), now, now + 24 * 60 * 60), Duration::ZERO);
+}
+
+async fn wait_until(mut done: impl FnMut() -> bool, what: &str) {
+    for _ in 0..300 {
+        if done() { return; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting until {what}");
+}
+
+#[tokio::test]
+async fn a_recent_last_check_waits_instead_of_fetching_on_start() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    b.service.record_skill_check(kuvo_store::now_secs());
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    github.clear_asked();
+    let (_owner, receiver) = tokio::sync::watch::channel(true);
+    let task = tokio::spawn(crate::marketplace::skill_update_loop(b.service.clone(), receiver));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(github.asked().is_empty(), "a recent check time waits instead of fetching on start: {:?}", github.asked());
+    assert!(b.service.skill_updates.lock().unwrap().is_empty());
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn becoming_the_owner_starts_a_check() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    b.service.record_skill_check(kuvo_store::now_secs() - 2 * 24 * 60 * 60);
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    github.clear_asked();
+    let (owner, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(crate::marketplace::skill_update_loop(b.service.clone(), receiver));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(github.asked().is_empty(), "a computer that doesn't own the list doesn't check: {:?}", github.asked());
+    owner.send(true).unwrap();
+    let service = b.service.clone();
+    wait_until(|| !service.skill_updates.lock().unwrap().is_empty(), "the new owner checks").await;
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert_eq!(details["available"]["version"], json!(COMMIT_2), "{details}");
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn losing_ownership_clears_what_was_found() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    b.service.check_skill_updates().await;
+    assert!(b.service.skill_updates.lock().unwrap().contains_key("pr-checklist"));
+    b.service.record_skill_check(kuvo_store::now_secs());
+    let (owner, receiver) = tokio::sync::watch::channel(true);
+    let task = tokio::spawn(crate::marketplace::skill_update_loop(b.service.clone(), receiver));
+    owner.send(false).unwrap();
+    let service = b.service.clone();
+    wait_until(|| service.skill_updates.lock().unwrap().is_empty(), "losing ownership clears updates").await;
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn a_failed_fetch_leaves_what_was_known() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    b.service.check_skill_updates().await;
+    let (_, known) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert_eq!(known["available"]["version"], json!(COMMIT_2));
+
+    github.fail(true);
+    b.service.check_skill_updates().await;
+    let (_, after) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert_eq!(after["available"]["version"], known["available"]["version"]);
+    assert_eq!(after["available"]["revision"], known["available"]["revision"]);
+    assert_eq!(after["available"]["changes"], known["available"]["changes"]);
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(row_update(&page, "pr-checklist"), "{page}");
+}
+
+#[tokio::test]
+async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revision() {
+    let b = boxes(None).await;
+    let (_, listed) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    let (status, added) = call(
+        &b.dispatcher,
+        Method::POST,
+        "kuvo/marketplace/skills/review-changes/add",
+        Some(json!({ "version": listed["available"]["version"], "revision": listed["available"]["revision"] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{added}");
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    assert!(details.get("available").is_none(), "installed at the catalog's version: {details}");
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(!row_update(&page, "review-changes"), "{page}");
+    let (home, account) = (b.home.clone(), b.account.clone());
+
+    // The catalog refreshes with a newer version of review-changes.
+    let mut catalog: Value = serde_json::from_str(include_str!("../../../../../catalog/index.json")).unwrap();
+    catalog["revision"] = json!(catalog["revision"].as_u64().unwrap_or(0) + 1);
+    let newer = kuvo_setup::marketplace_data::pack_file("SKILL.md", b"---\nname: review-changes\ndescription: Review a change.\n---\nA newer checklist.\n");
+    if let Some(skill) = catalog["skills"].as_array_mut().unwrap().iter_mut().find(|skill| skill["id"] == "review-changes") {
+        skill["version"] = json!("1.1.0");
+        skill["files"] = json!([newer]);
+    }
+    std::fs::create_dir_all(home.join("box/marketplace")).unwrap();
+    std::fs::write(home.join("box/marketplace/catalog-v1.json"), catalog.to_string()).unwrap();
+    let next = boxes_in(Some((&home, &account)), None).await;
+    let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(row_update(&page, "review-changes"), "{page}");
+    let (_, details) = call(&next.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    let available = &details["available"];
+    assert_eq!(available["version"], json!("1.1.0"), "{details}");
+    assert_eq!(available["changes"][0]["path"], json!("SKILL.md"));
+    assert!(available["changes"][0]["patch"].as_str().unwrap().contains("+A newer checklist."));
+    let (status, updated) = call(
+        &next.dispatcher,
+        Method::POST,
+        "kuvo/marketplace/skills/review-changes/add",
+        Some(json!({ "version": available["version"], "revision": available["revision"], "was": details["revision"] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated}");
+    let (_, details) = call(&next.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    assert!(details.get("available").is_none(), "{details}");
+    let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(!row_update(&page, "review-changes"), "{page}");
+}

@@ -3,10 +3,10 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use kuvo_peers::{directory::AgentKind, memory_read::{self, Handle, Read, Kind}, setup_lists::Reader};
+use kuvo_peers::{directory::AgentKind, memory_read::{self, Handle, Read, Kind}, setup_lists::{ChangeWatch, Reader}};
 use kuvo_services::marketplace::{
     bots::AgentBotRef,
-    routes::{MarketplaceComputer, MarketplacePeers, PeerAct, PeerActFuture},
+    routes::{MarketplaceComputer, MarketplacePeers, PeerAct, PeerActFuture, PeerChangeFuture},
 };
 use kuvo_wire::keys::{decode_exact, encode};
 use kuvo_work::queue::MarketplaceForward;
@@ -14,6 +14,7 @@ use serde_json::json;
 
 pub struct PeerBridge {
     peers: Reader,
+    changes: ChangeWatch,
     forward: MarketplaceForward,
     memory: Handle,
     vault: Arc<kuvo_services::vault::Resident>,
@@ -21,7 +22,8 @@ pub struct PeerBridge {
 
 impl PeerBridge {
     pub fn new(peers: Reader, forward: MarketplaceForward, memory: Handle, vault: Arc<kuvo_services::vault::Resident>) -> Self {
-        Self { peers, forward, memory, vault }
+        let changes = ChangeWatch::new(peers.clone());
+        Self { peers, changes, forward, memory, vault }
     }
 }
 
@@ -61,6 +63,14 @@ impl MarketplacePeers for PeerBridge {
             });
         }
         list
+    }
+
+    fn changed(&self) -> PeerChangeFuture<'_> {
+        Box::pin(async move {
+            if self.changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
     }
 
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> {

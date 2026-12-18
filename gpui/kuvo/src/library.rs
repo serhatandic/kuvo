@@ -21,7 +21,7 @@ use kuvo_box::{BoxClient, Follow};
 use kuvo_ui::menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{APCA_BODY, APCA_FAINT, APCA_MUTED, ensure_minimum_contrast, radius, space};
-use kuvo_ui::{ActiveTheme, CouldntLoad, Divider, Empty, Icon, IconName, IconSize, LoadingLabel, NavRow, Notice, StyledType, Tone, TypeSize};
+use kuvo_ui::{ActiveTheme, ColumnAlign, ColumnRowHeight, CouldntLoad, Divider, Empty, Icon, IconName, IconSize, LoadingLabel, NavRow, Notice, StyledType, Tone, TypeSize, column, pressable_column_row_of};
 
 use crate::areas::{Reachability, Reading};
 
@@ -136,7 +136,6 @@ const GRID_GAP: f32 = 16.;
 /// A grid row's height: the picture, its name and where it came from, and the gap below.
 const THUMB_H: f32 = 136.;
 const GRID_ROW: f32 = THUMB_H + 7. + 20. + 2. + 18. + 22.;
-const LIST_ROW: f32 = 54.;
 /// The main area's padding beside the grid or the list.
 const PAD_X: f32 = 28.;
 
@@ -832,24 +831,14 @@ impl LibraryView {
         let text_color = if open { hover_text } else { c.text };
         let muted_color = if open { hover_muted } else { c.text_muted };
         let faint_color = if open { hover_faint } else { c.text_faint };
-        let body = div()
-            .id(row_group.clone())
+        let row = pressable_column_row_of(row_group.clone(), ColumnRowHeight::Large, cx)
             .group(row_group.clone())
             .debug_selector({
                 let id = item.id.clone();
                 move || format!("library-item-{id}")
             })
-            .h(px(LIST_ROW))
-            .px(space::S2)
-            .rounded(radius::NAV)
-            .when(!item.is_deleted(), |d| d.cursor_pointer())
-            .border_b_1()
-            .border_color(c.border.opacity(0.65))
+            .when(item.is_deleted(), |d| d.cursor_default())
             .when(open, |d| d.bg(c.hover))
-            .hover(|s| s.bg(c.hover))
-            .flex()
-            .items_center()
-            .gap(space::S3)
             .when(!item.there && !item.is_deleted(), |d| d.opacity(0.55))
             .on_click(cx.listener(move |this, _, window, cx| this.act(Act::Open, &item_for_click, window, cx)))
             .child(
@@ -876,19 +865,25 @@ impl LibraryView {
                     }),
             )
             .child(
-                div()
-                    .w(px(124.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
+                column(px(124.), ColumnAlign::Start)
+                    .gap(space::S1_5)
                     .child(self.badge(item, 16.))
                     .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(muted_color).group_hover(row_group.clone(), move |s| s.text_color(hover_muted)).child(self.source_word(item))),
             )
             .when(several, |d| {
-                d.child(div().w(px(92.)).flex_none().truncate().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(item.computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default()))
+                d.child(
+                    column(px(92.), ColumnAlign::Start)
+                        .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(item.computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default())),
+                )
             })
-            .child(div().w(px(74.)).flex_none().flex().justify_end().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(item.at_words.clone()));
+            .child(
+                column(px(74.), ColumnAlign::End)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(faint_color)
+                    .group_hover(row_group, move |s| s.text_color(hover_faint))
+                    .children(item.at_words.clone()),
+            );
+        let body = div().w_full().flex().flex_col().child(row).child(Divider::horizontal());
         let build = self.menu_builder(item, cx);
         ContextMenuArea::new(SharedString::from(format!("library-menu-{}", item.id)), body, build).into_any_element()
     }

@@ -175,7 +175,8 @@ pub fn list(place: &Place<'_>) -> Vec<Listed> {
     let mut bots: Vec<Listed> = names(place.bots)
         .into_iter()
         .filter_map(|id| BotHere::read_any(place.bots, &id))
-        .filter(|here| !super::deleting(&here.folder).unwrap_or(false))
+        // An unreadable deletion record must not put a pending bot back on the list.
+        .filter(|here| matches!(super::deleting(&here.folder), Ok(false)))
         .map(|here| listed(place, here))
         .collect();
     bots.sort_by(|a, b| a.created.cmp(&b.created));

@@ -259,7 +259,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     await guestBox.stop();
     await until(async()=> (await row())?.sandbox?.state==='ended','ended',30000,200);
     const ended=await row();
-    assert.deepEqual(ended.sandbox.line,{words:'Deletes in 3 days',tone:'urgent'});
+    assert.deepEqual(ended.sandbox.line,{words:'Ended · 3 days to export',short:'3 days to export',tone:'quiet'});
     assert.match(ended.sandbox.banner.title,/^Plan ended — Sandbox deletes on \d{1,2} [A-Z][a-z]+ \d{4} \(3 days left\)$/);
     assert.equal(ended.sandbox.banner.exportLabel,'Export Data');
     assert.match(ended.sandbox.banner.fileName,/^Sandbox-export-\d{4}-\d{2}-\d{2}\.tar$/);

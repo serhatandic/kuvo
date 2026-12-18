@@ -222,6 +222,35 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
     assert!(store::Store::new(folder).queue(now_ms()).is_empty());
 }
 
+#[tokio::test]
+async fn update_steps_wait_on_disk_and_survive_a_restart() {
+    let (_down, url) = Capture::start(&[500; 20]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
+    analytics.record(UpdateStep {
+        step: Some(UpdateStage::Prepared),
+        from_version: Version::new("0.8.0"),
+        to_version: Version::new("0.8.1"),
+    });
+    until(|| store::Store::new(folder.clone()).queue(now_ms()).iter().any(|event| event.name == "update_step")).await;
+    drop(analytics);
+    ended.wait().await;
+    assert!(folder.join("queue.jsonl").exists(), "the update step waited on disk while offline");
+
+    // The next run sends it once the server answers.
+    let (up, url) = Capture::start(&[]).await;
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    until(|| up.events().iter().any(|event| event["name"] == "update_step")).await;
+    analytics.flush().await;
+    let event = up.events().into_iter().find(|event| event["name"] == "update_step").unwrap();
+    assert_eq!(event["properties"]["step"], "prepared");
+    assert_eq!(event["properties"]["from_version"], "0.8.0");
+    assert_eq!(event["properties"]["to_version"], "0.8.1");
+    assert!(store::Store::new(folder).queue(now_ms()).is_empty());
+}
+
 #[test]
 fn the_queue_keeps_a_week_and_its_caps() {
     let now = now_ms();

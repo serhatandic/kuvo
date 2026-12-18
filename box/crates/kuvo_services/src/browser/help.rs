@@ -160,6 +160,26 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
+/// Some questions are answered by the guide itself, and an app control that
+/// merely shares an action word would send the agent to the wrong place.
+fn guide_answers(question: &str, query: &BTreeSet<String>, docs: &[Value]) -> bool {
+    let Some(top) = docs.first() else {
+        return false;
+    };
+    let title = words(top["section"].as_str().unwrap_or_default());
+    let about_kuvo = question
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("kuvo"));
+    let installing =
+        about_kuvo && (query.contains("install") || query.contains("uninstall"))
+            && (title.contains("install") || title.contains("uninstall"));
+    let bot_sessions = query.contains("bot")
+        && query.contains("session")
+        && title.contains("bot")
+        && title.contains("session");
+    installing || bot_sessions
+}
+
 fn excerpts(question: &str) -> Vec<Value> {
     let query = words(question);
     let mut sections = Vec::new();
@@ -266,11 +286,15 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
         return super::tools::text("Version must be a string.", true);
     }
     let version = &corpus().0.version;
-    let paths = map_paths(question, platform);
+    let query = words(question);
     let docs = excerpts(question);
+    let paths = if guide_answers(question, &query, &docs) {
+        Vec::new()
+    } else {
+        map_paths(question, platform)
+    };
     // Only look up live sign-in facts for questions where they could help.
     // Passive account reads never start OpenCode.
-    let query = words(question);
     let about_accounts = overlap(
         &query,
         "account sign provider model login Claude Codex ChatGPT OpenCode Cursor Grok Gemini Anthropic OpenAI API key subscription",
@@ -300,6 +324,15 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
         return super::tools::text("The call was stopped.", true);
     }
     let local_desktop = server.help_desktop_version();
+    // Read whether the list is confirmed before reading it: if the main answers meanwhile, the
+    // older list stays marked as possibly missing what was added there, never as confirmed.
+    let (added_apps, added_may_be_missing) = if about_apps {
+        let may_be_missing = server.help_apps_may_be_missing();
+        let apps = server.help_apps().await;
+        (apps, may_be_missing)
+    } else {
+        (None, None)
+    };
     let result = json!({
         "version": version,
         "requestedVersion": args["version"],
@@ -315,8 +348,8 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
             "accountsOnAgentComputer": accounts(&signed_in),
             "accountReadIncomplete": signed_in.is_null() || !signed_in["engineDown"].is_null() || !signed_in["agentsDown"].is_null()
                 || signed_in["agents"].as_array().is_some_and(|agents| agents.iter().any(|agent| agent["state"] == "unchecked")),
-            "addedAppsOnAgentComputer": if about_apps { server.help_apps().await } else { None },
-            "addedAppsMayBeMissing": if about_apps { server.help_apps_may_be_missing() } else { None },
+            "addedAppsOnAgentComputer": added_apps,
+            "addedAppsMayBeMissing": added_may_be_missing,
             "localIntegrations": integrations(&local_integrations),
             "integrationReadIncomplete": local_integrations.is_null() || local_integrations["engineDown"] == true || !local_integrations["problem"].is_null()
         },

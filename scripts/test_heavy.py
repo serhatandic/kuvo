@@ -1576,7 +1576,9 @@ esac
                     subprocess.run(["cargo", "build", "--offline"], cwd=a, env=env,
                                    check=True, capture_output=True, timeout=120)
                     self.assertEqual(said(a), f"{a} 42 a")
-                    cargo(b, "build", "--offline", "--release")
+                    # The probe checks which checkout a release binary comes from, not stripping.
+                    # The Mini's pinned 1.98.1 rust-objcopy can't load its libLLVM.
+                    cargo(b, "build", "--offline", "--release", CARGO_PROFILE_RELEASE_STRIP="none")
                     self.assertTrue((b / "target/release/probe").is_file())
                     self.assertFalse((cache / "release").exists())
                     explicit = root / f"explicit-{lane}"

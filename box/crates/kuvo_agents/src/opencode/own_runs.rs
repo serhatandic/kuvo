@@ -274,14 +274,19 @@ pub(super) struct OwnRuns {
 }
 
 impl OwnRuns {
-    /// Follows the server's events for as long as the box runs.
-    pub fn follow(server: Server, store: SessionStore) -> Arc<Self> {
-        let runs = Arc::new(Self {
+    /// One that follows nothing: for a disposable turn with no resident to offer to.
+    pub fn detached(server: Server, store: SessionStore) -> Arc<Self> {
+        Arc::new(Self {
             server,
             store,
             own_turns: Mutex::default(),
             heard: Mutex::default(),
-        });
+        })
+    }
+
+    /// Follows the server's events for as long as the box runs.
+    pub fn follow(server: Server, store: SessionStore) -> Arc<Self> {
+        let runs = Self::detached(server, store);
         let mut events = runs.server.events();
         let following = runs.clone();
         tokio::spawn(async move {

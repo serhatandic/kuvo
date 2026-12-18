@@ -320,6 +320,8 @@ pub(super) fn activity_status<'a>(
         }
         (Activity::Idle, _) if this_turn => Some(&item.status),
         (Activity::Asked, "in-progress") => Some("needs-you"),
+        (Activity::Asked, "todo" | "backlog" | "waiting")
+            if previous_status(item) == Some(item.status.as_str()) => Some("needs-you"),
         (Activity::Asked, "needs-you") if !automatic_asks(item).is_empty() && !automatic_asks(item).iter().any(|id| id == session) => Some("needs-you"),
         (Activity::Answered, "needs-you") if automatic_asks(item).iter().any(|id| id == session) =>
             Some(if automatic_asks(item).len() != 1 { "needs-you" }
@@ -561,6 +563,68 @@ pub(super) fn record_new_work(row: &mut Value, args: &Value, who: &Value, auto_s
         if auto_start {
             append_event(row, json!({"at":now,"by":who,"kind":"moved","from":"todo","to":"in-progress"}));
             remember_start(row, "todo", &who["session"], now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A question posted durably can outlive its turn (the turn's Idle moves the item back to
+    /// Todo first); when the question's Asked arrives, the linked item still moves to Needs you.
+    #[test]
+    fn an_open_question_moves_a_linked_item_from_todo_to_needs_you() {
+        let item = Item::read(
+            "usr_you",
+            &json!({
+                "id": format!("wqi_{}", "q".repeat(20)),
+                "title": "Decision",
+                "status": "todo",
+                "order": 1,
+                "sessions": [{"session": "ses_q", "since": 1, "onIt": true}],
+                "events": [
+                    {"at": 1, "by": {"session": "ses_q", "name": "Decision"}, "kind": "moved", "from": "todo", "to": "in-progress"},
+                    {"at": 2, "by": {"session": "ses_q", "name": "Decision"}, "kind": "moved", "from": "in-progress", "to": "todo"},
+                ],
+                "automaticProgress": {
+                    "from": "todo", "to": "in-progress", "session": "ses_q", "at": 1,
+                    "lastMove": {"at": 2, "session": "ses_q", "from": "in-progress", "to": "todo"},
+                },
+            }),
+        )
+        .unwrap();
+        let args = json!({"_kuvoLifecycle": "asked", "_kuvoTurnComputer": "lab"});
+        assert_eq!(
+            activity_status(&item, "ses_q", Activity::Asked, &args, false),
+            Some("needs-you")
+        );
+    }
+
+    /// A person moving a linked item to Todo, Backlog or Waiting by hand clears its automatic
+    /// receipt: an open question must not override their choice, nor move it again when answered.
+    #[test]
+    fn a_hand_moved_item_is_not_overridden_by_a_question_or_its_answer() {
+        for status in ["todo", "backlog", "waiting"] {
+            let item = Item::read(
+                "usr_you",
+                &json!({
+                    "id": format!("wqi_{}", "q".repeat(20)),
+                    "title": "Decision",
+                    "status": status,
+                    "order": 1,
+                    "sessions": [{"session": "ses_q", "since": 1, "onIt": true}],
+                    "events": [
+                        {"at": 1, "by": {"session": "ses_q", "name": "Decision"}, "kind": "moved", "from": "todo", "to": "in-progress"},
+                        {"at": 2, "by": {"user": true}, "kind": "moved", "from": "in-progress", "to": status},
+                    ],
+                }),
+            )
+            .unwrap();
+            let args = json!({"_kuvoLifecycle": "asked", "_kuvoTurnComputer": "lab"});
+            assert_eq!(activity_status(&item, "ses_q", Activity::Asked, &args, false), None, "{status}");
+            let answered = json!({"_kuvoLifecycle": "answered", "_kuvoTurnComputer": "lab"});
+            assert_eq!(activity_status(&item, "ses_q", Activity::Answered, &answered, false), None, "{status}");
         }
     }
 }

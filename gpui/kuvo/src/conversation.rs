@@ -19,7 +19,7 @@ use gpui::{
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
 use crate::settings::sign_in::{SignIn, Closed};
-use kuvo_box::queue::{Item, Queue};
+use kuvo_box::queue::{Item, ItemDelivery, Queue};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
@@ -139,6 +139,9 @@ pub struct ConversationView {
     problem: Option<Problem>,
     /// Its computer isn't answering: what's shown is the last copy this computer's box kept.
     away: Option<kuvo_box::messages::Away>,
+    /// The one timer redrawing the away line when its words next change: replaced or dropped as
+    /// the line changes or goes away.
+    away_tick: Option<Task<()>>,
     /// Its rented computer being woken, as its box says it where the user opened it (#5065).
     wake: Option<kuvo_box::messages::RentalWake>,
     /// The same, as drawn over its composer and its panel's Files, file and terminal tabs.
@@ -169,6 +172,9 @@ pub struct ConversationView {
     /// A subagent that takes no messages, as its box says: why, and the conversation that started
     /// it (its id and title), in the composer's place.
     refuses: Option<Refuses>,
+    /// Chief's greeting, checklist, sign-in and starters, as its box says them; none for any
+    /// other conversation.
+    chief: Option<crate::chief::Shown>,
     follow: Option<Rc<Follow<ConversationUpdate>>>,
     _follow_task: Option<Task<()>>,
     _asks_follow: Option<Follow<Followed<Asks>>>,
@@ -330,6 +336,7 @@ impl ConversationView {
             list: ChatListState::new(0, cx),
             problem: None,
             away: None,
+            away_tick: None,
             wake: None,
             waking: crate::waking::new(nearest.clone(), cx),
             project_place: crate::project_place::new(nearest.clone(), live, cx),
@@ -344,6 +351,7 @@ impl ConversationView {
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,
+            chief: None,
             follow: None,
             _follow_task: None,
             _asks_follow: None,
@@ -509,10 +517,10 @@ impl ConversationView {
         &self.waking
     }
 
-    /// The quiet line while its computer isn't answering: it's updating, or since when it was seen.
-    /// A rented computer on standby or being woken has none: it isn't away, and its waking is said
-    /// in its box's words instead.
-    fn away_line(&self) -> Option<String> {
+    /// The quiet line while its computer isn't answering: it's updating, or since when it was seen,
+    /// and when its words next change without a new read. A rented computer on standby or being
+    /// woken has none: it isn't away, and its waking is said in its box's words instead.
+    fn away_line(&self, now: f64) -> Option<(String, Option<f64>)> {
         if self.wake.is_some() {
             return None;
         }
@@ -521,21 +529,52 @@ impl ConversationView {
         Some(if away.updating {
             // (When it should be back, as its box reckons from its last switch; past that, said so.)
             match away.back_at {
-                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::relative(back, self.now(), crate::time::Direction::Future).short),
-                Some(_) => format!("{name} is updating · taking longer than last time"),
-                None => format!("{name} is updating"),
+                Some(back) if back > now => {
+                    let time = crate::time::relative(back, now, crate::time::Direction::Future);
+                    (format!("{name} is updating · back in about {}", time.short), time.changes_at.map(|at| at as f64))
+                }
+                Some(_) => (format!("{name} is updating · taking longer than last time"), None),
+                None => (format!("{name} is updating"), None),
             }
         } else {
             match away.last_seen {
-                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short),
-                None => format!("{name} isn’t answering"),
+                Some(seen) => {
+                    let time = crate::time::relative(seen, now, crate::time::Direction::Past);
+                    (format!("{name} isn’t answering · seen {}", time.short), time.changes_at.map(|at| at as f64))
+                }
+                None => (format!("{name} isn’t answering"), None),
             }
         })
+    }
+
+    /// Shows the away line in the composer, and keeps one timer for when its words next change.
+    fn show_away_line(&mut self, cx: &mut Context<Self>) {
+        let now = self.now();
+        let (line, changes_at) = match self.away_line(now) {
+            Some((line, changes_at)) => (Some(line), changes_at),
+            None => (None, None),
+        };
+        self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
+        self.away_tick = changes_at.map(|until| {
+            cx.spawn(async move |this, cx| {
+                let wait = Duration::from_millis((until - now).max(0.).ceil() as u64);
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    if let Some(fixed) = this.now.as_mut() {
+                        *fixed = fixed.max(until);
+                    }
+                    this.show_away_line(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
     }
 
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
         self.bars.update(cx, |bars, _| bars.set_now(now));
+        self.show_away_line(cx);
     }
 
     fn now(&self) -> f64 {
@@ -629,12 +668,36 @@ impl ConversationView {
     /// A subagent that takes no messages (its box's `messages`): its note in the composer's place,
     /// with the way to the conversation that started it; none for any other.
     pub fn set_refuses(&mut self, refuses: Option<Refuses>, cx: &mut Context<Self>) {
-        let read_only = refuses.is_some();
+        let read_only = refuses.is_some() || self.chief.as_ref().is_some_and(|chief| chief.signing_in());
         self.composer.update(cx, |composer, cx| composer.set_read_only(read_only, cx));
         if self.refuses != refuses {
             self.refuses = refuses;
             cx.notify();
         }
+    }
+
+    /// Chief's guide (its greeting, checklist, sign-in and starters), as its box says it; none
+    /// for any other conversation. While no agent is signed in, the sign-in takes the composer's
+    /// place and nothing is sent.
+    pub fn set_chief(&mut self, chief: Option<crate::chief::Shown>, cx: &mut Context<Self>) {
+        let read_only = self.refuses.is_some() || chief.as_ref().is_some_and(|chief| chief.signing_in());
+        self.composer.update(cx, |composer, cx| composer.set_read_only(read_only, cx));
+        self.chief = chief;
+        // (Its greeting's row, its checklist under it, drawn again.)
+        if !self.entries.is_empty() {
+            self.list.changed(0);
+        }
+        cx.notify();
+    }
+
+    pub fn chief(&self) -> Option<&crate::chief::Shown> {
+        self.chief.as_ref()
+    }
+
+    /// Whether you've written here: anything of yours in it, sent or on its way.
+    fn has_written(&self, cx: &App) -> bool {
+        self.entries.iter().any(|entry| matches!(entry, Entry::Outgoing { .. }) || matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if !user.is_box_note())))
+            || !self.composer.read(cx).outgoing().is_empty()
     }
 
     pub fn refuses(&self) -> Option<&Refuses> {
@@ -1095,7 +1158,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
+                from: None, on: "sending".into(), delivery: ItemDelivery::Queue, held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
                 actions: offer.as_ref().map(|offer| offer.actions.clone()), shown_in: offer.as_ref().map(|offer| offer.shown_in.clone()), from_session: None,
             })
             .collect()
@@ -1548,8 +1611,7 @@ impl ConversationView {
                 self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
                 let project = conversation.project.clone();
                 self.project_place.update(cx, |place, cx| place.set(project, cx));
-                let line = self.away_line();
-                self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
+                self.show_away_line(cx);
                 // A page that couldn't be read is said until Try Again, or until there's another
                 // way back (another page came), so a run streaming meanwhile doesn't ask again.
                 if self.earlier != conversation.earlier {
@@ -2720,7 +2782,16 @@ impl Render for ConversationView {
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });
-                let row = entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx);
+                // Chief's greeting, its first words: as a message of its own, with its checklist
+                // right under them.
+                let greeting = this.chief.as_ref().filter(|_| ix == 0).and_then(|chief| Some((chief, entries::agent_words(entry, &this.selection, &looks)?)));
+                let row = match greeting {
+                    Some((chief, words)) => {
+                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
+                        entries::frame_with(ix, entry.key(), crate::chief::greeting(chief, words, cx), false, actions)
+                    }
+                    None => entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx),
+                };
                 match reply {
                     Some(_) => {
                         let (hover_view, key) = (list_view.clone(), entry.key().to_owned());
@@ -2892,16 +2963,28 @@ impl ConversationView {
             }
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
+            // Chief, before any coding agent is signed in: what to sign in to, in the composer's
+            // place; once one is, a few starters over it until you've written.
+            let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
+            // (Before any agent is signed in there's no model to say: the row says its notices alone.)
+            let bare_row = chief_sign_in.is_some() && !(asking && !beside) && self.refuses.is_none();
+            if chief_sign_in.is_none() && let Some(chief) = &self.chief && !chief.guide.starters.is_empty() && !self.has_written(cx) {
+                over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
+            }
             let in_place = if asking && !beside {
                 Some(self.asks.clone().into_any_element())
             } else {
-                self.refuses.clone().map(|refuses| self.refused_bar(&refuses))
+                self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in)
             };
             match in_place {
                 Some(in_place) => {
                     // (Full Access picked in the model card is asked over what's in its place.)
                     over.extend(self.composer.update(cx, |composer, cx| composer.full_access_question(cx)).map(|question| div().pb(space::S2).child(question).into_any_element()));
-                    let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
+                    let row = if bare_row {
+                        crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
+                    } else {
+                        self.composer.update(cx, |composer, cx| composer.row(notices, window, cx))
+                    };
                     div().debug_selector(|| "composer-in-place".into()).w_full().flex().flex_col().child(in_place).child(row).into_any_element()
                 }
                 None => {

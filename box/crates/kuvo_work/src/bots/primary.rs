@@ -216,6 +216,7 @@ impl Bots {
                         }
                     }
                 }
+                bots.give_primary_its_model().await;
                 let retry = crate::wakes::folder::names(&bots.inner.bots).iter().any(|id|
                     is_primary(id) && BotHere::read(&bots.inner.bots, id).is_some_and(|bot|
                         !onboarding_active(&bot) && bot.described.get("jobPending") == Some(&Value::Bool(true))));
@@ -227,6 +228,44 @@ impl Bots {
                 }
             }
         })
+    }
+
+    /// Chief made with no model of its own (no agent signed in as it was made) gets this
+    /// computer's usual one as soon as there is one (an agent signed in), before its first
+    /// answer: its settings never show none, and its effort can be set.
+    async fn give_primary_its_model(&self) {
+        for id in crate::wakes::folder::names(&self.inner.bots).iter().filter(|id| is_primary(id)) {
+            let Some(bot) = BotHere::read(&self.inner.bots, id).filter(|bot| {
+                !bot.moving() && !bot.described.get("model").is_some_and(|model| super::make::bot_model(model).is_some())
+            }) else {
+                continue;
+            };
+            let Some(model) = super::reach::starting_model(&self.inner.engine.work_engine()).await
+                .as_ref().and_then(super::make::bot_model)
+            else {
+                continue;
+            };
+            let given = here::change_description(&bot.folder, |record| {
+                Ok(record.map(|mut fields| {
+                    // (One picked meanwhile is kept.)
+                    if !fields.get("model").is_some_and(|kept| super::make::bot_model(kept).is_some()) {
+                        fields.insert("model".into(), model.clone());
+                    }
+                    fields
+                }))
+            }, true);
+            match given {
+                Ok(()) => {
+                    // (Its conversation is switched to it, as a change of model in its settings does.)
+                    let kept = BotHere::read(&self.inner.bots, id).and_then(|bot| bot.described.get("model").and_then(super::make::bot_model));
+                    if let (Some(engine), Some(kept)) = (self.inner.engine.bot_engine(), kept) {
+                        engine.select_model(&bot.session, &kept).await;
+                    }
+                    self.changed();
+                }
+                Err(error) => eprintln!("Kuvo could not give Chief its model: {error}"),
+            }
+        }
     }
 
     fn update_primary_checklists(&self) -> Vec<String> {
@@ -255,26 +294,12 @@ impl Bots {
                 }
                 continue;
             }
-            let view = self.inner.peers.view();
-            let now = self.inner.peers.now();
-            let elsewhere = view.bots_told(now);
             let path = primary.folder.join(CHECKLIST);
             let prior: Value = kuvo_store::files::read_json(&path)
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let mut state = json!({
-                "formatVersion": 1,
-                "computerAdded": !view.roster.members.is_empty(),
-                "agentSignedIn": view.agent_signed_in(now),
-                "firstSessionRun": prior["firstSessionRun"] == true ||
-                    view.first_session_run(now),
-                "firstBotMade": prior["firstBotMade"] == true ||
-                    names.iter().any(|id| !is_primary(id) && BotHere::read(&self.inner.bots, id).is_some()) ||
-                    elsewhere.iter().any(|computer| computer.bots.iter().any(|bot| {
-                        bot.id.as_deref().is_some_and(|id| !is_primary(id)) && bot.unfinished != Some(true)
-                    }))
-            });
+            let mut state = self.checklist_state(&names, &prior);
             let mut done = !onboarding_active(&primary);
             let mut pending = primary.described.get("jobPending") == Some(&Value::Bool(true));
             if !done && setup_finished(&state)
@@ -306,13 +331,137 @@ impl Bots {
         }
         completed
     }
+
+    /// What this setup has done of the steps Chief shows around, as the setup's lists say now;
+    /// a step once seen done (`prior`, its kept checklist) stays done.
+    fn checklist_state(&self, names: &[String], prior: &Value) -> Value {
+        let view = self.inner.peers.view();
+        let now = self.inner.peers.now();
+        json!({
+            "formatVersion": 1,
+            "computerAdded": !view.roster.members.is_empty(),
+            "agentSignedIn": view.agent_signed_in(now),
+            "firstSessionRun": prior["firstSessionRun"] == true ||
+                view.first_session_run(now),
+            "firstBotMade": prior["firstBotMade"] == true ||
+                names.iter().any(|id| !is_primary(id) && BotHere::read(&self.inner.bots, id).is_some()) ||
+                view.bots_told(now).iter().any(|computer| computer.bots.iter().any(|bot| {
+                    bot.id.as_deref().is_some_and(|id| !is_primary(id)) && bot.unfinished != Some(true)
+                }))
+        })
+    }
+
+    /// What a client draws around Chief's conversation (`primaryGuide`), and until when what it
+    /// says may change with nothing else changing (ms). `key`: the computer Chief lives on (none:
+    /// this one); `name`: what it's called now; `onboarding`: its getting-started part still on;
+    /// `checklist`: its checklist not put away.
+    pub(super) fn primary_guide(&self, id: &str, name: &str, key: Option<&str>, onboarding: bool, checklist: bool) -> (Value, Option<i64>) {
+        let view = self.inner.peers.view();
+        let now = self.inner.peers.now();
+        let mut guide = serde_json::Map::new();
+        if !view.agent_signed_in_on(key, now) {
+            let mut said = sign_in(name);
+            // (Chief on another computer: it's that computer's Accounts a sign-in goes to.)
+            if let Some(key) = key {
+                said["computer"] = json!(key);
+            }
+            guide.insert("signIn".into(), said);
+        }
+        if onboarding {
+            guide.insert("starters".into(), json!(STARTERS));
+        }
+        let mut turn = None;
+        if checklist {
+            // Chief here: its checklist as the sweep keeps it; one not written yet, or Chief
+            // elsewhere, as the setup's lists say now.
+            let kept: Option<Value> = key.is_none().then(|| {
+                kuvo_store::files::read_json(&self.inner.bots.join(id).join(CHECKLIST)).ok().flatten()
+            }).flatten().filter(|state: &Value| state["formatVersion"] == 1);
+            let state = kept.unwrap_or_else(|| {
+                self.checklist_state(&crate::wakes::folder::names(&self.inner.bots), &Value::Null)
+            });
+            // (A sign-in under way is this computer's to know: Chief's, where it lives here.)
+            let signing_in = key.is_none().then(|| self.inner.signing_in.get()?.until(kuvo_store::now_ms_u64())).flatten();
+            turn = signing_in.map(|until| until.min(i64::MAX as u64) as i64);
+            let (running, finished) = view.first_session_now(now);
+            let going = Going { signing_in: signing_in.is_some(), session_running: running, session_finished: finished };
+            guide.insert("checklist".into(), checklist_said(&state, going));
+        }
+        (Value::Object(guide), turn)
+    }
+}
+
+/// What a new user can ask Chief first, once it can answer.
+const STARTERS: [&str; 3] = ["Open a project", "What can Kuvo do?", "Make a bot that runs on a schedule"];
+
+/// The coding agents Chief's conversation offers to sign in to in its composer's place, before
+/// any is: each the same way, by its Settings › Accounts row; the rest are under "More agents…".
+const SIGN_IN_AGENTS: [(&str, &str); 2] = [("claude-code", "Claude Code"), ("codex-cli", "Codex")];
+
+fn sign_in(name: &str) -> Value {
+    json!({
+        "words": format!("Sign in to a coding agent to start talking to {name}"),
+        "agents": SIGN_IN_AGENTS.iter().map(|(account, name)| json!({"account": account, "name": name})).collect::<Vec<_>>(),
+        "more": "More agents…"
+    })
+}
+
+/// The getting-started checklist's steps, in the order they're done: those the setup needs first,
+/// then those it can do without (a computer added, another bot), which never hold it open.
+/// Each opens where it's done: `accounts`, `session`, `computer` or `bot`.
+const STEPS: [(&str, &str, bool, &str); 4] = [
+    ("agentSignedIn", "Connect a coding agent", false, "accounts"),
+    ("firstSessionRun", "Run your first session", false, "session"),
+    ("computerAdded", "Add another computer", true, "computer"),
+    ("firstBotMade", "Make another bot", true, "bot"),
+];
+
+/// What's under way now, beside what the kept checklist says is done.
+#[derive(Clone, Copy, Debug, Default)]
+struct Going {
+    /// A sign-in started and not ended (its page open).
+    signing_in: bool,
+    /// A normal session running now, and one that has finished a run.
+    session_running: bool,
+    session_finished: bool,
+}
+
+/// The checklist as a client draws it: each step `toDo`, `underWay` or `done`; its title "Ready to
+/// go" once the steps the setup needs are done (the rest stay), and `complete` once all are.
+fn checklist_said(state: &Value, going: Going) -> Value {
+    let items: Vec<Value> = STEPS.iter().map(|(step, title, optional, opens)| {
+        let seen = state[*step] == true;
+        let said = match *step {
+            "agentSignedIn" if !seen && going.signing_in => "underWay",
+            // (Running and none finished yet: the first is under way; a step seen done at its
+            // start is done once one has finished, or none runs now.)
+            "firstSessionRun" if going.session_running && !going.session_finished => "underWay",
+            "firstSessionRun" if going.session_finished => "done",
+            _ if seen => "done",
+            _ => "toDo",
+        };
+        json!({"id": step, "title": title, "state": said, "optional": optional, "opens": opens})
+    }).collect();
+    let all = items.iter().all(|item| item["state"] == "done");
+    let needed = items.iter().filter(|item| item["optional"] != true).all(|item| item["state"] == "done");
+    let mut said = json!({
+        "title": if all { "Setup complete" } else if needed { "Ready to go" } else { "Get started with Kuvo" },
+        "items": items,
+    });
+    if needed {
+        said["ready"] = json!(true);
+    }
+    if all {
+        said["complete"] = json!(true);
+    }
+    said
 }
 
 /// Whether the setup steps Chief shows around are done: an agent signed in and a session run. A
 /// computer added and a bot made are kept as seen, never waited on: one computer and Chief are a
 /// whole setup.
 fn setup_finished(state: &Value) -> bool {
-    ["agentSignedIn", "firstSessionRun"].iter().all(|step| state[*step] == true)
+    STEPS.iter().filter(|(_, _, optional, _)| !optional).all(|(step, ..)| state[*step] == true)
 }
 
 fn write_checklist(path: &Path, state: &Value) -> io::Result<()> {
@@ -333,8 +482,55 @@ mod tests {
             "firstBotMade": false
         });
         assert!(setup_finished(&state));
+        // The checklist a client draws says the same: the steps it can do without stay, and it's
+        // ready, not complete.
+        let said = checklist_said(&state, Going::default());
+        assert_eq!(said["title"], "Ready to go");
+        assert_eq!((said["ready"].clone(), said.get("complete")), (json!(true), None));
+        assert_eq!(states(&said), [("agentSignedIn", "done"), ("firstSessionRun", "done"), ("computerAdded", "toDo"), ("firstBotMade", "toDo")]);
         assert!(!setup_finished(&json!({"agentSignedIn": true, "firstSessionRun": false})));
         assert!(!setup_finished(&json!({"agentSignedIn": false, "firstSessionRun": true})));
+    }
+
+    fn states(said: &Value) -> Vec<(&str, &str)> {
+        said["items"].as_array().unwrap().iter()
+            .map(|item| (item["id"].as_str().unwrap(), item["state"].as_str().unwrap())).collect()
+    }
+
+    #[test]
+    fn each_step_is_under_way_while_its_sign_in_or_first_session_is() {
+        let nothing = json!({"formatVersion": 1, "computerAdded": false, "agentSignedIn": false, "firstSessionRun": false, "firstBotMade": false});
+        let said = checklist_said(&nothing, Going::default());
+        assert_eq!(said["title"], "Get started with Kuvo");
+        assert!(said.get("ready").is_none());
+        assert_eq!(states(&said), [("agentSignedIn", "toDo"), ("firstSessionRun", "toDo"), ("computerAdded", "toDo"), ("firstBotMade", "toDo")]);
+        // A sign-in's page open: under way until it's seen signed in.
+        let said = checklist_said(&nothing, Going { signing_in: true, ..Going::default() });
+        assert_eq!(states(&said)[0], ("agentSignedIn", "underWay"));
+        let signed_in = json!({"agentSignedIn": true, "firstSessionRun": false});
+        assert_eq!(states(&checklist_said(&signed_in, Going { signing_in: true, ..Going::default() }))[0], ("agentSignedIn", "done"));
+        // The first session running (the sweep keeps it seen from its start): under way until one
+        // has finished; once one has, done, another running or not.
+        let started = json!({"agentSignedIn": true, "firstSessionRun": true});
+        let running = Going { session_running: true, ..Going::default() };
+        assert_eq!(states(&checklist_said(&started, running))[1], ("firstSessionRun", "underWay"));
+        assert_eq!(checklist_said(&started, running)["title"], "Get started with Kuvo");
+        let again = Going { session_running: true, session_finished: true, ..Going::default() };
+        assert_eq!(states(&checklist_said(&started, again))[1], ("firstSessionRun", "done"));
+        // (Seen started, none running now and none to say it finished, as an older computer
+        // says it once its reply is read: done.)
+        assert_eq!(states(&checklist_said(&started, Going::default()))[1], ("firstSessionRun", "done"));
+        // Everything done: complete.
+        let all = json!({"agentSignedIn": true, "firstSessionRun": true, "computerAdded": true, "firstBotMade": true});
+        let said = checklist_said(&all, Going::default());
+        assert_eq!((said["title"].as_str(), said["complete"].clone()), (Some("Setup complete"), json!(true)));
+    }
+
+    #[test]
+    fn the_sign_in_names_chief_as_it_is_called_now() {
+        let said = sign_in("Boss");
+        assert_eq!(said["words"], "Sign in to a coding agent to start talking to Boss");
+        assert_eq!(said["agents"], json!([{"account": "claude-code", "name": "Claude Code"}, {"account": "codex-cli", "name": "Codex"}]));
     }
 
     #[test]

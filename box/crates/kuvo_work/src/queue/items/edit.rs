@@ -304,9 +304,9 @@ impl Writer {
         if fields.get("status").is_some() {
             let fields_kept = row.as_object_mut().expect("queue item");
             fields_kept.remove("needsYouAutomatically");
-            // An explicit decision (even reaffirming In progress) takes precedence
-            // over a start's automatic move. Automatic asks do not replace it.
-            if fields.get("_kuvoLifecycle").is_none() || !matches!(new_status, "in-progress" | "needs-you") {
+            // An explicit decision takes precedence over a start's automatic move.
+            // Automatic asks do not replace it, and a lifecycle return to the earlier status keeps it.
+            if fields.get("_kuvoLifecycle").is_none() {
                 fields_kept.remove("automaticProgress");
             }
         }

@@ -793,6 +793,10 @@ mod tests {
         for (server, tool) in [("other", "queue_show"), ("Kuvo", "queue_show"), ("-kuvo-", "queue_show"), ("kuvo_queue", "show"), ("kuvo labs", "queue_show")] {
             assert!(!kuvos(wrapped(server, tool)), "{server}'s {tool}");
         }
+        // And such a server's name is reserved: it is never given to an agent, so its direct
+        // `mcp_kuvo_…` name cannot be mistaken for Kuvo's own.
+        assert!(kuvo_store::own_tools::reserved_server("kuvo_queue"));
+        assert!(!kuvo_store::own_tools::reserved_server("other"));
         let named = |name: &str, raw: &Value| json!({"name":name,"kind":"other","title":format!("Run {name}"),"rawInput":raw});
         assert!(kuvos(named("mcp_kuvo_queue_show", &item)));
         for name in ["mcp_other_queue_show", "mcp_Kuvo_queue_show"] {

@@ -1,0 +1,1024 @@
+//! The window: the title bar across the top; under it the rail, and beside the rail one raised
+//! panel holding the open area's sidebar and its main view. In Sessions the main
+//! view is the conversation open or, for a new one, the landing view, with the side panel beside it;
+//! in Bots, a bot's page or its own conversation; in the Work Queue, the queue or an item's page; Computers' pages aren't in
+//! the app yet. In a narrow window the area's sidebar folds away.
+
+pub(crate) mod update_reads;
+
+use std::collections::{HashMap, HashSet};
+
+use std::time::Duration;
+
+use gpui::{AnimationExt as _, 
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
+};
+use kuvo_box::accounts::Confirm;
+use kuvo_box::follow::{Follow, ListUpdate, Timing};
+use kuvo_box::models::StartIn;
+use kuvo_box::project_place::Startable;
+use kuvo_box::search::{Found, SEARCHED_FROM};
+use kuvo_box::sessions::{Facts, project_name};
+use kuvo_box::areas::{Computer, Waiting};
+use kuvo_box::follow::Followed;
+use kuvo_box::{BoxClient, BoxInfo, Listing, Where};
+use kuvo_ui::{
+    ActiveTheme, StyledType, TextField, TextFieldEvent, TypeSize,
+    menu::{Menu, PopoverMenuHandle},
+    theme::radius,
+};
+
+use crate::area::{Area, Back, Forward, OpenHelp, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
+use crate::areas::{AreaView, Go, Picked, Reachability, Reading};
+use crate::composer::{Composer, ComposerEvent, Target};
+use crate::first_run::{Finished, FirstRun};
+use crate::conversation::ConversationView;
+use crate::rail::{self, Rings};
+use crate::session_menu::{
+    self, ActivePopover, ArchiveSession, ConfirmDeletePopover, DeleteSession, PopoverAnchor,
+    RenamePopover, RenameSession, SessionMenu,
+};
+use crate::sidebar::{FocusSearch, Line};
+use crate::panel::{self, Kind, PanelEvent, Place, SidePanel};
+use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
+
+mod actions;
+mod bots;
+mod computers;
+mod help;
+mod start;
+mod navigation;
+mod panels;
+mod quick_search;
+mod render;
+mod sessions;
+mod startup;
+
+use panels::{LayoutWidths, SidebarDrag};
+
+/// How long typing pauses before the box is asked to search conversations.
+const SEARCH_PAUSE: Duration = Duration::from_millis(300);
+/// How many conversations a search shows.
+const SEARCH_MOST: usize = 20;
+/// How long before a box that couldn't say whether the first run's been had is asked again.
+const WELCOME_AGAIN: Duration = Duration::from_secs(2);
+/// Narrower than this, the area's sidebar folds away (the rail stays).
+pub const NARROW: Pixels = px(820.);
+/// How far back the window remembers where it's been.
+const HISTORY: usize = 100;
+/// Bring Your Bots Over's key in Bots: a page of its own, not a row.
+pub const IMPORT_PAGE: &str = "import";
+
+/// How far a conversation's scrolled within a row before where it's read up to is kept again.
+const READ_AT_STRETCH: f32 = 120.;
+/// The raised panel's leading edge, between the rail and the sidebar.
+const CARD_EDGE: Pixels = px(1.);
+
+/// The raised panel's rounded corner, kept clean of what's inside it. GPUI clips children to a
+/// square, so a sidebar's or a page's own background would show its square corner past the
+/// panel's rounded one: a second edge along the corner and down the side. This lays the window's
+/// background over just that sliver, drawn last, under the panel's own edge (borders draw after
+/// children), so every area gets one rounded edge without rounding each page itself.
+///
+/// It's a quad whose border is the fill: placed a radius above and left of the panel, rounded at
+/// twice the radius, its inner curve lands exactly on the inside of the panel's edge.
+fn card_corner(background: gpui::Hsla) -> gpui::Div {
+    let r = radius::CARD;
+    // Insets are from inside the panel's 1px edge.
+    let mut corner = div().absolute().top(-(r + CARD_EDGE)).left(-(r + CARD_EDGE)).right_0().bottom_0().rounded_tl(r * 2.).border_color(background);
+    let widths = &mut corner.style().border_widths;
+    widths.top = Some((r + CARD_EDGE).into());
+    widths.left = Some((r + CARD_EDGE).into());
+    corner
+}
+
+/// Where the window was: a place back and forward go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nav {
+    Landing,
+    Session(String),
+    /// Another area, and the row picked in it (none: its own page).
+    Area(Area, Option<String>),
+    /// A bot's own conversation, in Bots (whichever session the box says is its conversation then).
+    BotChat { bot: String },
+}
+
+/// A place in the window's history, as it was when it was left: Back and Forward bring back both.
+#[derive(Clone, Debug)]
+struct Step {
+    nav: Nav,
+    /// How far down its conversation was read (none: at its latest, or no conversation).
+    read: Option<crate::yours::ReadAt>,
+}
+
+impl Step {
+    fn new(nav: Nav) -> Self {
+        Self { nav, read: None }
+    }
+}
+
+/// What's still to open of where the window was last time ([`crate::yours::Spot`]), once the
+/// box says it's there: until then nothing's drawn in its place (no landing view first), and
+/// what's gone since, or a box that can't be reached, leaves the area's own list, quietly.
+#[derive(Default)]
+struct Restoring {
+    /// The conversation open in Sessions: once the session list is read.
+    session: Option<String>,
+    /// The bot whose conversation was open in Bots: once Bots' list is read, with Bots in front.
+    bot: Option<String>,
+    /// The rows picked in the other areas, picked again at once: unpicked once their list is
+    /// read without them.
+    picks: Vec<(Area, String)>,
+    /// Where each conversation was read up to, by its session: brought into view as it opens.
+    reading: std::collections::BTreeMap<String, crate::yours::ReadAt>,
+}
+
+/// A bot's own conversation, shown in Bots in its page's place.
+struct BotChat {
+    bot: String,
+    session: String,
+    computer: Option<String>,
+    view: Entity<ConversationView>,
+}
+
+/// How the session lists stand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lists {
+    Loading,
+    /// The box can't read its engine yet.
+    Waiting(String),
+    /// The box waits for its update.
+    Held,
+    Failed(String),
+    Ready,
+}
+
+/// How the box stands with this app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoxState {
+    Connecting,
+    Connected,
+    Held,
+    Unreachable(String),
+}
+
+/// What's said of a computer whose box the update gate holds: its title, and what brings it up to
+/// date. `name`: the computer's (none: "This computer"); `here`: it's this Mac's own box. The window's
+/// notice and the Computers area's page say it in the same words.
+pub fn held_words(name: Option<&str>, here: bool) -> (String, String) {
+    let subject = name.filter(|name| !name.is_empty()).unwrap_or("This computer");
+    let title = format!("{subject}’s Kuvo is older than this app");
+    let next = if here {
+        "It can’t be used here until it’s updated.".to_owned()
+    } else {
+        let computer = if subject == "This computer" { "this computer" } else { subject };
+        format!("Kuvo on {computer}{HELD_ELSEWHERE}")
+    };
+    (title, next)
+}
+
+/// How the gate's words for another computer end (`held_words`).
+const HELD_ELSEWHERE: &str = " needs an update before it can be used here.";
+
+/// What's said of a computer whose Kuvo lacks some of what this app shows (only behind): it's used
+/// as it is.
+pub fn behind_words() -> &'static str {
+    "It works here as it is. What’s new in this app shows there once it’s updated."
+}
+
+/// What the title bar's update chip says: of the computer the window shows while its box waits for
+/// an update, the box's words where the box that lists your computers brings it up to date (its
+/// row's `update`, `computers.update`), else the gate's own (`held_words`); or of this Mac's own
+/// Kuvo while it waits to take the release this app carries. Whether it's under way, and what its
+/// card offers: always something that works, where anything can be done from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldUpdate {
+    /// The computer's key, as your computers' list names it (none: not listed there).
+    pub key: Option<String>,
+    pub title: String,
+    pub detail: String,
+    pub updating: bool,
+    /// It couldn't be updated, or has waited a long while: drawn with a warning.
+    pub attention: bool,
+    pub action: Option<kuvo_box::areas::ComputerAction>,
+    /// What the action does.
+    pub does: Option<UpdateDoes>,
+    /// It's this Mac's own Kuvo's update (it waits for your sessions here: "Update Ready").
+    pub own: bool,
+}
+
+/// What Update Now asks of the box that lists your computers.
+type Asked = Box<dyn FnOnce(&BoxClient) -> kuvo_box::Result<()> + Send>;
+
+/// What the update chip's action does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateDoes {
+    /// Asks the box that lists your computers to bring this one up to date (`update`).
+    Update(String),
+    /// Asks the box that lists your computers to take the release waiting for it now (its own
+    /// row's `update-here`).
+    Here,
+    /// Opens Computers › Add a Machine on the box that lists your computers, the address it was
+    /// added under typed in (none: empty), to set it up over SSH from there.
+    AddMachine { address: Option<String> },
+}
+
+/// The update chip's card: open, asking first (the box's confirm), sending, or why it couldn't.
+#[derive(Default)]
+struct UpdateCard {
+    open: bool,
+    confirming: bool,
+    sending: bool,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+}
+
+/// The title bar's update notifier's card: open, Update Now asked of a computer (by key),
+/// Dismiss on its way, or why what was asked couldn't be done.
+#[derive(Default)]
+struct FleetCard {
+    open: bool,
+    retrying: Option<String>,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+}
+
+/// One computer in the update notifier's card: its key, name and how its update stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FleetRow {
+    pub key: String,
+    pub name: String,
+    pub standing: crate::fleet::Standing,
+}
+
+/// Whether the box says you've had the first run with it (`welcomed` in `kuvo/setup`).
+enum Welcome {
+    /// Not asked yet (or it couldn't say): asked as the box is reached.
+    Unknown,
+    Asking,
+    /// Not had yet: the window shows it, and nothing else.
+    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _switch: Subscription, _again: Subscription },
+    Had,
+}
+
+enum Open {
+    Landing,
+    Conversation { view: Entity<ConversationView>, session: String },
+}
+
+/// Asked of what holds the window's workspaces ([`crate::home::Home`]) from the switcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Switch {
+    OpenMoved { computer: String, target: kuvo_box::moves::Target },
+    /// Show the computer with this key.
+    To(String),
+    /// Open a session on another connected computer.
+    Session { computer: String, session: String },
+    /// Open a session on another connected computer at a message (the Library's "Show in conversation").
+    SessionAt { computer: String, session: String, message: Option<String> },
+    /// This app was removed from your devices: pair it again.
+    PairAgain,
+    /// Something was asked of the box that lists your computers (Update Now): read the list again
+    /// where it isn't followed.
+    ReadList,
+    /// Update Now for this Mac's own Kuvo, by the installer this app carries: `now`, else once
+    /// the work on it ends (at once where none is).
+    /// Show this computer in Computers, on the box that lists your computers: Add a Machine with
+    /// this address (`add_at`), else its page.
+    ShowComputer { key: String, add_at: Option<String> },
+    /// This computer's last setup was wiped: its installer is asked again, and offers to set
+    /// Kuvo up here anew.
+    Reinstall,
+}
+
+impl gpui::EventEmitter<Switch> for Workspace {}
+
+pub struct Workspace {
+    client: BoxClient,
+    moves: Entity<crate::moves::MovesView>,
+    image_viewer: Entity<crate::image_viewer::ImageViewer>,
+    insights: Entity<crate::insights::InsightsView>,
+    library: Entity<crate::library::LibraryView>,
+    marketplace: Entity<crate::marketplace::MarketplaceView>,
+    /// Your computers as this app reaches them, where the window can show another's (none: a
+    /// workspace by itself, which shows its one box).
+    switching: Option<crate::home::Switching>,
+    /// The box that lists your computers (the nearest), which does what their rows offer.
+    lister: Option<BoxClient>,
+    /// How bringing this Mac's own Kuvo up to date stands, where this app does it.
+    /// Whether this app carries a release it brings this Mac's own Kuvo up to (its installer).
+    /// How the gate stood when `kuvo/info` was last taken: one that changes since (the box updated,
+    /// its server started again on new code) has `kuvo/info` read again.
+    gate_seen: kuvo_box::gate::Gate,
+    /// The title bar's update chip's card.
+    update_card: UpdateCard,
+    /// Whether the title bar's notifications are open.
+    notifications_open: bool,
+    pub(crate) update_sources: Option<kuvo_box::boxes::Boxes>,
+    update_reads: update_reads::Checks,
+    fleet_card: FleetCard,
+    /// Its box is being reached again, on your word (Try Again).
+    reaching_again: bool,
+    /// Whether it follows the box (the app), or shows what it's handed (tests and shots).
+    live: bool,
+    info: Option<BoxInfo>,
+    box_state: BoxState,
+    listing: Listing,
+    /// The conversation open in Sessions as last told read on its computer, and up to which
+    /// turn end (`tell_read`).
+    read_told: Option<(Option<String>, String, f64)>,
+    lists: Lists,
+    open: Open,
+    landing: Entity<Composer>,
+    /// Each conversation's composer, kept with its draft (and any send on its way) while you're
+    /// in another.
+    composers: HashMap<String, (Entity<Composer>, Subscription)>,
+    /// Where the landing view starts a new session: the newest project's, set as the list is first
+    /// read and again as the landing view opens (so it doesn't move while you write), unless one's
+    /// been picked.
+    landing_place: Option<StartIn>,
+    landing_picked: bool,
+    /// The projects a new one can start in on the computer picked in Runs on, as this computer's
+    /// box lists them (`projects.startable`), by that computer's key: none until read, or where
+    /// they can't be said (that computer away, or a box that doesn't list them).
+    startable: Option<(String, Vec<Startable>)>,
+    startable_read: Option<Task<()>>,
+    /// The project (this computer's folder) set before another computer was picked in Runs on that
+    /// has none of it, and whether it was picked: put there as it starts, once that computer's list
+    /// says it can be (and picked as before).
+    carry: Option<(String, bool)>,
+    /// What the box said of sessions started here, until its list has them: their projects.
+    started: HashMap<String, Option<String>>,
+    /// Sessions started here on another computer (picked in Runs on), by that computer's key, until
+    /// the setup's list says where they are.
+    started_on: HashMap<String, String>,
+    opening_session: Option<Task<()>>,
+    /// Where a new session or bot can run, as the nearest box says it (`kuvo/setup/runs-on`).
+    runs_on: Vec<kuvo_box::models::RunsOnComputer>,
+    _runs_on_follow: Option<Follow<Followed<kuvo_box::models::RunsOn>>>,
+    /// Sessions started here whose first message didn't go (or came back with why), while you were
+    /// elsewhere: marked in the sidebar until opened.
+    unsent: HashSet<String>,
+    collapsed: HashSet<String>,
+    /// COMPAT(2027-03-11): Chats had no page in the first releases.
+    all_chats: bool,
+    /// Projects whose list "Show more" opened further, as far as the box's page for them goes: each
+    /// with the cursor asked with, asked again as the list changes (`kuvo/sessions/page`).
+    pages: HashMap<String, ProjectPage>,
+    /// Now, as the sidebar's times count from it (fixed for shots).
+    now: Option<f64>,
+    focus: FocusHandle,
+    sidebar_toggle_focus: FocusHandle,
+    /// The sidebar's search, and what the box found in conversations for it (`finds_for`).
+    search: Entity<TextField>,
+    archived_filter: bool,
+    finds: Vec<Found>,
+    finds_for: String,
+    finding: bool,
+    find_failed: Option<String>,
+    find_task: Option<Task<()>>,
+    /// The sidebar's list while the keyboard walks it: where it is (a line's key), its focus, and
+    /// its scrolling.
+    walked: Option<String>,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    session_menu: SessionMenu,
+    /// The card the row under the pointer shows (#5481).
+    card: crate::session_card::Card,
+    /// The side panel beside the conversation, whether it's open, its width (kept while it's
+    /// closed), and where a drag of its edge started (the pointer's x and the width then).
+    panel: Entity<SidePanel>,
+    panel_open: bool,
+    panel_key: Option<String>,
+    panels: std::collections::BTreeMap<String, crate::yours::PanelPlace>,
+    /// Another card is over the window ([`Workspace::set_noted`]).
+    noted: bool,
+    /// What an agent showed in the side panel for a conversation not in view yet, by its session:
+    /// opened as it comes into view.
+    panel_shown_later: HashMap<String, (Kind, Option<String>)>,
+    panel_width: Pixels,
+    /// The Activity column beside the conversation, open or closed for the window (its header's
+    /// button toggles it); the conversation's Activity it shows, while it does; and each
+    /// conversation's card, kept paused while the column stays open and its conversation's view
+    /// lives, so going back to it finds it as you left it.
+    activity_open: bool,
+    activity: Option<(gpui::WeakEntity<crate::work_bars::WorkBars>, Entity<crate::work_bars::ActivityCard>)>,
+    activity_cards: Vec<(gpui::WeakEntity<crate::work_bars::WorkBars>, Entity<crate::work_bars::ActivityCard>)>,
+    /// The window's width as last drawn: whether its buttons have room to open the Activity column
+    /// and the side panel side by side.
+    last_wide: Pixels,
+    /// The layout widths last measured for the window, read by what's drawn.
+    layout: LayoutWidths,
+    /// Where the conversations open were read up to as last kept (`keep_place`), by session, and
+    /// what follows their scrolling to keep it again as it moves on.
+    reading_kept: std::collections::BTreeMap<String, crate::yours::ReadAt>,
+    _open_reading: Option<Subscription>,
+    _bot_reading: Option<Subscription>,
+    resizing: Option<(Pixels, Pixels)>,
+    sidebar_drag: Option<SidebarDrag>,
+    quick_search: Option<quick_search::QuickSearch>,
+    /// Create Project's sheet, while it's open, and what follows what it says.
+    create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
+    /// Import Bots, while it's open: the page, what follows it, and its computer's key (none:
+    /// the window's).
+    bot_import: Option<(Entity<crate::bot_import::BotImport>, Subscription, Option<String>)>,
+    /// Inline Add Key modal opened from an imported bot's chat reminder bar (draft 05 / 07).
+    add_key: Option<(Entity<crate::bot_import::AddKeySheet>, Subscription)>,
+    /// In-flight read of an imported bot's chat reminder.
+    bot_reminder_task: Option<Task<()>>,
+    /// Remove Project's confirm, while it's open.
+    pub(crate) removing_project: Option<crate::remove_project::Removing>,
+    /// How many times Remove Project was asked for: only the last one's confirm opens.
+    pub(crate) removals_asked: u64,
+    /// Whether the Work Queue shows, as this computer's box was last told (none: not told since it
+    /// was reached), and whether it's being told now.
+    queue_told: Option<bool>,
+    queue_telling: bool,
+    /// Keep the bot strip beside a session opened with the compact sidebar's search.
+    session_with_bot_strip: bool,
+    /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
+    area: Area,
+    areas: Vec<(Area, Entity<AreaView>)>,
+    /// The setup's account, as the box holds it (#5112): Plans, Settings › Account, the sidebar's
+    /// quiet offer.
+    account: Entity<crate::plans::Account>,
+    rings: Entity<Rings>,
+    /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said;
+    /// whether that's being asked now; the Help menu, when it's open; What's New's sheet, when
+    /// it's up, and whether it takes the keyboard as it's next drawn.
+    help: Option<kuvo_box::help::Help>,
+    help_asking: bool,
+    /// The release Help was read again for, once all your computers were on it.
+    help_asked_for: Option<String>,
+    help_menu: PopoverMenuHandle,
+    /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
+    pub(crate) kuvo_card: crate::rail::KuvoCard,
+    whats_new: bool,
+    whats_new_focus: FocusHandle,
+    focus_whats_new: bool,
+    /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
+    /// what Bots shows now.
+    bot_chat: Option<BotChat>,
+    in_bot_chat: bool,
+    /// Chiefs whose checklist × put away here: gone at once, the box told once.
+    chief_dismissed: HashSet<String>,
+    /// The first run just finished: Chief's conversation opens once the box's bots name it,
+    /// while you're still where the first run left you.
+    chief_after_first_run: bool,
+    /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
+    chief_when_listed: bool,
+    /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
+    /// followed and marked read only while it is).
+    groups_on_screen: bool,
+    import_on_screen: bool,
+    /// The bot whose conversation shows, as Bots was last told.
+    chat_open: Option<String>,
+    /// How many things wait on you in each area, as the box counts them (`kuvo/waiting`): followed
+    /// where its box streams, else read again as its session list changes.
+    waiting: Waiting,
+    /// The box couldn't say those counts when last asked (a computer still starting): what's
+    /// kept from before shows as unconfirmed until it says them again.
+    waiting_unconfirmed: bool,
+    queue_badge_open_pending: bool,
+    queue_waiting: Option<usize>,
+    queue_badge_said: Option<usize>,
+    /// How many times the box is being told the Work Queue was opened: no count until it's read
+    /// again after the last.
+    queue_seen_telling: usize,
+    queue_badge_task: Option<Task<()>>,
+    waiting_task: Option<Task<()>>,
+    /// The list changed while a read of what waits was on its way: read once more after it.
+    waiting_again: bool,
+    /// Your computers, as the box lists them (`kuvo/computers`): the title bar's switcher and the
+    /// Computers area draw them. Followed where its box streams, else read as the box is reached
+    /// and as Computers opens.
+    computers: Reading<Vec<Computer>>,
+    computers_reachability: Reachability,
+    computers_task: Option<Task<()>>,
+    _waiting_follow: Option<Follow<Followed<Waiting>>>,
+    _computers_follow: Option<Follow<Followed<kuvo_box::areas::Computers>>>,
+    /// The area's sidebar folded away by its button (a wide window), or brought out (a narrow
+    /// one, where it starts folded); and whether the window was narrow when last drawn.
+    folded: bool,
+    shown_narrow: bool,
+    narrow: bool,
+    /// Where the window has been, and where in that it is now.
+    history: Vec<Step>,
+    at: usize,
+    /// The window it's drawn in (a restore finishes in it once the lists arrive).
+    window_handle: AnyWindowHandle,
+    /// The key this computer's place is kept under in your settings, once the window said it
+    /// ([`Workspace::restore`]); none keeps nothing.
+    place_key: Option<String>,
+    restoring: Restoring,
+    /// Opening what's restored now: not a move of yours, which calls the rest off.
+    restoring_now: bool,
+    /// The area kept as the one in front (Settings isn't one to open on: the one before stays).
+    kept_area: Option<String>,
+    /// The settings place last shown, which the Settings button and ⌘, open: your own
+    /// (`yours/…`, in Settings) or a computer's (`box/<key>/<section>`, under Computers).
+    last_settings_place: Option<String>,
+    /// The first run, while the box says it hasn't been had; and the keyboard to go to the
+    /// landing view once it's done.
+    welcome: Welcome,
+    /// Switching computers must never start onboarding.
+    onboarding_suppressed: bool,
+    /// Whether the box has answered that once (it had, it hadn't, or it couldn't say): until
+    /// then the window waits, saying how the box stands, rather than show the app and perhaps
+    /// take it away again.
+    welcome_answered: bool,
+    /// Why the box couldn't say, the last time it was asked (shown while it's asked again).
+    welcome_why: Option<String>,
+    focus_landing: bool,
+    _sessions: Option<Follow<ListUpdate>>,
+    /// What macOS allows this Mac's agents: a step of the first run where it needs you, and the
+    /// tile beside System Settings when it's opened from Settings › This Mac (never over the
+    /// main view).
+    permissions: Entity<crate::permissions::HeadsUp>,
+    tasks: Vec<Task<()>>,
+    _landing: Subscription,
+    _search: Subscription,
+    _areas: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
+        let landing = cx.new(|cx| Composer::new(client.clone(), Target::New(StartIn::Chat), live, cx));
+        let subscription = cx.subscribe_in(&landing, window, |this, _, event: &ComposerEvent, window, cx| this.composer_event(event, window, cx));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
+        let search_subscription = cx.subscribe(&search, |this: &mut Workspace, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Changed) {
+                this.search_changed(cx);
+            }
+        });
+        let permissions = cx.new(|cx| crate::permissions::HeadsUp::new(client.clone(), live, window, cx));
+        let moves = cx.new(|cx| crate::moves::MovesView::new(client.clone(), live, cx));
+        let areas = areas::views(&client, live, cx);
+        let account = cx.new(|_| crate::plans::Account::new(client.clone(), live));
+        for (_, view) in &areas {
+            view.update(cx, |view, cx| view.set_account(account.clone(), cx));
+        }
+        if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
+            bots.update(cx, |bots, cx| bots.set_moves(moves.clone(), cx));
+        }
+        let insights = cx.new(|cx| crate::insights::InsightsView::new(client.clone(), window, cx));
+        cx.observe(&insights, |_, _, cx| cx.notify()).detach();
+        let library = cx.new(|cx| crate::library::LibraryView::new(client.clone(), live, window, cx));
+        cx.subscribe_in(&library, window, |this: &mut Self, _, at: &crate::library::ShowAt, window, cx| {
+            // (On whichever computer it is: the session list says, and it opens through that one.)
+            this.open_session_at(&at.session, at.message.as_deref(), window, cx);
+        }).detach();
+        cx.subscribe_in(&library, window, |this: &mut Self, _, open: &crate::library::OpenInPanel, window, cx| {
+            match &open.session {
+                Some(session) => this.open_session_at(session, None, window, cx),
+                None => this.show_area(Area::Sessions, window, cx),
+            }
+            this.preview_file(&open.path, window, cx);
+        }).detach();
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), live, window, cx));
+        use crate::marketplace::BotStart;
+        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, start: &BotStart, window, cx| {
+            match start {
+                BotStart::New => {
+                    if let Some(view) = this.area_view(Area::Bots).cloned() {
+                        this.restoring.bot = None;
+                        this.in_bot_chat = false;
+                        view.update(cx, |view, cx| view.select(Some("new".into()), cx));
+                        this.show_area(Area::Bots, window, cx);
+                    }
+                }
+                BotStart::Import => this.import_bots(None, None, cx),
+            }
+        }).detach();
+        // An agent added here: on to its bot's conversation, as New Bot goes.
+        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, made: &crate::marketplace::BotMade, window, cx| {
+            if let Some(bots) = this.area_view(Area::Bots).cloned() {
+                bots.update(cx, |view, cx| view.read_list(cx));
+            }
+            this.open_bot_chat(&made.bot, &made.session, None, window, cx);
+        }).detach();
+        cx.observe(&marketplace, |_, _, cx| cx.notify()).detach();
+        let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
+        // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
+        area_subscriptions.push(cx.observe(&account, |_, _, cx| cx.notify()));
+        area_subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
+        // (The bell lists your computers' news shown in Kuvo: drawn again as it changes.)
+        if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
+            area_subscriptions.push(cx.observe(&notifier, |_, _, cx| cx.notify()));
+        }
+        area_subscriptions.push(cx.subscribe(&moves, |_: &mut Self, _, moved: &crate::moves::OpenMoved, cx| {
+            cx.emit(Switch::OpenMoved { computer: moved.computer.clone(), target: moved.target.clone() });
+        }));
+        area_subscriptions.push(cx.subscribe(&moves, |this: &mut Self, _, finished: &crate::moves::MoveFinished, cx| {
+            use kuvo_box::moves::Kind;
+            if finished.0.kind == Kind::Chat {
+                this.refresh_list_after_action(cx);
+            } else if let Some(bots) = this.area_view(Area::Bots).cloned() {
+                bots.update(cx, |bots, cx| bots.refresh_after_move(cx));
+            }
+        }));
+        if let Some(view) = areas.iter().find(|(area, _)| *area == Area::Queue).map(|(_, view)| view) {
+            area_subscriptions.push(cx.observe(view, |_, _, cx| cx.notify()));
+        }
+        // A row picked again as the window opened, gone from its list since: the list instead.
+        area_subscriptions.extend(areas.iter().map(|(_, view)| cx.observe(view, |this: &mut Workspace, _, cx| this.check_picks(cx))));
+
+        area_subscriptions.extend(areas.iter().map(|(_, view)| {
+            cx.subscribe_in(view, window, |this: &mut Workspace, view, go: &Go, window, cx| match go {
+                Go::AddBotItem(id) => {
+                    this.show_area(Area::Queue, window, cx);
+                    if let Some(queue) = this.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) {
+                        queue.update(cx, |queue, cx| queue.new_for_bot(id, cx));
+                    }
+                }
+                Go::BotItem(id) => this.open_queue_reference(id, window, cx),
+                Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
+                Go::BotRehomed => {
+                    if this.area == Area::Bots {
+                        this.area_picked(&view, window, cx);
+                    } else {
+                        this.in_bot_chat = false;
+                        this.keep_place(cx);
+                    }
+                }
+                Go::Session(session) => this.open_session_now(session, window, cx),
+                Go::Sessions => this.show_area(Area::Sessions, window, cx),
+                Go::Marketplace => this.show_marketplace(crate::marketplace::Section::Agents, window, cx),
+                Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
+                // New Bot let go of (Bots opens on its list next time), then Back; nowhere to go
+                // back to, the Bots list.
+                Go::Back => {
+                    view.update(cx, |view, cx| view.select(None, cx));
+                    // (Whether it moved, by where it is: a place gone since is dropped as it goes.)
+                    let place = |this: &Self| this.history.get(this.at).map(|step| step.nav.clone());
+                    let here = place(this);
+                    this.go_back(window, cx);
+                    if place(this) == here {
+                        this.area_picked(&view, window, cx);
+                    }
+                }
+                Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
+                Go::SearchBotsAndSessions => { this.open_quick_search(window, cx); }
+                Go::ReadComputers => {
+                    if this._computers_follow.is_none() {
+                        this.read_computers(cx);
+                    }
+                }
+                Go::ReadList => cx.emit(Switch::ReadList),
+                Go::PairAgain => cx.emit(Switch::PairAgain),
+                Go::Reinstall => cx.emit(Switch::Reinstall),
+                Go::AddAt(address) => cx.emit(Switch::ShowComputer { key: String::new(), add_at: Some(address.clone().unwrap_or_default()) }),
+                // System Settings opened from Settings › This Mac: a permission added by hand
+                // gets the tile beside it, as from the heads-up.
+                Go::Opened(address) => {
+                    this.permissions.update(cx, |permissions, cx| permissions.opened(address, cx));
+                }
+                Go::Setting(place) => this.show_setting(place, window, cx),
+                Go::Computers(key) => this.show_in_computers(key, window, cx),
+            })
+        }));
+        // The Bots list as it's read again (a bot's conversation may be another session by then).
+        if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
+            // A group chat picked takes the keyboard in its composer; New Group and Edit, in its name.
+            area_subscriptions.push(cx.subscribe_in(bots, window, |_: &mut Workspace, view, _: &Picked, window, cx| {
+                let groups = view.read(cx).groups().cloned().filter(|_| view.read(cx).selected().is_some_and(crate::areas::is_group_key));
+                if let Some(groups) = groups {
+                    window.focus(&groups.focus_handle(cx), cx);
+                }
+            }));
+            area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
+        }
+        let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
+        area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rail::Accounts, window, cx| {
+            let place = crate::settings::box_key(&target.computer, "accounts");
+            this.show_setting(&place, window, cx);
+            if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
+                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, cx));
+            }
+        }));
+        // The app brought forward or its window focused: the box is asked for a read of the limits.
+        area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
+            if window.is_window_active() {
+                this.rings.update(cx, |rings, cx| rings.attend(cx));
+                // Coming back from System Settings, the Mac may now allow a permission.
+                if this.area == Area::Settings
+                    && let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
+                    && settings.read(cx).section() == crate::settings::OVERVIEW
+                {
+                    settings.update(cx, |settings, cx| settings.try_again_tab(cx));
+                }
+            }
+        }));
+        let image_viewer = cx.new(|cx| crate::image_viewer::ImageViewer::new(live, cx));
+        crate::image_viewer::register(window, &image_viewer, cx);
+        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|this: &mut Workspace, cx| {
+            this.tell_queue_shown(cx);
+            cx.notify();
+        }));
+        let side_panel = cx.new(|cx| SidePanel::new(client.clone(), live, cx));
+        area_subscriptions.push(cx.observe(&side_panel, |this: &mut Workspace, _, cx| {
+            if this.remember_panel(cx) { this.keep_place(cx); }
+        }));
+        area_subscriptions.push(cx.subscribe_in(&side_panel, window, |this: &mut Workspace, _, event: &PanelEvent, window, cx| match event {
+            PanelEvent::Close => {
+                if this.panel_open {
+                    this.toggle_panel(cx);
+                }
+            }
+            PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
+            PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
+            PanelEvent::Accounts { session, computer } => this.open_accounts(session, computer.as_deref(), window, cx),
+        }));
+        let mut workspace = Workspace {
+            client: client.clone(),
+            switching: None,
+            moves,
+            image_viewer,
+            lister: None,
+            gate_seen: kuvo_box::gate::Gate::Unknown,
+            update_card: UpdateCard::default(),
+            notifications_open: false,
+            update_sources: None,
+            update_reads: Default::default(),
+            fleet_card: FleetCard::default(),
+            live,
+            info: None,
+            box_state: BoxState::Connecting,
+            listing: Listing::new(),
+            read_told: None,
+            lists: Lists::Loading,
+            open: Open::Landing,
+            landing,
+            composers: HashMap::new(),
+            landing_place: None,
+            landing_picked: false,
+            startable: None,
+            startable_read: None,
+            carry: None,
+            started: HashMap::new(),
+            started_on: HashMap::new(),
+            opening_session: None,
+            runs_on: Vec::new(),
+            _runs_on_follow: None,
+            unsent: HashSet::new(),
+            collapsed: HashSet::new(),
+            all_chats: false,
+            pages: HashMap::new(),
+            now: None,
+            focus: cx.focus_handle(),
+            sidebar_toggle_focus: cx.focus_handle(),
+            search,
+            archived_filter: false,
+            finds: Vec::new(),
+            finds_for: String::new(),
+            finding: false,
+            find_failed: None,
+            find_task: None,
+            walked: None,
+            list_focus: cx.focus_handle(),
+            list_scroll: ScrollHandle::new(),
+            session_menu: SessionMenu::default(),
+            card: Default::default(),
+            panel: side_panel,
+            panel_open: false,
+            panel_key: None,
+            panels: Default::default(),
+            noted: false,
+            panel_shown_later: HashMap::new(),
+            panel_width: panel::WIDTH,
+            activity_open: false,
+            activity: None,
+            activity_cards: Vec::new(),
+            last_wide: px(0.),
+            layout: LayoutWidths::default(),
+            reading_kept: Default::default(),
+            _open_reading: None,
+            _bot_reading: None,
+            resizing: None,
+            sidebar_drag: None,
+            quick_search: None,
+            create_project: None,
+            bot_import: None,
+            add_key: None,
+            bot_reminder_task: None,
+            removing_project: None,
+            removals_asked: 0,
+            queue_told: None,
+            queue_telling: false,
+            session_with_bot_strip: false,
+            area: Area::Sessions,
+            areas,
+            account,
+            insights,
+            library,
+            marketplace,
+            rings,
+            help: None,
+            help_asking: false,
+            help_asked_for: None,
+            help_menu: PopoverMenuHandle::default(),
+            kuvo_card: Default::default(),
+            whats_new: false,
+            whats_new_focus: cx.focus_handle(),
+            focus_whats_new: false,
+            bot_chat: None,
+            in_bot_chat: false,
+            chief_dismissed: HashSet::new(),
+            chief_after_first_run: false,
+            chief_when_listed: false,
+            groups_on_screen: false,
+            import_on_screen: false,
+            chat_open: None,
+            waiting: Waiting::default(),
+            waiting_unconfirmed: false,
+            queue_badge_open_pending: false,
+            queue_waiting: None,
+            queue_badge_said: None,
+            queue_seen_telling: 0,
+            queue_badge_task: None,
+            waiting_task: None,
+            waiting_again: false,
+            computers: Reading::NotYet,
+            computers_reachability: Reachability::Unanswered,
+            computers_task: None,
+            reaching_again: false,
+            _waiting_follow: None,
+            _computers_follow: None,
+            folded: false,
+            shown_narrow: false,
+            narrow: false,
+            history: vec![Step::new(Nav::Landing)],
+            at: 0,
+            window_handle: window.window_handle(),
+            place_key: None,
+            restoring: Restoring::default(),
+            restoring_now: false,
+            kept_area: None,
+            last_settings_place: None,
+            // (Tests and shots hand it what to show: asked in `read_at_once`.)
+            onboarding_suppressed: false,
+            welcome: if live { Welcome::Unknown } else { Welcome::Had },
+            welcome_answered: !live,
+            welcome_why: None,
+            focus_landing: false,
+            _sessions: None,
+            permissions,
+            tasks: Vec::new(),
+            _landing: subscription,
+            _search: search_subscription,
+            _areas: area_subscriptions,
+        };
+        if live {
+            let connecting = client.clone();
+            let task = cx.background_executor().spawn(async move { connecting.connect() });
+            workspace.tasks.push(cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| this.connected(result, cx)).ok();
+            }));
+            workspace.tasks.push(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(30)).await;
+                    if this.update(cx, |this, cx| this.tick_wake_labels(cx)).is_err() { break; }
+                }
+            }));
+            let follow = client.follow_sessions(Timing::default());
+            let updates = follow.updates().clone();
+            workspace._sessions = Some(follow);
+            workspace.tasks.push(cx.spawn(async move |this, cx| {
+                while let Ok(update) = updates.recv().await {
+                    if this.update(cx, |this, cx| this.take_list(update, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
+            // Where a new session can run, as the nearest box says it (an older box without it:
+            // this computer alone, so no Runs on).
+            let follow = client.follow_runs_on();
+            let updates = follow.updates().clone();
+            workspace._runs_on_follow = Some(follow);
+            workspace.tasks.push(cx.spawn(async move |this, cx| {
+                while let Ok(update) = updates.recv().await {
+                    let rows = match update {
+                        Followed::Now(said) => said.computers,
+                        Followed::Failed(_) => Vec::new(),
+                    };
+                    if this.update(cx, |this, cx| this.take_runs_on(rows, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+            // Where the box streams, what waits on you and your computers are followed as they
+            // change; elsewhere they're read again (as the list changes, as Computers opens).
+            if client.streams() {
+                let follow = client.follow_waiting();
+                let updates = follow.updates().clone();
+                workspace._waiting_follow = Some(follow);
+                workspace.tasks.push(cx.spawn(async move |this, cx| {
+                    while let Ok(update) = updates.recv().await {
+                        let read = match update {
+                            Followed::Now(waiting) => Ok(waiting),
+                            Followed::Failed(error) => Err(error),
+                        };
+                        if this.update(cx, |this, cx| this.take_waiting(read, cx)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+                let follow = client.follow_computers();
+                let updates = follow.updates().clone();
+                workspace._computers_follow = Some(follow);
+                workspace.tasks.push(cx.spawn(async move |this, cx| {
+                    while let Ok(update) = updates.recv().await {
+                        let read = match update {
+                            Followed::Now(said) => Ok(said),
+                            Followed::Failed(error) => Err(error),
+                        };
+                        if this.update(cx, |this, cx| this.take_computers(read, cx)).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+        workspace
+    }
+
+    /// Whether it talks to a box over the wire (false: a stand-in answers at once, in tests).
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
+    pub fn client(&self) -> &BoxClient {
+        &self.client
+    }
+
+    pub fn listing(&self) -> &Listing {
+        &self.listing
+    }
+
+    pub fn lists(&self) -> &Lists {
+        &self.lists
+    }
+
+    /// The heads-up for what macOS allows this Mac's agents.
+    pub fn permissions(&self) -> &Entity<crate::permissions::HeadsUp> {
+        &self.permissions
+    }
+
+    pub fn box_state(&self) -> &BoxState {
+        &self.box_state
+    }
+
+    pub fn now(&self) -> f64 {
+        self.now.unwrap_or_else(time::now_ms)
+    }
+
+    /// Counts the sidebar's times from `now` (shots, so they read the same each time).
+    pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
+        self.now = Some(now);
+        self.refresh_conversation_wakes(cx);
+        if let Some(view) = self.conversation().cloned() {
+            view.update(cx, |view, cx| view.set_now(now, cx));
+        }
+        if let Some(chat) = &self.bot_chat {
+            chat.view.clone().update(cx, |view, cx| view.set_now(now, cx));
+        }
+        self.rings.update(cx, |rings, _| rings.set_now(now));
+        self.insights.update(cx, |insights, _| insights.set_now(now));
+        if let Some(run) = self.first_run().cloned() {
+            run.update(cx, |run, _| run.set_now(now));
+        }
+        for (_, view) in self.areas.clone() {
+            view.update(cx, |view, cx| view.set_now(now, cx));
+        }
+    }
+
+    pub fn account(&self) -> &Entity<crate::plans::Account> {
+        &self.account
+    }
+}
+
+/// A project's list as "Show more" opened it: the cursor it's asked with, the box's page for it
+/// once read, whether it's on its way (and asked again meanwhile), and why it couldn't be read.
+#[derive(Default)]
+pub struct ProjectPage {
+    cursor: String,
+    page: Option<kuvo_box::sessions::Page>,
+    asking: bool,
+    again: bool,
+    failed: Option<String>,
+    _task: Option<gpui::Task<()>>,
+}
+
+/// A project a new one can start in, as the landing's project menu lists it: `from`, the computer
+/// it's put there from, by name, where it's another's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartRow {
+    pub place: StartIn,
+    pub name: String,
+    pub from: Option<String>,
+}

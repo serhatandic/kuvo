@@ -7,6 +7,19 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Kuvo notices a stuck session or subagent whose command stopped printing or ran far too long, or whose agent produced nothing with no command running, marks its row as stuck, and wakes whoever oversees it once with the command, output and CPU; the new `stop_command` tool stops only that command so the session can carry on. A long build that keeps printing is not flagged.
+- Import lists skills it can’t bring in with the reason, instead of leaving them out.
+- When copying one skill fails during Import, the skills after it are listed as not tried.
+- Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.
+- Routine wake-ups on every coding agent, not only Claude Code and Codex, are first checked by that agent's cheapest model, so a bot wakes in full only when the news really needs it.
+- The Library's list, the Work Queue's rows and lanes, and the Files tree now share the other lists' row spacing, hairlines, hover and focus ring.
+- Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.
+- A linked Work Queue item that a turn put in progress returns to Needs you while the conversation has an open question, even if the agent finished its turn before you answered.
+- If an integration's key is saved but turning it on for this computer fails, the key field clears and the failure is shown beside the added integration.
+- When a question card can't be saved, the agent is told and its turn continues instead of hanging.
+- A project placement that failed or was stopped no longer keeps messages sent to its session waiting.
+- A Work Queue change that waited for the main but can never be sent is refused once with its recovery copy and a notice.
+- A refused Work Queue change's notice says where its original text is kept on this computer.
+- A new setup opens on Chief, your main bot: its greeting comes first, with a getting-started checklist under it that ticks itself as you go and shows a step under way while it happens. Each step is one click away, × puts the list away for good, and it softens to "Ready to go" once you can work. Before any coding agent is signed in, Chief offers sign-in buttons where the message box goes, then a few starters. Chief is pinned first in Bots as Main, ⇧⌘C opens it from anywhere, and a Chief made on a new computer is given the computer's usual model the first time it works.
 - When a lead denies a session's permission request with a reason, the agent hears the reason as the denial's message.
 - Adding an integration that uses an API key from the Vault shows its computers' connection states without browser sign-in wording, and a computer still receiving the integration or key turns connected on its own.
 - The work watcher keeps its state files on a background lane, so waiting on their lock or rewriting them no longer pauses replies and wake-ups.
@@ -246,6 +259,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An update interrupted just as the new version starts is finished when Kuvo starts again. Before, it could be undone while the new version went on running.
 
 - A ready-made bot with a face of its own keeps it in Marketplace, the same one New Bot shows.
+- Websites in Kuvo’s browser open in the languages of the computer it runs on, in your order, and PDFs it saves use that computer’s paper size: US Letter or A4. A server without the app does this too.
 
 - Reopened drafts keep attachments from disconnected drives. If a file is unavailable when you send, Kuvo names it and keeps the message unsent.
 

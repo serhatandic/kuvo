@@ -1,0 +1,60 @@
+//! A tool-free one-off answer from Cursor's SDK in a disposable sidecar call.
+
+use super::{Shared, worker};
+use crate::session::ModelRef;
+use serde_json::json;
+use std::{
+    io,
+    sync::Arc,
+    time::Duration,
+};
+
+const ANSWER: Duration = Duration::from_secs(120);
+
+pub(super) async fn answer(
+    shared: Arc<Shared>,
+    prompt: &str,
+    model: Option<&ModelRef>,
+) -> io::Result<String> {
+    let Some((api_key, _)) = shared.api_key() else {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Sign in to Cursor in Settings › Accounts.",
+        ));
+    };
+    let Some(model) = model.filter(|model| model.id != "default") else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Cursor needs a model for a one-off answer.",
+        ));
+    };
+    let (bun, runtime_dir) = shared.ensure_runtime().await?;
+    let scratch = shared.home.run().join("agents/tmp");
+    kuvo_store::files::private_folder(&scratch)?;
+    let folder = tempfile::tempdir_in(&scratch)?;
+    let store = folder.path().join("store");
+    std::fs::create_dir_all(&store)?;
+    let params = json!({
+        "apiKey": api_key,
+        "model": {"id": model.id},
+        "cwd": folder.path().to_string_lossy(),
+        "store": store.to_string_lossy(),
+        "prompt": prompt,
+    });
+    let result = worker::call_oneshot(
+        bun.executable().to_owned(),
+        runtime_dir,
+        shared.environment(),
+        "answer",
+        params,
+        ANSWER,
+    )
+    .await?
+    .map_err(|error| io::Error::other(error.message))?;
+    let text = result["text"].as_str().unwrap_or_default();
+    if text.trim().is_empty() {
+        Err(io::Error::other("Cursor didn't answer."))
+    } else {
+        Ok(text.to_owned())
+    }
+}
