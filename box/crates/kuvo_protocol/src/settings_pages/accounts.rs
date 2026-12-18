@@ -192,7 +192,8 @@ fn sign_in(entry: &Value, here: bool) -> Value {
     let healthy = state == "signedIn" && entry["metadata"]["unchecked"] != true;
     let (title, line, glyph, chip) = if engine {
         let provider = name.strip_prefix("OpenCode · ").unwrap_or(name).to_owned();
-        if healthy {
+        // (One being read again keeps its last confirmed row, marked Checking… by account_row.)
+        if state == "signedIn" {
             if key_provider(engine, detail) {
                 let rest = detail
                     .strip_prefix("API key")
@@ -541,4 +542,17 @@ fn an_api_key_provider_has_a_key_glyph_and_an_api_key_chip() {
     assert_eq!((ended["title"].as_str(), ended["line"].as_str()), (Some("GitLab Duo"), Some("Sign-in ended")));
     assert!(ended["value"].get("glyph").is_none() && ended["value"].get("chip").is_none());
     assert_eq!(ended["tone"], "warning");
+}
+
+#[test]
+fn a_provider_being_read_again_keeps_its_confirmed_row() {
+    for line in ["API key", "API key · Team key", "Signed in"] {
+        let mut entry = json!({"id":"openai","name":"OpenCode · OpenAI","side":"engine","state":"signedIn","line":line,"metadata":{}});
+        let confirmed = sign_in(&entry, true);
+        entry["metadata"]["unchecked"] = json!(true);
+        let again = sign_in(&entry, true);
+        assert_eq!((&again["title"], &again["line"]), (&confirmed["title"], &confirmed["line"]), "{line}");
+        assert_eq!((&again["value"]["glyph"], &again["value"]["chip"]), (&confirmed["value"]["glyph"], &confirmed["value"]["chip"]), "{line}");
+        assert_eq!(again["busy"], "Checking…");
+    }
 }
