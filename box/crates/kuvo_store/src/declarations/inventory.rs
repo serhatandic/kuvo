@@ -248,6 +248,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "usageDataRunState",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Usage data"],
+        shared: None,
+        external: None,
+    },
+    DataDeclaration {
         kind: "installAndSeedProgress",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,

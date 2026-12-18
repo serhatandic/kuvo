@@ -177,8 +177,11 @@ Neither includes IDs, addresses or other details.
 - **At start:** the sender sends, writes and clears nothing until the setup's switch reaches it
   (the box gives it before the rest of start-up records) or the switch is changed here: this
   computer's own switch may be out of date, on or off. Events meanwhile wait in memory (at most
-  100). So a computer whose setup turned sharing off while it was away never sends what it kept,
-  and one whose own switch is stale off keeps a crash to report once the setup says it's on.
+  100). The switch it's given is this computer's copy of the setup's value, which may itself be
+  behind: once that copy has an "off", nothing kept from before is sent and it's cleared. A
+  computer that was away when sharing was turned off elsewhere, and starts before the relay brings
+  that "off", still sends what it kept and its start-up events in between. One whose own switch is
+  stale off keeps a crash to report once the setup says it's on.
 - **Lifecycles across restarts:** a turn that stopped at a limit keeps its conversation, the
   agent's fixed word, a hash of the model id and time in `limits.json` (never the raw model or
   provider); the next turn you start in that conversation reports `limit_followed` from it, even

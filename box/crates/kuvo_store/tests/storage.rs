@@ -548,6 +548,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ),
     ("browserTabs", "the native browser keeps tab order, pins and verified restore addresses"),
     ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
+    ("usageDataRunState", "usage data's IDs, queue and run marks came after the TypeScript box was frozen"),
 ];
 
 #[test]
@@ -582,7 +583,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 60);
+    assert_eq!(families.len(), 61);
 
     for (kind, family) in [
         ("browserTabs", "Browser tabs"),
