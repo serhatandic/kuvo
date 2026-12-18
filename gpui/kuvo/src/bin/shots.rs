@@ -594,6 +594,7 @@ const SCREENS: &[Screen] = &[
     // #5481: a session's pull request in the sidebar, in each of the nine states, and the row's card.
     Screen { slug: "pull-icons", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "pull-card-running", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_running) },
+    Screen { slug: "pull-card-plain", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_plain) },
     Screen { slug: "pull-card-failing", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_failing) },
     Screen { slug: "pull-card-conflicts", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_conflicts) },
     Screen { slug: "pull-card-approved", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_approved) },
@@ -2302,6 +2303,7 @@ fn rest_on(workspace: &mut Workspace, session: &str, cx: &mut Context<Workspace>
     workspace.set_hovered_row(Some(format!("session-project:{session}")), cx);
 }
 fn pull_card_running(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_signup", cx) }
+fn pull_card_plain(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_push", cx) }
 fn pull_card_failing(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_limits", cx) }
 fn pull_card_conflicts(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_deeplinks", cx) }
 fn pull_card_approved(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(w, "ses_webhook", cx) }
@@ -5592,7 +5594,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 928);
+    assert_eq!(screens(&[]).count(), 929);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);

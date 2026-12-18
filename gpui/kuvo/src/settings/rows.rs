@@ -757,6 +757,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
                 kind("row-notify-needs-you", "A session needs you", "A question, or a permission to give.", NoticeKind::NeedsYou),
                 kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
+                kind("row-notify-skill-updates", "Skill updates", "Newer versions found in Marketplace.", NoticeKind::SkillUpdates),
             ];
             let mut how = vec![
                 Row::new("row-notify-in-front", "Notify while Kuvo is in front", "Off: none while you’re using Kuvo.", yours_switch(now.in_front(), Change::InFront)),

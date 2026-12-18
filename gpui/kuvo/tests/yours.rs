@@ -101,7 +101,7 @@ fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppC
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
     assert!(shown(cx, "row-editor"));
     click(cx, "setting-notifications");
-    for row in ["row-notify-finished", "row-notify-needs-you", "row-notify-bots", "row-notify-sound", "row-notify-dock", "row-notify-system"] {
+    for row in ["row-notify-finished", "row-notify-needs-you", "row-notify-bots", "row-notify-skill-updates", "row-notify-sound", "row-notify-dock", "row-notify-system"] {
         assert!(shown(cx, row), "{row}");
     }
     click(cx, "setting-appearance");
@@ -187,10 +187,12 @@ fn notifications_by_kind_are_kept_and_system_settings_opens(cx: &mut TestAppCont
     click(cx, "row-notify-bots-menu");
     assert!(shown(cx, "menu-item-Never") && !shown(cx, "menu-item-In Kuvo only"));
     click(cx, "menu-item-Never");
+    click(cx, "row-notify-skill-updates-menu");
+    click(cx, "menu-item-In Kuvo only");
     click(cx, "row-notify-sound-switch");
     click(cx, "row-notify-in-front-switch");
     let kept = next_run(&path).notifications;
-    assert_eq!((kept.show(NoticeKind::NeedsYou), kept.show(NoticeKind::Bots), kept.show(NoticeKind::Finished)), (yours::Show::InKuvo, yours::Show::Never, yours::Show::Everywhere));
+    assert_eq!((kept.show(NoticeKind::NeedsYou), kept.show(NoticeKind::Bots), kept.show(NoticeKind::Finished), kept.show(NoticeKind::SkillUpdates)), (yours::Show::InKuvo, yours::Show::Never, yours::Show::Everywhere, yours::Show::InKuvo));
     assert!(!kept.sound && kept.dock && kept.in_front());
     click(cx, "row-notify-dock-switch");
     assert!(!next_run(&path).notifications.dock);
@@ -693,6 +695,43 @@ fn an_ask_is_in_the_bell_until_its_answered_and_opens_its_session(cx: &mut TestA
     stand_in.list_bell(Vec::new());
     hear(&stand_in, &notifier, cx);
     assert!(shown(cx, "notifications-none") && !shown(cx, "notifications-notice-ntc_1"));
+}
+
+#[gpui::test]
+fn a_skill_updates_notice_opens_marketplace_skills(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        yours::init(None, cx);
+        cx.set_app_identity("run.kuvo.code", "Kuvo");
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+    stand_in.list_bell(vec![json!({
+        "id": "ntc_skills", "at": 1.0, "atWords": "2m ago", "atShort": "2m", "computer": "here",
+        "title": "Updates for 2 skills", "detail": "pr-checklist and second-skill",
+        "open": "marketplace-skills", "seen": false, "action": { "id": "open", "title": "Open" }
+    })]);
+    let boxes = kuvo::home::stand_in_boxes(stand_in.clone());
+    let first = boxes.nearest().expect("the nearest box");
+    let window = cx.add_window(move |window, cx| Home::new(boxes, first, false, window, cx));
+    let home = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    home.update_in(cx, |home, _, cx| {
+        home.set_now(NOW, cx);
+        home.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    let notifier = home.read_with(cx, |home, _| home.notifier().clone());
+    hear(&stand_in, &notifier, cx);
+    click(cx, "notifications");
+    assert!(shown(cx, "notifications-notice-ntc_skills"));
+    click(cx, "notice-open-ntc_skills");
+    let workspace = home.read_with(cx, |home, _| home.workspace().clone());
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).section()), kuvo::marketplace::Section::Skills);
 }
 
 /// The bell holds notices, not messages (#5307): a conversation's news, which the box marks

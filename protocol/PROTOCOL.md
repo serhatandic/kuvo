@@ -1148,7 +1148,8 @@ handshake; older receivers ignore it.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
-  `report`, `message`, `update` and `usage`. A category a client doesn't know is shown plainly.
+  `report`, `message`, `update`, `usage` and `skill-updates`. A category a client doesn't know is
+  shown plainly.
 - `data.analyticsKind` is the notice's kind as `docs/telemetry.md` words it; a client clicked
   through sends it, as it is, as `notification_acted`'s `kind` (`POST kuvo/analytics/events`), and
   leaves `kind` out where a notice has none.
@@ -1159,7 +1160,9 @@ handshake; older receivers ignore it.
 - Offer Open only for a session or a supported `data.open` destination. Both the bell and a
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
-  different computer. `item:<id>` opens a Work Queue item.
+  different computer. `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
+  Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
+  per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
@@ -1206,9 +1209,9 @@ handshake; older receivers ignore it.
   agent's mark (`service`), an update's `computerName` (to lead a client's own failure, as `detail`
   leads the box's), and at most one `action` (`open`, or `update` with the agent's
   `provider`; `busy` is what to show once it's clicked, `again` after a failed request) or
-  `progress`. `hide=needsYou,finished,bots` asks for the bell as a device that shows those kinds
-  nowhere: they leave `bell` and its counts, but not `notices`. A box from before it sends no
-  `bell`.
+  `progress`. `hide=needsYou,finished,bots,skillUpdates` asks for the bell as a device that shows
+  those kinds nowhere: they leave `bell` and its counts, but not `notices`. A box from before it
+  sends no `bell`.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 

@@ -961,12 +961,24 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     };
     // The card the row shows once the pointer rests on it, beside the sidebar.
     let card = (opens && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
-        let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short);
         let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| workspace.card().folder(on.as_ref().map(|on| on.id.as_str()), &facts.directory));
         let branch = facts.as_ref().and_then(|facts| facts.branch.clone().or_else(|| facts.pull.as_ref().and_then(|pull| pull.branch.clone())));
         let model = workspace.card().model(id).cloned();
+        let computer = on.as_ref().map_or_else(|| workspace.box_name().to_string(), |on| on.name.clone());
+        let updated = facts.as_ref().map(|facts| time::relative(facts.updated, workspace.now(), time::Direction::Past).words).filter(|words| !words.is_empty());
         let card = crate::session_card::card(
-            crate::session_card::Seen { session: id, running, asked, since: still, folder: folder.as_deref(), branch: branch.as_deref(), pull, model: model.as_ref() },
+            crate::session_card::Seen {
+                session: id,
+                title: &title,
+                computer: &computer,
+                running,
+                asked,
+                folder: folder.as_deref(),
+                branch: branch.as_deref(),
+                pull,
+                model: model.as_ref(),
+                updated: updated.as_deref(),
+            },
             cx,
         );
         crate::session_card::beside(id, card)

@@ -74,6 +74,30 @@ async fn what_a_device_hides_is_left_out_of_its_bell_and_its_counts_but_updates_
     assert_eq!(frame["notices"].as_array().unwrap().len(), 4);
 }
 
+#[tokio::test]
+async fn a_skill_updates_notice_is_bell_news_that_opens_marketplace_skills() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let home = tempfile::tempdir().unwrap();
+    let told = home.path().join("run/notices/told.json");
+    std::fs::create_dir_all(told.parent().unwrap()).unwrap();
+    std::fs::write(&told, json!([
+        { "id": "ntc_skills", "at": now - 1000, "notice": {
+            "category": "skill-updates", "title": "Updates for 2 skills", "body": "pr-checklist and second-skill",
+            "data": { "open": "marketplace-skills" }
+        } }
+    ]).to_string()).unwrap();
+    let roster = Roster { here: Some([42; 32]), name: "Office".into(), main: None, members: vec![] };
+    let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
+    let frame = |hide: Option<&str>| serde_json::to_value(peers.reader().view().merged_notices_hiding(now, &Hidden::of(hide))).unwrap();
+    let shown = frame(None);
+    let row = &shown["bell"][0];
+    assert_eq!(row["title"], "Updates for 2 skills");
+    assert_eq!(row["detail"], "pr-checklist and second-skill");
+    assert_eq!(row["open"], "marketplace-skills");
+    assert_eq!(row["action"], json!({ "id": "open", "title": "Open" }));
+    assert!(frame(Some("skillUpdates"))["bell"].as_array().unwrap().is_empty(), "a device that shows skill updates nowhere leaves them out of its bell");
+}
+
 /// Each row says when it came, in the words every list says times in, and the bell offers Update
 /// All for the updates that can be started, naming their computers. Clear All takes away what's
 /// finished or only news: an ask stays until it's answered, an update still at work until it ends.

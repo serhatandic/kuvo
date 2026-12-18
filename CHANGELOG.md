@@ -9,9 +9,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Browser downloads arrive in a folder of Kuvo's own and move to Downloads once complete, so a large or slow download is kept and named, and one that finished just as Kuvo quit is kept at the next start.
 - A bot edit waiting for its computer keeps its words through a restart and a later refusal, and Escape in that field goes back to the waiting words without sending anything.
 - Unarchive in Archived Sessions works from any of your computers, also when a message is waiting in the conversation.
+- A session's sidebar hover card shows a tinted state tile, its title, and a panel of rows for its folder, branch, changes, pull request, model and when it was updated.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
 - Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.
+- When the daily skill check finds new updates, Kuvo's notifications show one notice naming the skills, and clicking it opens Marketplace › Skills; the same versions aren't told again.
 - Routine wake-ups on every coding agent, not only Claude Code and Codex, are first checked by that agent's cheapest model, so a bot wakes in full only when the news really needs it.
 - The Library's list, the Work Queue's rows and lanes, and the Files tree now share the other lists' row spacing, hairlines, hover and focus ring.
 - Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.

@@ -32,6 +32,7 @@ struct GitHub {
 struct GitHubState {
     commit: String,
     skill: String,
+    second: Option<String>,
     extra: Option<String>,
     fail: bool,
     asked: Vec<String>,
@@ -44,6 +45,7 @@ impl GitHub {
         let state = Arc::new(std::sync::Mutex::new(GitHubState {
             commit: COMMIT_1.into(),
             skill: skill.into(),
+            second: None,
             extra: None,
             fail: false,
             asked: Vec::new(),
@@ -76,6 +78,10 @@ impl GitHub {
         state.skill = skill.into();
         state.extra = extra.map(str::to_owned);
         state.fail = false;
+    }
+
+    fn second(&self, skill: &str) {
+        self.state.lock().unwrap().second = Some(skill.into());
     }
 
     fn fail(&self, fail: bool) {
@@ -114,6 +120,11 @@ fn answer(state: &Arc<std::sync::Mutex<GitHubState>>, path: &str) -> (&'static s
         let mut tree = vec![json!({
             "type": "blob", "mode": "100644", "path": "pr-checklist/SKILL.md", "size": state.skill.len(),
         })];
+        if let Some(second) = &state.second {
+            tree.push(json!({
+                "type": "blob", "mode": "100644", "path": "second-skill/SKILL.md", "size": second.len(),
+            }));
+        }
         if let Some(extra) = &state.extra {
             tree.push(json!({
                 "type": "blob", "mode": "100644", "path": "pr-checklist/extra.md", "size": extra.len(),
@@ -123,6 +134,11 @@ fn answer(state: &Arc<std::sync::Mutex<GitHubState>>, path: &str) -> (&'static s
     }
     if path == format!("/acme/agent-skills/{commit}/pr-checklist/SKILL.md") {
         return ("200 OK", state.skill.clone().into_bytes());
+    }
+    if path == format!("/acme/agent-skills/{commit}/second-skill/SKILL.md")
+        && let Some(second) = &state.second
+    {
+        return ("200 OK", second.clone().into_bytes());
     }
     if path == format!("/acme/agent-skills/{commit}/pr-checklist/extra.md")
         && let Some(extra) = &state.extra
@@ -208,11 +224,15 @@ async fn call(dispatcher: &Dispatcher, method: Method, path: &str, body: Option<
 }
 
 async fn install_github(dispatcher: &Dispatcher) {
+    install_github_folder(dispatcher, "pr-checklist").await;
+}
+
+async fn install_github_folder(dispatcher: &Dispatcher, folder: &str) {
     let (status, preview) = call(
         dispatcher,
         Method::POST,
         "kuvo/marketplace/skills/preview",
-        Some(json!({ "from": "https://github.com/acme/agent-skills/tree/main/pr-checklist" })),
+        Some(json!({ "from": format!("https://github.com/acme/agent-skills/tree/main/{folder}") })),
     )
     .await;
     assert_eq!(status, 200, "{preview}");
@@ -227,7 +247,11 @@ async fn install_github(dispatcher: &Dispatcher) {
 }
 
 fn skill_md(text: &str) -> String {
-    format!("---\nname: pr-checklist\ndescription: Walk a pull request.\n---\n{text}\n")
+    skill_md_named("pr-checklist", text)
+}
+
+fn skill_md_named(name: &str, text: &str) -> String {
+    format!("---\nname: {name}\ndescription: Walk a pull request.\n---\n{text}\n")
 }
 
 fn row_update(page: &Value, id: &str) -> bool {
@@ -393,6 +417,52 @@ async fn a_failed_fetch_leaves_what_was_known() {
     assert_eq!(after["available"]["changes"], known["available"]["changes"]);
     let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
     assert!(row_update(&page, "pr-checklist"), "{page}");
+}
+
+#[tokio::test]
+async fn a_daily_check_tells_once_for_new_skill_updates_and_stays_quiet_for_the_same_versions() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    github.second(&skill_md_named("second-skill", "First version."));
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    install_github_folder(&b.dispatcher, "second-skill").await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = told.clone();
+    b.service.give_skill_updates_teller(Arc::new(move |notice| {
+        sink.lock().unwrap().push(notice);
+        true
+    }));
+
+    // Both skills have a newer version: one notice with both names, not one notice per skill.
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    github.second(&skill_md_named("second-skill", "Second version."));
+    b.service.check_skill_updates().await;
+    let first = told.lock().unwrap().clone();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].names, ["pr-checklist", "second-skill"]);
+    assert!(first[0].title.contains("2 skills"), "{:?}", first[0]);
+    assert!(first[0].body.contains("pr-checklist") && first[0].body.contains("second-skill"), "{:?}", first[0]);
+
+    // The same versions the next day stay quiet, in this box and after a restart.
+    b.service.check_skill_updates().await;
+    assert_eq!(told.lock().unwrap().len(), 1);
+    let (home, account) = (b.home.clone(), b.account.clone());
+    let restarted = boxes_in(Some((&home, &account)), Some(&github)).await;
+    let again = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = again.clone();
+    restarted.service.give_skill_updates_teller(Arc::new(move |notice| {
+        sink.lock().unwrap().push(notice);
+        true
+    }));
+    restarted.service.check_skill_updates().await;
+    assert!(again.lock().unwrap().is_empty(), "the same versions told again after a restart");
+
+    // A newer version than the one told is news again.
+    github.advance("3333333333333333333333333333333333333333", &skill_md("Third version."), None);
+    restarted.service.check_skill_updates().await;
+    let third = again.lock().unwrap().clone();
+    assert_eq!(third.len(), 1);
+    assert_eq!(third[0].names, ["pr-checklist", "second-skill"]);
 }
 
 #[tokio::test]

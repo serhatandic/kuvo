@@ -9,6 +9,8 @@ mod integrations;
 pub mod routes;
 pub mod skill_sources;
 
+pub use routes::{SkillUpdatesNotice, SkillUpdatesTeller};
+
 use kuvo_os::watch::{FileSet, WatchHub};
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -48,6 +50,7 @@ impl ResidentMarketplace {
         skills: Arc<SkillStore>,
         skill_library: Arc<SkillLibrary>,
         peers: Arc<dyn routes::MarketplacePeers>,
+        tell_skill_updates: routes::SkillUpdatesTeller,
     ) -> Self {
         let config = ConfigPaths::for_home(home, is_mac);
         let config_path = config.config_file.clone();
@@ -90,6 +93,7 @@ impl ResidentMarketplace {
             config,
             peers,
         ));
+        service.give_skill_updates_teller(tell_skill_updates);
         routes::register(routes, service.clone());
         // A token another computer sends for one of these integrations is kept here, in this
         // computer's own vault, as one entered here would be (#5571).
