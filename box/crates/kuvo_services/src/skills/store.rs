@@ -160,8 +160,9 @@ fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &m
             continue;
         }
         let file = dir.open_entry(&name).map_err(|error| match error.kind() {
-            io::ErrorKind::InvalidData => SkillFailure::new(422, "Skill folders cannot contain linked files.").because(SkillFailureReason::ContainsLink),
-            io::ErrorKind::PermissionDenied => SkillFailure::new(400, format!("Could not read skill folder: {error}")).because(SkillFailureReason::Unreadable),
+            io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied => {
+                SkillFailure::new(400, format!("Could not read skill folder: {error}")).because(SkillFailureReason::Unreadable)
+            }
             _ => SkillFailure::new(422, "Skill folders can contain regular files and folders only."),
         })?;
         let bytes = read_regular_nofollow(file, files.len(), *size, kind)?;

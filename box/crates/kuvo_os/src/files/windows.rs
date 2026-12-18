@@ -422,7 +422,7 @@ fn is_link_tag(attributes: u32, tag: u32) -> bool {
         && matches!(tag, IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT)
 }
 
-fn handle_is_link(handle: &File) -> io::Result<bool> {
+fn handle_info(handle: &File) -> io::Result<windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TAG_INFO> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
     };
@@ -439,6 +439,11 @@ fn handle_is_link(handle: &File) -> io::Result<bool> {
     {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+fn handle_is_link(handle: &File) -> io::Result<bool> {
+    let info = handle_info(handle)?;
     Ok(is_link_tag(info.FileAttributes, info.ReparseTag))
 }
 
@@ -460,8 +465,31 @@ fn path_is_link(path: &Path, meta: &fs::Metadata) -> io::Result<bool> {
 }
 
 fn single_file(file: File) -> io::Result<File> {
-    if !file.metadata()?.is_file() || handle_is_link(&file)? {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let info = handle_info(&file)?;
+    if !file.metadata()?.is_file() || info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "Managed payload is not a regular file"));
+    }
+    Ok(file)
+}
+
+fn removal_file(file: File) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file is open and info is valid writable storage for its metadata.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if !file.metadata()?.is_file()
+        || info.nNumberOfLinks != 1
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Managed payload is not a regular file with one link",
+        ));
     }
     Ok(file)
 }
@@ -755,7 +783,7 @@ fn remove_checked_file(
         }
         result => result?,
     };
-    let file = single_file(file)?;
+    let file = removal_file(file)?;
     if &opened_file_stamp(&file)? != expected || !verify(&file)? {
         return Ok(false);
     }
