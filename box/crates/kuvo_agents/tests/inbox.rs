@@ -4255,3 +4255,45 @@ async fn an_update_doesnt_wait_for_a_turns_held_database() {
     );
     drop(held);
 }
+
+// A Stop while a turn's start waits for its held database, with more of its words already on
+// their way: each of them is kept as it comes, not tried for a second, so the turn still ends at
+// once. Its start, never saved, isn't settled: its message stays in its line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_a_turns_start_waits_for_its_held_database_ends_it_at_once() {
+    let mut case = Case::new().await;
+    let words = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.words = Some(words.clone());
+    });
+    let id = case.create("ses_held_start_stop");
+    let turn = sent_now(&case, &id).await;
+    until("its agent", || case.runs().len() == 1).await;
+    let held = hold_database(&case, &id);
+    words.notify_one();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let sink = case.with(|script| script.sink.clone().and_then(|sink| sink.upgrade())).unwrap();
+    for word in 0..10 {
+        let sink = sink.clone();
+        tokio::spawn(async move {
+            let _ = sink
+                .event(EventEnvelope {
+                    position: None,
+                    delivery: kuvo_agents::session::Delivery::Live,
+                    event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: format!(" {word}") },
+                })
+                .await;
+        });
+    }
+    drop(sink);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(case.runs.running().contains(&id), "its turn ended while its database was held");
+
+    let stopping = std::time::Instant::now();
+    answered(case.runs.interrupt(id.clone())).await.unwrap();
+    turn_idle(&mut case.events, &id).await;
+    assert!(stopping.elapsed() < Duration::from_secs(6), "{:?}", stopping.elapsed());
+    drop(held);
+    assert!(case.inbox(&id).await.iter().any(|input| input.id == turn), "its unsaved start was settled");
+}

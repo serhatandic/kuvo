@@ -464,6 +464,12 @@ impl Projection {
     /// (`save_at`). What can't go on without them waits until they're saved (`Held`). Whether
     /// they're on disk.
     async fn write_checkpointed(&mut self, rows: Vec<Value>, held: Held) -> io::Result<bool> {
+        // (Once Stop or the next resident ended its wait, what would wait is kept as any other.)
+        let held = if held == Held::Saved && self.waits.as_ref().is_some_and(Waits::ended) {
+            Held::Kept
+        } else {
+            held
+        };
         // (Each try waits a second itself: not one for every event meanwhile.)
         if held == Held::Kept && self.held_since.is_some() && self.save_at().is_some_and(|at| at > tokio::time::Instant::now()) {
             self.keep_unsaved(rows);
