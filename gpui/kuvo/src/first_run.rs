@@ -352,21 +352,21 @@ impl FirstRun {
     /// Runs `work` against the box (in the app off this thread; in tests and shots at once).
     fn run<T: Send + 'static>(&mut self, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut FirstRun, T, &mut Context<FirstRun>) + 'static, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        if !self.live {
-            let done = work(&client);
-            then(self, done, cx);
-            cx.notify();
-            return;
-        }
-        self.tasks.retain(|task| !task.is_ready());
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| {
+        let live = self.live;
+        let started = crate::live::run(
+            self,
+            live,
+            cx,
+            move || work(&client),
+            move |this, done, cx| {
                 then(this, done, cx);
                 cx.notify();
-            })
-            .ok();
-        }));
+            },
+        );
+        if let Some(task) = started.into_task() {
+            self.tasks.retain(|task| !task.is_ready());
+            self.tasks.push(task);
+        }
     }
 
     /// Reads everything the steps draw from the box.
