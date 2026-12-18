@@ -1008,6 +1008,7 @@ async fn offer(
         agents.as_ref(),
         wanted,
         chosen.as_ref().and_then(|chosen| chosen.thinking.as_deref()),
+        lease.is_some(),
     );
     let defaults = query("for").as_deref() == Some("defaults");
     if defaults {
@@ -1118,8 +1119,10 @@ fn settle_starting(
     agents: Option<&crate::AgentCatalog>,
     wanted: Option<ModelRef>,
     thinking: Option<&str>,
+    engine_running: bool,
 ) -> Option<Option<ModelRef>> {
     let engine_models = catalog.map(Catalog::offered).unwrap_or_default();
+    let named = wanted.is_some();
     let (wanted, agent_choice) = match wanted {
         Some(model) if agent_provider(&model.provider) => {
             let choice = match agents {
@@ -1138,7 +1141,7 @@ fn settle_starting(
                     .map(|model| model.or_else(|| agents.and_then(crate::AgentCatalog::first)))
             })
     });
-    if starting.is_none() && catalog.is_none() && agents.is_some() {
+    if starting.is_none() && !engine_running && !named && catalog.is_none() && agents.is_some() {
         starting = Some(agents.and_then(crate::AgentCatalog::first));
     }
     if let (Some(Some(model)), Some(level)) = (starting.as_mut(), thinking)
@@ -1178,9 +1181,33 @@ pub(crate) async fn starting_here(
     lease: Option<&Lease>,
     directory: &str,
 ) -> Option<Option<Value>> {
+    starting_here_with(engine, lease, directory, true).await
+}
+
+/// The starting model from what the box already knows, without asking a coding agent to list its
+/// models (the welcome bot made as the box starts must not start one for that).
+pub(crate) async fn starting_here_without_asking(
+    engine: &Engine,
+    lease: Option<&Lease>,
+    directory: &str,
+) -> Option<Option<Value>> {
+    starting_here_with(engine, lease, directory, false).await
+}
+
+async fn starting_here_with(
+    engine: &Engine,
+    lease: Option<&Lease>,
+    directory: &str,
+    ask_agents: bool,
+) -> Option<Option<Value>> {
     let chosen = kuvo_store::new_sessions::read(&engine.home);
     let read_engine = catalog_for(engine, lease, directory, false);
-    let read_agents = async { engine.agent_models.as_ref()?.catalog(false).await.ok() };
+    let read_agents = async {
+        if !ask_agents {
+            return None;
+        }
+        engine.agent_models.as_ref()?.catalog(false).await.ok()
+    };
     let (catalog, agents, configured) = tokio::join!(read_engine, read_agents, configured_default(engine));
     let wanted = configured.or_else(|| {
         let agent = chosen.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)?;
@@ -1191,6 +1218,7 @@ pub(crate) async fn starting_here(
         agents.as_ref(),
         wanted,
         chosen.thinking.as_deref(),
+        lease.is_some(),
     )?;
     match starting {
         Some(model) => Some(Some(serde_json::to_value(model).ok()?)),
