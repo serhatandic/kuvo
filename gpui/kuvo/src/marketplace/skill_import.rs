@@ -3,7 +3,7 @@
 //! only shows what it found, what is picked, and where a name clash needs a choice.
 
 use super::*;
-use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportFailed, ImportPick, ImportResult, ImportSkipped, ImportSkill, SkillImport};
+use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportFailed, ImportPick, ImportResult, ImportSkipped, ImportSkill, ImportState, SkillImport};
 use kuvo_ui::{Modal, ModalWidth, Segment, Segmented, icon::Mark, small::Checkbox};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ impl ImportDialog {
         for source in &self.agents {
             for skill in &source.skills {
                 let key = (source.id.clone(), skill.id.clone());
-                if !self.picked.contains(&key) {
+                if !self.picked.contains(&key) || blocked_reason(skill.state).is_some() {
                     continue;
                 }
                 let choice = self.choices.get(&key).map(|choice| match choice {
@@ -149,21 +149,30 @@ impl ImportDialog {
                 let id = SharedString::from(format!("pick-{}-{}", key.0, skill.id));
                 let checked = self.picked.contains(&key);
                 let toggle_key = key.clone();
-                let check = Checkbox::new(id, checked).label(skill.name.clone()).on_change(cx.processor(move |view, on: bool, _, cx| {
-                    if let Some(dialog) = &mut view.import {
-                        if on {
-                            dialog.picked.insert(toggle_key.clone());
-                        } else {
-                            dialog.picked.remove(&toggle_key);
-                            dialog.choices.remove(&toggle_key);
+                let blocked = blocked_reason(skill.state);
+                let check = Checkbox::new(id, checked).label(skill.name.clone());
+                let check = if blocked.is_some() {
+                    check.disabled(true)
+                } else {
+                    check.on_change(cx.processor(move |view, on: bool, _, cx| {
+                        if let Some(dialog) = &mut view.import {
+                            if on {
+                                dialog.picked.insert(toggle_key.clone());
+                            } else {
+                                dialog.picked.remove(&toggle_key);
+                                dialog.choices.remove(&toggle_key);
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
-                    }
-                }));
-                let status = if skill.clash {
-                    Some("Name taken")
+                    }))
+                };
+                let status = if let Some(reason) = blocked {
+                    let selector = format!("import-reason-{}-{}", source.id, skill.id);
+                    Some(div().debug_selector(move || selector.clone()).flex_none().child(caption(reason, cx)).into_any_element())
+                } else if skill.clash {
+                    Some(div().flex_none().child(caption("Name taken", cx)).into_any_element())
                 } else if skill.synced {
-                    Some("Synced")
+                    Some(div().flex_none().child(caption("Synced", cx)).into_any_element())
                 } else {
                     None
                 };
@@ -180,7 +189,7 @@ impl ImportDialog {
                             .justify_between()
                             .gap(space::S3)
                             .child(div().min_w_0().child(check))
-                            .when_some(status, |row, label| row.child(div().flex_none().child(caption(label, cx)))),
+                            .when_some(status, |row, status| row.child(status)),
                     )
                     .into_any_element()
             })
@@ -329,6 +338,16 @@ impl ImportDialog {
             .footer_start(caption(footer, cx))
             .button(back)
             .button(primary)
+    }
+}
+
+fn blocked_reason(state: ImportState) -> Option<&'static str> {
+    match state {
+        ImportState::Ready => None,
+        ImportState::Linked => Some("Linked folder"),
+        ImportState::TooLarge => Some("Too large to import"),
+        ImportState::ContainsLink => Some("Contains a link"),
+        ImportState::Unknown => Some("Can’t import"),
     }
 }
 

@@ -57,6 +57,19 @@ pub struct ImportAgent {
     pub skills: Vec<ImportSkill>,
 }
 
+/// Whether a skill found in another agent's folder can be imported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportState {
+    #[default]
+    Ready,
+    Linked,
+    TooLarge,
+    ContainsLink,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct ImportSkill {
     pub id: String,
@@ -69,6 +82,8 @@ pub struct ImportSkill {
     pub clash: bool,
     #[serde(default)]
     pub alternative: Option<String>,
+    #[serde(default)]
+    pub state: ImportState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -6,9 +6,12 @@ use serde_json::json;
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let state = json!({"oneOf":[
+        {"literal":"ready"},{"literal":"linked"},{"literal":"tooLarge"},{"literal":"containsLink"}
+    ]});
     let skill = json!({"object":{
         "id":"string","name":"string","description":"string","synced":"bool",
-        "clash":"bool","alternative?":"string"
+        "clash":"bool","alternative?":"string","state?":state
     }});
     let agent = json!({"object":{
         "id":"string","title":"string","skills":{"list":skill}

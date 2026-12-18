@@ -38,12 +38,22 @@ pub struct SkillPackage {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub source: Option<SkillSource>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillFailureReason {
+    TooLarge,
+    ContainsLink,
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
-pub struct SkillFailure { pub status: u16, pub message: String }
+pub struct SkillFailure { pub status: u16, pub message: String, pub reason: Option<SkillFailureReason> }
 
 impl SkillFailure {
-    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into() } }
+    pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), reason: None } }
+    fn because(mut self, reason: SkillFailureReason) -> Self {
+        self.reason = Some(reason);
+        self
+    }
     pub fn into_refusal(self) -> Refusal {
         let code = StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_GATEWAY);
         if self.message.is_empty() { Refusal::json(code, json!({})) } else { Refusal::new(code, self.message) }
@@ -126,11 +136,16 @@ fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &
         }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let ft = entry.file_type().map_err(|e| SkillFailure::new(422, e.to_string()))?;
+        if ft.is_symlink() {
+            return Err(SkillFailure::new(422, "Skill folders cannot contain links.").because(SkillFailureReason::ContainsLink));
+        }
         if !is_relative_file(&rel) || (!matches!(kind, ReadKind::GitHubArchive | ReadKind::Managed) && rel.split('/').count() > 12) || (!ft.is_dir() && !ft.is_file()) {
             return Err(SkillFailure::new(422, "Skill folders can contain regular files and folders only."));
         }
         if ft.is_dir() {
-            if !fs::symlink_metadata(entry.path()).is_ok_and(|m| kuvo_store::skills::real_directory(&m)) { return Err(SkillFailure::new(422, "Skill folders cannot contain links.")); }
+            if !fs::symlink_metadata(entry.path()).is_ok_and(|m| kuvo_store::skills::real_directory(&m)) {
+                return Err(SkillFailure::new(422, "Skill folders cannot contain links.").because(SkillFailureReason::ContainsLink));
+            }
             read_local_dir(root, &rel, files, size, kind)?; continue;
         }
         let bytes = read_regular_nofollow(&root.join(&rel), files.len(), *size, kind)?;
@@ -151,8 +166,11 @@ fn read_regular_nofollow(path: &Path, count: usize, size: usize, kind: ReadKind)
         use kuvo_setup::marketplace_data::{GITHUB_FILES, GITHUB_BYTES};
         (GITHUB_FILES, GITHUB_BYTES)
     } else { (SKILL_MAX_FILES, SKILL_FILE_LIMIT) };
-    if !meta.is_file() || count >= max_files || size.saturating_add(len) > max_bytes {
-        return Err(SkillFailure::new(422, "The skill is too large to share with the setup."));
+    if !meta.is_file() {
+        return Err(only());
+    }
+    if count >= max_files || size.saturating_add(len) > max_bytes {
+        return Err(SkillFailure::new(422, "The skill is too large to share with the setup.").because(SkillFailureReason::TooLarge));
     }
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf).map_err(|_| SkillFailure::new(409, "A skill file changed while it was read."))?;

@@ -11,14 +11,19 @@ pub(crate) struct Skill {
     pub name: &'static str,
     pub synced: bool,
     pub alternative: Option<&'static str>,
+    pub state: Option<&'static str>,
 }
 
 const fn skill(name: &'static str) -> Skill {
-    Skill { name, synced: false, alternative: None }
+    Skill { name, synced: false, alternative: None, state: None }
 }
 
 const fn synced(name: &'static str) -> Skill {
     Skill { synced: true, ..skill(name) }
+}
+
+const fn blocked(name: &'static str, state: &'static str) -> Skill {
+    Skill { state: Some(state), ..skill(name) }
 }
 
 pub(crate) const SOURCES: &[Source] = &[
@@ -58,7 +63,11 @@ pub(crate) const SOURCES: &[Source] = &[
             Skill { alternative: Some("release-codex"), ..skill("release") },
         ],
     },
-    Source { service: "cursor", title: "Cursor", skills: &[skill("component-tests"), skill("tailwind-migration")] },
+    Source {
+        service: "cursor",
+        title: "Cursor",
+        skills: &[skill("component-tests"), blocked("linked-notes", "linked"), skill("tailwind-migration")],
+    },
     Source { service: "grok", title: "Grok", skills: &[] },
     Source { service: "antigravity", title: "Antigravity", skills: &[skill("android-build")] },
     Source { service: "opencode", title: "OpenCode", skills: &[skill("logs"), skill("triage-issue")] },

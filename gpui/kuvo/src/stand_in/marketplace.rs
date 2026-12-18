@@ -866,6 +866,9 @@ impl Market {
                             if let Some(alternative) = alternative {
                                 value["alternative"] = json!(alternative);
                             }
+                            if let Some(state) = skill.state {
+                                value["state"] = json!(state);
+                            }
                             value
                         })
                         .collect();
@@ -893,6 +896,9 @@ impl Market {
             let Some(skill) = source.skills.iter().find(|skill| skill.name == skill_id) else {
                 return (409, json!({ "message": "A chosen skill is no longer in that agent’s folder. Open Import again." }));
             };
+            if skill.state.is_some() {
+                return (409, json!({ "message": "A chosen skill can’t be imported." }));
+            }
             if choice == Some("skip") {
                 skipped.push(json!({ "agent": source.service, "source": source.title, "name": skill.name }));
                 continue;
