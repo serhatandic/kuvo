@@ -267,7 +267,7 @@ export function createService(deps: Deps): Service {
     if (input.list !== undefined && input.plan !== undefined) invalid();
     const who = c.header("authorization") ? c.signedIn() : null;
     if (who) {
-      if (input.list !== undefined) joinReleaseList(deps, who.email, releaseList(input.list));
+      if (input.list !== undefined) joinReleaseList(deps, who.email, releaseList(input.list), input.source);
       else await joinWaitlist(deps, who.email, plan(input.plan), true);
       return json({ joined: true }, 202);
     }
@@ -283,7 +283,7 @@ export function createService(deps: Deps): Service {
       await joinWaitlist(deps, address, planId!, false);
       return json({ joined: true }, 202);
     }
-    const added = joinReleaseList(deps, address, list);
+    const added = joinReleaseList(deps, address, list, input.source);
     return json({ joined: true, answerToken: answerToken(deps, address, added && list === "launch") }, 202);
   });
 

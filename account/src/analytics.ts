@@ -122,10 +122,40 @@ type Value = string | number | boolean;
 const object = (value: unknown): value is Body =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-interface Track {
+interface OpenPanelEvent {
   name: string;
-  profileId: string;
+  profileId?: string;
   properties: Record<string, Value>;
+}
+
+interface Track extends OpenPanelEvent {
+  profileId: string;
+}
+
+async function postOpenPanel(
+  config: OpenPanelConfig,
+  event: OpenPanelEvent,
+  signal: AbortSignal,
+  clientIp: string | null,
+): Promise<void> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "openpanel-client-id": config.clientId,
+    "openpanel-client-secret": config.clientSecret,
+  };
+  if (clientIp !== null) {
+    headers["x-client-ip"] = clientIp;
+    headers["user-agent"] = "Kuvo server/1.0";
+  }
+  const response = await fetch(config.trackUrl, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ type: "track", payload: event }),
+    redirect: "error",
+    signal,
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new Error("OpenPanel refused event");
 }
 
 function clean(value: unknown, now: number, clientIp: string): { event: Track | null; droppedProperties: number } {
@@ -269,21 +299,27 @@ export class Analytics {
     }
   }
 
-  private async forward(event: Track, clientIp: string, signal: AbortSignal): Promise<void> {
-    const response = await fetch(this.#config.trackUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "openpanel-client-id": this.#config.clientId,
-        "openpanel-client-secret": this.#config.clientSecret,
-        "x-client-ip": clientIp,
-        "user-agent": "Kuvo server/1.0",
-      },
-      body: JSON.stringify({ type: "track", payload: event }),
-      redirect: "error",
-      signal,
-    });
-    await response.body?.cancel();
-    if (!response.ok) throw new Error("OpenPanel refused event");
+  private forward(event: Track, clientIp: string, signal: AbortSignal): Promise<void> {
+    return postOpenPanel(this.#config, event, signal, clientIp);
   }
+}
+
+/** A waitlist sign-up's source: letters, digits and -_., at most 40, or null. */
+export function parseWaitlistSource(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9._,-]{1,40}$/.test(value) ? value : null;
+}
+
+/**
+ * Counts one new release-list sign-up in OpenPanel: only the list and, when it's a short safe
+ * value, the source it came from. Fire and forget: a slow or failing OpenPanel never touches the
+ * sign-up, and nothing about the person or their request is sent.
+ */
+export function trackWaitlistJoin(config: OpenPanelConfig | null, list: string, source?: unknown): void {
+  if (!config) return;
+  const properties: Record<string, Value> = { list };
+  const cleanSource = parseWaitlistSource(source);
+  if (cleanSource) properties.source = cleanSource;
+  void postOpenPanel(config, { name: "waitlist_join", properties }, AbortSignal.timeout(5_000), null).catch(() => {
+    console.error("analytics: OpenPanel delivery failed");
+  });
 }
