@@ -90,6 +90,13 @@ pub struct PlanOffer {
     /// The plan Plans raises as the one to pick.
     #[serde(default)]
     pub recommended: bool,
+    /// Off sale only because sales are paused (not full), though others are on sale to the account
+    /// (a grant's): not on sale yet, not sold out.
+    #[serde(default)]
+    pub paused: bool,
+    /// The most of it one rent takes now: the account's room, and a grant's (none from a box before).
+    #[serde(default)]
+    pub most: Option<u32>,
     /// How Plans says it, as the box words it (none from a box before counts).
     #[serde(default)]
     pub shown: Option<PlanShown>,
@@ -314,6 +321,8 @@ pub struct AccountSession {
 pub struct Checkout {
     pub id: String,
     pub url: String,
+    /// Paid already (a grant): nothing to pay in the browser.
+    pub paid: bool,
 }
 
 /// How a checkout stands (`GET kuvo/account/holds/:id`).
@@ -625,6 +634,8 @@ impl BoxClient {
         struct Answer {
             id: String,
             checkout_url: String,
+            #[serde(default)]
+            state: Option<CheckoutState>,
         }
         let mut body = json!({ "plan": plan, "billing": billing.id() });
         if count > 1 {
@@ -635,7 +646,7 @@ impl BoxClient {
             body["resubscribe"] = json!(sandbox);
         }
         let answer: Answer = self.value(&Request::post("kuvo/account/holds", body))?;
-        Ok(Checkout { id: answer.id, url: answer.checkout_url })
+        Ok(Checkout { id: answer.id, url: answer.checkout_url, paid: answer.state == Some(CheckoutState::Paid) })
     }
 
     /// The licence's own checkout.
@@ -647,7 +658,7 @@ impl BoxClient {
             checkout_url: String,
         }
         let answer: Answer = self.value(&Request::post("kuvo/account/licence/checkout", json!({ "billing": billing.id() })))?;
-        Ok(Checkout { id: answer.request_id, url: answer.checkout_url })
+        Ok(Checkout { id: answer.request_id, url: answer.checkout_url, paid: false })
     }
 
     pub fn checkout_state(&self, id: &str) -> Result<CheckoutState> {

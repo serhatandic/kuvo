@@ -33,8 +33,8 @@ pub(super) struct Said<'a> {
     /// Whether its export can be made here (this computer holds the account); else the name of the
     /// one that can.
     pub exports_here: Result<(), Option<String>>,
-    /// Whether its plan can be taken again now: on sale to the account (sales open and the plan
-    /// available, as a grant makes it).
+    /// Whether its plan can be taken again now, where the service doesn't say whether the rental
+    /// itself can come back: on sale to the account (sales open and the plan available).
     pub resubscribe: &'a dyn Fn(&str) -> bool,
     pub plan_name: &'a dyn Fn(&str) -> Option<String>,
     /// A plan's price for a billing as people read it ("$49/mo"), where the plans are known.
@@ -138,9 +138,18 @@ pub(super) fn say_plans(availability: &mut serde_json::Value, rented: Option<u64
     availability["licenceShown"] = licence_shown;
     if let Some(from) = from { availability["from"] = json!(from); }
     if let Some(saving) = saving { availability["saving"] = json!(saving); }
-    if let Some(rented) = rented {
-        let limit = availability["sandboxLimit"].as_u64().unwrap_or(MOST_AT_ONCE);
-        availability["room"] = json!(limit.saturating_sub(rented).min(MOST_AT_ONCE));
+    let room = rented.map(|rented| availability["sandboxLimit"].as_u64().unwrap_or(MOST_AT_ONCE).saturating_sub(rented).min(MOST_AT_ONCE));
+    if let Some(room) = room {
+        availability["room"] = json!(room);
+    }
+    // The most of each one rent takes now (its stepper's top): the account's room, and what the
+    // service says of it (a grant's own room).
+    for plan in availability["plans"].as_array_mut().into_iter().flatten() {
+        let most = [room, plan["most"].as_u64()].into_iter().flatten().min();
+        match most {
+            Some(most) => plan["most"] = json!(most),
+            None => { plan.as_object_mut().map(|plan| plan.remove("most")); }
+        }
     }
 }
 
@@ -157,7 +166,7 @@ pub(super) fn new_name<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
         .expect("a free name")
 }
 
-/// A granted plan's one line, in place of its price, renewal, Change and Cancel.
+/// A granted plan's one line, in place of its price, renewal and Change.
 pub(super) fn grant(plan_name: Option<&str>) -> Grant {
     Grant { title: format!("{} · Complimentary grant", sandbox_title(plan_name)), words: GRANTED.into() }
 }
@@ -210,7 +219,9 @@ pub(super) fn say(rental: &mut Rental, said: &Said) {
             }),
             // (Brought back only once its old subscription is cancelled; while that's unpaid or
             // paused, paying it brings it back instead.)
-            resubscribe_label: (status.as_deref() == Some("canceled") && (said.resubscribe)(&plan_id(rental))).then(|| "Resubscribe".into()),
+            // Whether it can come back is the service's to say (a grant brings one back while no
+            // new one is on sale); one from before says nothing, and then it's its plan on sale.
+            resubscribe_label: (status.as_deref() == Some("canceled") && rental.resumable.unwrap_or_else(|| (said.resubscribe)(&plan_id(rental)))).then(|| "Resubscribe".into()),
             billing_label: matches!(status.as_deref(), Some("unpaid" | "past_due" | "paused")).then(|| "Update Payment".into()),
             // (Under its name on its page: only its last days, in red, as its row says them.)
             heading: (days <= URGENT_DAYS).then(|| rental.line.as_ref().map(|line| line.words.clone())).flatten(),
@@ -262,9 +273,10 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     rental.plan_line = None;
     rental.notice = None;
     rental.cancel = None;
-    if rental.state == State::Ended || rental.granted == Some(true) {
+    if rental.state == State::Ended {
         return;
     }
+    let granted = rental.granted == Some(true);
     let day = |iso: &str| iso.parse::<jiff::Timestamp>().ok().map(|at| at.to_zoned(said.zone.clone()).strftime("%-d %B %Y").to_string());
     let plan = plan_id(rental);
     let plan_name = sandbox_title((said.plan_name)(&plan).as_deref());
@@ -290,13 +302,16 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     let words = words.join(" · ");
     let mut chars = words.chars();
     let words = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
-    rental.plan_line = Some(PlanLine { title, words });
+    // (A granted plan says its grant in place of a price and renewal; it's cancelled all the same.)
+    if !granted { rental.plan_line = Some(PlanLine { title, words }); }
     rental.notice = match text("state").as_deref() {
         Some("renewal_failed") => Some(Notice { title: "Its renewal didn’t go through".into(), words: "Update your payment method before it’s paused.".into(), billing_label: Some("Open Billing".into()) }),
         Some("paused") => Some(Notice { title: "It’s paused".into(), words: "Its renewal wasn’t paid. Pay it to start it again.".into(), billing_label: Some("Open Billing".into()) }),
         Some("failed") => Some(Notice { title: "It couldn’t be made".into(), words: String::new(), billing_label: None }),
         _ => None,
-    };
+    }
+    // (A grant has nothing to pay.)
+    .filter(|notice| !granted || notice.billing_label.is_none());
     if text("subscriptionId").is_some() {
         rental.cancel = Some(Cancel {
             label: "Cancel Sandbox".into(),
@@ -368,7 +383,8 @@ mod tests {
 
         let mut granted = rental("ready", None);
         say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
-        assert!(granted.plan_line.is_none() && granted.cancel.is_none(), "a grant says its own line and has nothing to cancel");
+        assert!(granted.plan_line.is_none(), "a grant says its own line");
+        assert_eq!(granted.cancel.as_ref().map(|cancel| cancel.label.as_str()), Some("Cancel Sandbox"), "a grant is cancelled as a paid plan is");
     }
 
     #[test]
@@ -379,7 +395,7 @@ mod tests {
     #[test]
     fn plans_say_their_prices_counts_and_room() {
         let mut offer = serde_json::json!({"sales":"open","sandboxLimit":3,"plans":[
-            {"id":"starter","name":"Small","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":true},
+            {"id":"starter","name":"Small","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":true,"most":1},
             {"id":"pro","name":"Medium","currency":"USD","monthlyCents":4900,"yearlyCents":49000,"units":2,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8}
         ],"licence":{"name":"","currency":"USD","monthlyCents":900,"yearlyCents":9000}});
         say_plans(&mut offer, Some(1));
@@ -388,6 +404,7 @@ mod tests {
         assert_eq!(offer["from"], "$19 a month");
         assert_eq!(offer["saving"], "2 months free");
         assert_eq!(offer["room"], 2, "the account's limit less what it has");
+        assert_eq!((offer["plans"][0]["most"].as_u64(), offer["plans"][1]["most"].as_u64()), (Some(1), Some(2)), "a grant's own room, else the account's");
         let pro = &offer["plans"][1]["shown"];
         assert_eq!((pro["monthly"]["price"].as_str(), pro["monthly"]["per"].as_str()), (Some("$49"), Some("/ month per sandbox")));
         for (billing, unit, period) in [("monthly", 4900, "/mo"), ("yearly", 49000, "/yr")] {
@@ -432,6 +449,15 @@ mod tests {
         say(&mut unpaid, &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
         let banner = unpaid.banner.as_ref().expect("a banner");
         assert_eq!((banner.resubscribe_label.as_deref(), banner.billing_label.as_deref()), (None, Some("Update Payment")), "paying it brings it back: no Resubscribe while it's unpaid");
+        // The service says whether it can come back, whatever's on sale: a grant's comes back on
+        // it while sales are paused; one it says can't, doesn't.
+        let mut granted = rental("ended", Some("2026-12-20T09:00:00Z"));
+        granted.resumable = Some(true);
+        say(&mut granted, &said("2026-12-08T10:00:00Z", true, false, &listed, &can));
+        assert_eq!(granted.banner.as_ref().and_then(|banner| banner.resubscribe_label.as_deref()), Some("Resubscribe"));
+        granted.resumable = Some(false);
+        say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &listed, &can));
+        assert_eq!(granted.banner.as_ref().and_then(|banner| banner.resubscribe_label.as_deref()), None);
         say(&mut ended, &said("2026-12-18T10:00:00Z", true, true, &listed, &can));
         assert_eq!(ended.line.as_ref().map(|line| (line.words.as_str(), line.tone)), Some(("Ended · 2 days to export", Tone::Quiet)), "quiet before its last day");
         say(&mut ended, &said("2026-12-19T10:00:00Z", false, false, &listed, &can));

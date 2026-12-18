@@ -1283,6 +1283,7 @@ impl Account {
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut last_full: Option<Instant> = None;
             let mut handover_asked: Option<Instant> = None;
+            let mut exportable = std::collections::BTreeSet::new();
             loop {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
@@ -1310,7 +1311,9 @@ impl Account {
                 let pending = cached.iter().any(|rental| state(rental).as_deref() == Some("starting"));
                 // (A debug scenario that opted in looks at every rental each time, as it waits on them.)
                 let every = if cfg!(debug_assertions) { Duration::from_secs(5) } else { Duration::from_secs(300) };
-                let full = last_full.is_none_or(|at| at.elapsed() >= every);
+                // (And at once when one's data was erased: its computer goes now, not in five minutes.)
+                let erased = erased_since(&mut exportable, &cached);
+                let full = erased || last_full.is_none_or(|at| at.elapsed() >= every);
                 if !(soon || pending || full) { continue; }
                 if full { last_full = Some(Instant::now()); }
                 let Some(rows) = account.known_rentals() else { continue };
@@ -1609,6 +1612,18 @@ fn is_plan_change(method: &str, path: &str) -> bool {
 /// The rented computers of a subscriptions answer, or None if one of its sandboxes can't be read
 /// (a main computer on a newer version passes on values this one doesn't know): then the rented
 /// computers already known stay, rather than one still paid for being forgotten.
+/// Whether any rental that could still be exported (`exportable`, by id, as last seen) no longer can
+/// though it's still listed: its data was erased (a revoke with erase, a full refund). `exportable`
+/// becomes what `rows` say now.
+fn erased_since(exportable: &mut std::collections::BTreeSet<String>, rows: &[Rental]) -> bool {
+    let now: std::collections::BTreeSet<String> = rows.iter()
+        .filter(|rental| matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(_))))
+        .map(|rental| rental.id.clone()).collect();
+    let erased = exportable.iter().any(|id| !now.contains(id) && rows.iter().any(|rental| rental.id == *id));
+    *exportable = now;
+    erased
+}
+
 fn rentals_from(answer: &Value) -> Option<Vec<Rental>> {
     let mut rentals = Vec::new();
     for sub in answer["subscriptions"].as_array().into_iter().flatten().filter(|sub| !sub["sandbox"].is_null()) {
@@ -1806,9 +1821,21 @@ fn register_export_file(registry: &mut Registry, account: &Account) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Call, endpoint, forwarded, refresh_after, rental_from_subscription, rentals_from};
+    use super::{Answer, Call, endpoint, erased_since, forwarded, refresh_after, rental_from_subscription, rentals_from};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn a_rental_whose_data_is_erased_is_followed_at_once() {
+        let rows = |until: Option<&str>| rentals_from(&json!({"subscriptions":[{"id":"sub_1","kind":"sandbox","status":"canceled","periodEnd":null,
+            "sandbox":{"id":"sb_1","plan":"starter","billing":"monthly","state":"ended","pendingPlan":null,"pendingBilling":null,"overCapacity":false,"computerKey":"key","exportUntil":until}}]})).expect("rows");
+        let mut exportable = Default::default();
+        assert!(!erased_since(&mut exportable, &rows(Some("2026-12-21T09:00:00Z"))));
+        assert!(!erased_since(&mut exportable, &rows(Some("2026-12-21T09:00:00Z"))));
+        assert!(erased_since(&mut exportable, &rows(None)), "revoked with erase: its computer is removed now");
+        assert!(!erased_since(&mut exportable, &rows(None)), "once");
+        assert!(!erased_since(&mut exportable, &[]), "no longer listed is not an erase");
+    }
 
     #[test]
     fn a_rented_computer_from_an_owner_on_a_newer_version_is_still_listed() {

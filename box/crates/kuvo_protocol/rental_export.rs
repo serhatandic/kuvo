@@ -42,6 +42,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Kept past its window as its owner's main computer: deleted then anyway.)
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
             ("granted", serde_json::json!("bool")),
+            // (Ended: whether Resubscribe brings it back now, as the account service says.)
+            ("resumable", serde_json::json!("bool")),
             ("standby", serde_json::json!({"object":{"words":"string"}})),
             ("line", serde_json::json!({"object":{"words":"string","short?":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}})),
             ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","billingLabel?":"string","heading?":"string"}})),
@@ -77,6 +79,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
             // (Said by the box, as on the Computers row: a granted plan's one line.)
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
+            ("resumable", serde_json::json!("bool")),
         ])?;
         // Every sandbox it bills (one checkout can buy several), each said the same way.
         if let Some(listed) = list_in(subscription, "sandboxes") {
@@ -85,8 +88,20 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Kept past its window as its owner's main computer: deleted then anyway.)
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
                 ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
+                ("resumable", serde_json::json!("bool")),
             ])?;
         }
+    }
+    // A plan off sale only because sales are paused (not full), and the most of it one rent takes
+    // now (said by the account service where a grant puts it on sale; the box adds the account's
+    // room).
+    {
+        let name = "GET kuvo/account/availability";
+        let mismatch = || format!("{name}: the plans' shape has changed");
+        let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
+        let plans = list_in(fields.0.to_mut(), "plans").ok_or_else(mismatch)?;
+        add_fields(plans, &[("paused", serde_json::json!("bool")), ("most", serde_json::json!("number"))])?;
     }
     Ok(())
 }

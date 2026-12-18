@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Sandboxes: renting one on a grant goes straight to Computers with nothing to pay (no checkout page), Plans lets you take only as many as the grant allows, and sizes that aren't on sale yet say so rather than "Sold out". A granted sandbox can be cancelled from its page, Resubscribe shows on one that can come back even while sales are paused, and an erased sandbox leaves your computers at once.
+- A sandbox now goes to sleep after its idle hour (Kuvo's own background jobs no longer keep it awake), and one woken from sleep starts working the first time instead of restarting once.
 - Saving an edit to a waiting message that's still being handed to the agent says to try again after 20 seconds, instead of waiting until the agent answers; the message stays as it was.
 - Browser downloads arrive in a folder of Kuvo's own and move to Downloads once complete, so a large or slow download is kept and named, and one that finished just as Kuvo quit is kept at the next start.
 - A bot edit waiting for its computer keeps its words through a restart and a later refusal, and Escape in that field goes back to the waiting words without sending anything.
