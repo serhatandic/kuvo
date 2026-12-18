@@ -216,7 +216,8 @@ impl Desk {
         match self.app().adopt() {
             Ok(true) => {}
             Ok(false) => {
-                let _ = self.app().say(&Says { updates: false, administrator: false, process: std::process::id() });
+                let past = crate::stone::past(&self.place.home, &self.place.keys);
+                let _ = self.app().say(&Says { updates: false, administrator: false, past, process: std::process::id() });
                 return alone(View::default());
             }
             Err(error) => {
@@ -225,7 +226,9 @@ impl Desk {
             }
         }
         let spot = self.app().spot();
-        let says = Says { updates: !matches!(spot, Spot::Not(_)), administrator: spot == Spot::Administrator, process: std::process::id() };
+        // (Whether its Sparkle, where it still has one, reads the live feed: kuvo_installed_app::mac::live_feed.)
+        let past = crate::stone::past(&self.place.home, &self.place.keys);
+        let says = Says { updates: !matches!(spot, Spot::Not(_)), administrator: spot == Spot::Administrator, past, process: std::process::id() };
         if let Err(error) = self.app().say(&says) {
             eprintln!("Saying to Kuvo’s app how it’s updated: {error}");
         }

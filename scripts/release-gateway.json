@@ -1,0 +1,5 @@
+{
+  "about": "0.8.0's appcast.xml and boxes.json, as published on v0.8.0: every release after it carries these very bytes under those names (scripts/release-lanes.mjs). Pinned once 0.8.0 is published (scripts/release.sh publish 0.8.0 writes the pins); until then no release after 0.8.0 is published.",
+  "version": "0.8.0",
+  "files": null
+}

@@ -41,7 +41,7 @@ pub fn run(args: &[OsString]) -> io::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn prepare_update(home: &Home, folder: &Path, test_key: Option<&str>) -> io::Result<Value> {
+pub(crate) fn prepare_update(home: &Home, folder: &Path, test_key: Option<&str>) -> io::Result<Value> {
     if !folder.is_absolute() {
         return Err(io::Error::other(
             "Send the full path to the release folder.",
@@ -76,6 +76,9 @@ fn prepare_update(home: &Home, folder: &Path, test_key: Option<&str>) -> io::Res
         return Err(io::Error::other(
             "This release cannot be shared with your setup.",
         ));
+    }
+    if let Err(error) = crate::stone::admit(home, &signed, &keys) {
+        return Ok(json!({"result":"blocked","message":error.to_string()}));
     }
     let target = local_target()?;
     let pack = signed.pack_for(target)?;

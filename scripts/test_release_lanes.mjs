@@ -1,0 +1,151 @@
+// The publication rule of the two feeds (scripts/release-lanes.mjs, docs/releases.md "Two feeds"):
+// what each release puts where, and that no tag is called whole, nor published, short of a file or
+// with a frozen feed that isn't 0.8.0's pinned one.
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { lane, plan, staged, stagedCopies, incomplete, isPinned } from "./release-lanes.mjs";
+import { expected } from "./release-check.mjs";
+
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const sha = data => crypto.createHash("sha256").update(data).digest("hex");
+const names = entries => entries.map(entry => entry.name);
+const folder = t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-lanes-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const lanes = (args, { input = "", gateway } = {}) => spawnSync(process.execPath, ["scripts/release-lanes.mjs", ...args],
+  { cwd: repo, input, encoding: "utf8", env: { PATH: process.env.PATH, ...(gateway ? { RELEASE_GATEWAY: gateway } : {}) } });
+
+test("each release is before 0.8.0, 0.8.0 itself, or after it, and is staged under its lane's names", () => {
+  assert.equal(lane("0.7.2-beta.4"), "before");
+  assert.equal(lane("0.8.0-beta.66"), "before");
+  assert.equal(lane("0.8.0"), "stone");
+  assert.equal(lane("0.8.1-beta.1"), "after");
+  assert.equal(lane("0.9.0"), "after");
+  assert.throws(() => lane("0.8.1-rc.1"));
+  assert.deepEqual(staged("0.8.0-beta.66"), { appcast: "appcast.xml", boxes: "boxes.json" });
+  assert.deepEqual(staged("0.8.1"), { appcast: "appcast-current.xml", boxes: "boxes-release.json" });
+  assert.deepEqual(stagedCopies("0.8.0"), [["appcast-current.xml", "appcast.xml"], ["boxes-release.json", "boxes.json"]]);
+  // (What the build checks it staged: after 0.8.0, never the frozen names, which are 0.8.0's.)
+  const after = expected("0.8.1");
+  assert.ok(after.includes("appcast-current.xml") && after.includes("boxes-release.json"));
+  assert.ok(!after.includes("appcast.xml") && !after.includes("boxes.json"));
+  assert.ok(expected("0.8.0").includes("boxes-release.json") && expected("0.8.0").includes("appcast.xml"));
+});
+
+test("a beta before 0.8.0 publishes as betas always have; no stable release comes before 0.8.0", () => {
+  const beta = plan("0.8.0-beta.66", ["KuvoCode.dmg", "appcast.xml"]);
+  assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json", "install.sh"]);
+  assert.deepEqual(beta.channel.find(entry => entry.name === "boxes.json").from, { scheduled: "boxes.json" });
+  assert.deepEqual(names(beta.own), ["KuvoCode.dmg", "appcast.xml", "files.txt"]);
+  assert.equal(beta.latest, false);
+  assert.throws(() => plan("0.7.9", []), /only betas/);
+});
+
+test("0.8.0 puts the same feed under both names, on its own tag too, as it becomes Latest", () => {
+  const stone = plan("0.8.0", ["appcast.xml", "appcast-current.xml", "boxes-release.json"]);
+  assert.deepEqual(names(stone.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json",
+    "appcast-current.xml", "boxes-current.json", "install.sh"]);
+  const from = name => stone.channel.find(entry => entry.name === name).from;
+  assert.deepEqual(from("boxes.json"), from("boxes-current.json"));
+  assert.deepEqual(from("appcast-current.xml"), { staged: "appcast.xml" });
+  assert.deepEqual(names(stone.own), ["appcast.xml", "appcast-current.xml", "boxes-release.json", "files.txt", "boxes.json", "boxes-current.json"]);
+  assert.equal(stone.latest, true);
+});
+
+test("after 0.8.0, every release carries 0.8.0's frozen feeds and only its live ones are its own", () => {
+  const listed = ["KuvoCode.dmg", "appcast-current.xml", "boxes-release.json"];
+  const beta = plan("0.8.1-beta.1", listed);
+  assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json",
+    "appcast-current.xml", "boxes-current.json", "install.sh"]);
+  for (const name of ["appcast.xml", "boxes.json"]) assert.deepEqual(beta.channel.find(entry => entry.name === name).from, { gateway: name });
+  assert.deepEqual(beta.channel.find(entry => entry.name === "boxes-current.json").from, { scheduled: "boxes-release.json" });
+  assert.deepEqual(names(beta.own), [...listed, "files.txt"]);
+  // (A stable one becomes Latest: latest/download/appcast.xml and boxes.json stay 0.8.0's through it.)
+  const stable = plan("0.8.1", listed);
+  assert.deepEqual(names(stable.own), [...listed, "files.txt", "appcast.xml", "boxes.json", "boxes-current.json"]);
+  for (const name of ["appcast.xml", "boxes.json"]) assert.deepEqual(stable.own.find(entry => entry.name === name).from, { gateway: name });
+  assert.equal(stable.latest, true);
+});
+
+test("a tag isn't whole without each file, its bytes, and 0.8.0's pinned feeds", () => {
+  const files = plan("0.8.1-beta.1", ["KuvoCode.dmg"]).channel;
+  const frozen = { "appcast.xml": "a".repeat(64), "boxes.json": "b".repeat(64) };
+  const pins = { "appcast.xml": { sha256: frozen["appcast.xml"], size: 10 }, "boxes.json": { sha256: frozen["boxes.json"], size: 10 } };
+  const want = Object.fromEntries(names(files).map(name => [name, { sha256: frozen[name] ?? sha(name), size: 10 }]));
+  const have = Object.fromEntries(Object.entries(want).map(([name, file]) => [name, { ...file, state: "uploaded" }]));
+  assert.deepEqual(incomplete(files, have, want, pins), []);
+  const { "install.sh": _, ...short } = have;
+  assert.deepEqual(incomplete(files, short, want, pins), ["No install.sh."]);
+  assert.deepEqual(incomplete(files, { ...have, "boxes-current.json": { ...have["boxes-current.json"], sha256: "c".repeat(64) } }, want, pins),
+    ["boxes-current.json isn't the file it should be."]);
+  // (A frozen feed that's another one: the computers before 0.8.0 would be offered what it names.)
+  const otherWant = { ...want, "boxes.json": { sha256: "d".repeat(64), size: 10 } };
+  const otherHave = { ...have, "boxes.json": { sha256: "d".repeat(64), size: 10, state: "uploaded" } };
+  assert.deepEqual(incomplete(files, otherHave, otherWant, pins), ["boxes.json isn't 0.8.0's pinned one.", "boxes.json on the tag isn't 0.8.0's pinned one."]);
+  // (Before 0.8.0 is published and pinned, nothing after it is.)
+  assert.equal(incomplete(files, have, want, undefined).length, 2);
+  // Failing closed: a planned file not here to compare, one whose SHA-256 GitHub didn't give, another
+  // size, an upload not finished; and a frozen file on the tag that isn't pinned, though none is here.
+  const { "KuvoCode.dmg": __, ...missing } = want;
+  assert.deepEqual(incomplete(files, have, missing, pins), ["KuvoCode.dmg isn't here to compare with."]);
+  assert.deepEqual(incomplete(files, { ...have, "install.sh": { ...have["install.sh"], sha256: "-" } }, want, pins), ["install.sh's SHA-256 isn't known."]);
+  assert.deepEqual(incomplete(files, { ...have, "install.sh": { ...have["install.sh"], size: 11 } }, want, pins), ["install.sh isn't the file it should be."]);
+  assert.deepEqual(incomplete(files, { ...have, "install.sh": { ...have["install.sh"], state: "starter" } }, want, pins), ["install.sh isn't uploaded whole (starter)."]);
+  const { "boxes.json": ___, ...noFrozen } = want;
+  assert.deepEqual(incomplete(files, { ...have, "boxes.json": { sha256: "e".repeat(64), size: 10, state: "uploaded" } }, noFrozen, pins),
+    ["boxes.json on the tag isn't 0.8.0's pinned one.", "boxes.json isn't here to compare with."]);
+  assert.ok(isPinned(Buffer.from("0123456789"), "appcast.xml", { "appcast.xml": { sha256: sha("0123456789"), size: 10 } }));
+  assert.ok(!isPinned(Buffer.from("0123456789"), "appcast.xml", { "appcast.xml": { sha256: sha("0123456789"), size: 11 } }));
+  assert.ok(!isPinned(Buffer.from("x"), "boxes.json", undefined));
+});
+
+test("publishing reads the tag's list as gh gives it, and refuses a tag short of a file or with another frozen feed", t => {
+  const root = folder(t);
+  const out = path.join(root, "out");
+  fs.mkdirSync(out);
+  const planned = plan("0.8.1-beta.1", []);
+  fs.writeFileSync(path.join(root, "plan.json"), JSON.stringify(planned));
+  for (const name of names(planned.channel)) fs.writeFileSync(path.join(out, name), `${name} of 0.8.1-beta.1`);
+  // 0.8.0's feeds, pinned as `pins` writes them once 0.8.0 is published.
+  const pinned = lanes(["pins", path.join(out, "appcast.xml"), path.join(out, "boxes.json")]);
+  assert.equal(pinned.status, 0, pinned.stderr);
+  const gateway = path.join(root, "release-gateway.json");
+  fs.writeFileSync(gateway, pinned.stdout);
+  assert.equal(lanes(["pinned", path.join(out, "boxes.json"), "boxes.json"], { gateway }).status, 0);
+  assert.equal(lanes(["pinned", path.join(out, "install.sh"), "boxes.json"], { gateway }).status, 1);
+  const listing = (except, change = line => line) => names(planned.channel).filter(name => name !== except)
+    .map((name, i) => change(`${name} ${fs.statSync(path.join(out, name)).size} ${sha(fs.readFileSync(path.join(out, name)))} ${100 + i} uploaded`)).join("\n");
+  const whole = (input, pins = gateway) => lanes(["whole", path.join(root, "plan.json"), "channel", out], { input, gateway: pins });
+  assert.equal(whole(listing()).status, 0, whole(listing()).stderr);
+  const short = whole(listing("install.sh"));
+  assert.equal(short.status, 1);
+  assert.match(short.stderr, /No install\.sh\./);
+  // (Failing closed: a SHA-256 GitHub didn't give, an upload GitHub hasn't finished, another size.)
+  assert.match(whole(listing(undefined, line => line.startsWith("install.sh ") ? line.replace(/ [0-9a-f]{64} /, " - ") : line)).stderr, /install\.sh's SHA-256 isn't known/);
+  assert.match(whole(listing(undefined, line => line.replace(/ uploaded$/, " starter"))).stderr, /isn't uploaded whole \(starter\)/);
+  assert.match(whole(listing(undefined, line => line.startsWith("install.sh ") ? line.replace(/^install\.sh \d+/, "install.sh 1") : line)).stderr, /install\.sh isn't the file it should be/);
+  // (A planned file that isn't here to compare with.)
+  fs.renameSync(path.join(out, "KuvoCode.dmg"), path.join(root, "KuvoCode.dmg"));
+  assert.match(whole(listing("KuvoCode.dmg")).stderr, /KuvoCode\.dmg isn't here to compare with/);
+  fs.renameSync(path.join(root, "KuvoCode.dmg"), path.join(out, "KuvoCode.dmg"));
+  // (The frozen feed there is another: the pins say which 0.8.0's is.)
+  fs.writeFileSync(path.join(out, "boxes.json"), "another release's feed");
+  const other = whole(listing());
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /boxes\.json isn't 0\.8\.0's pinned one/);
+  // (No pins yet: a test release's file that isn't there, as the checkout's has none.)
+  const unpinned = whole(listing(), path.join(root, "none.json"));
+  assert.equal(unpinned.status, 1);
+  assert.match(unpinned.stderr, /isn't pinned yet/);
+  const checkout = JSON.parse(fs.readFileSync(path.join(repo, "scripts/release-gateway.json"), "utf8"));
+  assert.equal(checkout.version, "0.8.0");
+});
+// (That a release after 0.8.0 is signed box/2, requiring 0.8.0: scripts/test_rust_packs.mjs.)

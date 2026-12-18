@@ -222,6 +222,12 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !signed.launches_rust() {
         return Err(io::Error::other("The selected release does not start Rust.").into());
     }
+    // A release past 0.8.0 never starts on what an earlier Kuvo left here (data kept when it was
+    // removed, from before 0.8.0): that goes through 0.8.0 first. An install of its own, cut short,
+    // goes on as it was.
+    if !pending {
+        kuvo_keeper::stone::admit(&home, &signed, &key)?;
+    }
     let selected = signed
         .reference(signed.pack_for(local_target()?)?)
         .target()?;

@@ -214,6 +214,10 @@ pub(crate) fn signed_file_list(
 enum StageFor {
     Fleet,
     Install,
+    /// An install whose media this installer made in place from this very release, on a computer
+    /// with nothing of an earlier Kuvo's: taken as made (`select_install`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Made,
 }
 
 fn prepare_pack(
@@ -225,6 +229,12 @@ fn prepare_pack(
     purpose: StageFor,
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
+    // Every release prepared here, from the feed, media or by hand: never a box/2 release before
+    // this computer runs the version it requires (an installer's own fresh folder always takes it,
+    // and so does media it made in place from this release once it was found fresh).
+    if !matches!(purpose, StageFor::Made) {
+        crate::stone::admit(home, signed, &crate::fleet::trusted_keys(home))?;
+    }
     let pack = signed.pack_for(target)?;
     verify_pack(&mut archive, &pack.sha256)?;
     let reference = signed.reference(pack);
@@ -265,7 +275,7 @@ fn prepare_pack(
         .tempdir_in(&versions)?;
     let (contents, actual) =
         unpack_checked(draft.path(), signed, &reference, &mut archive, Some(&lock))?;
-    if matches!(purpose, StageFor::Install) && !actual.contains_key("bin/kuvo-start") {
+    if matches!(purpose, StageFor::Install | StageFor::Made) && !actual.contains_key("bin/kuvo-start") {
         return Err(io::Error::other("The selected release has no keeper."));
     }
     let binary = format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX);
@@ -428,7 +438,18 @@ pub fn select_install(
     {
         return Err(changed());
     }
-    prepare_install_selection(home, signed, source, envelope)?;
+    // A release past 0.8.0 is taken here only as this installer made it in place: from this very
+    // pack (`prepare_install`, which a box/2 release reaches only on a Mac with nothing of an earlier
+    // Kuvo's, kuvo-box install_media), its record the one in `bin`'s place. Anything else in a plain
+    // `bin` goes through 0.8.0 first (crate::stone).
+    let made = signed.requires().is_some()
+        && read_release(
+            &home.updates().join("install").join(&pack.sha256).join("release/box.json"),
+            10_000_000,
+        )
+        .is_ok_and(|made| made == installed);
+    let purpose = if made { StageFor::Made } else { StageFor::Install };
+    prepare_install_selection_for(home, signed, source, envelope, purpose)?;
     if installed != read_release(&selection.folder(home.root()).join("box.json"), 10_000_000)? {
         return Err(changed());
     }
@@ -443,19 +464,21 @@ pub fn prepare_install_selection(
     source: &Path,
     envelope: &[u8],
 ) -> io::Result<Release> {
+    prepare_install_selection_for(home, signed, source, envelope, StageFor::Install)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn prepare_install_selection_for(
+    home: &Home,
+    signed: &SignedRelease,
+    source: &Path,
+    envelope: &[u8],
+    purpose: StageFor,
+) -> io::Result<Release> {
     let target = crate::manifest::local_target()?;
     let pack = signed.pack_for(target)?;
     let bytes = read_release(&source.join(pack.filename()?), MAX_PACK)?;
-    prepare_pack(
-        home,
-        signed,
-        target,
-        Cursor::new(bytes),
-        envelope,
-        StageFor::Install,
-        |_| {},
-    )?
-    .target()
+    prepare_pack(home, signed, target, Cursor::new(bytes), envelope, purpose, |_| {})?.target()
 }
 
 /// Select the staged release before the installed keeper starts. On Windows a running program
@@ -514,6 +537,12 @@ pub fn select_initial(home: &Home, selection: &Release) -> io::Result<()> {
 /// came from. Its record (`box.json`, beside `bin` as in a pack) must name the box's own bytes, so
 /// the version is the release's, never this build's.
 pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
+    let keys = crate::fleet::trusted_keys(&Home::new(home.to_owned())?);
+    select_first_release_with(home, runtime, &keys)
+}
+
+/// [`select_first_release`], its signed record checked with `keys`.
+pub(crate) fn select_first_release_with(home: &Path, runtime: &[&str], keys: &[String]) -> io::Result<()> {
     let run = home.join("run");
     files::create_private_dirs(&run)?;
     let selection_home = Home::new(home.to_owned())?;
@@ -546,8 +575,42 @@ pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
             "This copy of Kuvo's release record doesn't name its program. Download it again, then try again.",
         ));
     }
-    let release: Release =
-        format!("versions/{}-{}/bin", contents.version, &digest[..12]).parse()?;
+    // Its signed record, where the package carries this release's beside `bin`: it says which pack
+    // this computer runs, and the release is then named by that pack, as a staged one is (one
+    // identity, which 0.8.0's step reads: crate::stone). One that can't be read, or is another
+    // release's, is left: nothing is said rather than something wrong.
+    let signed = home.join(SIGNED);
+    let kept = if signed.try_exists()? {
+        match read_release(&signed, MAX_ENVELOPE) {
+            Ok(envelope)
+                if crate::manifest::claimed_version(&envelope).as_deref()
+                    == Some(contents.version.as_str()) =>
+            {
+                Some(envelope)
+            }
+            Ok(_) => {
+                eprintln!("The signed record beside bin is another release's; it isn't kept.");
+                None
+            }
+            Err(error) => {
+                eprintln!("The signed record beside bin can't be read ({error}); it isn't kept.");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let pack = kept.as_deref().and_then(|envelope| {
+        let signed = SignedRelease::verify(envelope, keys).ok()?;
+        let pack = signed.pack_for(crate::manifest::local_target().ok()?).ok()?;
+        (signed.launches_rust() && signed.version() == contents.version)
+            .then(|| signed.reference(pack).target().ok())
+            .flatten()
+    });
+    let release: Release = match pack {
+        Some(release) => release,
+        None => format!("versions/{}-{}/bin", contents.version, &digest[..12]).parse()?,
+    };
     let folder = release.folder(home);
     let bin = folder.join("bin");
     files::create_private_dirs(&bin)?;
@@ -560,23 +623,9 @@ pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
         }
     }
     files::write_secret(&folder.join("box.json"), &record)?;
-    // (Its signed record, where the package carries this release's beside `bin`, kept as a staged
-    // release keeps its: it says which pack this computer runs. One that can't be read, or is
-    // another release's, is left: nothing is said rather than something wrong.)
-    let signed = home.join(SIGNED);
-    if signed.try_exists()? {
-        match read_release(&signed, MAX_ENVELOPE) {
-            Ok(envelope)
-                if crate::manifest::claimed_version(&envelope).as_deref()
-                    == Some(contents.version.as_str()) =>
-            {
-                keep_signed(&folder, &envelope)?;
-            }
-            Ok(_) => eprintln!("The signed record beside bin is another release's; it isn't kept."),
-            Err(error) => {
-                eprintln!("The signed record beside bin can't be read ({error}); it isn't kept.")
-            }
-        }
+    // (Kept as a staged release keeps its.)
+    if let Some(envelope) = &kept {
+        keep_signed(&folder, envelope)?;
     }
     release.validate(home)?;
     release.write(&selector)
@@ -996,6 +1045,73 @@ mod tests {
             fleet::installed_envelope(&home, &selected.unwrap()),
             Some(signed)
         );
+    }
+
+    /// A Mac's installer makes its media in place, a plain `bin`, before selecting it. A release past
+    /// 0.8.0 is selected from it only as this installer made it from that very release (on a Mac with
+    /// nothing of an earlier Kuvo's); the same plain `bin` with nothing to show it was made here is an
+    /// earlier Kuvo's as far as anyone knows, and goes through 0.8.0 first.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn media_made_in_place_past_0_8_0_is_selected_only_as_its_installer_made_it() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer as _, SigningKey};
+        use kuvo_store::layout;
+
+        let program = b"#!/bin/sh\nexit 0\n".as_slice();
+        let files = [("bin/kuvo-box", program), ("bin/kuvo-start", program), ("bin/box-version", b"0.8.1\n".as_slice())];
+        let record = json!({"kuvo": "box/1", "version": "0.8.1", "launch": "rust",
+            "files": files.iter().map(|(name, bytes)| (*name, format!("{:x}", Sha256::digest(bytes)))).collect::<std::collections::BTreeMap<_, _>>()})
+        .to_string();
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for (name, bytes) in std::iter::once(("box.json", record.as_bytes())).chain(files) {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, name, bytes).unwrap();
+        }
+        let pack = tar.into_inner().unwrap().finish().unwrap();
+        let target = crate::manifest::local_target().unwrap();
+        let descriptor = json!({"url": "https://example.invalid/box-0.8.1.tar.gz", "sha256": format!("{:x}", Sha256::digest(&pack))});
+        let manifest = json!({"kuvo": "box/2", "requires": "0.8.0", "version": "0.8.1", "spreads": true, "launch": "rust",
+            "switchAt": "2026-01-01T00:00:00Z", "pack": descriptor, "packs": {target: descriptor}})
+        .to_string();
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let envelope = json!({"key": key, "manifest": STANDARD.encode(&manifest),
+            "signature": STANDARD.encode(signer.sign(&[b"kuvo-box v1\n", manifest.as_bytes()].concat()).to_bytes())})
+        .to_string();
+        let signed = crate::manifest::SignedRelease::verify(envelope.as_bytes(), &[key]).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("app-box");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("box-0.8.1.tar.gz"), &pack).unwrap();
+        // (As kuvo_move makes a home from the media: its release's `bin` and record in place.)
+        let made = |home: &Home, media: &std::path::Path| {
+            fs::create_dir_all(home.bin()).unwrap();
+            for (name, _) in files {
+                fs::copy(media.join(name), home.root().join(name)).unwrap();
+            }
+            fs::copy(media.join("box.json"), home.root().join("box.json")).unwrap();
+            layout::publish(home).unwrap();
+        };
+
+        let home = Home::new(scratch.path().join("fresh")).unwrap();
+        fs::create_dir_all(home.root()).unwrap();
+        let media = super::prepare_install(&home, &signed, &source).unwrap();
+        made(&home, &media.root().join("release"));
+        super::select_install(&home, &signed, &source, envelope.as_bytes()).expect("made here from this release");
+        let (version, selected) = fleet::installed(&home).unwrap();
+        assert_eq!(version.as_deref(), Some("0.8.1"));
+        assert_eq!(selected.unwrap().to_string(), signed.reference(signed.pack_for(target).unwrap()).target().unwrap().to_string());
+
+        // The same plain `bin`, not made here.
+        let home = Home::new(scratch.path().join("earlier")).unwrap();
+        fs::create_dir_all(home.root()).unwrap();
+        made(&home, &media.root().join("release"));
+        let refused = super::select_install(&home, &signed, &source, envelope.as_bytes()).unwrap_err();
+        assert!(crate::stone::is_behind(&refused), "{refused}");
     }
 
     /// One without it is still named by its release (an older package): nothing is made up.

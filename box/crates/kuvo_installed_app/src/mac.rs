@@ -12,7 +12,8 @@
 //!     versions/v_0.8.1/bundle  a version's bundle that isn't where the app is (not named `.app`: macOS
 //!                              passes it over, and never opens it for Kuvo)
 //!     versions/v_0.8.1/shared  identity of a bundle kept beside the app during a same-folder exchange
-//!     updater.json             what the updater says to the app: whether it updates it here, and how
+//!     updater.json             what the updater says to the app: whether it updates it here, and how, and
+//!                              whether Kuvo here runs 0.8.0 or later, confirmed and moved (`past`)
 //!     sparkle                  the app that opened last updates with Sparkle (its version before this)
 //! ```
 //!
@@ -460,13 +461,28 @@ impl App {
 pub struct Says {
     pub updates: bool,
     pub administrator: bool,
+    /// Kuvo on this Mac runs 0.8.0 or later, confirmed, with the move of its older folder done
+    /// (`kuvo_keeper::stone`): only then does the app's Sparkle read the live feed ([`live_feed`]).
+    /// Added after 0.8.0's betas: an earlier updater never says it.
+    pub past: bool,
     /// The updater's process.
     pub process: u32,
 }
 
+/// The feed the app's Sparkle reads, of the live one its bundle names (`KuvoCurrentFeedURL`): that one
+/// only where Kuvo's updater, running, says this Mac is past 0.8.0. Otherwise none, and Sparkle reads
+/// the one in `SUFeedURL`, which stays 0.8.0's: a Mac whose earlier Kuvo hasn't moved yet is never
+/// offered a version that won't move it (docs/releases.md, "Two feeds").
+pub fn live_feed<'a>(says: Option<&Says>, live: Option<&'a str>) -> Option<&'a str> {
+    live.filter(|_| says.is_some_and(|says| says.past))
+}
+
 impl App {
     pub fn say(&self, says: &Says) -> io::Result<()> {
-        let text = format!("{{\"updates\":{},\"administrator\":{},\"process\":{}}}\n", says.updates, says.administrator, says.process);
+        let text = format!(
+            "{{\"updates\":{},\"administrator\":{},\"past\":{},\"process\":{}}}\n",
+            says.updates, says.administrator, says.past, says.process
+        );
         if fs::read_to_string(self.folder.join(UPDATER)).is_ok_and(|was| was == text) {
             return Ok(());
         }
@@ -478,7 +494,7 @@ impl App {
         let text = fs::read_to_string(self.folder.join(UPDATER)).ok()?;
         let flag = |name: &str| text.contains(&format!("\"{name}\":true"));
         let process = text.split("\"process\":").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
-        let says = Says { updates: flag("updates") && !self.bundle().is_some_and(|bundle| self.exchange_failed(&bundle)), administrator: flag("administrator"), process };
+        let says = Says { updates: flag("updates") && !self.bundle().is_some_and(|bundle| self.exchange_failed(&bundle)), administrator: flag("administrator"), past: flag("past"), process };
         // (Still Kuvo's updater, from Kuvo's own folder: its number may be another program's by now.)
         let home = self.folder.parent()?.canonicalize().ok()?;
         let updater = |program: &Path| program.starts_with(&home) && program.file_name().is_some_and(|name| name == "kuvo-box" || name == "kuvo-keeper");
@@ -1367,9 +1383,9 @@ mod tests {
     fn what_the_updater_said_counts_only_while_it_runs_from_kuvos_folder() {
         let scratch = tempfile::tempdir().unwrap();
         let app = App::mac(scratch.path().join("app"));
-        app.say(&Says { updates: true, administrator: false, process: std::process::id() }).unwrap();
+        app.say(&Says { updates: true, administrator: false, past: false, process: std::process::id() }).unwrap();
         assert_eq!(app.says(), None, "this test isn't in Kuvo's folder");
-        app.say(&Says { updates: true, administrator: false, process: u32::MAX / 2 - 3 }).unwrap();
+        app.say(&Says { updates: true, administrator: false, past: false, process: u32::MAX / 2 - 3 }).unwrap();
         assert_eq!(app.says(), None, "no such process");
         // (From a folder beside it, as Kuvo's updater runs from Kuvo's home.)
         let ours = App::mac(std::env::current_exe().unwrap().parent().unwrap().join("app"));
@@ -1379,6 +1395,26 @@ mod tests {
         fs::write(ours.folder().join(UPDATER), text).unwrap();
         assert_eq!(ours.says(), None, "a program from Kuvo's folder that isn't its updater");
         fs::remove_dir_all(ours.folder()).unwrap();
+    }
+
+    /// A Mac's Sparkle reads the live feed only once Kuvo's updater, running, says it's past 0.8.0: before
+    /// its earlier Kuvo has moved, it stays on 0.8.0's feed, which offers nothing that won't move it.
+    #[test]
+    fn sparkle_reads_the_live_feed_only_once_the_updater_says_this_mac_is_past_0_8_0() {
+        let live = Some("https://example.invalid/appcast-current.xml");
+        let says = |past| Says { updates: false, administrator: false, past, process: 1 };
+        assert_eq!(live_feed(None, live), None, "no updater running: 0.8.0's feed");
+        assert_eq!(live_feed(Some(&says(false)), live), None, "the move isn't confirmed yet");
+        assert_eq!(live_feed(Some(&says(true)), live), live);
+        assert_eq!(live_feed(Some(&says(true)), None), None, "a build before 0.8.0 names no live feed");
+        // What it writes says it, and what an earlier updater wrote (no `past`) says it isn't.
+        let scratch = tempfile::tempdir().unwrap();
+        let app = App::mac(scratch.path().join("app"));
+        fs::create_dir_all(app.folder()).unwrap();
+        app.say(&says(true)).unwrap();
+        assert!(fs::read_to_string(app.folder().join(UPDATER)).unwrap().contains("\"past\":true"));
+        app.say(&says(false)).unwrap();
+        assert!(fs::read_to_string(app.folder().join(UPDATER)).unwrap().contains("\"past\":false"));
     }
 
     #[test]

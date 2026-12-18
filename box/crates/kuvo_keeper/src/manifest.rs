@@ -1,4 +1,8 @@
-//! Signed box/1 release admission, before any pack bytes are opened.
+//! Signed release admission (box/1 and box/2), before any pack bytes are opened.
+//!
+//! box/2 is box/1 plus `requires`: the version a computer that had Kuvo before must run, confirmed,
+//! before it takes this release (`crate::stone`). Every reader before 0.8.0 takes only `box/1`, so
+//! none of them can be offered a box/2 release at all.
 
 use std::{collections::BTreeMap, io};
 
@@ -32,6 +36,10 @@ pub fn update_keys(test_key: Option<&str>) -> Vec<String> {
 }
 
 const DOMAIN: &[u8] = b"kuvo-box v1\n";
+/// The format every release up to 0.8.0 is signed in, and every reader before 0.8.0 reads.
+pub const BOX1: &str = "box/1";
+/// The format of every release after 0.8.0: box/1 with a signed `requires`.
+pub const BOX2: &str = "box/2";
 const INVALID: &str = "That isn't a release.";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -115,6 +123,8 @@ struct Manifest {
     /// The app's pack for each target it's built for, named as `packs` names them. Read only where
     /// an app is updated: one that can't be read never keeps the box from its own update.
     apps: Option<Value>,
+    /// box/2 only: the version a computer that has Kuvo already must run, confirmed, first.
+    requires: Option<String>,
     // COMPAT(2027-03-11): only deciding whether an old TypeScript bridge runs on a target.
     // Remove the bridge engine catalogue when the signed TypeScript transition pack is no longer needed.
     #[serde(flatten)]
@@ -162,7 +172,13 @@ pub struct SignedRelease {
 }
 
 impl SignedRelease {
+    /// A release in either format this reader takes (box/1 and box/2).
     pub fn verify(envelope: &[u8], keys: &[String]) -> io::Result<Self> {
+        Self::verify_as(envelope, keys, &[BOX1, BOX2])
+    }
+
+    /// A release in one of `formats`. A reader from before box/2 is this with box/1 alone.
+    pub(crate) fn verify_as(envelope: &[u8], keys: &[String], formats: &[&str]) -> io::Result<Self> {
         #[derive(Deserialize)]
         struct Envelope {
             manifest: String,
@@ -198,7 +214,14 @@ impl SignedRelease {
             return Err(invalid());
         }
         let manifest: Manifest = serde_json::from_value(value).map_err(|_| invalid())?;
-        if manifest.kuvo != "box/1"
+        if !formats.contains(&manifest.kuvo.as_str())
+            // box/2 names the version it requires, and only it does; it's only ever a Rust release.
+            || (manifest.kuvo == BOX2)
+                != manifest
+                    .requires
+                    .as_deref()
+                    .is_some_and(|version| crate::prepare_command::version_order(version).is_some())
+            || (manifest.kuvo == BOX2 && manifest.launch.as_ref().and_then(Value::as_str) != Some("rust"))
             || (manifest.launch.as_ref().and_then(Value::as_str) != Some("rust")
                 && !valid_engine(&manifest.engine))
             || (!manifest.engine.is_empty() && !valid_engine(&manifest.engine))
@@ -230,6 +253,11 @@ impl SignedRelease {
 
     pub fn engine(&self) -> &str {
         &self.manifest.engine
+    }
+
+    /// box/2: the version a computer that has Kuvo already must run, confirmed, before this one.
+    pub fn requires(&self) -> Option<&str> {
+        self.manifest.requires.as_deref()
     }
 
     pub fn spreads(&self) -> bool {

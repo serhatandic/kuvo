@@ -177,10 +177,15 @@ setup() {
     fi
 }
 
+# The feed's live appcast and box manifest: from a build after 0.8.0 on, the -current ones (appcast.xml
+# and boxes.json then stay as the last build before it left them, as on GitHub: docs/releases.md).
+live_appcast() { if [ -f "$FEED_DIR/appcast-current.xml" ]; then echo "$FEED_DIR/appcast-current.xml"; else echo "$FEED_DIR/appcast.xml"; fi; }
+live_boxes() { if [ -f "$FEED_DIR/boxes-current.json" ]; then echo "$FEED_DIR/boxes-current.json"; else echo "$FEED_DIR/boxes.json"; fi; }
+
 # The newest version in the feed (its shortVersionString), or nothing.
 newest_in_feed() {
-    [ -f "$FEED_DIR/appcast.xml" ] || return 0
-    sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$FEED_DIR/appcast.xml" | head -n 1
+    [ -f "$(live_appcast)" ] || return 0
+    sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$(live_appcast)" | head -n 1
 }
 
 # Sparkle's order (scripts/merge-appcast.py's): exits 1 when $1 isn't newer than $2.
@@ -223,10 +228,10 @@ const read = file => { try { return JSON.parse(Buffer.from(JSON.parse(fs.readFil
 const name = url => new URL(url).pathname.split("/").pop();
 const names = manifest => [manifest.pack, ...Object.values(manifest.packs ?? {}), ...Object.values(manifest.apps ?? {}),
   ...(manifest.bridge ? [JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack] : [])].map(pack => name(pack.url));
-const served = read(path.join(feed, "boxes.json"));
-const kept = served ? new Set(names(served)) : new Set();
+const served = ["boxes.json", "boxes-current.json"].map(file => read(path.join(feed, file))).filter(Boolean);
+const kept = new Set(served.flatMap(names));
 for (const version of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
-  const manifest = read(path.join(builds, `${version}.json`)) ?? (served?.version === version ? served : undefined);
+  const manifest = read(path.join(builds, `${version}.json`)) ?? served.find(one => one.version === version);
   if (!manifest) process.exit(3);
   for (const pack of names(manifest)) kept.add(pack);
 }
@@ -238,6 +243,9 @@ process.stdout.write([...kept].join("\n"));
 # and a pack stays while any build kept names it.
 prune() {
     for old in $(past_keep); do
+        # (A build a served appcast still offers stays: appcast.xml is the last build before 0.8.0's
+        # for good once builds after it go in the live one.)
+        if grep -qsF "/Kuvo-$old.dmg\"" "$FEED_DIR/appcast.xml" "$FEED_DIR/appcast-current.xml"; then continue; fi
         rm -f "$FEED_DIR/Kuvo-$old.dmg" "$ROOT/builds/$old.json"
         say "Removed $old from the feed's folder."
     done
@@ -266,14 +274,14 @@ build() {
     current=$(newest_in_feed)
     # An interrupted publish may have exposed the box manifest before the appcast. Never
     # replace a pack under a version either manifest has already advertised.
-    if [ -e "$FEED_DIR/boxes.json" ]; then
+    if [ -e "$(live_boxes)" ]; then
         box_current=$("$NODE" -e '
 const fs = require("node:fs");
 const envelope = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const { version } = JSON.parse(Buffer.from(envelope.manifest, "base64"));
 if (typeof version !== "string" || !/^\d+\.\d+\.\d+-beta\.\d+$/.test(version)) process.exit(1);
 process.stdout.write(version);
-' "$FEED_DIR/boxes.json") || die "can't read the current box release in the private feed."
+' "$(live_boxes)") || die "can't read the current box release in the private feed."
         if [ -z "$current" ] || newer "$box_current" "$current"; then current=$box_current; fi
     fi
     if [ $# -ge 1 ]; then
@@ -290,6 +298,12 @@ process.stdout.write(version);
     if [ -n "$current" ] && ! newer "$VERSION" "$current"; then
         die "$VERSION isn't newer than the feed's $current."
     fi
+    # (After 0.8.0, a build goes in the live feeds only: computers before 0.8.0 aren't offered it, as
+    # they never take a release after it before 0.8.0 itself. Its app reads appcast.xml as every app
+    # does, and the live one beside it once Kuvo on its Mac says it runs 0.8.0: docs/releases.md.)
+    lane=$("$NODE" scripts/release-lanes.mjs lane "$VERSION") || die "$VERSION isn't a release's version."
+    live_url=""
+    if [ "$lane" != before ]; then live_url="$base/appcast-current.xml"; fi
     # The Rust release the app carries: as given, or the folders built for this version.
     if [ -z "${RUST_PROGRAMS:-}" ]; then
         prepared="$RUST_RELEASES/$VERSION"
@@ -331,7 +345,7 @@ process.stdout.write(version);
     # the bridge, which is signed with it. (The dry run's, from its own keychain.)
     BOX_KEY="$(box_key)" || BOX_KEY=""
     case "$BOX_KEY" in *"PRIVATE KEY"*) ;; *) die "the box releases' key (\"$BOX_KEY_SERVICE\") isn't in the keychain, or couldn't be read." ;; esac
-    GITHUB_SHA="$app_commit" KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" \
+    GITHUB_SHA="$app_commit" KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" CURRENT_FEED_URL="$live_url" \
         UPDATE_PUBLIC_KEY="$PUBLIC" BOX_URL="$base/box-$VERSION.tar.gz" RUST_PROGRAMS="${RUST_PROGRAMS:-}" TYPESCRIPT_BRIDGE="${TYPESCRIPT_BRIDGE:-}" \
         ./scripts/build-desktop-app.sh
     BOX_KEY=""
@@ -352,7 +366,7 @@ process.stdout.write(version);
     SPARKLE_PRIVATE_KEY="$feed_key" ./scripts/appcast.sh "$VERSION" "$work/$DMG" "$base/$DMG" "$work/notes.md" >"$work/signed.xml"
     feed_key=""
     sed -e '/<sparkle:channel>/d' -e '/<sparkle:fullReleaseNotesLink>/d' "$work/signed.xml" >"$work/item.xml"
-    python3 scripts/merge-appcast.py "$work/item.xml" "$FEED_DIR/appcast.xml" >"$work/appcast.xml"
+    python3 scripts/merge-appcast.py "$work/item.xml" "$(live_appcast)" >"$work/appcast.xml"
     [ "$(sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$work/appcast.xml" | head -n 1)" = "$VERSION" ] ||
         die "the feed written doesn't offer $VERSION."
 
@@ -372,19 +386,22 @@ process.stdout.write(version);
         cp "$pack" "$FEED_DIR/$name.partial"
         mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
     done
-    cp "$work/boxes.json" "$FEED_DIR/boxes.json.new"
-    mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
     # (Its manifest, kept beside the feed while the build is in it: every pack it names stays.)
     mkdir -p "$ROOT/builds"
-    cp "$FEED_DIR/boxes.json" "$ROOT/builds/$VERSION.json"
-    mv "$work/appcast.xml" "$FEED_DIR/appcast.xml.new" && mv "$FEED_DIR/appcast.xml.new" "$FEED_DIR/appcast.xml"
+    cp "$work/boxes.json" "$ROOT/builds/$VERSION.json"
+    if [ "$lane" = before ]; then names="boxes.json appcast.xml"; else names="boxes-current.json appcast-current.xml"; fi
+    for name in $names; do
+        case "$name" in boxes*) from="$work/boxes.json" ;; *) from="$work/appcast.xml" ;; esac
+        cp "$from" "$FEED_DIR/$name.new"
+        mv "$FEED_DIR/$name.new" "$FEED_DIR/$name"
+    done
 
     prune
     # (The server's log, kept small.)
     if [ -f "$ROOT/server.log" ] && [ "$(wc -c <"$ROOT/server.log")" -gt 1000000 ]; then : >"$ROOT/server.log"; fi
 
-    say "In the private feed: Kuvo $VERSION ($url)."
-    say "Signed box release: $base/boxes.json"
+    say "In the private feed: Kuvo $VERSION (${live_url:-$url})."
+    say "Signed box release: $base/$(basename "$(live_boxes)")"
     say "Your copy finds it at its next check, or now with Kuvo › Check for Updates…"
     say "A first install, on your MacBook: $base/$DMG"
 }
@@ -460,11 +477,14 @@ dry_run() {
         "$test_dir/$LABEL.plist" >"$test_dir/server.log" 2>&1 &
     SERVER=$!
 
-    OLD=9.0.0-beta.1
-    NEW=9.0.0-beta.2
+    # (Betas before 0.8.0, which Sparkle updates from appcast.xml with no box running; then one after it,
+    # AFTER, which goes in the live feeds only, leaving appcast.xml and boxes.json as they were.)
+    OLD=0.8.0-beta.901
+    NEW=0.8.0-beta.902
+    AFTER=9.0.0-beta.1
     # With no Rust release built for it, a build is refused before anything is made.
     if run build "$OLD" 2>"$test_dir/refused"; then die "a build carrying no Rust release was taken."; fi
-    grep -q "carries no Rust release" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a build with no Rust release wasn't refused as such."; }
+    grep -q "needs staged Rust programs" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a build with no Rust release wasn't refused as such."; }
     [ ! -e "$test_dir/root/feed/boxes.json" ] || die "a refused build put a release in the feed."
     cat "$test_dir/refused"
     # The folders a build of the six programs leaves, for each version: stand-in programs (the dry
@@ -474,7 +494,7 @@ dry_run() {
     stamp=$(git rev-parse --short=12 HEAD)
     printf 'static volatile char stamp[] = "%s"; int main(void) { return stamp[0] == 0; }\n' "$stamp" >"$test_dir/stand-in/main.c"
     cc -arch arm64 -o "$test_dir/stand-in/kuvo-box" "$test_dir/stand-in/main.c"
-    BRIDGE=9.0.0-beta.0
+    BRIDGE=0.8.0-beta.900
     # This test does not execute a legacy program. Make a signed stand-in
     # bridge manifest and archive using only the test signing key.
     mkdir "$test_dir/stand-in/bridge"
@@ -489,7 +509,7 @@ EOF
     KUVO_BOX_SIGNING_KEY="$(KEYCHAIN="$test_dir/test.keychain-db" box_key)" KUVO_BOX_SPREADS=1 "$NODE" scripts/sign-box.mjs \
         "$BRIDGE" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "http://127.0.0.1:$PORT/box-$BRIDGE.tar.gz" \
         "$test_dir/stand-in/bridge/box.json" >"$test_dir/stand-in/bridge/boxes.json"
-    for version in "$OLD" "$NEW"; do
+    for version in "$OLD" "$NEW" "$AFTER"; do
         prepared="$test_dir/rust-release/$version"
         for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm; do
             mkdir -p "$prepared/programs/rust-program-$target"
@@ -507,7 +527,7 @@ EOF
     curl -fsS -o /dev/null "http://127.0.0.1:$PORT/appcast.xml" || die "the feed isn't served on 127.0.0.1:$PORT."
     check_box_release() {
         base="http://127.0.0.1:$PORT"
-        curl -fsS -o "$test_dir/boxes.json" "$base/boxes.json"
+        curl -fsS -o "$test_dir/boxes.json" "$base/${2:-boxes.json}"
         curl -fsS -o "$test_dir/pack.tgz" "$base/box-$1.tar.gz"
         "$NODE" --input-type=module - "$test_dir/boxes.json" "$test_dir/pack.tgz" "$1" "$base" "$BRIDGE" <<'EOF'
 import assert from "node:assert/strict";
@@ -617,10 +637,30 @@ EOF
     ./scripts/check-desktop-app.sh "$INSTALLED"
     grep -q "GET /appcast.xml" "$test_dir/server.log" && grep -q "GET /Kuvo-$NEW.dmg" "$test_dir/server.log" ||
         die "the copy didn't read the feed and its disk image from the login agent's server."
+    # After 0.8.0: a build in the live feeds alone. Copies before 0.8.0 still read $NEW, whose image
+    # and packs stay; its app names both feeds.
+    cp "$feed/appcast.xml" "$test_dir/frozen-appcast.xml"
+    cp "$feed/boxes.json" "$test_dir/frozen-boxes.json"
+    run build "$AFTER"
+    cmp -s "$feed/appcast.xml" "$test_dir/frozen-appcast.xml" && cmp -s "$feed/boxes.json" "$test_dir/frozen-boxes.json" ||
+        die "a build after 0.8.0 changed the feed every earlier copy reads."
+    grep -q "<sparkle:shortVersionString>$AFTER<" "$feed/appcast-current.xml" || die "the live feed doesn't offer $AFTER."
+    [ -f "$feed/Kuvo-$NEW.dmg" ] && [ -f "$feed/box-$NEW.tar.gz" ] || die "the build appcast.xml still offers ($NEW) went from the feed's folder."
+    check_box_release "$NEW"
+    check_box_release "$AFTER" boxes-current.json
+    "$NODE" -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.exit(m.kuvo === "box/2" && m.requires === "0.8.0" ? 0 : 1)' "$test_dir/boxes.json" ||
+        die "$AFTER isn't signed box/2, requiring 0.8.0."
+    curl -fsS -o "$test_dir/after.dmg" "http://127.0.0.1:$PORT/Kuvo-$AFTER.dmg"
+    hdiutil attach -nobrowse -readonly -mountpoint "$test_dir/mount" "$test_dir/after.dmg" >/dev/null
+    feeds=$(plutil -extract SUFeedURL raw -o - "$test_dir/mount/Kuvo.app/Contents/Info.plist") || feeds=none
+    live=$(plutil -extract KuvoCurrentFeedURL raw -o - "$test_dir/mount/Kuvo.app/Contents/Info.plist") || live=none
+    hdiutil detach "$test_dir/mount" >/dev/null
+    [ "$feeds" = "http://127.0.0.1:$PORT/appcast.xml" ] && [ "$live" = "http://127.0.0.1:$PORT/appcast-current.xml" ] ||
+        die "$AFTER's app reads $feeds and $live, not appcast.xml with the live appcast-current.xml beside it."
     run uninstall --key >/dev/null
     [ ! -e "$test_dir/root" ] && ! security find-generic-password -s "$KEY_SERVICE" -a "$KEY_ACCOUNT" "$test_dir/test.keychain-db" >/dev/null 2>&1 ||
         die "uninstall left the folder or the key."
-    echo "Updated: the $OLD copy found $NEW in the private feed, checked it with the feed's key, and installed it over itself; uninstall took the folder and the key."
+    echo "Updated: the $OLD copy found $NEW in the private feed, checked it with the feed's key, and installed it over itself; $AFTER went in the live feeds alone; uninstall took the folder and the key."
 }
 
 case "${1:-}" in

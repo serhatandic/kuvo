@@ -14,10 +14,13 @@
 //       Kuvo's own keys, or the keys a test release folder's meta.json names.
 //   node scripts/release-check.mjs publishable <release folder>
 //       only a real release: Kuvo's own release key and the Mac feed's, GitHub's addresses, no test.
+// Which names a release's feeds have, and where each goes, is scripts/release-lanes.mjs's: after 0.8.0,
+// boxes.json and appcast.xml are 0.8.0's for good, and the release's own are the -current ones.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
@@ -52,7 +55,9 @@ export function realKeys() {
 }
 /** The files a release publishes on its own tag, by name (with the TypeScript bridge's pack, of `bridge`'s version). */
 export function expected(version, bridge) {
-  return ["KuvoCode.dmg", "appcast.xml", ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "boxes.json", "files.txt",
+  const names = stagedNames(version);
+  return ["KuvoCode.dmg", names.appcast, ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", names.boxes, "files.txt",
+    ...stagedCopies(version).map(([copy]) => copy),
     `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`), macApp(version),
     ...(bridge ? [`box-${bridge}.tar.gz`] : [])];
 }
@@ -210,7 +215,11 @@ function checkFeed(text, version, dmg, address, sparkleKey, where) {
 function checkManifest(manifest, version, address, keys, where) {
   if (!manifest) return;
   const at = name => `${address}/download/v${version}/${name}`;
-  if (manifest.kuvo !== "box/1" || manifest.version !== version || manifest.launch !== "rust") fault(`${where}: not the Rust release ${version}.`);
+  if (manifest.version !== version || manifest.launch !== "rust") fault(`${where}: not the Rust release ${version}.`);
+  // (After 0.8.0, box/2, which requires 0.8.0 and which no reader before it takes; up to it, box/1.)
+  if (lane(version) === "after" ? manifest.kuvo !== "box/2" || manifest.requires !== STONE : manifest.kuvo !== "box/1" || manifest.requires !== undefined) {
+    fault(`${where}: signed as ${manifest.kuvo}${manifest.requires ? ` requiring ${manifest.requires}` : ""}, which isn't ${version}'s format.`);
+  }
   if (manifest.spreads !== true) fault(`${where}: not marked as a release computers take (spreads).`);
   if (manifest.pack?.url !== at(`box-${version}.tar.gz`)) fault(`${where}: its pack is at ${manifest.pack?.url}.`);
   for (const target of TARGETS) {
@@ -248,30 +257,33 @@ function staged(folder) {
   const key = meta.test ? meta.testKeys.release : realKeys().release;
   const sparkle = meta.test ? meta.testKeys.sparkle : realKeys().sparkle;
   // The manifest people's computers read, and the one the installers carry (the same, but for the apps).
-  const manifest = names.includes("boxes.json") ? signed(fs.readFileSync(path.join(dir, "boxes.json")), [key], "boxes.json") : undefined;
-  const bridge = bridgeOf(manifest, [key], "boxes.json");
+  const own = stagedNames(version);
+  const manifest = names.includes(own.boxes) ? signed(fs.readFileSync(path.join(dir, own.boxes)), [key], own.boxes) : undefined;
+  const bridge = bridgeOf(manifest, [key], own.boxes);
   const all = expected(version, bridge?.version);
   const want = all.filter(name => name !== "files.txt");
   for (const name of want) if (!names.includes(name)) fault(`No ${name}.`);
   for (const name of names) if (!all.includes(name)) fault(`${name} isn't one of the release's files.`);
   const files = new Map(names.filter(name => want.includes(name)).map(name => [name, fs.readFileSync(path.join(dir, name))]));
-  checkManifest(manifest, version, address, [key], "boxes.json");
-  checkPacks(manifest, files, version, "boxes.json", bridge);
+  checkManifest(manifest, version, address, [key], own.boxes);
+  checkPacks(manifest, files, version, own.boxes, bridge);
+  // (0.8.0 has its feed and record under both names: the very same bytes.)
+  for (const [copy, of] of stagedCopies(version)) if (files.has(copy) && !sameBytes(files.get(copy), files.get(of))) fault(`${copy} isn't ${of}.`);
   const carriedText = fs.readFileSync(path.join(folder, "signed/carried/boxes.json"));
   const carried = signed(carriedText, [key], "the carried boxes.json");
   // (No file people download names an address only some computers reach: the release's own is a test's.)
-  for (const name of ["boxes.json", "install.sh", "appcast.xml"]) if (files.has(name)) publicOnly(files.get(name), address, name);
+  for (const name of [own.boxes, "install.sh", own.appcast]) if (files.has(name)) publicOnly(files.get(name), address, name);
   publicOnly(carriedText, address, "the carried boxes.json");
   checkManifest(carried, version, address, [key], "the carried boxes.json");
   if (manifest && carried) {
     for (const field of ["pack", "packs", "bridge", "version", "engine", "launch"]) {
-      if (JSON.stringify(manifest[field]) !== JSON.stringify(carried[field])) fault(`boxes.json and the carried one differ in ${field}.`);
+      if (JSON.stringify(manifest[field]) !== JSON.stringify(carried[field])) fault(`${own.boxes} and the carried one differ in ${field}.`);
     }
     if (carried.apps) fault("The carried boxes.json names apps: the installers carry the one from before.");
     for (const target of APP_TARGETS) {
-      if (manifest.apps?.[target]?.url !== `${address}/download/v${version}/app-${version}-${target}.tar.gz`) fault(`boxes.json: ${target}'s app is at ${manifest.apps?.[target]?.url}.`);
+      if (manifest.apps?.[target]?.url !== `${address}/download/v${version}/app-${version}-${target}.tar.gz`) fault(`${own.boxes}: ${target}'s app is at ${manifest.apps?.[target]?.url}.`);
     }
-    if (manifest.apps?.[MAC_APP]?.url !== `${address}/download/v${version}/${macApp(version)}`) fault(`boxes.json: the Mac's app is at ${manifest.apps?.[MAC_APP]?.url}.`);
+    if (manifest.apps?.[MAC_APP]?.url !== `${address}/download/v${version}/${macApp(version)}`) fault(`${own.boxes}: the Mac's app is at ${manifest.apps?.[MAC_APP]?.url}.`);
   }
 
   // Every box program, built from the commit, for its version.
@@ -347,13 +359,14 @@ function staged(folder) {
       if (archive && (script[processor]?.[0] !== sha256(archive) || Number(script[processor]?.[1]) !== archive.length)) fault(`install.sh doesn't name ${name} as it is.`);
     }
   }
-  if (files.has("appcast.xml")) checkFeed(files.get("appcast.xml").toString(), version, files.get("KuvoCode.dmg"), address, sparkle, "appcast.xml");
+  if (files.has(own.appcast)) checkFeed(files.get(own.appcast).toString(), version, files.get("KuvoCode.dmg"), address, sparkle, own.appcast);
 
   said.push(`${files.size} files of ${version}, built from ${short}, signed with ${meta.test ? `the test key ${key}` : "Kuvo's release key"}.`);
   return { dir, files };
 }
 
-/** Writes files.txt: each file's SHA-256, size and name. boxes.json is signed again as it's published: it isn't listed. */
+/** Writes files.txt: each file's SHA-256, size and name. boxes.json is signed again as it's published: it isn't listed.
+ *  (boxes-release.json, a release's own record from 0.8.0 on, is: it stays as signed.) */
 function list(folder) {
   const { dir, files } = staged(folder);
   if (faults.length) return;
@@ -383,6 +396,9 @@ async function served(address, version, folder) {
   address = address.replace(/\/+$/, "");
   const channel = name => `${address}/download/beta/${name}`;
   const own = name => `${address}/download/v${version}/${name}`;
+  // (Its live feeds' names on the channel: the -current ones from 0.8.0 on.)
+  const lanes = plan(version, []);
+  const live = lanes.lane === "before" ? lanes.live : { appcast: "appcast-current.xml", boxes: "boxes-current.json" };
   const text = await fetched(own("files.txt"));
   const listed = new Map();
   for (const line of text?.toString().split("\n").filter(Boolean) ?? []) {
@@ -390,9 +406,9 @@ async function served(address, version, folder) {
     listed.set(name, { sum, size: Number(size) });
   }
   // The channel: what computers, install.sh and the Mac read.
-  const feed = await fetched(channel("boxes.json"));
-  const manifest = feed && signed(feed, keys, channel("boxes.json"));
-  const bridge = bridgeOf(manifest, keys, channel("boxes.json"));
+  const feed = await fetched(channel(live.boxes));
+  const manifest = feed && signed(feed, keys, channel(live.boxes));
+  const bridge = bridgeOf(manifest, keys, channel(live.boxes));
   for (const name of expected(version, bridge?.version).filter(name => !["files.txt", "boxes.json"].includes(name))) {
     if (text && !listed.has(name)) fault(`files.txt doesn't list ${name}.`);
   }
@@ -403,15 +419,30 @@ async function served(address, version, folder) {
     if (sha256(data) !== sum || data.length !== size) fault(`${own(name)} isn't what files.txt says.`);
     files.set(name, data);
   }
-  checkManifest(manifest, version, address, keys, channel("boxes.json"));
-  if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel("boxes.json"));
+  checkManifest(manifest, version, address, keys, channel(live.boxes));
+  if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel(live.boxes));
   if (manifest) {
-    if (!(Date.parse(manifest.switchAt) >= Date.parse(manifest.released))) fault(`${channel("boxes.json")} needs a valid switch time at or after its release.`);
+    if (!(Date.parse(manifest.switchAt) >= Date.parse(manifest.released))) fault(`${channel(live.boxes)} needs a valid switch time at or after its release.`);
     for (const [target, entry] of [["(primary)", manifest.pack], ...Object.entries(manifest.packs ?? {}), ...Object.entries(manifest.apps ?? {}), ...(bridge ? [["(bridge)", bridge.pack]] : [])]) {
       const data = await fetched(entry.url);
       if (data && (sha256(data) !== entry.sha256 || data.length !== entry.size)) fault(`${entry.url} (${target}) isn't what the manifest signs.`);
     }
-    for (const target of [...APP_TARGETS, MAC_APP]) if (!manifest.apps?.[target]) fault(`${channel("boxes.json")} names no app for ${target}.`);
+    for (const target of [...APP_TARGETS, MAC_APP]) if (!manifest.apps?.[target]) fault(`${channel(live.boxes)} names no app for ${target}.`);
+  }
+  // Its own signed record, for repair, from 0.8.0 on: this release's, as signed.
+  if (lanes.lane !== "before") {
+    const record = files.get("boxes-release.json") ?? await fetched(own("boxes-release.json"));
+    if (record) checkManifest(signed(record, keys, own("boxes-release.json")), version, address, keys, own("boxes-release.json"));
+  }
+  // What every computer before 0.8.0 reads, where it reads it: 0.8.0's own, pinned, and nothing newer.
+  await frozen(channel, lanes, live, version, keys);
+  if (lanes.stable) {
+    // A stable release is Latest: what 0.7 Macs and every older box read there, and the live feeds.
+    const latest = name => `${address}/latest/download/${name}`;
+    const record = await fetched(latest(live.boxes));
+    if (record) checkManifest(signed(record, keys, latest(live.boxes)), version, address, keys, latest(live.boxes));
+    if (record && feed && !sameBytes(record, feed)) fault(`${latest(live.boxes)} isn't ${channel(live.boxes)}.`);
+    await frozen(latest, lanes, live, version, keys);
   }
   const script = await fetched(channel("install.sh"));
   if (script) publicOnly(script, meta?.test ? address : GITHUB, channel("install.sh"));
@@ -424,21 +455,46 @@ async function served(address, version, folder) {
       if (data && (values[processor]?.[0] !== sha256(data) || Number(values[processor]?.[1]) !== data.length)) fault(`${channel("install.sh")} doesn't name ${name} as it's served.`);
     }
   }
-  const appcast = await fetched(channel("appcast.xml"));
-  if (appcast) publicOnly(appcast, meta?.test ? address : GITHUB, channel("appcast.xml"));
-  if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel("appcast.xml"));
+  const appcast = await fetched(channel(live.appcast));
+  if (appcast) publicOnly(appcast, meta?.test ? address : GITHUB, channel(live.appcast));
+  if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel(live.appcast));
   for (const name of ["KuvoCode.dmg", ...Object.keys(SETUPS)]) {
     const data = await fetched(channel(name));
     if (data && listed.get(name) && sha256(data) !== listed.get(name).sum) fault(`${channel(name)} isn't ${version}'s.`);
   }
-  said.push(`${address}: ${version} on its own tag (${files.size} files) and on the beta tag, each file as signed and listed.`);
+  said.push(`${address}: ${version} on its own tag (${files.size} files) and on the beta tag${lanes.stable ? " and as the latest release" : ""}, each file as signed and listed${lanes.lane === "before" ? "" : `, the feeds of the versions before ${STONE} ${STONE}'s`}.`);
+}
+
+/** The feeds every version before 0.8.0 reads, at `at(name)`: from 0.8.0 on, 0.8.0's (its own, on 0.8.0). */
+async function frozen(at, lanes, live, version, keys) {
+  if (lanes.lane === "before") return;
+  if (lanes.lane === "stone") {
+    for (const [old, now] of [["boxes.json", live.boxes], ["appcast.xml", live.appcast]]) {
+      const [a, b] = [await fetched(at(old)), await fetched(at(now))];
+      if (a && b && !sameBytes(a, b)) fault(`${at(old)} isn't ${at(now)}: on ${STONE} both are its own.`);
+    }
+    return;
+  }
+  let pins;
+  try { pins = gatewayPins(); } catch (error) { return fault(error.message); }
+  for (const name of GATEWAY) {
+    const data = await fetched(at(name));
+    if (data && !isPinned(data, name, pins)) fault(`${at(name)} isn't ${STONE}'s pinned ${name}: computers before ${STONE} would be offered ${version}.`);
+  }
 }
 
 function publishable(folder) {
   const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
   if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
   if (meta.address !== GITHUB) fault(`Its files are at ${meta.address}, not ${GITHUB}.`);
-  if (!/^\d+\.\d+\.\d+-beta\.\d+$/.test(meta.version)) fault(`${meta.version} isn't a beta: only betas are published this way yet.`);
+  if (!/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(meta.version) || (isStable(meta.version) && lane(meta.version) === "before")) {
+    fault(`${meta.version} isn't a version that's published: a beta, ${STONE} or a release after it.`);
+  }
+  // (After 0.8.0, its feeds go on every release, pinned; without the pins nothing after it is published.)
+  if (!faults.length && lane(meta.version) === "after") {
+    try { if (!gatewayPins()) fault(`${STONE}'s appcast.xml and boxes.json aren't pinned in scripts/release-gateway.json: nothing after ${STONE} is published before.`); }
+    catch (error) { fault(error.message); }
+  }
   if (faults.length) return;
   listed(folder);
 }

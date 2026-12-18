@@ -16,6 +16,8 @@
 //                        computers. Without it (a build made for trying an update), no computer
 //                        hands it on or follows it, so it never takes a real release's number
 //                        elsewhere (box/src/link/updates/fleet.ts).
+// A release after 0.8.0 is signed as box/2, which names the version a computer runs before it
+// (`requires`, 0.8.0) and which no reader before 0.8.0 takes (scripts/release-lanes.mjs).
 // The key is Ed25519 (openssl genpkey -algorithm ed25519). Machines take a manifest only when its
 // key is one pinned in kuvo-link.js (UPDATE_KEYS), and the signature covers "kuvo-box v1\n" and
 // the manifest's bytes, so nothing else signed with the key passes for one.
@@ -26,7 +28,12 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { newerVersion } from "./release-version.mjs";
+import { lane, STONE } from "./release-lanes.mjs";
 
+/** The format a release of `version` is signed in: box/2 after 0.8.0, box/1 up to it. */
+function format(version) {
+  return /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version) && lane(version) === "after" ? "box/2" : "box/1";
+}
 const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
   "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm",
@@ -45,7 +52,7 @@ function signedAlready(file) {
     throw new Error("The manifest is not signed by the release key.");
   }
   const body = JSON.parse(bytes);
-  if (body.kuvo !== "box/1") throw new Error("That is not a box release.");
+  if (body.kuvo !== format(body.version)) throw new Error("That is not a box release.");
   return { body, print() {
     const manifest = Buffer.from(JSON.stringify(body));
     const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signingKey);
@@ -221,9 +228,11 @@ if (targets.length) {
 // yet: one line, with `version`, `engine` and `sha256` each named once, and each system's builds
 // as objects of `url` and `integrity`. Keep it so, or change that script with it.)
 const published = new Date().toISOString();
+if (format(version) === "box/2" && !targets.length) throw new Error(`A release after ${STONE} is a Rust release.`);
 const manifest = Buffer.from(JSON.stringify({
-  kuvo: "box/1",
+  kuvo: format(version),
   version,
+  ...(format(version) === "box/2" ? { requires: STONE } : {}),
   released: published,
   switchAt: published,
   engine: box.engine,

@@ -93,10 +93,15 @@ esac
 # newest newer beta, in the "beta" channel (scripts/merge-appcast.py), so "Get beta updates" works
 # from either: publishing refreshes the beta tag's with each beta and each release, and the newest
 # full release's with each beta. (No build carries either yet: public builds are parked.)
-# scripts/check-desktop-app.sh reads both lines.
+# From 0.8.0 on, a build also names the live feed beside it (appcast-current.xml, KuvoCurrentFeedURL):
+# appcast.xml stays 0.8.0's for good, so every app before it updates to 0.8.0 first, and Sparkle reads
+# the live one only once Kuvo on its Mac says it runs 0.8.0, confirmed and moved (gpui updates/sparkle.rs;
+# docs/releases.md, "Two feeds"). scripts/check-desktop-app.sh reads these lines.
 REAL_FEED_URL="https://github.com/serhatandic/kuvo/releases/latest/download/appcast.xml"
 REAL_BETA_FEED_URL="https://github.com/serhatandic/kuvo/releases/download/beta/appcast.xml"
-real_feed() { [ "$1" = "$REAL_FEED_URL" ] || [ "$1" = "$REAL_BETA_FEED_URL" ]; }
+REAL_CURRENT_FEED_URL="https://github.com/serhatandic/kuvo/releases/latest/download/appcast-current.xml"
+REAL_CURRENT_BETA_FEED_URL="https://github.com/serhatandic/kuvo/releases/download/beta/appcast-current.xml"
+real_feed() { case "$1" in "$REAL_FEED_URL"|"$REAL_BETA_FEED_URL"|"$REAL_CURRENT_FEED_URL"|"$REAL_CURRENT_BETA_FEED_URL") return 0 ;; esac; return 1; }
 REAL_UPDATE_PUBLIC_KEY="uG/YbzL4kf+DAYCiTTfK8ztEOBo96hkEAuKk9rw9BE4="
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
     # (The user's own copy, before the first release with a feed: its own feed and key, both.)
@@ -107,18 +112,20 @@ if [ "${PRIVATE_FEED:-}" = 1 ]; then
         [ -n "${FEED_URL:-}" ] || { echo "A private feed takes its address: FEED_URL." >&2; exit 2; }
     fi
     [ -n "${UPDATE_PUBLIC_KEY:-}" ] || { echo "A private feed takes the key its updates are signed with: UPDATE_PUBLIC_KEY." >&2; exit 2; }
-    if [ "$UPDATE_PUBLIC_KEY" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "$FEED_URL"; then
+    if [ "$UPDATE_PUBLIC_KEY" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "$FEED_URL" || real_feed "${CURRENT_FEED_URL:-}"; then
         echo "A private feed is never Kuvo Code's own feed or key." >&2
         exit 2
     fi
 elif [ "${RELEASE:-}" = 1 ]; then
     # (Kuvo Code itself for a release, scripts/release.sh's: its channel's feed and Kuvo Code's own
     # key. Signed ad hoc here: the release's signing step signs it again with the Developer ID.)
-    if [ "$APP_ID" != run.kuvo.code ] || [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
+    if [ "$APP_ID" != run.kuvo.code ] || [ -n "${FEED_URL:-}" ] || [ -n "${CURRENT_FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
         echo "A release's build is Kuvo Code itself (run.kuvo.code), reading its own feed: no FEED_URL or UPDATE_PUBLIC_KEY." >&2
         exit 2
     fi
-    case "$VERSION" in *-beta.*) FEED_URL=$REAL_BETA_FEED_URL ;; *) FEED_URL=$REAL_FEED_URL ;; esac
+    LANE=$("${NODE:-node}" scripts/release-lanes.mjs lane "$VERSION") || { echo "$VERSION isn't a release's version." >&2; exit 2; }
+    case "$VERSION" in *-beta.*) FEED_URL=$REAL_BETA_FEED_URL; CURRENT_FEED_URL=$REAL_CURRENT_BETA_FEED_URL ;; *) FEED_URL=$REAL_FEED_URL; CURRENT_FEED_URL=$REAL_CURRENT_FEED_URL ;; esac
+    [ "$LANE" != before ] || CURRENT_FEED_URL=""
     UPDATE_PUBLIC_KEY=$REAL_UPDATE_PUBLIC_KEY
 elif [ "$APP_ID" = run.kuvo.code ]; then
     if [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
@@ -130,12 +137,15 @@ else
         echo "A copy's feed takes both FEED_URL and UPDATE_PUBLIC_KEY." >&2
         exit 2
     fi
-    if [ "${UPDATE_PUBLIC_KEY:-}" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "${FEED_URL:-}"; then
+    if [ "${UPDATE_PUBLIC_KEY:-}" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "${FEED_URL:-}" || real_feed "${CURRENT_FEED_URL:-}"; then
         echo "A copy of its own never reads Kuvo Code's own feed or trusts its key: they'd offer it the real app." >&2
         exit 2
     fi
 fi
 FEED_URL="${FEED_URL:-}"
+# (A private feed's live one, beside its appcast.xml: scripts/private-feed.sh names it from 0.8.0 on.)
+CURRENT_FEED_URL="${CURRENT_FEED_URL:-}"
+[ -z "$CURRENT_FEED_URL" ] || [ -n "$FEED_URL" ] || { echo "A live feed (CURRENT_FEED_URL) goes with a feed (FEED_URL)." >&2; exit 2; }
 UPDATE_PUBLIC_KEY="${UPDATE_PUBLIC_KEY:-}"
 RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm"
 [ -n "${RUST_PROGRAMS:-}" ] || { echo "Provide RUST_PROGRAMS from scripts/rust-release.sh." >&2; exit 2; }
@@ -229,6 +239,7 @@ put CFBundleIconFile string AppIcon
 # question first), and an update checked against the key before it's unpacked.
 if [ -n "$FEED_URL" ]; then
     put SUFeedURL string "$FEED_URL"
+    [ -z "$CURRENT_FEED_URL" ] || put KuvoCurrentFeedURL string "$CURRENT_FEED_URL"
     put SUPublicEDKey string "$UPDATE_PUBLIC_KEY"
     put SUEnableAutomaticChecks bool true
     put SUVerifyUpdateBeforeExtraction bool true

@@ -1,0 +1,410 @@
+//! 0.8.0, the one stepping stone. A computer that had Kuvo before 0.8.0 runs 0.8.0 first: its own
+//! Rust release, confirmed, with the move of its older folder done. Only then does it take anything
+//! newer. A computer that never had Kuvo can start at the newest.
+//!
+//! Two things follow from where a computer stands ([`standing`]):
+//! - Which feed it reads. Until it's past 0.8.0, the names every older version reads, which stay
+//!   0.8.0's once 0.8.0 is out (`boxes.json`). Past it, the live ones (`boxes-current.json`).
+//!   A release's own signed record, for repair, is `boxes-release.json` from 0.8.0 on.
+//! - Whether it takes a box/2 release at all ([`admit`]), on every path that prepares or switches
+//!   to one: the feed, the installers' media, the app's, and an update given by hand.
+
+use std::{fmt, fs, io};
+
+use kuvo_store::{home::Home, layout};
+
+use crate::{
+    fleet,
+    manifest::{SignedRelease, local_target},
+    prepare_command::version_order,
+};
+
+/// The version every computer that had Kuvo before runs, confirmed, before anything newer.
+pub const STONE: &str = "0.8.0";
+
+/// The feed every version before 0.8.0 reads; 0.8.0's for good once 0.8.0 is out.
+pub const GATEWAY_FEED: &str = "boxes.json";
+/// The live feed, which only computers past 0.8.0 read.
+pub const CURRENT_FEED: &str = "boxes-current.json";
+/// A release's own signed record on its own tag, for repair, from 0.8.0 on (before: `boxes.json`).
+pub const RELEASE_RECORD: &str = "boxes-release.json";
+
+/// Where a computer stands against the stepping stone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Standing {
+    /// Nothing of Kuvo's is here yet: it can start at the newest.
+    Fresh,
+    /// It had Kuvo before and doesn't run 0.8.0 or later, confirmed, with its move done.
+    Behind,
+    /// It runs 0.8.0 or later, its own Rust release, confirmed, with its move done.
+    Past,
+}
+
+/// A box/2 release this computer can't take yet.
+#[derive(Debug)]
+pub struct Behind {
+    pub requires: String,
+}
+
+impl fmt::Display for Behind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "This computer updates to Kuvo {} first, then to this release.",
+            self.requires
+        )
+    }
+}
+
+impl std::error::Error for Behind {}
+
+/// Whether `error` is a release refused by [`admit`].
+pub fn is_behind(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Behind>())
+}
+
+/// Whether this computer takes `signed`: any box/1 release (as before), and a box/2 release only
+/// where nothing of Kuvo's is here yet or it's past the version the release requires.
+pub fn admit(home: &Home, signed: &SignedRelease, keys: &[String]) -> io::Result<()> {
+    let Some(requires) = signed.requires() else {
+        return Ok(());
+    };
+    let past = |at: &str| version_order(at) >= version_order(requires) && version_order(requires).is_some();
+    match running(home, keys) {
+        Running::Nothing => return Ok(()),
+        Running::Rust(version) if past(&version) => return Ok(()),
+        Running::Rust(_) | Running::Other => {}
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        Behind {
+            requires: requires.to_owned(),
+        },
+    ))
+}
+
+/// Where this computer stands against [`STONE`].
+pub fn standing(home: &Home, keys: &[String]) -> Standing {
+    match running(home, keys) {
+        Running::Nothing => Standing::Fresh,
+        Running::Rust(version) if version_order(&version) >= version_order(STONE) => Standing::Past,
+        Running::Rust(_) | Running::Other => Standing::Behind,
+    }
+}
+
+/// Whether this computer reads the live feeds.
+pub fn past(home: &Home, keys: &[String]) -> bool {
+    standing(home, keys) == Standing::Past
+}
+
+/// The signed feed's name in a channel's folder, for a computer that's `past` 0.8.0 or not.
+pub fn feed_name(past: bool) -> &'static str {
+    if past { CURRENT_FEED } else { GATEWAY_FEED }
+}
+
+/// The name of `version`'s own signed record on its own tag.
+pub fn release_record(version: &str) -> &'static str {
+    if version_order(version).is_some() && version_order(version) >= version_order(STONE) {
+        RELEASE_RECORD
+    } else {
+        GATEWAY_FEED
+    }
+}
+
+enum Running {
+    /// No release, no version, no older folder.
+    Nothing,
+    /// A Rust release of this version, its own pack, confirmed, with the folder's move done.
+    Rust(String),
+    /// Anything else: an older box, a TypeScript one, a compatibility step, a move not done, or
+    /// something that can't be read.
+    Other,
+}
+
+fn running(home: &Home, keys: &[String]) -> Running {
+    let Ok((version, working)) = fleet::installed(home) else {
+        return Running::Other;
+    };
+    let layout = layout::inspect(home).ok();
+    let moved = layout == Some(layout::Layout::Current);
+    match working {
+        // The working release: during a trial the one before it, which is the one confirmed.
+        Some(release) => {
+            let own = (|| {
+                let envelope = fleet::installed_envelope(home, &release)?;
+                let signed = SignedRelease::verify(envelope.as_bytes(), keys).ok()?;
+                if !signed.launches_rust() {
+                    return None;
+                }
+                let pack = signed.pack_for(local_target().ok()?).ok()?;
+                // (Its own Rust pack: the compatibility step a TypeScript box takes first carries
+                // the same version, from another pack.)
+                (signed.reference(pack).target().ok()? == release).then(|| signed.version().to_owned())
+            })();
+            match own {
+                Some(version) if moved => Running::Rust(version),
+                _ => Running::Other,
+            }
+        }
+        None if version.is_none() => {
+            let unmarked_or_current = matches!(
+                layout,
+                Some(layout::Layout::Unmarked | layout::Layout::Current)
+            );
+            if unmarked_or_current && fs::symlink_metadata(home.bin()).is_err() {
+                Running::Nothing
+            } else {
+                Running::Other
+            }
+        }
+        // A folder `bin`, nothing selected: whatever an unsigned box.json beside it says, nothing
+        // signed says what runs. (A Mac installer's own media, made in place before it's selected,
+        // is taken by the installer as made, not by this: crate::staging::select_install.)
+        None => Running::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use kuvo_store::{home::Home, layout};
+    use serde_json::{Value, json};
+
+    use super::{Standing, admit, feed_name, is_behind, release_record, standing};
+    use crate::{
+        fleet::Candidate,
+        manifest::{BOX1, BOX2, SignedRelease, local_target},
+    };
+
+    const RUST: &str = "ab";
+
+    fn signer() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn keys() -> Vec<String> {
+        vec![STANDARD.encode(signer().verifying_key().as_bytes())]
+    }
+
+    fn signed(body: &Value) -> String {
+        let manifest = serde_json::to_vec(body).unwrap();
+        let mut message = b"kuvo-box v1\n".to_vec();
+        message.extend_from_slice(&manifest);
+        json!({
+            "key": STANDARD.encode(signer().verifying_key().as_bytes()),
+            "manifest": STANDARD.encode(&manifest),
+            "signature": STANDARD.encode(signer().sign(&message).to_bytes()),
+        })
+        .to_string()
+    }
+
+    fn body(format: &str, version: &str, digest: &str) -> Value {
+        let here = local_target().unwrap();
+        let pack = |name: &str| json!({"url": format!("https://example.invalid/{name}.tar.gz"), "sha256": digest.repeat(32)});
+        let mut body = json!({"kuvo": format, "version": version, "spreads": true, "launch": "rust",
+            "switchAt": "2026-01-01T00:00:00Z", "pack": pack("box"), "packs": {here: pack(here)}});
+        if format == BOX2 {
+            body["requires"] = "0.8.0".into();
+        }
+        body
+    }
+
+    fn release(format: &str, version: &str) -> SignedRelease {
+        SignedRelease::verify(signed(&body(format, version, "cd")).as_bytes(), &keys()).unwrap()
+    }
+
+    fn fresh() -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().join("home")).unwrap();
+        fs::create_dir_all(home.root()).unwrap();
+        (dir, home)
+    }
+
+    /// A computer whose selected release is `version`'s Rust pack (`digest`, two hex digits
+    /// repeated), signed as `signed` says, its folder moved.
+    fn running(version: &str, digest: &str, record: &Value) -> (tempfile::TempDir, Home) {
+        let (dir, home) = fresh();
+        let release = format!("versions/{version}-{}/bin", &digest.repeat(32)[..12]);
+        let folder = home.root().join(release.trim_end_matches("/bin"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("boxes.json"), signed(record)).unwrap();
+        fs::write(home.root().join(crate::SELECTOR), &release).unwrap();
+        layout::publish(&home).unwrap();
+        (dir, home)
+    }
+
+    fn behind(result: std::io::Result<()>) -> bool {
+        result.is_err_and(|error| is_behind(&error))
+    }
+
+    #[test]
+    fn a_box2_release_is_taken_only_once_0_8_0_runs_here_confirmed() {
+        let newer = release(BOX2, "0.8.1");
+        // Nothing of Kuvo's here yet: a first install starts at the newest.
+        let (_dir, home) = fresh();
+        assert_eq!(standing(&home, &keys()), Standing::Fresh);
+        admit(&home, &newer, &keys()).expect("a fresh computer");
+
+        // 0.8.0's own Rust release, confirmed, its folder moved.
+        let (_dir, home) = running("0.8.0", RUST, &body(BOX1, "0.8.0", RUST));
+        assert_eq!(standing(&home, &keys()), Standing::Past);
+        admit(&home, &newer, &keys()).expect("past 0.8.0");
+        let (_dir, home) = running("0.8.1", RUST, &body(BOX2, "0.8.1", RUST));
+        admit(&home, &release(BOX2, "0.8.2"), &keys()).expect("past 0.8.0, on box/2 itself");
+
+        // A beta before 0.8.0.
+        let (_dir, home) = running("0.8.0-beta.66", RUST, &body(BOX1, "0.8.0-beta.66", RUST));
+        assert_eq!(standing(&home, &keys()), Standing::Behind);
+        assert!(behind(admit(&home, &newer, &keys())));
+        admit(&home, &release(BOX1, "0.8.0"), &keys()).expect("0.8.0 itself, box/1, as before");
+
+        // 0.8.0 on trial: the release before it is what's confirmed.
+        let (_dir, home) = running("0.8.0", RUST, &body(BOX1, "0.8.0", RUST));
+        fs::create_dir_all(home.run()).unwrap();
+        fs::write(home.run().join("previous"), format!("versions/0.8.0-beta.66-{}/bin", &RUST.repeat(32)[..12])).unwrap();
+        assert!(behind(admit(&home, &newer, &keys())), "a trial isn't confirmed");
+
+        // 0.8.0's TypeScript compatibility step: the same version, not its Rust pack.
+        let (_dir, home) = running("0.8.0", "ef", &body(BOX1, "0.8.0", RUST));
+        assert!(behind(admit(&home, &newer, &keys())), "the compatibility step");
+
+        // 0.8.0's Rust release, but the move of its older folder isn't done.
+        let (_dir, home) = running("0.8.0", RUST, &body(BOX1, "0.8.0", RUST));
+        fs::write(home.root().join(layout::FILE), "{\"version\":1}\n").unwrap();
+        assert!(behind(admit(&home, &newer, &keys())), "the move isn't done");
+
+        // Its record isn't signed with a key this computer trusts.
+        let (_dir, home) = running("0.8.0", RUST, &body(BOX1, "0.8.0", RUST));
+        let stranger = vec![STANDARD.encode(SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes())];
+        assert!(behind(admit(&home, &newer, &stranger)));
+
+        // A TypeScript beta's folder, and an older one's with nothing but its folder version.
+        let (_dir, home) = fresh();
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join("box-version"), "0.8.0-beta.1\n").unwrap();
+        assert!(behind(admit(&home, &newer, &keys())), "TypeScript beta.1");
+        let (_dir, home) = fresh();
+        fs::write(home.root().join(layout::FILE), "{\"version\":1}\n").unwrap();
+        assert!(behind(admit(&home, &newer, &keys())), "an older folder");
+
+        // A plain `bin` folder whose unsigned box.json says Rust past 0.8.0, nothing selected:
+        // nothing signed says what runs, so it isn't past 0.8.0.
+        let (_dir, home) = fresh();
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join("box-version"), "0.8.1\n").unwrap();
+        fs::write(home.root().join("box.json"), r#"{"kuvo":"box/1","version":"0.8.1","launch":"rust"}"#).unwrap();
+        layout::publish(&home).unwrap();
+        assert_eq!(standing(&home, &keys()), Standing::Behind);
+        assert!(behind(admit(&home, &newer, &keys())), "an unselected, unsigned folder");
+    }
+
+    /// A Windows PC added over SSH starts from the programs in its own `bin`, with its signed record
+    /// beside it: its release is named by that record's pack, as a staged one is, so it counts as
+    /// running 0.8.0 and takes what comes after it (one identity, not its program's own digest).
+    #[test]
+    fn a_first_release_from_a_signed_package_counts_as_running_it() {
+        let (_dir, home) = fresh();
+        let program = format!("kuvo-box{}", std::env::consts::EXE_SUFFIX);
+        fs::create_dir_all(home.bin()).unwrap();
+        let bytes = b"the release's own program";
+        fs::write(home.bin().join(&program), bytes).unwrap();
+        let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let record = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "launch": "rust",
+            "files": {format!("bin/{program}"): digest}});
+        fs::write(home.root().join("box.json"), record.to_string()).unwrap();
+        fs::write(home.root().join(crate::staging::SIGNED), signed(&body(BOX1, "0.8.0", RUST))).unwrap();
+        layout::publish(&home).unwrap();
+        crate::staging::select_first_release_with(home.root(), &[], &keys()).unwrap();
+        let (_, selected) = crate::fleet::installed(&home).unwrap();
+        assert_eq!(selected.unwrap().to_string(), format!("versions/0.8.0-{}/bin", &RUST.repeat(32)[..12]));
+        assert_eq!(standing(&home, &keys()), Standing::Past);
+        admit(&home, &release(BOX2, "0.8.1"), &keys()).expect("past 0.8.0");
+
+        // One whose record isn't signed with a key this computer trusts is named by its program, and
+        // isn't past 0.8.0.
+        let (_dir, home) = fresh();
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join(&program), bytes).unwrap();
+        fs::write(home.root().join("box.json"), record.to_string()).unwrap();
+        fs::write(home.root().join(crate::staging::SIGNED), signed(&body(BOX1, "0.8.0", RUST))).unwrap();
+        layout::publish(&home).unwrap();
+        let stranger = vec![STANDARD.encode(SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes())];
+        crate::staging::select_first_release_with(home.root(), &[], &stranger).unwrap();
+        let (_, selected) = crate::fleet::installed(&home).unwrap();
+        assert_eq!(selected.unwrap().to_string(), format!("versions/0.8.0-{}/bin", &digest[..12]));
+        assert_eq!(standing(&home, &keys()), Standing::Behind);
+    }
+
+    #[test]
+    fn a_box1_reader_refuses_box2_and_box2_says_what_it_requires() {
+        let envelope = signed(&body(BOX2, "0.8.1", "cd"));
+        let release = SignedRelease::verify(envelope.as_bytes(), &keys()).expect("box/2");
+        assert_eq!(release.requires(), Some("0.8.0"));
+        // Every reader before 0.8.0 takes box/1 alone (`kuvo != "box/1"` is "That isn't a release.").
+        let old = SignedRelease::verify_as(envelope.as_bytes(), &keys(), &[BOX1]);
+        assert_eq!(old.unwrap_err().to_string(), "That isn't a release.");
+        assert!(SignedRelease::verify_as(signed(&body(BOX1, "0.8.0", "cd")).as_bytes(), &keys(), &[BOX1]).is_ok());
+
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut body = body(BOX2, "0.8.1", "cd");
+            change(&mut body);
+            SignedRelease::verify(signed(&body).as_bytes(), &keys()).is_err()
+        };
+        assert!(refused(&|body| { body.as_object_mut().unwrap().remove("requires"); }), "box/2 without requires");
+        assert!(refused(&|body| body["requires"] = "soon".into()), "requires no version");
+        assert!(refused(&|body| { body.as_object_mut().unwrap().remove("launch"); }), "box/2 is only Rust");
+        assert!(refused(&|body| body["kuvo"] = BOX1.into()), "box/1 with requires");
+        assert!(refused(&|body| body["kuvo"] = "box/3".into()), "a format to come");
+    }
+
+    #[test]
+    fn a_computer_reads_the_live_feed_once_past_0_8_0_and_repairs_from_its_own_record() {
+        assert_eq!(feed_name(false), "boxes.json");
+        assert_eq!(feed_name(true), "boxes-current.json");
+        assert_eq!(release_record("0.8.0-beta.66"), "boxes.json");
+        assert_eq!(release_record("0.7.2"), "boxes.json");
+        assert_eq!(release_record("0.8.0"), "boxes-release.json");
+        assert_eq!(release_record("0.8.1-beta.1"), "boxes-release.json");
+        assert_eq!(release_record("0.9.0"), "boxes-release.json");
+    }
+
+    #[test]
+    fn every_path_that_prepares_or_switches_refuses_a_box2_release_before_0_8_0() {
+        let (dir, home) = running("0.8.0-beta.66", RUST, &body(BOX1, "0.8.0-beta.66", RUST));
+        let envelope = signed(&body(BOX2, "0.8.1", "cd"));
+        let newer = SignedRelease::verify(envelope.as_bytes(), &keys()).unwrap();
+        let target = local_target().unwrap();
+        // (The trusted keys here are Kuvo's own: what this computer runs is refused before them.)
+
+        // Preparation, from the feed's download or a release given whole.
+        let prepared = crate::staging::prepare(&home, &newer, target, b"not read", envelope.as_bytes(), |_| {});
+        assert!(prepared.is_err_and(|error| is_behind(&error)), "prepare");
+
+        // An installer's media, put in place of an older box.
+        let media = dir.path().join("media");
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join(newer.pack_for(target).unwrap().filename().unwrap()), b"not read").unwrap();
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            let selection = crate::staging::prepare_install_selection(&home, &newer, &media, envelope.as_bytes());
+            assert!(selection.is_err_and(|error| is_behind(&error)), "installer media");
+        }
+
+        // The switch, should a box/2 release have been prepared before.
+        let candidate = Candidate::verify(envelope.clone(), &keys()).unwrap();
+        assert!(behind(candidate.admitted(&home, &keys())), "the feed's offer");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let switched = runtime.block_on(candidate.activate(&home, i64::MAX));
+        assert!(switched.is_err_and(|error| is_behind(&error)), "the switch");
+
+        // An update given by hand (`kuvo-box update --phase prepare --from <folder>`).
+        fs::write(media.join("boxes.json"), &envelope).unwrap();
+        let answer = crate::prepare_command::prepare_update(&home, &media, Some(&keys()[0])).unwrap();
+        assert_eq!(answer["result"], "blocked", "{answer}");
+        assert_eq!(answer["message"], "This computer updates to Kuvo 0.8.0 first, then to this release.");
+        assert!(!home.run().join("fleet-ready.json").exists(), "nothing was prepared");
+    }
+}

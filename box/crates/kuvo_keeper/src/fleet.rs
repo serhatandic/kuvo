@@ -85,13 +85,14 @@ impl Candidate {
     }
     /// Private releases publish packs next to their channel manifest. Public
     /// GitHub release packs are versioned, so use the installed public channel.
-    pub(crate) fn private_feed(&self) -> Option<String> {
+    /// The manifest's name there is as for a public channel, by whether this computer is `past` 0.8.0.
+    pub(crate) fn private_feed(&self, past: bool) -> Option<String> {
         let pack = self.signed.pack_for(local_target().ok()?).ok()?;
         let url = reqwest::Url::parse(&pack.url).ok()?;
         if url.host_str() == Some("github.com") || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
-        Some(url.join("boxes.json").ok()?.to_string())
+        Some(url.join(crate::stone::feed_name(past)).ok()?.to_string())
     }
 
     pub fn switch_at(&self) -> Option<i64> {
@@ -100,6 +101,11 @@ impl Candidate {
 
     pub fn newer_than(&self, version: Option<&str>) -> bool {
         version_order(self.version()) > version.and_then(version_order)
+    }
+
+    /// Whether this computer takes this release now (`crate::stone::admit`).
+    pub fn admitted(&self, home: &Home, keys: &[String]) -> io::Result<()> {
+        crate::stone::admit(home, &self.signed, keys)
     }
 
     /// Whether a computer runs this release, judged by the build it runs and not its version's
@@ -423,6 +429,8 @@ impl Candidate {
         if self.switch_at().is_none_or(|at| now < at) {
             return Ok(());
         }
+        // (Checked again at the switch: what runs here may have changed since it was prepared.)
+        self.admitted(home, &trusted_keys(home))?;
         if !self.is_prepared(home)? || stopped(home) || home.run().join("previous").exists() {
             return Ok(());
         }
