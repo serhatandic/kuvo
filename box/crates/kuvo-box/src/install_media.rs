@@ -179,6 +179,18 @@ fn move_app(
         return Ok(u8::from(!ours));
     }
     let (signed, envelope) = verified()?;
+    // A release past 0.8.0 starts only a Mac that never had Kuvo: an earlier Kuvo Code's sessions
+    // move with 0.8.0, and nothing newer opens them first (kuvo_keeper::stone).
+    if let Some(requires) = signed.requires()
+        && before.verdict != Verdict::Fresh
+    {
+        println!(
+            "{}",
+            json!({"result":"refused", "verdict":before.verdict, "status":before.status,
+                "message":format!("This Mac has an earlier Kuvo Code: it moves to Kuvo {requires} first, then updates to this version.")})
+        );
+        return Ok(1);
+    }
     files::create_private_dirs(&home.updates())?;
     let _lock = locks::try_file_lock(&home.updates().join(".install-media.lock"))?;
     if kuvo_setup::wipe::installer_wipe(home.root(), false)?.waiting() {

@@ -21,6 +21,7 @@ mod retirement;
 pub mod shell_kept;
 pub mod staging;
 pub mod starter;
+pub mod stone;
 pub mod update_status;
 pub mod updater;
 mod worker;

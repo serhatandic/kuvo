@@ -140,10 +140,13 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
     let test_key = kuvo_keeper::prepare_command::is_scratch(&home)?
         .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
         .flatten();
-    let signed = SignedRelease::verify(&envelope, &update_keys(test_key.as_deref()))?;
+    let keys = update_keys(test_key.as_deref());
+    let signed = SignedRelease::verify(&envelope, &keys)?;
     if !signed.launches_rust() {
         return Err(io::Error::other("The selected release does not start Rust.").into());
     }
+    // (A released machine runs a version before 0.8.0: it takes 0.8.0 first, never one past it.)
+    kuvo_keeper::stone::admit(&home, &signed, &keys)?;
     let selection = signed
         .reference(signed.pack_for(local_target()?)?)
         .target()?;

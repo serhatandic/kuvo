@@ -17,27 +17,35 @@ use crate::{
 /// Kuvo's releases on GitHub, where every public channel's signed feed is.
 pub const RELEASES: &str = "https://github.com/serhatandic/kuvo/releases";
 
-/// The public channels, by the version a computer runs: the mark in its version and where its
-/// feed is under [`RELEASES`]. The first that matches wins; a version with none is stable.
+/// The public channels, by the version a computer runs: the mark in its version and the folder its
+/// feed is in under [`RELEASES`]. The first that matches wins; a version with none is stable.
 ///
-/// | Version        | Channel | Feed                          |
-/// |----------------|---------|-------------------------------|
-/// | `0.8.0-beta.N` | Beta    | `download/beta/boxes.json`    |
-/// | `0.8.0`        | Stable  | `latest/download/boxes.json`  |
+/// | Version        | Channel | Folder              |
+/// |----------------|---------|---------------------|
+/// | `0.8.0-beta.N` | Beta    | `download/beta/`    |
+/// | `0.8.0`        | Stable  | `latest/download/`  |
 ///
 /// GitHub's `latest` skips prereleases, so a prerelease channel's feed is on a fixed tag (named
 /// after the channel) that each of its releases refreshes, as a stable release refreshes it too.
-/// (The Mac app's Sparkle feed follows the same rule: scripts/build-desktop-app.sh.)
-const CHANNELS: &[(&str, &str)] = &[("-beta.", "download/beta/boxes.json")];
-const STABLE: &str = "latest/download/boxes.json";
+/// In each folder, a computer reads `boxes.json` until it runs 0.8.0, confirmed; that one stays
+/// 0.8.0's once 0.8.0 is out, so every older version gets 0.8.0 and nothing newer. Past it, it
+/// reads `boxes-current.json` (`crate::stone`). (The Mac app's Sparkle feed follows the same rule:
+/// scripts/build-desktop-app.sh.)
+const CHANNELS: &[(&str, &str)] = &[("-beta.", "download/beta")];
+const STABLE: &str = "latest/download";
 
-/// The signed feed for a computer running `version`, under `releases` (GitHub's, or a test's).
-fn public_feed(releases: &str, version: Option<&str>) -> String {
-    let path = CHANNELS
+/// The signed feed for a computer running `version`, under `releases` (GitHub's, or a test's), as
+/// it's `past` 0.8.0 or not.
+fn public_feed(releases: &str, version: Option<&str>, past: bool) -> String {
+    let folder = CHANNELS
         .iter()
         .find(|(mark, _)| version.is_some_and(|version| version.contains(mark)))
-        .map_or(STABLE, |(_, path)| path);
-    format!("{}/{path}", releases.trim_end_matches('/'))
+        .map_or(STABLE, |(_, folder)| folder);
+    format!(
+        "{}/{folder}/{}",
+        releases.trim_end_matches('/'),
+        crate::stone::feed_name(past)
+    )
 }
 
 const CHECK: Duration = Duration::from_secs(300);
@@ -143,7 +151,10 @@ fn read_feed(home: &Home, keys: &[String]) -> Option<Candidate> {
     if record.channel != channel(home, keys)?.url {
         return None;
     }
-    Candidate::verify(record.envelope, keys).ok()
+    // (A box/2 release this computer can't take yet is no offer, wherever it came from.)
+    Candidate::verify(record.envelope, keys)
+        .ok()
+        .filter(|candidate| candidate.admitted(home, keys).is_ok())
 }
 
 pub fn request_check(home: &Home) -> io::Result<()> {
@@ -384,12 +395,13 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
     };
     // During a trial the previous working release still owns the channel.
     let (version, working) = fleet::installed(home).ok()?;
+    let past = crate::stone::past(home, keys);
     let private = working
         .and_then(|release| fleet::installed_envelope(home, &release))
         .and_then(|envelope| Candidate::verify(envelope, keys).ok())
-        .and_then(|candidate| candidate.private_feed());
+        .and_then(|candidate| candidate.private_feed(past));
     Some(Channel {
-        url: private.unwrap_or_else(|| public_feed(&releases, version.as_deref())),
+        url: private.unwrap_or_else(|| public_feed(&releases, version.as_deref(), past)),
     })
 }
 
@@ -789,6 +801,19 @@ impl Updater {
                 let version = fetched.version().to_owned();
                 if fetched.newer_than(Some(installed)) {
                     let candidate = fetched.into_shared()?;
+                    // A box/2 release this computer can't take yet is never kept as its offer.
+                    if let Err(error) = candidate.admitted(home, &self.keys) {
+                        update_status::note_check(
+                            home,
+                            Some(&version),
+                            now,
+                            round,
+                            Some(Outcome::Blocked {
+                                message: error.to_string(),
+                            }),
+                        )?;
+                        return Ok(());
+                    }
                     if candidate.switch_at().is_none() {
                         return Err(io::Error::other("The signed release has no switch time."));
                     }
@@ -1246,15 +1271,28 @@ mod tests {
 
     #[test]
     fn a_beta_reads_the_beta_tag_and_a_release_reads_the_latest() {
-        let feed = |version| public_feed(RELEASES, version);
+        let feed = |version| public_feed(RELEASES, version, false);
         let beta = "https://github.com/serhatandic/kuvo/releases/download/beta/boxes.json";
         let stable = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
         assert_eq!(feed(Some("0.8.0-beta.57")), beta);
         assert_eq!(feed(Some("0.8.0")), stable);
         assert_eq!(feed(None), stable);
         assert_eq!(
-            public_feed("http://127.0.0.1:9/releases/", Some("0.8.0-beta.1")),
+            public_feed("http://127.0.0.1:9/releases/", Some("0.8.0-beta.1"), false),
             "http://127.0.0.1:9/releases/download/beta/boxes.json"
+        );
+    }
+
+    #[test]
+    fn past_0_8_0_a_computer_reads_the_live_feeds() {
+        let feed = |version| public_feed(RELEASES, Some(version), true);
+        assert_eq!(
+            feed("0.8.0"),
+            "https://github.com/serhatandic/kuvo/releases/latest/download/boxes-current.json"
+        );
+        assert_eq!(
+            feed("0.8.1-beta.2"),
+            "https://github.com/serhatandic/kuvo/releases/download/beta/boxes-current.json"
         );
     }
 

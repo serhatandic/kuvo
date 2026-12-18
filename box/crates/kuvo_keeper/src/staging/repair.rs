@@ -85,10 +85,13 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
         return Ok(first);
     };
     let fetcher = fleet::Fetcher::default();
+    // (From 0.8.0 on, a release's own record has a name of its own: `boxes.json` on a release
+    // past it is 0.8.0's, for the computers before it.)
     let address = format!(
-        "{}/v{}/boxes.json",
+        "{}/v{}/{}",
         feed.trim_end_matches('/'),
-        selected.version()
+        selected.version(),
+        crate::stone::release_record(selected.version())
     );
     let Ok(Some(offered)) = fetcher.check(&address, key).await else {
         return Ok(first);

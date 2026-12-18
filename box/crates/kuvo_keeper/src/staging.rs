@@ -225,6 +225,9 @@ fn prepare_pack(
     purpose: StageFor,
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
+    // Every release prepared here, from the feed, media or by hand: never a box/2 release before
+    // this computer runs the version it requires (an installer's own fresh folder always takes it).
+    crate::stone::admit(home, signed, &crate::fleet::trusted_keys(home))?;
     let pack = signed.pack_for(target)?;
     verify_pack(&mut archive, &pack.sha256)?;
     let reference = signed.reference(pack);
