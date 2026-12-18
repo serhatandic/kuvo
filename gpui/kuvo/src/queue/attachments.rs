@@ -235,7 +235,7 @@ impl Cards {
                 }))
             .when_some(pending, |row, at| row.child(Button::icon_only(("remove-attachment", at), IconName::Close, "Remove attachment")
                 .ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
-                    remove_queue.update(cx, |queue, cx| queue.body_composer.update(cx, |composer, cx| composer.detach(at, cx))).ok();
+                    remove_queue.update(cx, |queue, cx| queue.description().1.update(cx, |composer, cx| composer.detach(at, cx))).ok();
                 })))
             .into_any_element()
     }
@@ -253,14 +253,15 @@ impl QueueView {
         if editor {
             if self.saving { return; }
             if let Origin::Draft(key, _) = file.origin {
-                self.body_composer.update(cx, |composer, cx| composer.detach(key, cx));
+                self.description().1.update(cx, |composer, cx| composer.detach(key, cx));
                 return;
             }
         }
         if editor {
             let files = self.whole().map(kept).unwrap_or_default();
-            let Some((range, _)) = anchors(self.body.read(cx).text(), &files).into_iter().find(|(_, anchor)| anchor == url) else { return };
-            self.body.update(cx, |field, cx| {
+            let body = self.description().0;
+            let Some((range, _)) = anchors(body.read(cx).text(), &files).into_iter().find(|(_, anchor)| anchor == url) else { return };
+            body.update(cx, |field, cx| {
                 field.select_range(range, cx);
                 field.replace_selection("", cx);
             });
@@ -304,7 +305,7 @@ impl QueueView {
         if let Some(whole) = self.whole() {
             attachments.extend(kept(whole).into_iter().filter(|file| file.image));
         }
-        attachments.extend(drafts(self.body_composer.read(cx)).into_iter().filter(|file| file.image));
+        attachments.extend(drafts(self.description().1.read(cx)).into_iter().filter(|file| file.image));
 
         let mut items: Vec<crate::image_viewer::ViewerItem> = attachments
             .into_iter()

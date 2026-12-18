@@ -945,6 +945,26 @@ impl Queue {
         if let Some(text) = body["body"].as_str() {
             item["body"] = json!(text);
         }
+        // Files carried with it, kept as a box keeps them: each under an anchor of its own, its
+        // draft's link in the description made that one's.
+        if let Some(files) = body["files"].as_array().filter(|files| !files.is_empty()) {
+            let mut text = item["body"].as_str().unwrap_or_default().to_owned();
+            let kept = item["files"].as_array().map_or(0, Vec::len);
+            for (index, file) in files.iter().enumerate() {
+                let anchor = format!("fil_{}", kept + index);
+                let name = file["name"].as_str().unwrap_or("attachment").to_owned();
+                let draft = format!("kuvo-attachment:draft/{index}/");
+                for (range, url) in kuvo_ui::markdown::image_ranges(&text).into_iter().rev() {
+                    if url.starts_with(&draft) {
+                        text.replace_range(range, &format!("![{name}](kuvo-attachment:file/{anchor})"));
+                    }
+                }
+                let (kind, data) = file["uri"].as_str().and_then(|uri| uri.strip_prefix("data:")).and_then(|uri| uri.split_once(";base64,")).unwrap_or(("application/octet-stream", ""));
+                let size = data.len() / 4 * 3;
+                item["files"].as_array_mut().expect("files").push(json!({ "name": name, "size": size, "type": kind, "at": now, "anchor": anchor }));
+            }
+            item["body"] = json!(text);
+        }
         if let Some(said) = body["status"].as_str() {
             let Some(status) = named(&statuses(self.newer_status, self.newer_closed), said) else { return refuse(format!("There’s no status called {said}.")) };
             let was = item["status"].as_str().unwrap_or_default().to_owned();
@@ -1036,7 +1056,9 @@ impl Queue {
             happened.push(json!({ "at": now, "by": { "user": true }, "kind": "edited", "fields": fields, "values": values }));
         }
         item["events"].as_array_mut().expect("events").extend(happened);
-        item["updated"] = json!({ "at": now, "by": { "user": true } });
+        // (Each change a version of its own, as a box's are, though its clock stands still.)
+        let version = before["updated"]["at"].as_f64().map_or(now, |was| now.max(was + 1.));
+        item["updated"] = json!({ "at": version, "by": { "user": true } });
         let said = self.answered(&item);
         self.items[at] = item;
         let mut answer = json!({ "item": said });
