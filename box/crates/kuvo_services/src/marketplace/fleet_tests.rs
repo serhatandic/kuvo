@@ -1565,6 +1565,17 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
     let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client, Some(member.handle())).await;
+    // Only the computer that owns the shared library checks skills for updates.
+    assert!(a.owns_skill_library() && !b.owns_skill_library());
+    b.check_skill_updates().await;
+    assert!(b.skill_updates.lock().unwrap().is_empty());
+    let skill = InstalledSkill {
+        name: "pr-checklist".into(), files: vec![crate::skills::store::pack_file("SKILL.md", b"# a")],
+        source: None, origin: "github".into(), version: None,
+    };
+    b.skill_updates.lock().unwrap().insert("pr-checklist".into(), AvailableUpdate { version: "2.0.0".into(), skill: skill.clone() });
+    assert!(b.source_update(&skill).is_none(), "a member shows no update found by an owner");
+    assert!(b.skill_updates.lock().unwrap().is_empty(), "and forgets it");
     let body = json!({"title":"Example","url":"https://example.test/mcp","auth":"open"});
     assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
     assert!(b.installations.read().unwrap().apps.is_empty(), "the member is deliberately behind");
@@ -3770,6 +3781,39 @@ async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_i
     assert_eq!(status, 200);
     assert!(shown["values"]["value"] == key);
     b_relay.stop().await;
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_header_enable_failure_returns_the_saved_key_and_keeps_the_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let secret = "fixture-enable-failure-key";
+    provider.issued.lock().unwrap().push(secret.into());
+    // Clearing the local removal marker fails when its folder cannot be traversed.
+    let dir = root.path().join("Studio/box/marketplace");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("removed-here-v1"), b"not a directory").unwrap();
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    assert_eq!((added["id"].as_str(), added["kind"].as_str()), (Some("stats"), Some("web")));
+    assert!(added["enableError"].as_str().is_some_and(|s| !s.is_empty()), "{added}");
+    let saved = &added["savedKey"];
+    let id = saved["id"].as_str().unwrap();
+    let app = a.require_app("stats").unwrap();
+    assert_eq!(app.vault_header.as_ref().unwrap().item, id);
+    let (status, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "the key was saved once");
+    assert_eq!(list["items"][0]["id"], id);
     a_relay.stop().await;
     server.abort();
 }

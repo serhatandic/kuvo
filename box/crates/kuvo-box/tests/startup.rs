@@ -137,6 +137,58 @@ fn health_answers_before_attachments_are_swept() {
     assert_eq!(answer(&record, "kuvo/info").0, 200);
 }
 
+/// A conversation larger than the old whole-read limit is read in batches, so it
+/// neither keeps unrelated orphans nor loses the files it references.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn an_oversized_transcript_does_not_keep_an_unrelated_orphan_attachment() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    let kept = home.join("attachments/ses_kept/copy/notes.txt");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, b"kept").unwrap();
+    let orphan = home.join("attachments/ses_zgone");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("picture.png"), b"png").unwrap();
+    put(&home, "agents/sessions/ses_big/session.json", json!({"id":"ses_big"}));
+    let long = "x".repeat(2 * 1024 * 1024);
+    let mut transcript = String::from("[");
+    for i in 0..17 {
+        if i > 0 {
+            transcript.push(',');
+        }
+        if i == 8 {
+            let row = json!({
+                "id":"msg_ref","type":"user","text":long,
+                "metadata":{"kuvo":{"parts":{"words":"Read","paths":[kept]}}}
+            });
+            transcript.push_str(&serde_json::to_string(&row).unwrap());
+        } else {
+            transcript.push_str(&format!(
+                r#"{{"id":"msg_{i}","type":"user","text":"{long}"}}"#
+            ));
+        }
+    }
+    transcript.push(']');
+    assert!(transcript.len() > 32 * 1024 * 1024);
+    let folder = home.join("agents/sessions/ses_big");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("messages.json"), transcript).unwrap();
+
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while orphan.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the unrelated orphan was never swept"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(&kept).unwrap(), b"kept");
+}
+
 /// The only surviving copy of a deleted parent's attachment reference moves from a
 /// branch to a new branch as the user branches and edits the first conversation.
 #[cfg(all(unix, debug_assertions))]

@@ -4,6 +4,7 @@
 use super::{Command, Service, State};
 use crate::{
     accounts::{AgentKind, Provider},
+    catalog::Model,
     inbox::Input,
     session::ModelRef,
     session_store::MessageOrder,
@@ -156,23 +157,11 @@ impl Service {
         let Ok(_account) = entry.admission() else {
             return true;
         };
-        let model_id = match provider.kind {
-            AgentKind::Claude => "haiku".to_owned(),
-            AgentKind::Codex => {
-                let Ok(models) = entry.agent.models(false).await else {
-                    return true;
-                };
-                let Some(model) = models.models.into_iter().find(|model| {
-                    !model.hidden
-                        && !model.retiring
-                        && !model.provisional
-                        && (model.id.ends_with("-mini") || model.id.contains("-mini-"))
-                }) else {
-                    return true;
-                };
-                model.id
-            }
-            _ => return true,
+        let Ok(models) = entry.agent.choice_models().await else {
+            return true;
+        };
+        let Some(model_id) = cheap_model(provider.kind, provider_id, &models.models) else {
+            return true;
         };
         let model = ModelRef {
             provider: provider_id.to_owned(),
@@ -223,6 +212,49 @@ impl Service {
         }
         !matches!(entry.agent.generate(&prompt, Some(&model)).await, Ok(answer) if answer.trim() == "DEFER")
     }
+}
+
+/// The cheapest model that can decide a routine wake, from the models its provider lists.
+/// None when no such model is listed, so the wake stays full.
+pub(super) fn cheap_model(kind: AgentKind, provider_id: &str, models: &[Model]) -> Option<String> {
+    let tokens: &[&str] = match kind {
+        AgentKind::Claude => &["haiku"],
+        AgentKind::Codex => &["mini", "nano", "small"],
+        AgentKind::Cursor => &["mini", "flash", "haiku", "small", "nano"],
+        AgentKind::Grok => &["mini", "flash", "haiku", "small", "nano"],
+        AgentKind::Antigravity => &["flash", "mini", "haiku", "small", "nano"],
+        AgentKind::OpenCode => &["mini", "flash", "haiku", "small", "nano"],
+    };
+    let prefix = format!("{provider_id}/");
+    for token in tokens {
+        for model in models {
+            if model.hidden || model.retiring {
+                continue;
+            }
+            let id = if kind == AgentKind::OpenCode {
+                if let Some(id) = model.id.strip_prefix(&prefix) {
+                    id
+                } else if model.id.contains('/') {
+                    continue;
+                } else {
+                    model.id.as_str()
+                }
+            } else {
+                model.id.as_str()
+            };
+            if id.is_empty() || id == "default" {
+                continue;
+            }
+            let haystack = format!("{id} {}", model.name).to_ascii_lowercase();
+            if haystack
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == *token)
+            {
+                return Some(id.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Only a few recent words and tool inputs/results, never the whole context or reasoning.
@@ -287,4 +319,167 @@ fn append(result: &mut String, label: &str, text: &str) {
     result.push_str(": ");
     result.push_str(&text[..end]);
     result.push('\n');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(id: &str, name: &str) -> Model {
+        Model {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn each_provider_picks_its_cheapest_listed_model() {
+        for (kind, provider, models, expected) in [
+            (
+                AgentKind::Claude,
+                "claude-code",
+                vec![
+                    listed("opus", "Opus"),
+                    listed("sonnet", "Sonnet"),
+                    listed("haiku", "Haiku"),
+                ],
+                "haiku",
+            ),
+            (
+                AgentKind::Codex,
+                "codex-cli",
+                vec![
+                    listed("gpt-5.4", "GPT-5.4"),
+                    listed("gpt-5.4-mini", "GPT-5.4 mini"),
+                ],
+                "gpt-5.4-mini",
+            ),
+            (
+                AgentKind::Cursor,
+                "cursor",
+                vec![
+                    listed("grok-4.7", "Grok 4.7"),
+                    listed("gpt-5-mini", "GPT-5 mini"),
+                ],
+                "gpt-5-mini",
+            ),
+            (
+                AgentKind::Grok,
+                "grok-cli",
+                vec![
+                    listed("grok-5", "Grok 5"),
+                    listed("grok-5-mini", "Grok 5 mini"),
+                ],
+                "grok-5-mini",
+            ),
+            (
+                AgentKind::Antigravity,
+                "antigravity",
+                vec![
+                    listed("gemini-4-neon", "Gemini 4 Neon"),
+                    listed("gemini-3.6-flash", "Gemini 3.6 Flash"),
+                ],
+                "gemini-3.6-flash",
+            ),
+            (
+                AgentKind::OpenCode,
+                "opencode-go",
+                vec![
+                    listed("opencode-go/glm-5.2", "GLM 5.2"),
+                    listed("anthropic/claude-haiku-4-5", "Claude Haiku 4.5"),
+                    listed("opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+                ],
+                "deepseek-v4.1-flash",
+            ),
+        ] {
+            assert_eq!(
+                cheap_model(kind, provider, &models).as_deref(),
+                Some(expected),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_cheap_model_found_wakes_in_full() {
+        for (kind, provider, models) in [
+            (
+                AgentKind::Claude,
+                "claude-code",
+                vec![listed("opus", "Opus"), listed("sonnet", "Sonnet")],
+            ),
+            (
+                AgentKind::Codex,
+                "codex-cli",
+                vec![listed("gpt-5.4", "GPT-5.4")],
+            ),
+            (
+                AgentKind::Cursor,
+                "cursor",
+                vec![listed("grok-4.7", "Grok 4.7")],
+            ),
+            (
+                AgentKind::Grok,
+                "grok-cli",
+                vec![listed("grok-5", "Grok 5")],
+            ),
+            (
+                AgentKind::Antigravity,
+                "antigravity",
+                vec![listed("gemini-4-neon", "Gemini 4 Neon")],
+            ),
+            (
+                AgentKind::OpenCode,
+                "opencode-go",
+                vec![listed("opencode-go/glm-5.2", "GLM 5.2")],
+            ),
+        ] {
+            assert_eq!(cheap_model(kind, provider, &models), None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_retiring_and_other_providers_cheap_models_are_ignored() {
+        let hidden = Model {
+            hidden: true,
+            ..listed("gpt-5.4-mini", "GPT-5.4 mini")
+        };
+        let retiring = Model {
+            retiring: true,
+            ..listed("gpt-5.4-mini", "GPT-5.4 mini")
+        };
+        assert_eq!(cheap_model(AgentKind::Codex, "codex-cli", &[hidden, retiring]), None);
+        let other = listed("anthropic/claude-haiku-4-5", "Claude Haiku 4.5");
+        assert_eq!(cheap_model(AgentKind::OpenCode, "opencode-go", &[other]), None);
+        // "gemini" contains "mini", but isn't a mini model.
+        let gemini = listed("gemini-4-neon", "Gemini 4 Neon");
+        assert_eq!(cheap_model(AgentKind::Antigravity, "antigravity", &[gemini]), None);
+    }
+
+    #[test]
+    fn fast_composer_and_free_models_are_not_cheap_picks() {
+        for (kind, provider, models) in [
+            (
+                AgentKind::Cursor,
+                "cursor",
+                vec![
+                    listed("cursor-fast", "Cursor Fast"),
+                    listed("composer-2.5", "Composer 2.5"),
+                ],
+            ),
+            (
+                AgentKind::Grok,
+                "grok-cli",
+                vec![listed("grok-code-fast-1", "Grok Code Fast 1")],
+            ),
+            (
+                AgentKind::OpenCode,
+                "opencode",
+                vec![listed("opencode/free", "Free")],
+            ),
+        ] {
+            assert_eq!(cheap_model(kind, provider, &models), None, "{kind:?}");
+        }
+    }
 }

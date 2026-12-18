@@ -1,7 +1,7 @@
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window, div, px};
 use kuvo_ui::{
     ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, StyledType, TypeSize, column, column_row,
-    pressable_column_row, pressable_column_row_of, selectable_column_row,
+    pressable_column_row, pressable_column_row_of, selectable_column_row, selectable_column_row_of,
     theme::{radius, space},
 };
 
@@ -15,6 +15,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("Column rows: an account's limits", limits(cx), cx),
             section("Rows to pick one from: the selected one keeps its fill, under the pointer too", picked(cx), cx),
             section("Tall rows that open, with a share bar, and their sessions under them", usage(cx), cx),
+            section("Dense rows for a tree, and large rows with a thumbnail", forms(cx), cx),
             section("A list that scrolls, and a table that scrolls sideways", scrolling(cx), cx),
         ],
         cx,
@@ -103,6 +104,53 @@ fn usage(cx: &App) -> impl IntoElement {
         .child(session("t-mira-2", "Weekly report", "$9.40", "2.6M", "84%"))
         .child(tall("t-web", IconName::Folder, "web", 0.42, "$17.31", "4.9M", "79%"))
         .child(tall("t-box", IconName::Computer, "Studio", 0.12, "$4.88", "1.2M", "62%"))
+}
+
+fn forms(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let dense = |id: &'static str, name: &'static str, icon: IconName, selected: bool, depth: f32| {
+        selectable_column_row_of(id, ColumnRowHeight::Dense, selected, cx)
+            .w_full()
+            .pl(space::S2 + px(14. * depth))
+            .pr(space::S2)
+            .child(Icon::new(icon).size(IconSize::XSmall).color(c.text_faint))
+            .child(div().min_w_0().truncate().text_color(if selected { c.text } else { c.text_muted }).child(name))
+    };
+    let large = |id: &'static str, name: &'static str, source: &'static str, when: &'static str| {
+        pressable_column_row_of(id, ColumnRowHeight::Large, cx)
+            .child(
+                div()
+                    .w(px(48.))
+                    .h(px(34.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .bg(c.element)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(IconName::Image).size(IconSize::Nav).color(c.text_faint)),
+            )
+            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+            .child(column(px(124.), ColumnAlign::Start).text_ui(TypeSize::Caption).text_color(c.text_muted).child(source))
+            .child(column(px(74.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(c.text_faint).child(when))
+    };
+    let card = |child: gpui::Div| {
+        div().flex_1().min_w_0().rounded(radius::CARD).border_1().border_color(c.border).bg(c.card).p(space::S2).flex().flex_col().child(child)
+    };
+    div()
+        .flex()
+        .gap(space::S6)
+        .items_start()
+        .child(card(div().flex().flex_col().child(dense("t-tree-selected", "components", IconName::Folder, true, 1.)).child(dense("t-tree-file", "SignupForm.tsx", IconName::File, false, 2.))))
+        .child(
+            card(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(large("t-large-1", "Hero Dusk Coastline.png", "Mira", "14m ago"))
+                    .child(large("t-large-2", "Q4 Board Brief.pdf", "Scribe", "38m ago")),
+            ),
+        )
 }
 
 fn scrolling(cx: &App) -> impl IntoElement {

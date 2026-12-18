@@ -2,6 +2,7 @@
 //! Nothing downloads or starts until Cursor is set up or used.
 
 pub mod bun;
+mod generate;
 pub(crate) mod projection;
 mod thread;
 mod worker;
@@ -467,6 +468,18 @@ impl Agent for Cursor {
 
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
         Box::pin(self.shared.catalog(refresh))
+    }
+
+    fn can_generate(&self) -> bool {
+        true
+    }
+
+    fn generate<'a>(
+        &'a self,
+        prompt: &'a str,
+        model: Option<&'a ModelRef>,
+    ) -> AdapterCall<'a, String> {
+        Box::pin(generate::answer(self.shared.clone(), prompt, model))
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {

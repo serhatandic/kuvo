@@ -68,6 +68,7 @@ struct Script {
     continuity: bool,
     closed: Vec<String>,
     instructions: Vec<String>,
+    models: Option<Vec<kuvo_agents::catalog::Model>>,
     judgment: Option<String>,
     judgment_wait: bool,
     judgment_started: Arc<Notify>,
@@ -99,6 +100,7 @@ fn script() -> Shared {
         continuity: false,
         closed: Vec::new(),
         instructions: Vec::new(),
+        models: None,
         judgment: None,
         judgment_wait: false,
         judgment_started: Arc::new(Notify::new()),
@@ -150,7 +152,27 @@ impl Agent for StandAgent {
     }
 
     fn models(&self, _: bool) -> AdapterCall<'_, Models> {
-        let models = self.0.lock().unwrap().judgment.is_some().then(|| kuvo_agents::catalog::Model {id: "stand-mini".into(), ..Default::default()}).into_iter().collect();
+        let models = {
+            let script = self.0.lock().unwrap();
+            match &script.models {
+                Some(models) => models.clone(),
+                None if script.judgment.is_some() => {
+                    let mut models = vec![kuvo_agents::catalog::Model {
+                        id: "stand-mini".into(),
+                        ..Default::default()
+                    }];
+                    if self.1 == AgentKind::Claude {
+                        models.push(kuvo_agents::catalog::Model {
+                            id: "haiku".into(),
+                            name: "Haiku".into(),
+                            ..Default::default()
+                        });
+                    }
+                    models
+                }
+                None => Vec::new(),
+            }
+        };
         Box::pin(async move { Ok(Models { models, ..Default::default() }) })
     }
 
@@ -3335,8 +3357,211 @@ async fn a_small_pass_timeout_fails_open_and_user_messages_never_wait_for_it() {
     assert!(case.inbox(&other).await.is_empty());
 }
 
-// Only Claude Code and Codex have a stateless generation adapter; other makers take
-// the ordinary batch (the routine_news_due_together case covers that fallback).
+fn provider_for(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "claude-code",
+        AgentKind::Codex => "codex-cli",
+        AgentKind::Cursor => "cursor",
+        AgentKind::Grok => "grok-cli",
+        AgentKind::Antigravity => "antigravity",
+        AgentKind::OpenCode => "opencode-go",
+    }
+}
+
+fn model(id: &str, name: &str) -> kuvo_agents::catalog::Model {
+    kuvo_agents::catalog::Model {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+fn sample_models(kind: AgentKind) -> (Vec<kuvo_agents::catalog::Model>, &'static str) {
+    match kind {
+        AgentKind::Claude => (
+            vec![
+                model("opus", "Opus"),
+                model("sonnet", "Sonnet"),
+                model("haiku", "Haiku"),
+            ],
+            "haiku",
+        ),
+        AgentKind::Codex => (
+            vec![
+                model("gpt-5.4", "GPT-5.4"),
+                model("gpt-5.4-mini", "GPT-5.4 mini"),
+            ],
+            "gpt-5.4-mini",
+        ),
+        AgentKind::Cursor => (
+            vec![
+                model("grok-4.7", "Grok 4.7"),
+                model("gpt-5-mini", "GPT-5 mini"),
+            ],
+            "gpt-5-mini",
+        ),
+        AgentKind::Grok => (
+            vec![
+                model("grok-5", "Grok 5"),
+                model("grok-5-mini", "Grok 5 mini"),
+            ],
+            "grok-5-mini",
+        ),
+        AgentKind::Antigravity => (
+            vec![
+                model("gemini-4-neon", "Gemini 4 Neon"),
+                model("gemini-3.6-flash", "Gemini 3.6 Flash"),
+            ],
+            "gemini-3.6-flash",
+        ),
+        AgentKind::OpenCode => (
+            vec![
+                model("opencode-go/glm-5.2", "GLM 5.2"),
+                model("opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+            ],
+            "deepseek-v4.1-flash",
+        ),
+    }
+}
+
+fn expensive_models(kind: AgentKind) -> Vec<kuvo_agents::catalog::Model> {
+    match kind {
+        AgentKind::Claude => vec![model("opus", "Opus"), model("sonnet", "Sonnet")],
+        AgentKind::Codex => vec![model("gpt-5.4", "GPT-5.4")],
+        AgentKind::Cursor => vec![model("grok-4.7", "Grok 4.7")],
+        AgentKind::Grok => vec![model("grok-5", "Grok 5")],
+        AgentKind::Antigravity => vec![model("gemini-4-neon", "Gemini 4 Neon")],
+        AgentKind::OpenCode => vec![model("opencode-go/glm-5.2", "GLM 5.2")],
+    }
+}
+
+fn routine_input(id: &str, text: &str) -> Input {
+    let mut input = Input::new(id.into(), text.into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"due"}}}).as_object().cloned();
+    input
+}
+
+#[tokio::test]
+async fn every_provider_declines_a_routine_wake_with_its_cheapest_model() {
+    for kind in AgentKind::ALL {
+        let case = Case::new_on(kind).await;
+        let session = case.create_on("ses_small_defer", provider_for(kind));
+        let (models, expected) = sample_models(kind);
+        case.with(|script| {
+            script.models = Some(models);
+            script.judgment = Some("DEFER".into());
+        });
+        let mut changes = case.store.line_changes();
+        case.runs
+            .prompt(session.clone(), routine_input("msg_defer", "Routine result already known"), None)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if case.inbox(&session).await.iter().any(|input| input.metadata.as_ref().is_some_and(|m| m["kuvo"]["routineDeferred"] == true)) { break; }
+                changes.changed().await.unwrap();
+            }
+        }).await.unwrap_or_else(|_| panic!("{kind:?} never deferred the news"));
+        assert!(case.runs().is_empty(), "{kind:?} woke for deferred news: {:?}", case.runs());
+        let judged = case.with(|script| script.judged.clone());
+        assert_eq!(judged.len(), 1, "{kind:?}");
+        assert_eq!(judged[0].1, expected, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_provider_wakes_when_its_small_pass_accepts() {
+    for kind in AgentKind::ALL {
+        let mut case = Case::new_on(kind).await;
+        let session = case.create_on("ses_small_wake", provider_for(kind));
+        let (models, expected) = sample_models(kind);
+        case.with(|script| {
+            script.models = Some(models);
+            script.judgment = Some("WAKE".into());
+        });
+        case.runs
+            .prompt(session.clone(), routine_input("msg_wake", "Routine result needs a turn"), None)
+            .await
+            .unwrap();
+        case.settled(&session, 1).await;
+        assert_eq!(case.runs(), ["Routine result needs a turn"], "{kind:?}");
+        let judged = case.with(|script| script.judged.clone());
+        assert_eq!(judged.len(), 1, "{kind:?}");
+        assert_eq!(judged[0].1, expected, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_provider_wakes_in_full_without_a_cheap_model_or_when_the_call_fails() {
+    for kind in AgentKind::ALL {
+        let mut case = Case::new_on(kind).await;
+        let session = case.create_on("ses_small_none", provider_for(kind));
+        case.with(|script| {
+            script.models = Some(expensive_models(kind));
+            script.judgment = Some("DEFER".into());
+        });
+        case.runs
+            .prompt(session.clone(), routine_input("msg_none", "Result without cheap model"), None)
+            .await
+            .unwrap();
+        case.settled(&session, 1).await;
+        assert_eq!(case.runs(), ["Result without cheap model"], "{kind:?}");
+        assert!(case.with(|script| script.judged.is_empty()), "{kind:?} called no model");
+
+        let mut case = Case::new_on(kind).await;
+        let session = case.create_on("ses_small_error", provider_for(kind));
+        let (models, expected) = sample_models(kind);
+        case.with(|script| {
+            script.models = Some(models);
+            script.judgment = Some("ERROR".into());
+        });
+        case.runs
+            .prompt(session.clone(), routine_input("msg_error", "Result despite failed call"), None)
+            .await
+            .unwrap();
+        case.settled(&session, 1).await;
+        assert_eq!(case.runs(), ["Result despite failed call"], "{kind:?}");
+        let judged = case.with(|script| script.judged.clone());
+        assert_eq!(judged.len(), 1, "{kind:?}");
+        assert_eq!(judged[0].1, expected, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn providers_with_only_fast_composer_or_free_models_wake_in_full() {
+    for (kind, models) in [
+        (
+            AgentKind::Cursor,
+            vec![
+                model("cursor-fast", "Cursor Fast"),
+                model("composer-2.5", "Composer 2.5"),
+            ],
+        ),
+        (
+            AgentKind::Grok,
+            vec![model("grok-code-fast-1", "Grok Code Fast 1")],
+        ),
+        (
+            AgentKind::OpenCode,
+            vec![model("opencode-go/free", "Free")],
+        ),
+    ] {
+        let mut case = Case::new_on(kind).await;
+        let session = case.create_on("ses_small_not_cheap", provider_for(kind));
+        case.with(|script| {
+            script.models = Some(models);
+            script.judgment = Some("DEFER".into());
+        });
+        case.runs
+            .prompt(session.clone(), routine_input("msg_not_cheap", "Result with no safe cheap model"), None)
+            .await
+            .unwrap();
+        case.settled(&session, 1).await;
+        assert_eq!(case.runs(), ["Result with no safe cheap model"], "{kind:?}");
+        assert!(case.with(|script| script.judged.is_empty()), "{kind:?} called no model");
+    }
+}
+
 #[tokio::test]
 async fn claude_small_pass_uses_haiku_and_still_wakes_when_it_says_so() {
     let mut case = Case::new_on(AgentKind::Claude).await;

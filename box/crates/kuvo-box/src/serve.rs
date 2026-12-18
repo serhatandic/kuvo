@@ -239,6 +239,7 @@ pub async fn run(
         bridge,
         &served,
         resident_agents.is_some(),
+        true,
     )
     .await?;
     stamp("peers started");
@@ -593,7 +594,10 @@ pub async fn run(
         },
     )
     .await?;
+    // (Sign-ins under way, as Chief's getting-started checklist shows them.)
+    let signing_in = kuvo_work::accounts::SigningIn::default();
     kuvo_work::accounts::SignIn::new(&home.join("run"), &work_queue)
+        .with_signing_in(signing_in.clone())
         .with_engine(engine.clone())
         .with_limits(limits.clone())
         .with_name({
@@ -645,7 +649,6 @@ pub async fn run(
     };
     let analytics_follow = analytics.as_ref().map(|analytics| {
         analytics::register(analytics.clone(), setup_routes.clone(), &mut routes);
-        analytics::updates(home, analytics);
         analytics::inventory(analytics, &setup_routes, home, agent_shutdown.clone());
         analytics::follow_computers(analytics.clone(), peers.reader());
         analytics::follow(analytics.clone(), setup_routes.clone())
@@ -860,6 +863,7 @@ pub async fn run(
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
     );
     bots.set_vault(vault.clone());
+    bots.set_signing_in(signing_in);
     bots.register(&mut routes, Some(resident_marketplace.service.clone()));
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
@@ -1524,7 +1528,8 @@ pub async fn run(
     let finishing = setup.handle();
     if let Some(analytics) = &analytics {
         steps.push(("server", std::time::Instant::now()));
-        analytics::started(analytics, &steps, began);
+        let process_began = *crate::PROCESS_STARTED.get().unwrap_or(&began);
+        analytics::started(analytics, &steps, began, process_began);
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");

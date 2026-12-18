@@ -3,7 +3,7 @@
 //! only shows what it found, what is picked, and where a name clash needs a choice.
 
 use super::*;
-use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportFailed, ImportPick, ImportResult, ImportSkipped, ImportSkill, SkillImport};
+use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportFailed, ImportPick, ImportResult, ImportSkipped, ImportSkill, ImportState, SkillImport};
 use kuvo_ui::{Modal, ModalWidth, Segment, Segmented, icon::Mark, small::Checkbox};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,7 @@ pub(super) struct ImportDialog {
     copied: Vec<ImportCopied>,
     skipped: Vec<ImportSkipped>,
     not_copied: Vec<ImportFailed>,
+    not_tried: Vec<ImportSkipped>,
 }
 
 impl ImportDialog {
@@ -49,6 +50,7 @@ impl ImportDialog {
             copied: Vec::new(),
             skipped: Vec::new(),
             not_copied: Vec::new(),
+            not_tried: Vec::new(),
         }
     }
 
@@ -141,32 +143,31 @@ impl ImportDialog {
     }
 
     fn skills(&self, source: &ImportAgent, cx: &Context<MarketplaceView>) -> AnyElement {
-        let rows: Vec<AnyElement> = source
-            .skills
-            .iter()
-            .map(|skill| {
-                let key: Key = (source.id.clone(), skill.id.clone());
-                let id = SharedString::from(format!("pick-{}-{}", key.0, skill.id));
-                let checked = self.picked.contains(&key);
-                let toggle_key = key.clone();
-                let check = Checkbox::new(id, checked).label(skill.name.clone()).on_change(cx.processor(move |view, on: bool, _, cx| {
-                    if let Some(dialog) = &mut view.import {
-                        if on {
-                            dialog.picked.insert(toggle_key.clone());
-                        } else {
-                            dialog.picked.remove(&toggle_key);
-                            dialog.choices.remove(&toggle_key);
-                        }
-                        cx.notify();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for skill in &source.skills {
+            let key: Key = (source.id.clone(), skill.id.clone());
+            let id = SharedString::from(format!("pick-{}-{}", key.0, skill.id));
+            let checked = self.picked.contains(&key);
+            let toggle_key = key.clone();
+            let check = Checkbox::new(id, checked).label(skill.name.clone()).on_change(cx.processor(move |view, on: bool, _, cx| {
+                if let Some(dialog) = &mut view.import {
+                    if on {
+                        dialog.picked.insert(toggle_key.clone());
+                    } else {
+                        dialog.picked.remove(&toggle_key);
+                        dialog.choices.remove(&toggle_key);
                     }
-                }));
-                let status = if skill.clash {
-                    Some("Name taken")
-                } else if skill.synced {
-                    Some("Synced")
-                } else {
-                    None
-                };
+                    cx.notify();
+                }
+            }));
+            let status = if skill.clash {
+                Some("Name taken")
+            } else if skill.synced {
+                Some("Synced")
+            } else {
+                None
+            };
+            rows.push(
                 div()
                     .flex()
                     .flex_none()
@@ -182,9 +183,32 @@ impl ImportDialog {
                             .child(div().min_w_0().child(check))
                             .when_some(status, |row, label| row.child(div().flex_none().child(caption(label, cx)))),
                     )
-                    .into_any_element()
-            })
-            .collect();
+                    .into_any_element(),
+            );
+        }
+        for blocked in &source.blocked {
+            let id = SharedString::from(format!("pick-{}-{}", source.id, blocked.name));
+            let check = Checkbox::new(id, false).label(blocked.name.clone()).disabled(true);
+            let selector = format!("import-reason-{}-{}", source.id, blocked.name);
+            rows.push(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .gap(space::S1)
+                    .py(space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(space::S3)
+                            .child(div().min_w_0().child(check))
+                            .child(div().debug_selector(move || selector.clone()).flex_none().child(caption(blocked_reason(blocked.state), cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
         div().flex().flex_col().flex_none().children(rows).into_any_element()
     }
 
@@ -193,9 +217,9 @@ impl ImportDialog {
         let mut pane = div().flex_1().min_w_0().pl(space::S5);
         for source in &self.agents {
             let open = self.open.as_deref() == Some(source.id.as_str());
-            let empty = source.skills.is_empty();
+            let empty = source.skills.is_empty() && source.blocked.is_empty();
             let count = self.picked.iter().filter(|key| key.0 == source.id).count();
-            let total = source.skills.len();
+            let total = source.skills.len() + source.blocked.len();
             let detail = if empty {
                 "None".to_owned()
             } else if count > 0 {
@@ -332,6 +356,16 @@ impl ImportDialog {
     }
 }
 
+fn blocked_reason(state: ImportState) -> &'static str {
+    match state {
+        ImportState::Linked => "Linked folder",
+        ImportState::TooLarge => "Too large to import",
+        ImportState::ContainsLink => "Contains a link",
+        ImportState::Unreadable => "Folder can’t be read",
+        ImportState::Unknown => "Can’t import",
+    }
+}
+
 fn caption<T: Into<SharedString>>(text: T, cx: &App) -> impl IntoElement + use<T> {
     div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(text.into())
 }
@@ -406,6 +440,19 @@ fn receipt(dialog: &ImportDialog, cx: &App) -> AnyElement {
                 .end_slot(caption("Not added", cx)),
         );
     }
+    for (index, entry) in dialog.not_tried.iter().enumerate() {
+        if !first {
+            rows = rows.child(Divider::horizontal());
+        }
+        first = false;
+        rows = rows.child(
+            ListRow::new(SharedString::from(format!("import-not-tried-{index}")), entry.name.clone())
+                .spacing(RowSpacing::Dense)
+                .muted(true)
+                .start_slot(mark(&entry.agent))
+                .end_slot(caption("Not tried", cx)),
+        );
+    }
     rows.into_any_element()
 }
 
@@ -446,7 +493,7 @@ impl MarketplaceView {
         let Some(dialog) = &mut self.import else { return };
         match result {
             Ok(scan) if scan.has_skills() => {
-                let open = scan.agents.iter().find(|agent| !agent.skills.is_empty()).map(|agent| agent.id.clone());
+                let open = scan.agents.iter().find(|agent| !agent.skills.is_empty() || !agent.blocked.is_empty()).map(|agent| agent.id.clone());
                 dialog.agents = scan.agents;
                 dialog.open = open;
                 dialog.step = Step::Pick;
@@ -494,6 +541,7 @@ impl MarketplaceView {
                     dialog.copied = done.copied;
                     dialog.skipped = done.skipped;
                     dialog.not_copied = done.failed;
+                    dialog.not_tried = done.not_tried;
                     dialog.failed = None;
                     refresh = true;
                 }

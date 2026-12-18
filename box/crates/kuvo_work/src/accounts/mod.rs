@@ -8,9 +8,11 @@ mod provider_reads;
 mod providers;
 mod returns;
 mod sign_in;
+mod under_way;
 
 pub(crate) use account_facts::WORK_QUEUE;
 pub use sign_in::SignIn;
+pub use under_way::SigningIn;
 pub(crate) use sign_in::owner;
 
 /// What the sign-in routes answer: Settings › Accounts in one read.

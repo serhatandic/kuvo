@@ -573,6 +573,15 @@ test("relay browser pictures keep their size and frame limit alongside a local v
   assert.ok((await view.until(m => m.id === 2)).result);
   await resize(400,160);
   await settled(400,160);
+  // The local viewer's first frame can still belong to the page surface from
+  // before its own resize. Wait for its size once, then require stable frames.
+  let first;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    first = dimensions((await view.until(m => m.binary)).binary);
+    view.send({method:"Kuvo.frameAck",params:{frameId:first.frameId}});
+    if (first.width === 1200 && first.height === 480) break;
+  }
+  assert.deepEqual([first.width,first.height],[1200,480]);
   for (let i = 0; i < 3; i++) {
     const picture = dimensions((await view.until(m => m.binary)).binary);
     assert.deepEqual([picture.width,picture.height],[1200,480]);

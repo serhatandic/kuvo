@@ -95,6 +95,7 @@ timers! {
     VaultSshAgents => "vault.ssh-agents",
     SkillsDaily => "skills.daily",
     SkillsShare => "skills.share",
+    SkillsUpdateCheck => "skills.update-check",
     UsagePeerHeartbeat => "usage.peer-deadline",
     UsageHistoryDeadline => "usage.history-peer-deadline",
     UsageClientDemand => "usage.client-demand",

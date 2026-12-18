@@ -661,24 +661,35 @@ impl BotsView {
         let wait = self.held_reads.remove(&name);
         #[cfg(not(feature = "stand-in"))]
         let wait: Option<async_channel::Receiver<()>> = None;
-        if !self.live && wait.is_none() {
-            let done = work(&client);
-            then(self, done, cx);
-            self.rebuild(cx);
+        if let Some(wait) = wait {
+            // (A read held for the test to let through: the stand-in answers at once, and the
+            // answer waits for it.)
+            let task = cx.spawn(async move |this, cx| {
+                let done = work(&client);
+                let _ = wait.recv().await;
+                this.update(cx, |this, cx| {
+                    then(this, done, cx);
+                    this.rebuild(cx);
+                })
+                .ok();
+            });
+            self.tasks.insert(name, task);
             return;
         }
-        let task = cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            if let Some(wait) = wait {
-                let _ = wait.recv().await;
-            }
-            this.update(cx, |this, cx| {
+        let live = self.live;
+        let started = crate::live::run(
+            self,
+            live,
+            cx,
+            move || work(&client),
+            move |this, done, cx| {
                 then(this, done, cx);
                 this.rebuild(cx);
-            })
-            .ok();
-        });
-        self.tasks.insert(name, task);
+            },
+        );
+        if let Some(task) = started.into_task() {
+            self.tasks.insert(name, task);
+        }
     }
 
     // MARK: What's shown

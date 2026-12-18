@@ -1,0 +1,538 @@
+//! The sidebar session lists and the landing view where a new session starts.
+
+use super::*;
+
+impl Workspace {
+    pub fn is_landing(&self) -> bool {
+        matches!(self.open, Open::Landing)
+    }
+
+    pub fn landing(&self) -> &Entity<Composer> {
+        &self.landing
+    }
+
+    /// The session open, if one is.
+    pub fn opened(&self) -> Option<&str> {
+        match &self.open {
+            Open::Conversation { session, .. } => Some(session),
+            Open::Landing => None,
+        }
+    }
+
+    pub fn conversation(&self) -> Option<&Entity<ConversationView>> {
+        match &self.open {
+            Open::Conversation { view, .. } => Some(view),
+            Open::Landing => None,
+        }
+    }
+
+    pub fn is_collapsed(&self, project: &str) -> bool {
+        self.collapsed.contains(project)
+    }
+
+    pub fn toggle_project(&mut self, project: &str, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(project) {
+            self.collapsed.insert(project.to_owned());
+        }
+        self.prune_session_popover(cx);
+        cx.notify();
+    }
+
+    pub fn shows_all_chats(&self) -> bool {
+        self.all_chats
+    }
+
+    /// "Show more" under a project's list, or "Show fewer" where it's opened.
+    pub fn toggle_all(&mut self, project: &str, cx: &mut Context<Self>) {
+        if project != crate::sidebar::CHATS || self.listing.chats().is_some() {
+            return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
+        }
+        self.all_chats = !self.all_chats;
+        self.prune_session_popover(cx);
+        cx.notify();
+    }
+
+    /// The conversation open, a subagent that takes no messages as its box says: its note in the
+    /// composer's place, with the way to the conversation that started it.
+    pub(super) fn show_refuses(&self, cx: &mut Context<Self>) {
+        let Open::Conversation { view, session } = &self.open else { return };
+        let facts = self.listing.facts(session);
+        let refuses = facts.and_then(|facts| facts.messages.as_ref()).filter(|messages| messages.refused()).map(|messages| {
+            let parent = facts.and_then(|facts| facts.parent.clone()).map(|parent| {
+                let title = self.listing.facts(&parent).map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title()).to_owned();
+                let short = if title.chars().count() > 32 { format!("{}…", title.chars().take(31).collect::<String>().trim_end()) } else { title };
+                (parent, format!("“{short}”"))
+            });
+            crate::conversation::Refuses { note: messages.note.clone().unwrap_or_else(|| "This subagent takes no messages.".into()), parent }
+        });
+        view.update(cx, |view, cx| view.set_refuses(refuses, cx));
+    }
+
+    /// The current page of a project or Chats. A project row can still be in flight.
+    pub fn project_list(&self, project: &str) -> Option<&[String]> {
+        if let Some(page) = self.pages.get(project).and_then(|page| page.page.as_ref()) {
+            return Some(&page.sessions);
+        }
+        if project == crate::sidebar::CHATS {
+            return self.listing.chats().map(|list| list.shown.as_slice());
+        }
+        self.listing.projects().get(project).map(|listed| listed.shown.as_slice())
+    }
+
+    /// What "Show more" under a project adds next, as its box says; none once all show.
+    pub fn more_of(&self, project: &str) -> Option<&kuvo_box::sessions::ShowMore> {
+        match self.pages.get(project).and_then(|page| page.page.as_ref()) {
+            Some(page) => page.more.as_ref(),
+            None if project == crate::sidebar::CHATS => self.listing.chats().and_then(|list| list.more.as_ref()),
+            None => self.listing.projects().get(project).and_then(|listed| listed.more.as_ref()),
+        }
+    }
+
+    /// The size of the whole list, once its row has arrived.
+    pub fn total_of(&self, project: &str) -> Option<u64> {
+        match self.pages.get(project).and_then(|page| page.page.as_ref()) {
+            Some(page) => Some(page.total).filter(|total| *total > 0),
+            None if project == crate::sidebar::CHATS => self.listing.chats().map(|list| list.total),
+            None => self.listing.projects().get(project).map(|listed| listed.total),
+        }
+    }
+
+    /// Whether "Show more" opened a project's list further than it shows first.
+    pub fn shows_more(&self, project: &str) -> bool {
+        self.pages.contains_key(project)
+    }
+
+    /// Whether "Show more" under a project is on its way, and why the last one couldn't be shown.
+    pub fn paging(&self, project: &str) -> (bool, Option<&str>) {
+        self.pages.get(project).map_or((false, None), |page| (page.asking, page.failed.as_deref()))
+    }
+
+    /// "Show more": its list as far as the box's next page goes.
+    pub fn show_more(&mut self, project: &str, cx: &mut Context<Self>) {
+        let Some(more) = self.more_of(project).cloned() else { return };
+        let page = self.pages.entry(project.to_owned()).or_default();
+        if page.asking {
+            return;
+        }
+        page.cursor = more.cursor;
+        page.failed = None;
+        self.read_page(project, cx);
+    }
+
+    /// "Show fewer": its first sessions again.
+    pub fn show_fewer(&mut self, project: &str, cx: &mut Context<Self>) {
+        self.pages.remove(project);
+        self.prune_session_popover(cx);
+        cx.notify();
+    }
+
+    /// A project's page read from its box, with the cursor it was asked with (again as its list
+    /// changes); one asked again while it's on its way is read once more after it.
+    pub(super) fn read_page(&mut self, project: &str, cx: &mut Context<Self>) {
+        let Some(page) = self.pages.get_mut(project) else { return };
+        if page.asking {
+            page.again = true;
+            return;
+        }
+        page.asking = true;
+        page.again = false;
+        let key = project.to_owned();
+        let (client, cursor, project) = (self.client.clone(), page.cursor.clone(), project.to_owned());
+        let asked = (project.clone(), cursor.clone());
+        let work = move || client.session_page(&asked.0, &asked.1);
+        let done = move |this: &mut Self, result: kuvo_box::Result<kuvo_box::sessions::Page>, cx: &mut Context<Self>| {
+            let Some(page) = this.pages.get_mut(&project) else { return };
+            // (Asked with a cursor since given up: what it brought goes.)
+            if page.cursor != cursor {
+                page.asking = false;
+                return this.read_page(&project, cx);
+            }
+            page.asking = false;
+            match result {
+                Ok(read) => page.page = Some(read),
+                Err(error) => page.failed = Some(kuvo_box::accounts::said(&error)),
+            }
+            if page.again {
+                this.read_page(&project, cx);
+            }
+            this.prune_session_popover(cx);
+            cx.notify();
+        };
+        cx.notify();
+        if !self.live {
+            let result = work();
+            return done(self, result, cx);
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { work() }).await;
+            this.update(cx, |this, cx| done(this, result, cx)).ok();
+        });
+        if let Some(page) = self.pages.get_mut(&key) {
+            page._task = Some(task);
+        }
+    }
+
+    /// Marks the composer on screen now as the one shown: a bot's conversation's in Bots, the open
+    /// conversation's or the landing view's in Sessions, none elsewhere.
+    pub(super) fn show_composer_on_screen(&mut self, cx: &mut Context<Self>) {
+        let shown = match self.area {
+            Area::Bots => self.bot_chat().map(|(_, view)| view.read(cx).composer().clone()),
+            Area::Sessions => Some(self.conversation().map_or_else(|| self.landing.clone(), |view| view.read(cx).composer().clone())),
+            _ => None,
+        };
+        self.show_composer(shown.as_ref(), cx);
+    }
+
+    /// A session's composer reads its settings from the owner and sends through this box.
+    pub(super) fn composer_on(&mut self, session: &str, client: BoxClient, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
+        let named = self.computer_named(session, computer.as_deref(), cx);
+        let delivery = kuvo_box::queue::DeliveryBox::new(self.client.clone(), computer.clone());
+        // Its folder, where its project's own settings may add models to what's offered.
+        let folder = self.listing.facts(session).map(|facts| facts.directory.clone());
+        if let Some((composer, _)) = self.composers.get(session) {
+            let composer = composer.clone();
+            composer.update(cx, |composer, cx| {
+                composer.set_session_client(client, delivery);
+                composer.set_session_on(computer, named, cx);
+                if self.live && !composer.set_folder(folder, cx) {
+                    composer.read_models(cx);
+                }
+            });
+            return composer;
+        }
+        let live = self.live;
+        let composer = cx.new(|cx| Composer::in_folder(client, Target::Session { id: session.to_owned(), place: Where::Engine }, folder, live, cx));
+        let subscription = cx.subscribe_in(&composer, window, |this, _, event: &ComposerEvent, window, cx| this.composer_event(event, window, cx));
+        // Not on screen until its conversation opens.
+        let asked = self.computer_asked();
+        composer.update(cx, |composer, cx| {
+            composer.set_delivery_box(delivery);
+            composer.set_shown(false, cx);
+            composer.set_computer(asked, cx);
+            composer.set_session_on(computer, named, cx);
+        });
+        self.composers.insert(session.to_owned(), (composer.clone(), subscription));
+        composer
+    }
+
+    /// A new chat, in no project (the + at Chats): the new session's page, set to start there.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        self.landing_place = Some(StartIn::Chat);
+        self.landing_picked = true;
+        self.new_session(None, window, cx);
+    }
+
+    /// The landing view, for a new conversation in `project` (or the one picked last). A project's
+    /// sessions run on its computer: Runs on is set to it first (another computer's from its key in
+    /// the lists), and where that computer can't be picked now, nothing opens.
+    pub fn new_session(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        if let Some(project) = &project {
+            let computer = kuvo_box::sessions::project_elsewhere(project).map(|(on, _)| on.to_owned());
+            self.landing.update(cx, |composer, cx| composer.pick_computer(computer.clone(), cx));
+            if self.landing.read(cx).runs_on() != computer.as_deref() {
+                return;
+            }
+        }
+        self.area = Area::Sessions;
+        self.session_menu.active_popover = None;
+        self.session_menu.action_error = None;
+        self.record(Nav::Landing, cx);
+        if let Some(project) = project {
+            self.landing_place = Some(StartIn::Project(project));
+            self.landing_picked = true;
+        } else if !self.landing_picked {
+            // The newest project's of the computer it runs on, as it opens; it stays put while you write.
+            let on = self.landing.read(cx).runs_on().map(str::to_owned);
+            self.landing_place = Some(self.default_place_on(on.as_deref()));
+        }
+        let place = self.landing_place();
+        self.landing.update(cx, |composer, cx| composer.set_start(place, cx));
+        let landing = self.landing.clone();
+        self.show_composer(Some(&landing), cx);
+        // What's offered may have changed since it was last open (an account signed in elsewhere),
+        // or (another project) a new one there starts on another: read again, once.
+        // (And this computer's mode for a new one: the last picked, Full Access confirmed since.)
+        landing.update(cx, |composer, cx| {
+            composer.read_models(cx);
+            if composer.reads() {
+                composer.read_approval(cx);
+            }
+        });
+        self.open = Open::Landing;
+        self.place_panel(cx);
+        window.focus(&self.landing.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Marks `shown` as the composer on screen, and every other as not.
+    pub(super) fn show_composer(&mut self, shown: Option<&Entity<Composer>>, cx: &mut Context<Self>) {
+        let all: Vec<Entity<Composer>> = self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect();
+        for composer in all {
+            let on = shown == Some(&composer);
+            composer.update(cx, |composer, cx| composer.set_shown(on, cx));
+        }
+    }
+
+    /// Where a new conversation starts before one's picked: the newest project's, else a chat.
+    fn default_place(&self) -> StartIn {
+        match self.listing.start_project() {
+            Some(Some(project)) => StartIn::Project(project.to_owned()),
+            Some(None) => StartIn::Chat,
+            None if self.listing.is_read() => self.listing.sidebar().projects.first().map_or(StartIn::Chat, |group| StartIn::Project(group.directory.clone())),
+            None => StartIn::Chat,
+        }
+    }
+
+    /// Where a new one starts on a computer (none: this one) before one's picked: its newest
+    /// project as the lists have it, else a chat.
+    pub(super) fn default_place_on(&self, computer: Option<&str>) -> StartIn {
+        let Some(computer) = computer else { return self.default_place() };
+        self.landing_projects(Some(computer)).into_iter().next().map_or(StartIn::Chat, |(directory, _)| StartIn::Project(directory))
+    }
+
+    /// Where a new one set to start at `place` starts once `computer` (none: this one) is picked in
+    /// Runs on, where it can carry over: the same project where it's that computer's, else that
+    /// computer's project of the same name; a chat picked stays a chat. Never a folder of another
+    /// computer than the one it runs on.
+    fn same_place_on(&self, place: &StartIn, computer: Option<&str>) -> Option<StartIn> {
+        match place {
+            StartIn::Project(directory) => {
+                let projects = self.landing_projects(computer);
+                if projects.iter().any(|(key, _)| key == directory) {
+                    return Some(place.clone());
+                }
+                let name = self.project_name(directory);
+                projects.into_iter().find(|(_, other)| *other == name).map(|(key, _)| StartIn::Project(key))
+            }
+            // (One put there as it starts, back on the computer it's on: its own folder there.)
+            StartIn::Placed(placed) => (computer.is_none() && self.here_key() == Some(placed.from.as_str())).then(|| StartIn::Project(placed.source.clone())),
+            StartIn::Chat => self.landing_picked.then_some(StartIn::Chat),
+            StartIn::Side(_) => None,
+        }
+    }
+
+    /// This computer's key, as Runs on says it.
+    fn here_key(&self) -> Option<&str> {
+        self.runs_on.iter().find(|row| row.here).map(|row| row.computer.id.as_str())
+    }
+
+    /// The projects a new one can start in on a computer (none: this one), as the landing's
+    /// project menu lists them, and whether more of them are still being read: on another
+    /// computer, its own then this one's it has none of yet (put there as it starts), as this
+    /// computer's box lists them; until it has, or where it can't, its own as the lists have them.
+    pub fn landing_rows(&self, computer: Option<&str>) -> (Vec<StartRow>, bool) {
+        if let (Some(on), Some((listed, rows))) = (computer, &self.startable)
+            && listed == on
+        {
+            let rows = rows
+                .iter()
+                .map(|row| StartRow {
+                    place: row.start_in(on),
+                    name: row.name.clone(),
+                    from: (row.computer != on).then(|| self.runs_on.iter().find(|computer| computer.computer.id == row.computer).map(|computer| computer.computer.name.clone())).flatten(),
+                })
+                .collect();
+            return (rows, false);
+        }
+        let rows = self.landing_projects(computer).into_iter().map(|(directory, name)| StartRow { place: StartIn::Project(directory), name, from: None }).collect();
+        (rows, computer.is_some() && self.startable_read.is_some())
+    }
+
+    /// The name of where a new one starts, as the landing's project chip says it.
+    pub fn place_name(&self, place: &StartIn) -> String {
+        match place {
+            StartIn::Project(directory) => self.project_name(directory),
+            StartIn::Placed(placed) => self
+                .startable
+                .iter()
+                .flat_map(|(_, rows)| rows)
+                .find(|row| matches!(&row.start, kuvo_box::project_place::Start::Placed(listed) if listed == placed))
+                .map_or_else(|| self.project_name(&placed.source), |row| row.name.clone()),
+            StartIn::Chat | StartIn::Side(_) => "No project".to_owned(),
+        }
+    }
+
+    /// Reads what a new one can start in on `computer` (none: this one, whose lists say it).
+    fn read_startable(&mut self, computer: Option<String>, cx: &mut Context<Self>) {
+        self.startable = None;
+        self.startable_read = None;
+        let Some(computer) = computer else { return };
+        let client = self.client.clone();
+        if !self.live {
+            let read = client.startable(&computer).ok().flatten();
+            return self.take_startable(computer, read, cx);
+        }
+        let task = cx.background_executor().spawn({
+            let computer = computer.clone();
+            async move { client.startable(&computer).ok().flatten() }
+        });
+        self.startable_read = Some(cx.spawn(async move |this, cx| {
+            let read = task.await;
+            this.update(cx, |this, cx| this.take_startable(computer, read, cx)).ok();
+        }));
+    }
+
+    /// What a new one can start in on `computer`, as read: the project set before it was picked,
+    /// which it has none of, put there as it starts where it can be (and nothing else picked since).
+    fn take_startable(&mut self, computer: String, read: Option<Vec<Startable>>, cx: &mut Context<Self>) {
+        self.startable_read = None;
+        if self.landing.read(cx).runs_on() != Some(computer.as_str()) {
+            return;
+        }
+        let carry = self.carry.take().filter(|_| !self.landing_picked);
+        let place = carry.and_then(|(source, picked)| {
+            read.iter().flatten().find(|row| matches!(&row.start, kuvo_box::project_place::Start::Placed(placed) if placed.source == source)).map(|row| (row.start_in(&computer), picked))
+        });
+        self.startable = read.map(|rows| (computer, rows));
+        if let Some((place, picked)) = place {
+            self.landing_place = Some(place.clone());
+            self.landing_picked = picked;
+            self.place_panel(cx);
+            self.landing.update(cx, |composer, cx| {
+                composer.set_start(place, cx);
+                if composer.reads() {
+                    composer.read_models(cx);
+                } else {
+                    #[cfg(feature = "stand-in")]
+                    composer.read_at_once(cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    /// The projects a new one can start in on a computer (none: this one), newest first, by
+    /// their key in the lists and name.
+    pub fn landing_projects(&self, computer: Option<&str>) -> Vec<(String, String)> {
+        self.listing
+            .sidebar()
+            .projects
+            .iter()
+            .filter(|group| match (computer, kuvo_box::sessions::project_elsewhere(&group.directory)) {
+                (None, None) => !group.elsewhere,
+                (Some(computer), Some((on, _))) => group.elsewhere && on == computer,
+                _ => false,
+            })
+            .map(|group| (group.directory.clone(), group.name.clone()))
+            .collect()
+    }
+
+    /// Runs on, as the nearest box says it: the landing composer and New Bot offer it.
+    pub(super) fn take_runs_on(&mut self, rows: Vec<kuvo_box::models::RunsOnComputer>, cx: &mut Context<Self>) {
+        self.runs_on = rows.clone();
+        let now = self.now();
+        self.landing.update(cx, |composer, cx| composer.set_runs_on(rows.clone(), now, cx));
+        if let Some(view) = self.area_view(Area::Bots).cloned() {
+            view.update(cx, |view, cx| view.set_runs_on(rows, now, cx));
+        }
+        cx.notify();
+    }
+
+    /// Runs on, as the nearest box last said it.
+    pub fn runs_on(&self) -> &[kuvo_box::models::RunsOnComputer] {
+        &self.runs_on
+    }
+
+    pub fn landing_place(&self) -> StartIn {
+        self.landing_place.clone().unwrap_or_else(|| self.default_place())
+    }
+
+    pub fn pick_place(&mut self, place: StartIn, cx: &mut Context<Self>) {
+        self.landing_place = Some(place.clone());
+        self.landing_picked = true;
+        self.place_panel(cx);
+        self.landing.update(cx, |composer, cx| {
+            composer.set_start(place, cx);
+            composer.read_models(cx);
+        });
+        cx.notify();
+    }
+
+    /// A project's name, as the lists name it.
+    pub fn project_name(&self, directory: &str) -> String {
+        project_name(directory, self.listing.projects())
+    }
+
+    pub(super) fn composer_event(&mut self, event: &ComposerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ComposerEvent::Started { session, project, files, first, computer, .. } => {
+                self.started.insert(session.clone(), project.clone());
+                if let Some(computer) = computer {
+                    self.started_on.insert(session.clone(), computer.clone());
+                }
+                let client = self.client_for(session).unwrap_or_else(|| self.client.clone());
+                let composer = self.composer_on(session, client, computer.clone(), window, cx);
+                composer.update(cx, |composer, cx| {
+                    composer.queue_first(session, first.clone(), files.clone(), cx);
+                });
+                // Opened, unless you've gone to another conversation meanwhile, or started
+                // writing the next one.
+                let writing_next = !self.landing.read(cx).field().read(cx).text().trim().is_empty() || !self.landing.read(cx).attached().is_empty();
+                if self.is_landing() && !writing_next {
+                    self.open_session(session, window, cx);
+                } else if self.opened() != Some(session.as_str())
+                    && (composer.read(cx).field().read(cx).error().is_some()
+                        || !composer.read(cx).field().read(cx).text().is_empty()
+                        || !composer.read(cx).attached().is_empty())
+                {
+                    // You're elsewhere: what didn't go waits there, marked in the sidebar.
+                    self.unsent.insert(session.clone());
+                }
+            }
+            // Another computer picked in Runs on: a new one starts in that computer's own project
+            // of the one set (the same one, from a project's +, or the one of the same name), else
+            // where its lists say (its newest project, else a chat), with what it offers read there.
+            // One of this computer's projects that computer has none of is put there as it starts,
+            // once its list says it can be.
+            ComposerEvent::RunsOn(computer) => {
+                let was = self.landing_place();
+                self.carry = None;
+                let place = match self.same_place_on(&was, computer.as_deref()) {
+                    Some(place) => place,
+                    None => {
+                        let picked = std::mem::replace(&mut self.landing_picked, false);
+                        self.carry = match was {
+                            StartIn::Project(directory) if computer.is_some() && kuvo_box::sessions::project_elsewhere(&directory).is_none() => Some((directory, picked)),
+                            StartIn::Placed(placed) if computer.is_some() => Some((placed.source, picked)),
+                            _ => None,
+                        };
+                        self.default_place_on(computer.as_deref())
+                    }
+                };
+                self.landing_place = Some(place.clone());
+                self.place_panel(cx);
+                self.landing.update(cx, |composer, cx| {
+                    composer.set_start(place, cx);
+                    if composer.reads() {
+                        composer.read_models(cx);
+                        composer.read_approval(cx);
+                    } else {
+                        // (Tests and shots: read at once, as the app's reads would hand it.)
+                        #[cfg(feature = "stand-in")]
+                        composer.read_at_once(cx);
+                    }
+                });
+                self.read_startable(computer.clone(), cx);
+                cx.notify();
+            }
+            // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
+            // (Its composer knows its computer, a bot's on another before any list has it too.)
+            ComposerEvent::Accounts { session, computer } => self.open_accounts(session, computer.as_deref(), window, cx),
+            // (A group chat's composer is its chat's; what's on its way, its conversation's.)
+            ComposerEvent::Submitted | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
+        }
+    }
+
+    /// A model's Sign In (or Install, Add Key), from `session`'s composer or its side chat's: the
+    /// accounts of the computer it runs on (`computer`, by its key; none: as the lists say).
+    pub(super) fn open_accounts(&mut self, session: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let computer = computer.map(str::to_owned).or_else(|| self.listing.computer_of(session).map(|on| on.id.clone())).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
+        self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
+    }
+}

@@ -17,6 +17,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Directory,
+    Link,
+    Other,
+}
+
 /// Keep operations on direct children tied to one real directory. Unix uses
 /// descriptor-relative operations. Windows denies directory deletion and
 /// renaming for the lifetime of the handle.

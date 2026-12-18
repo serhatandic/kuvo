@@ -279,6 +279,8 @@ describe("Antigravity's turns", () => {
   });
 
   test("the app's card: its command is the conversation's ask, and Allow Once given there reaches it", { timeout: 60000 }, async () => {
+    const permissions = () => acp.heard().filter((line) => line.asked?.method === "session/request_permission").length;
+    const before = permissions();
     const { id } = await begin([
       { update: { sessionUpdate: "tool_call", toolCallId: "t7", kind: "execute", title: "Run `make`", status: "pending", rawInput: { command: "make" } } },
       { ask: ["session/request_permission", { toolCall: { toolCallId: "t7" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "always", kind: "allow_always", name: "Always" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
@@ -287,7 +289,7 @@ describe("Antigravity's turns", () => {
     const card = await until(async () => (await sessionAsks(acp.listener, id)).find((ask) => ask.kind === "permission"), "No card for the command.");
     assertCommandCard(card, "make");
     await answerSessionAsk(acp.listener, id, card.id, { answer: "once" });
-    assert.deepEqual((await acp.answered("session/request_permission")).result, { outcome: { outcome: "selected", optionId: "yes" } });
+    assert.deepEqual((await acp.answered("session/request_permission", before)).result, { outcome: { outcome: "selected", optionId: "yes" } });
     await acp.idles(id);
     assert.deepEqual(await sessionAsks(acp.listener, id), []);
   });
@@ -307,12 +309,14 @@ describe("Antigravity's turns", () => {
 
   test("a file it has Kuvo read comes back to it", { timeout: 60000 }, async () => {
     const notes = path.join(pool.plain[0].directory, "notes.txt");
+    const reads = () => acp.heard().filter((line) => line.asked?.method === "fs/read_text_file").length;
+    const before = reads();
     const { id } = await begin([
       { update: { sessionUpdate: "tool_call", toolCallId: "r1", kind: "read", title: "client_view_file", status: "pending", locations: [{ path: notes }] } },
       { ask: ["fs/read_text_file", { path: notes, line: 2, limit: 1 }] },
       words("Read it."),
     ]);
-    const answer = await acp.answered("fs/read_text_file");
+    const answer = await acp.answered("fs/read_text_file", before);
     assert.deepEqual(answer.result, { content: "line two" });
     const rows = await acp.idles(id);
     assertMatch(toolCalls(rows).find((tool) => (tool.tool ?? tool.name) === "read"), { state: { status: "completed" } });
@@ -331,7 +335,7 @@ describe("Antigravity's turns", () => {
     const before = writes();
     acp.go(gate);
     await until(() => writes() > before, "It never wrote between turns.");
-    const answer = await acp.answered("fs/write_text_file");
+    const answer = await acp.answered("fs/write_text_file", before);
     if (ask) {
       assert.match(answer.error?.message ?? "", /settings don't allow this/, JSON.stringify(answer));
       assert.equal(fs.existsSync(file), false, "It was written.");
@@ -355,7 +359,7 @@ describe("Antigravity's turns", () => {
     const before = reads();
     acp.go(gate);
     await until(() => reads() > before, "It never read between turns.");
-    const answer = await acp.answered("fs/read_text_file");
+    const answer = await acp.answered("fs/read_text_file", before);
     if (ask) assert.match(answer.error?.message ?? "", /settings don't allow this/, JSON.stringify(answer));
     else assert.deepEqual(answer.result, { content: "line one\nline two\n" }, JSON.stringify(answer));
   });
@@ -632,6 +636,14 @@ describe("A command Antigravity leaves running", () => {
         { type: "PLANNER_RESPONSE", content: "Waiting for the reviewer." },
       ];
       record(native, steps);
+      record(child, [
+        { type: "USER_INPUT", created_at: at, content: "Check it with a reviewer" },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: '"echo reviewed"' } }] },
+      ]);
+      // A GENERIC subagent start is followed like an INVOKE_SUBAGENT one: its transcript links.
+      const session = await until(async () => toolCalls(await acp.rows(id)).find((tool) => tool.name === "subagent")?.state?.metadata?.sessionID, "The subagent was never linked.", 20000);
+      const reviewed = await until(async () => toolCalls(await acp.rows(session)).find((tool) => tool.name === "shell"), "The subagent's transcript was never followed.", 20000);
+      assert.equal(reviewed.state.input.command, "echo reviewed");
       const agy = acp.started("agy")[0].pid;
       await new Promise((done) => setTimeout(done, 4000));
       assert.equal(idles(await acp.rows(id)).length, 0, "The turn ended with the subagent at work.");
@@ -820,7 +832,7 @@ describe("Summarizing an Antigravity conversation", () => {
       await acp.idles(id);
       const header = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
       // Inherited settings leave the editable thousands field blank (a031c393e2).
-      assert.deepEqual(header.json?.data?.summarize, { kind: "text", value: "", label: "Summarize at", suffix: "k", placeholder: "400k", line: "Summarizes at 400k", source: "Sessions and chats", can: true, canFollow: false, followTitle: "Follow Settings", effective: 400000 }, header.text);
+      assert.deepEqual(header.json?.data?.summarize, { kind: "text", value: "", label: "Summarize at", suffix: "k", placeholder: "400k", line: "Summarizes at 400k", source: "Sessions and chats", can: true, canFollow: false, followTitle: "Follow Settings", effective: 400000, maxTokens: 850000 }, header.text);
       assert.equal(header.json?.data?.context?.summarizeAt, 400000, header.text);
       assert.equal(header.json?.data?.context?.window, 1000000, header.text);
 

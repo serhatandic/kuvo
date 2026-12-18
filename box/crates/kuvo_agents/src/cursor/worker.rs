@@ -103,6 +103,37 @@ async function answer(method, params) {
     ]).finally(() => clearTimeout(timer))
     return { models, userEmail: me?.userEmail ?? null }
   }
+  if (method === "answer") {
+    const agent = await sdk.Agent.create(made({
+      model: params.model,
+      name: "Kuvo Code: check",
+      mode: "agent",
+      apiKey: params.apiKey,
+      local: {
+        cwd: params.cwd,
+        autoReview: false,
+        settingSources: [],
+        sandboxOptions: { enabled: true },
+        store: { root: params.store },
+      },
+    }))
+    let text = ""
+    try {
+      const run = await agent.send(params.prompt, {
+        model: params.model,
+        mode: "agent",
+        onDelta: async ({ update }) => {
+          if (update?.type === "text-delta") text += update.text ?? ""
+        },
+      })
+      const result = await run.wait()
+      if (result?.status === "cancelled") throw new Error("Cursor cancelled the answer.")
+      if (result?.status === "error") throw new Error(result.error?.message ?? "Cursor couldn't answer.")
+      return { text: text || (typeof result?.result === "string" ? result.result : "") }
+    } finally {
+      agent.close?.()
+    }
+  }
   if (method === "login_start") {
     const pending = new sdk.InMemoryCredentialStore(), abort = new AbortController()
     activeLogin = abort

@@ -16,6 +16,26 @@ import { scriptedCodex } from "./codex.mjs";
 import { registry } from "./stand-ins/npm-registry.mjs";
 import { draw, thinClient } from "./thin-client.mjs";
 
+/** Writes this test's place in the shared background file under its lock, clearing the lock after. */
+async function saveBackground(home, place) {
+  const work = path.join(home, "run", "work");
+  const background = path.join(work, "background.json");
+  fs.mkdirSync(work, { recursive: true });
+  const lock = path.join(work, ".background.lock");
+  await until(() => {
+    try { fs.mkdirSync(lock); return true; }
+    catch (error) { if (error.code !== "EEXIST") throw error; return false; }
+  }, "the background writer lock", 3000, 20);
+  try {
+    const places = fs.existsSync(background) ? JSON.parse(fs.readFileSync(background, "utf8")) : {};
+    places.fixture = place;
+    write(`${background}.stage`, JSON.stringify(places));
+    fs.renameSync(`${background}.stage`, background);
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 const item = (method, value) => [method, { item: value }];
 const words = (id, text) => item("item/completed", { type: "agentMessage", id, text });
 const botWords = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -200,19 +220,22 @@ describe("a client with no rules of its own", () => {
     const rows = draw.queue(waiting, running).items;
     assert.deepEqual(rows.map(row => row.id), ["msg_thinOffered"]);
     assert.deepEqual({ shownIn: rows[0].shownIn, offered: rows[0].offered }, sending);
-    // Edit, as offered on its way: opened, but the agent has it before the change is saved. The
-    // box says what to do with the change, and the message went once, as it was.
+    // Edit, as offered on its way: opened, and its message is held while the edit is open.
     const edit = await client.queueAction(session, sending.offered.menu.find(action => action.id === "edit"), "msg_thinOffered");
     assert.equal(edit.status, 200, edit.text);
+    // Saving the change puts it in its place, and it goes once, as changed.
+    const saved = await client.saveEdit(session, edit.json, "As changed");
+    assert.equal(saved.status, 200, saved.text);
     const steered = await client.queueAction(session, sending.offered.go, "msg_thinOffered");
     assert.equal(steered.status, 200, steered.text);
     await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinOffered"), "the steered message gone");
-    const late = await client.saveEdit(session, edit.json, "As changed");
+    // A change saved from the revision it opened at, once the agent has it, says what to do with it.
+    const late = await client.saveEdit(session, edit.json, "As changed again");
     assert.equal(late.status, 404, late.text);
     assert.ok(draw.unsaved(late)?.length > draw.refusal(late).length, late.text);
     codex.go("thin-offer-go");
     await turnEnded(session);
-    assert.equal(codex.sent("turn/steer").filter(each => JSON.stringify(each).includes("As first written")).length, 1);
+    assert.equal(codex.sent("turn/steer").filter(each => JSON.stringify(each).includes("As changed")).length, 1);
     // What's said of an answer the box never heard, for when it can't be asked.
     assert.ok(draw.unanswered(info.json)?.length > 0, info.text);
   });
@@ -635,9 +658,9 @@ describe("a client with no rules of its own", () => {
     assert.deepEqual(atWork.words, { sessions: "", subagents: "1 working", row: "1 working" });
     // Only holding a command it left running: still `running`, and at work nowhere. (Codex lists
     // only its lead's terminals, so the command is filed as an agent files one it left running.)
-    write(path.join(codex.home, "run", "work", "background.json"), JSON.stringify({ engine: { sessions: {
-      [child]: { commands: [{ id: "thin-watch", command: "npm run watch", started: Date.now(), folder }] },
-    } } }));
+    await saveBackground(codex.home, { folders: [], sessions: {
+      [child]: { commands: [{ id: "thin-watch", command: "npm run watch", started: Date.now(), folder }], subagents: [], tasks: [] },
+    } });
     codex.go("thin-child-leaves");
     await until(() => seen("sessions").sessions[child]?.running === true && seen("sessions").sessions[child]?.atWork === false,
       () => `The subagent never showed only holding its command: ${JSON.stringify(seen("sessions").sessions[child])}`);

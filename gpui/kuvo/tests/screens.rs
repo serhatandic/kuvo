@@ -19,6 +19,9 @@ use kuvo_box::{BoxClient, ConversationUpdate, Where};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
+mod support;
+use support::until;
+
 const NOW: f64 = 1_794_650_000_000.0;
 /// What a box says turning a message down (a 4xx), as it words it.
 const REFUSED: &str = "Open the conversation on its current computer.";
@@ -2333,31 +2336,6 @@ fn a_command_taken_back_to_edit_comes_back_as_its_box_says(cx: &mut TestAppConte
     click(cx, "queue-more-msg_c1");
     click(cx, "menu-item-Edit");
     assert_eq!(typed(&composer, cx).0, "/review the tests");
-}
-
-/// Runs the window until `done`, waiting (on no clock) for what the follows' own threads hand on:
-/// each time it's still not done, until `view` is told something again.
-fn until<T: 'static>(cx: &mut VisualTestContext, view: &Entity<T>, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    use futures::StreamExt as _;
-    cx.executor().allow_parking();
-    let mut told = cx.notifications(view);
-    // A guard, not a clock the test leans on: a follow that never hands anything on would leave it
-    // waiting for good, so the run is ended, saying so, rather than hanging unseen.
-    let (finished, guard) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if guard.recv_timeout(std::time::Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!("the live follow handed nothing on for a minute: the test stops here");
-            std::process::exit(101);
-        }
-    });
-    let _finished = finished;
-    loop {
-        cx.run_until_parked();
-        if done(cx) {
-            return;
-        }
-        cx.foreground_executor().block_test(told.next());
-    }
 }
 
 #[gpui::test]

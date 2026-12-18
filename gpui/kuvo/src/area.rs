@@ -6,7 +6,7 @@
 use gpui::{App, KeyBinding, actions};
 use kuvo_ui::IconName;
 
-actions!(area, [ShowSessions, ShowBots, ShowQueue, ShowComputers, ShowSettings, ShowUsage, ShowLibrary, ShowMarketplace, ShowAccounts, OpenHelp, Back, Forward]);
+actions!(area, [ShowSessions, ShowBots, ShowChief, ShowQueue, ShowComputers, ShowSettings, ShowUsage, ShowLibrary, ShowMarketplace, ShowAccounts, OpenHelp, Back, Forward]);
 
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = area, no_json)]
@@ -108,6 +108,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-k", ShowAccounts, workspace),
         // The Mac app's Show Work Queue (ahead of ⌃3, for the same reason).
         KeyBinding::new("cmd-alt-u", ShowQueue, workspace),
+        // Chief, your main bot, from anywhere: ⇧⌘C ("Chief"), taken by nothing else here.
+        KeyBinding::new("cmd-shift-c", ShowChief, workspace),
         KeyBinding::new("ctrl-1", ShowBots, workspace),
         KeyBinding::new("ctrl-2", ShowSessions, workspace),
         KeyBinding::new("ctrl-3", ShowQueue, workspace),

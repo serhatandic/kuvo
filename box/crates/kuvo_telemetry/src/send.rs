@@ -2,7 +2,7 @@
 //! wakes only for an event, a batch that's due, or the day's summary.
 
 use std::{
-    sync::OnceLock,
+    sync::{Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
@@ -35,6 +35,7 @@ const DURABLE: &[&str] = &[
     "system_operation_failed",
     "system_stalled",
     "agent_crashed",
+    "update_step",
 ];
 
 /// Why a computer doesn't send.
@@ -185,6 +186,13 @@ pub struct Analytics {
 }
 
 static RECORDER: OnceLock<Analytics> = OnceLock::new();
+static WRITES: Mutex<()> = Mutex::new(());
+
+/// Serializes pending-state writes with turning sharing off, so a write already under way
+/// finishes before its file is cleared and no new one starts after the status turns off.
+pub(crate) fn writing() -> MutexGuard<'static, ()> {
+    WRITES.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 /// Record an event from anywhere in the box, once its sender runs. Analytics are a concern of
 /// every part, like its log, so this is the one process-wide hook rather than a handle passed
@@ -198,6 +206,11 @@ pub fn record(event: impl Into<Event>) {
 /// The sender, where one runs in this process.
 pub fn current() -> Option<&'static Analytics> {
     RECORDER.get()
+}
+
+/// Whether analytics are on and this computer is sending now.
+pub fn sending() -> bool {
+    current().is_some_and(|analytics| analytics.status().sending)
 }
 
 impl Analytics {
@@ -502,10 +515,11 @@ impl Sender {
             identity.setup = setup_id.clone();
             status.identity = Some(identity.clone());
         }
-        if !status.sending {
+        let sending = status.sending;
+        self.status.send_replace(status);
+        if !sending {
             self.forget();
         }
-        self.status.send_replace(status);
         for event in std::mem::take(&mut self.held) {
             self.take(event, None);
         }
@@ -589,10 +603,15 @@ impl Sender {
 
     /// Nothing waits once analytics are off.
     fn forget(&mut self) {
+        let _writing = writing();
         self.pending.clear();
         self.queue.clear();
         self.due = None;
         let _ = self.store.keep_queue(&[]);
+        crate::limits::forget(&self.store);
+        crate::routines::forget(&self.store);
+        crate::tasks::forget(&self.store);
+        let _ = self.store.remove_named("update-seen");
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {
@@ -880,4 +899,45 @@ fn push_capped<T>(samples: &mut Vec<T>, sample: T) {
         samples.remove(0);
     }
     samples.push(sample);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn turning_sharing_off_flips_status_first_and_waits_for_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("analytics");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let config = Config {
+            version: "0.8.1".into(),
+            commit: None,
+            endpoint: Ok(format!("http://127.0.0.1:{port}/analytics/v1/batch")),
+            batch: Duration::from_secs(600),
+        };
+        let (analytics, _) = Analytics::start(folder.clone(), config);
+        analytics.install();
+        analytics.change(None, true).await.unwrap();
+        assert!(analytics.status().sending);
+        crate::limits::limited("ses_one", None, "model");
+        assert!(folder.join("limits.json").exists());
+
+        let in_flight = writing();
+        let changing = {
+            let analytics = analytics.clone();
+            tokio::spawn(async move { analytics.change(Some(false), false).await.unwrap(); })
+        };
+        let mut status = analytics.watch_status();
+        tokio::time::timeout(Duration::from_secs(2), status.wait_for(|status| !status.sending))
+            .await
+            .expect("the status turns off")
+            .unwrap();
+        assert!(folder.join("limits.json").exists(), "forget waits for a writer that already started");
+        drop(in_flight);
+        changing.await.unwrap();
+        assert!(!folder.join("limits.json").exists(), "forget clears the file after the writer finishes");
+    }
 }
