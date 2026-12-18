@@ -1441,7 +1441,8 @@ What a client must know that the routes don't say.
   account with confirmed room first, then a used-up account with the soonest return. An older
   box omits `meter` and supplies `rows[].rings` for the arcs.
   `rail[].pinned` is the effective pinned row ID or null. `rail[].pinOptions` lists eligible
-  row IDs, including signed-in accounts waiting for readings. Their `card.ringPin` supplies
+  row IDs, including signed-in accounts waiting for readings; it is empty for an agent's one
+  account, which has nothing to pick, and its card shows no account row. Their `card.ringPin` supplies
   `allowed`, the action `label` when allowed, and `status` when pinned. Send
   `PUT kuvo/agents/api/kuvo/limits/ring-pin` with `{agent, row, based}`. Send the rail key as
   `agent` for both coding agents and providers. Use the row ID or

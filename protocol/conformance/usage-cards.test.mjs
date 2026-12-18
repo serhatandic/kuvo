@@ -217,6 +217,7 @@ test('usage cards: a saved pin keeps a used-up account on the ring until cleared
   assert.ok(!after.rows.some(row => row.id === blocked));
   assert.equal(ring(after).pinned,null);
   assert.equal(ring(after).ring,available);
+  assert.deepEqual(ring(after).pinOptions,[],'One account left has no account to pick');
 });
 
 test('usage cards: a pin changed on another computer follows the account on both', {timeout:120000}, async t => {

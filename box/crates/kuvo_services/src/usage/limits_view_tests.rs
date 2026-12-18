@@ -1457,6 +1457,27 @@ fn a_pin_keeps_an_unread_or_stale_account_on_the_rail_without_guessing_its_room(
     }
 }
 
+#[test]
+fn one_account_offers_no_account_to_pick() {
+    let reset = NOW + 2 * DAY;
+    let mut only = max_account("mini-local", 0., 0.65, reset, NOW);
+    let mut second = max_account("office", 0., 0.5, reset, NOW);
+    for row in [&mut only, &mut second] {
+        let control = pin_control(row, Some(&Default::default()));
+        row["card"]["ringPin"] = control;
+        assert!(pin_allowed(row));
+    }
+    let pins = serde_json::Map::from_iter([("claude".into(), json!("mini-local"))]);
+    for pins in [Default::default(), pins] {
+        let items = super::rail(std::slice::from_ref(&only), &pins);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].get("strip").is_none());
+        assert_eq!(items[0]["pinOptions"], json!([]), "nothing to pick from one account");
+    }
+    let items = super::rail(&[only, second], &Default::default());
+    assert_eq!(items[0]["pinOptions"], json!(["mini-local", "office"]), "two accounts: each may be picked");
+}
+
 fn reading_card(m: &Member, at: u64) -> Value {
     let (_, mut row) = super::super::project(&m.entry, "fixture", "Studio", at);
     row["usage"] = usage(m, at);

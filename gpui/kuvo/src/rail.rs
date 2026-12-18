@@ -1702,13 +1702,21 @@ fn ledger_row() -> gpui::Div {
     kuvo_ui::column_row()
 }
 
-/// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
-/// the box says it ("Updated 3m ago" or "1 of 4 limits current"), and its ↻, which reads
-/// them again (turning while it does).
-fn ledger_head(selected: Option<&Account>, service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
+/// The card's head: the agent's mark and, over an agent's many accounts, its name; at its right,
+/// when its numbers were read, as the box says it ("Updated 3m ago" or "1 of 4 limits current"),
+/// and its ↻, which reads them again (turning while it does). One account's card has no name
+/// line: its account's full title is the mark's tooltip.
+fn ledger_head(selected: Option<&Account>, service: &str, title: String, named: bool, old: Option<String>, updated: Option<String>, said: Option<(&'static str, String, bool)>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
+    let full_title = selected.map(|account| {
+        let computers = computers_of(account);
+        if computers.is_empty() { title.clone() } else { format!("{title} · {computers}") }
+    });
+    let (title_tip, mark_tip) = if named { (full_title, None) } else { (None, full_title) };
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
-        Some(mark) => mark.in_tile(px(14.)).into_any_element(),
+        Some(mark) => div().id("usage-mark").debug_selector(|| "ring-card-mark".into()).flex_none().child(mark.in_tile(px(14.)))
+            .when_some(mark_tip, |d, tip| d.tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx)))
+            .into_any_element(),
         None => div().into_any_element(),
     };
     let hover = c.hover;
@@ -1746,16 +1754,18 @@ fn ledger_head(selected: Option<&Account>, service: &str, title: String, old: Op
         .child(icon)
         .tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx))
         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
-    let full_title = selected.map(|account| {
-        let computers = computers_of(account);
-        if computers.is_empty() { title.clone() } else { format!("{title} · {computers}") }
-    });
+    // (Unnamed, the rest still keeps to the head's right.)
+    let name = if named {
+        div().id("usage-title").debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text)
+            .child(title).when_some(title_tip, |d, title| d.tooltip(move |_, cx| Tooltip::new(title.clone()).build(cx)))
+    } else {
+        div().id("usage-title").flex_1()
+    };
     ledger_row()
         .group("usage-head")
         .gap(space::S2)
         .child(mark)
-        .child(div().id("usage-title").debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text)
-            .child(title).when_some(full_title, |d, title| d.tooltip(move |_, cx| Tooltip::new(title.clone()).build(cx))))
+        .child(name)
         .children(old.map(|old| div().debug_selector(|| "ring-card-aside".into()).flex_none().text_color(c.text_faint).child(old)))
         .children(said.clone().map(|(words, tip, refused)| {
             div().id("pin-notice").debug_selector(|| "ring-card-pin-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption)
@@ -2043,7 +2053,8 @@ fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
     updating.map(|words| div().debug_selector(|| "ring-card-updating".into()).flex_none().px(LEDGER_PAD).py(space::S1_5).flex().items_start().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(div().pt(px(1.)).child(spinner("ring-card-updating-spinner", IconSize::Nav, c.text_faint))).child(div().flex_1().min_w_0().child(words)).into_any_element())
 }
 
-/// One account's card: its name, then its windows, open; its note and resets under them.
+/// One account's card: its head, then its windows, open; its note and resets under them. Its
+/// account's line shows only where the box offers a choice (`pinOptions`, as older boxes did).
 fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let rows = window_rows(account, &card.lines, now, state, cx);
     let status = freshness(card, now);
@@ -2063,7 +2074,7 @@ fn one_card(item: &RailItem, account: &Account, card: &Card, now: f64, updating:
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(Some(account), &account.service, card.title.clone(), old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .child(ledger_head(Some(account), &account.service, card.title.clone(), false, old, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         .children(choice)
         .children(rows)
         .children(rest)
@@ -2116,7 +2127,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         .min_h_0()
         .flex()
         .flex_col()
-        .child(ledger_head(marked.get(selected).map(|(account, _)| *account), &service, item.title.clone(), None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
+        .child(ledger_head(marked.get(selected).map(|(account, _)| *account), &service, item.title.clone(), true, None, updated, state.pin_wait.and_then(|asked| asked.notice(&item.key)), state.refreshing, cx))
         // (Past six, or past the window's room, the list scrolls: its height is the same whichever
         // is selected, as all the rest's is.)
         .child(

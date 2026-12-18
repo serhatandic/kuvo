@@ -1263,7 +1263,9 @@ fn ringed(rows: &mut [Value], rail: &mut Value, areas: &Areas) {
             item["meter"] = meter;
         }
         item["pinned"] = json!(pin.map(|row| row["id"].clone()));
-        item["pinOptions"] = json!(members.iter().filter(|row| allowed(row)).map(|row| row["id"].clone()).collect::<Vec<_>>());
+        // (One account has nothing to pick: its card offers no choice.)
+        let options = if members.len() > 1 { members.iter().filter(|row| allowed(row)).map(|row| row["id"].clone()).collect() } else { Vec::new() };
+        item["pinOptions"] = json!(options);
     }
 }
 
