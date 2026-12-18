@@ -117,10 +117,11 @@ impl Carried {
         self.turns().remove(session);
     }
 
-    /// Left for the next resident.
+    /// Left for the next resident (none left by an earlier call, of turns that ended since).
     pub fn keep(&self) -> std::io::Result<()> {
         let turns = self.all();
         if turns.is_empty() {
+            let _ = std::fs::remove_file(&self.file);
             return Ok(());
         }
         if let Some(folder) = self.file.parent() {

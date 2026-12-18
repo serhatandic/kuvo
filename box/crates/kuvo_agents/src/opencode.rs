@@ -204,6 +204,19 @@ impl OpenCode {
     fn catalog_file(&self) -> PathBuf {
         Catalog::file(&self.home, "opencode", &self.provider)
     }
+
+    /// The box making way couldn't leave its turns' notes (`error`): the next box can't go on
+    /// with them, so they're stopped on the server, which still goes on for it. It shows them
+    /// ended, as any turn an update cut short.
+    async fn not_carried(&self, server: &Server, error: io::Error) -> io::Error {
+        for note in self.carried.all() {
+            if let Some(under) = carried::Under::of(&note) {
+                thread::stop_left(server, &under).await;
+            }
+        }
+        server.hand_over().await;
+        error
+    }
 }
 
 /// The providers whose sign-ins signing out of OpenCode takes, of the integrations it lists: not
@@ -453,31 +466,38 @@ impl Agent for OpenCode {
     }
 
     /// Its server goes on for the next box, which takes it up as it runs, with its turns under
-    /// way.
+    /// way. Their notes are left first, so a turn slow to pause still goes on there if the box
+    /// stops waiting; turns whose notes can't be left are stopped on the server, never left
+    /// running where no box follows them.
     fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
-            if let Some(server) = &self.server {
-                let threads = self
-                    .threads
-                    .lock()
-                    .await
-                    .values()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let frozen =
-                    futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
-                        .await;
-                self.carried.keep()?;
-                let mut result = Ok(());
-                for each in frozen.into_iter().flatten() {
-                    if let Err(error) = each.commit().await {
-                        result = Err(error);
-                    }
-                }
-                server.hand_over().await;
-                result?;
+            let Some(server) = &self.server else { return Ok(()) };
+            if let Err(error) = self.carried.keep() {
+                return Err(self.not_carried(server, error).await);
             }
-            Ok(())
+            let threads = self
+                .threads
+                .lock()
+                .await
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            let frozen =
+                futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
+                    .await;
+            // (Again, with the subagents they began meanwhile.)
+            if let Err(error) = self.carried.keep() {
+                drop(frozen);
+                return Err(self.not_carried(server, error).await);
+            }
+            let mut result = Ok(());
+            for each in frozen.into_iter().flatten() {
+                if let Err(error) = each.commit().await {
+                    result = Err(error);
+                }
+            }
+            server.hand_over().await;
+            result
         })
     }
 }

@@ -1629,6 +1629,7 @@ pub async fn run(
     {
         server.stop().await;
     }
+    let next_resident_coming = kuvo_keeper::next_resident_coming(home);
     kuvo_keeper::spent_next_resident(home);
     tools.shutdown().await;
     browser_task.stop().await;
@@ -1648,7 +1649,14 @@ pub async fn run(
                     eprintln!("Kuvo could not checkpoint {provider}: {error}");
                 }
             }
-            Err(_) => eprintln!("Kuvo timed out checkpointing the coding agents."),
+            Err(_) => {
+                eprintln!("Kuvo timed out checkpointing the coding agents.");
+                // (OpenCode's server goes on for the next resident all the same: its turns' notes
+                // are left before anything that can be slow, and stopping it would end them.)
+                if next_resident_coming && let Some(server) = &opencode {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server.hand_over()).await;
+                }
+            }
         }
     }
     if let Some(task) = rental_lease { task.abort(); }

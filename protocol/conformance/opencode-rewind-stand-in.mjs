@@ -1,5 +1,5 @@
-// The OpenCode v2.2.6 HTTP boundary, just for native rewind scenarios and the
-// turns OpenCode begins by itself. It keeps
+// The OpenCode v2.2.6 HTTP boundary, just for native rewind scenarios, the
+// turns OpenCode begins by itself, and a turn under way through a box update. It keeps
 // native history separately from Kuvo, including data never sent as chat rows.
 import fs from "node:fs";
 import http from "node:http";
@@ -17,6 +17,8 @@ const prior = fs.existsSync(saved) ? JSON.parse(fs.readFileSync(saved, "utf8")) 
 const sessions = new Map(prior.sessions);
 const streams = new Set();
 const pendingSteers = new Map();
+// Subagent sessions whose read it answers only after this many milliseconds.
+const slowChildren = new Map();
 // Runs it began by itself that wait for an answer, by the permission they asked for.
 const asking = new Map();
 let streamReady;
@@ -69,6 +71,12 @@ const server = http.createServer(async (req, res) => {
   }
   const match = at.match(/^\/api\/session\/([^/]+)(?:\/(.*))?$/);
   if (at.startsWith("/api/experimental/session/") && at.includes("/instructions/")) return reply(204);
+  if (match && slowChildren.has(match[1])) {
+    // A subagent's session read that OpenCode is slow to answer (and then doesn't know).
+    heard({kind: "child-read", session: match[1]});
+    await new Promise(resolve => setTimeout(resolve, slowChildren.get(match[1])));
+    return reply(404, {message: "Not found"});
+  }
   if (!match || !sessions.has(match[1])) return reply(404, {message: "Not found"});
   const [, id, op] = match, {info, messages} = sessions.get(id);
   if (!op) return reply(200, {data: info});
@@ -76,7 +84,11 @@ const server = http.createServer(async (req, res) => {
     const found = messages.find(row => row.id === op.slice(8));
     return found ? reply(200, {data: found}) : reply(404, {message: "Message not found"});
   }
-  if (op === "message") return reply(200, {data: messages});
+  if (op === "message") {
+    const query = new URL(req.url, "http://standin").searchParams;
+    const ordered = query.get("order") === "desc" ? [...messages].reverse() : messages;
+    return reply(200, {data: query.has("limit") ? ordered.slice(0, Number(query.get("limit"))) : ordered});
+  }
   if (op === "inbox") {
     if (fs.existsSync(file + ".steer-loss")) heard({kind: "receipt-read", session: id});
     return reply(200, {data: sessions.get(id).inbox ?? []});
@@ -131,6 +143,24 @@ const server = http.createServer(async (req, res) => {
     publish("session.execution.succeeded", {sessionID: id});
     pendingSteers.get(id).destroy();
     pendingSteers.delete(id);
+    return reply(200, {});
+  }
+  if (op === "fixture-slow-child") {
+    // The turn under way calls a subagent OpenCode is slow to tell about.
+    const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
+    slowChildren.set(body.child, body.delay);
+    publish("session.tool.called", {...data, id: "call_slow", name: "subagent",
+      input: {sessionID: body.child, description: "A slow subagent", prompt: "Look around."}});
+    publish("session.tool.progress", {...data, id: "call_slow", metadata: {sessionID: body.child}});
+    return reply(200, {});
+  }
+  if (op === "fixture-end") {
+    // The turn under way ends, said on whichever event stream listens now.
+    const answer = messages.at(-1);
+    answer.content = [{type: "text", text: body.words}];
+    answer.time = {completed: Date.now()};
+    finish(id, {sessionID: id, assistantMessageID: answer.id}, body.words);
+    heard({kind: "ended", session: id, listening: streams.size});
     return reply(200, {});
   }
   if (op === "fixture-busy") {
@@ -238,7 +268,8 @@ const server = http.createServer(async (req, res) => {
     reply(200, {});
     publish("session.inbox.delivered", {sessionID: id, inboxID: body.id});
     publish("session.step.started", data);
-    if (mode) {
+    // (Left under way until a test ends it: `fixture-end`.)
+    if (mode || fs.existsSync(file + ".hold")) {
       record.active = true;
       keep();
       publish("session.text.ended", {...data, text: "Working."});

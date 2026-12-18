@@ -1,0 +1,123 @@
+// An OpenCode turn under way while the box is replaced, with OpenCode's server a stand-in: the box
+// making way leaves the server running for the next one even when it can't finish making way in
+// time (a turn slow to pause) or can't leave its turns' notes. A turn that can be taken up finishes
+// on the next box and is shown once; one that can't be ends where it can be seen, never left
+// running unseen.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, until, write } from "./adapter.mjs";
+import { keptListener, stopFixtureHolders, stopPids, twoReleases } from "./claude.mjs";
+import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+
+// (Unix: the stand-in's launcher is a shell script, and the program it was started from is
+// hard-linked to its runtime.)
+const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+for (const mode of ["slow", "unsaved"]) test({
+  slow: "an OpenCode turn whose pause outlasts the box's wait to make way finishes on the next box, on the same server",
+  unsaved: "an OpenCode turn whose note can't be left for the next box ends as interrupted, not running unseen",
+}[mode], { skip, timeout: 120000 }, async () => {
+  const binary = boxBinary();
+  const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
+  privateHome(home);
+  fs.mkdirSync(work, { recursive: true });
+  const log = path.join(root, "heard.jsonl");
+  const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1" };
+  const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, { mode: 0o755 });
+  // (Its turns stay under way until the test ends them.)
+  write(log + ".hold", "");
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "box/opencode.json"), "{}");
+  const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
+    .filter(row => !kind || row.kind === kind);
+  const relay = await localRelay();
+  const residents = [];
+  let keeper, server;
+  try {
+    const { old, next, control } = twoReleases(binary, home, env, relay);
+    try {
+      await control(["select", old]);
+      keeper = boxCommand(binary, home, env, relay, ["keep"]);
+      const first = await keptListener(home, keeper);
+      residents.push(first.pid);
+      const call = (at, method, route, body) => request(at, method, route, body, { "x-kuvo-from": "app" }, 45000);
+      const started = await call(first, "POST", "kuvo/sessions", { folder: work, model: { providerID: "opencode-agent", id: "default" }, approval: "askFirst" });
+      assert.equal(started.status, 200, started.text);
+      const session = started.json.info?.id ?? started.json.id;
+      const rows = async at => (await call(at, "GET", `kuvo/agents/api/session/${session}/message?order=asc`)).json?.data ?? [];
+      const working = async at => Boolean((await call(at, "GET", "kuvo/agents/api/session/active")).json?.data?.[session]);
+      const said = async at => `${JSON.stringify(await rows(at))}\n${JSON.stringify(heard())}\n${keeper.log().slice(-6000)}`;
+      const waits = async (at, ready, what, timeout = 30000) => {
+        try { return await until(ready, what, timeout, 200); } catch (error) { throw new Error(`${error.message}\n${await said(at)}`, { cause: error }); }
+      };
+      const message = `msg_${Date.now().toString(36)}handover`;
+      const sent = await call(first, "POST", `kuvo/sessions/${session}/send`, { id: message, words: "Work on it.", delivery: "steer" });
+      assert.equal(sent.status, 200, sent.text);
+      await waits(first, async () => heard("prompt").some(row => row.id === message) && await working(first), "The turn never began.");
+      server = readJSON(path.join(home, "run/agents/opencode/server.json"));
+      // A box takes up a running server only where its process runs the program it was started
+      // from; this one's runs the script's runtime. So that program is that runtime, as the next
+      // box looks.
+      assert.ok(server.nativeExecutable, JSON.stringify(server));
+      fs.rmSync(server.nativeExecutable);
+      fs.linkSync(fs.realpathSync(process.execPath), server.nativeExecutable);
+      const native = heard("prompt").find(row => row.id === message).session;
+      const fixtureRoute = async (what, body) => {
+        const done = await fetch(`http://127.0.0.1:${server.port}/api/session/${native}/fixture-${what}`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+        assert.equal(done.status, 200);
+      };
+      if (mode === "slow") {
+        // Its thread waits on OpenCode for a subagent's session well past the box's two seconds
+        // to make way, so it can't pause in time.
+        await fixtureRoute("slow-child", { child: "ses_slowchild", delay: 8000 });
+        await waits(first, () => heard("child-read").length > 0, "The box never read the subagent's session.");
+      } else {
+        // Where its turns' note goes, something it can't write over.
+        fs.mkdirSync(path.join(home, "run/agents/opencode/turns.json"), { recursive: true });
+      }
+      await control(["select", next]);
+      const second = await keptListener(home, keeper, first.pid);
+      residents.push(second.pid);
+      assert.ok(alive(server.pid), `OpenCode's server was stopped as the box made way.\n${keeper.log().slice(-6000)}`);
+      assert.equal(readJSON(path.join(home, "run/agents/opencode/server.json")).pid, server.pid, "The next box runs another server.");
+      const ended = at => waits(at, async () => {
+        const all = await rows(at);
+        return all.some(row => row.type === "idle") && !(await working(at)) && all;
+      }, "The turn never ended on the next box.", 45000);
+      if (mode === "slow") {
+        // Taken up by the next box: it hears the turn end there.
+        await waits(second, () => working(second), "The next box didn't take the turn up.");
+        await fixtureRoute("end", { words: "Finished after the switch." });
+        const all = await ended(second);
+        assert.deepEqual(all.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"], await said(second));
+        const text = JSON.stringify(all.filter(row => row.type === "assistant"));
+        assert.equal(text.split("Finished after the switch.").length - 1, 1, `Shown once.\n${await said(second)}`);
+        assert.equal(heard("prompt").filter(row => row.id === message).length, 1, "Its message was sent again.");
+      } else {
+        // Nothing can take it up: it ends, said as interrupted, and OpenCode stops it too.
+        const all = await ended(second);
+        assert.deepEqual(all.filter(row => row.type === "idle").map(row => row.outcome), ["interrupted"], await said(second));
+        await waits(second, () => heard("interrupt").length > 0, "OpenCode was left running the turn.");
+      }
+    } finally {
+      await control(["off"]);
+      await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null,
+        () => "The keeper did not stop: " + keeper.log().slice(-4000), 30000, 200).catch(() => {});
+    }
+  } finally {
+    await keeper?.stop();
+    await stopPids(residents);
+    if (server) await stopPids([server.pid]);
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
