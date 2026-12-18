@@ -1253,3 +1253,95 @@ async fn streamed_thinking_or_writing_is_not_silence() {
     stalls.check_at(t0 + 28 * MIN + ms(SILENT_TURN) + MIN).await;
     assert_eq!(stalls_file(home)["ses_think"]["reason"], "silent");
 }
+
+/// A command whose output its agent doesn't show, busy for its first 25 minutes and idle since:
+/// its half hour counts from when its CPU fell, never from its start, so five idle minutes after a
+/// long busy stretch flag nothing.
+#[tokio::test]
+async fn a_command_whose_output_is_unseen_needs_a_whole_idle_half_hour() {
+    let probe = FakeProcesses::new(Vec::new());
+    let fixture = fixture(Some(probe.clone())).await;
+    let home = fixture._home.path();
+    led(&fixture, "ses_claude", "Long install");
+    let t0 = 1_702_500_000_000u64;
+    holder(home, "ses_claude", 700, t0 - 3_600_000);
+    probe.set(command_tree(700, t0));
+    let (source, _stopped) = TestCommand::new("");
+    add_foreground(&fixture, "ses_claude", "npm install", &source, t0);
+    let busy_until = t0 + 25 * MIN;
+    let mut at = t0;
+    while at <= busy_until {
+        // Half a core while it works.
+        probe.set_cpu(702, (at - t0) / 2);
+        fixture.work.stalls().check_at(at).await;
+        at += 5 * MIN;
+    }
+    for minutes in [30, 31, 40, 50, 54] {
+        fixture.work.stalls().check_at(t0 + minutes * MIN).await;
+        assert_eq!(stalls_file(home).get("ses_claude"), None, "flagged at {minutes} min");
+    }
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    fixture.work.stalls().check_at(busy_until + ms(IDLE_COMMAND_STALL) + MIN).await;
+    let visible = stalls_file(home);
+    assert_eq!(visible["ses_claude"]["reason"], "noOutput", "{visible}");
+    assert_eq!(visible["ses_claude"]["since"], busy_until, "quiet since its CPU fell: {visible}");
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+}
+
+/// Where its agent doesn't show a command's output, nothing says it printed nothing: the row and
+/// the user's notice say how long it has been idle, never "No new output".
+#[tokio::test]
+async fn a_command_whose_output_is_unseen_is_never_said_to_have_no_new_output() {
+    let probe = FakeProcesses::new(Vec::new());
+    let fixture = fixture(Some(probe.clone())).await;
+    let home = fixture._home.path();
+    fixture.agent.add_session("ses_user", "User work", None);
+    fixture.agent.set_running(&["ses_user"]);
+    let t0 = 1_702_600_000_000u64;
+    holder(home, "ses_user", 700, t0 - 3_600_000);
+    probe.set(command_tree(700, t0));
+    let (source, _stopped) = TestCommand::new("");
+    add_foreground(&fixture, "ses_user", "npm install", &source, t0);
+    let mut at = t0;
+    while at <= t0 + ms(IDLE_COMMAND_STALL) + MIN {
+        fixture.work.stalls().check_at(at).await;
+        at += 5 * MIN;
+    }
+    let visible = stalls_file(home);
+    assert_eq!(visible["ses_user"]["reason"], "noOutput", "{visible}");
+    assert_eq!(visible["ses_user"]["words"], "Low activity", "{visible}");
+    let told = fixture.work.notices.read();
+    assert_eq!(told.len(), 1);
+    let notice = &told[0].notice;
+    let said = format!("{} / {:?} / {:?}", notice.title, notice.subtitle, notice.body);
+    assert!(!said.to_lowercase().contains("no new output"), "{said}");
+    assert!(said.contains("Low activity for 30 min"), "{said}");
+}
+
+/// Activity heard after the computer woke, before the next check, stays when it happened: the sleep
+/// doesn't push it into the future, and a turn quiet since is flagged on time.
+#[tokio::test]
+async fn activity_heard_just_after_waking_is_not_moved_into_the_future() {
+    let fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    let home = fixture._home.path();
+    led(&fixture, "ses_wake", "Woke");
+    let t0 = 1_702_700_000_000u64;
+    let stalls = fixture.work.stalls();
+    let awake0 = 5_000_000i64;
+    stalls.check(t0, Some(awake0)).await;
+    stalls.check(t0 + MIN, Some(awake0 + MIN as i64)).await;
+    // Ten hours asleep; it wakes, its agent does something, and the next check is 15 s later.
+    let woke = t0 + MIN + 10 * 60 * MIN;
+    stalls.note_event("ses_wake", "session.step.ended", woke + 5_000);
+    let checked = woke + 15_000;
+    let mut awake = awake0 + MIN as i64 + 15_000;
+    stalls.check(checked, Some(awake)).await;
+    assert_eq!(stalls_file(home).get("ses_wake"), None);
+    let late = checked + ms(SILENT_TURN) + MIN;
+    awake += (late - checked) as i64;
+    stalls.check(late, Some(awake)).await;
+    let visible = stalls_file(home);
+    assert_eq!(visible["ses_wake"]["reason"], "silent", "{visible}");
+    assert!(visible["ses_wake"]["since"].as_u64().unwrap() <= checked, "{visible}");
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+}

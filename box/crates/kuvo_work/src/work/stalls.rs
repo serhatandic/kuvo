@@ -12,7 +12,7 @@
 //! another conversation's command.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -39,7 +39,7 @@ pub const ALMOST_NO_CPU_PERCENT: f64 = 2.0;
 pub const SILENT_TURN: Duration = Duration::from_secs(10 * 60);
 /// How often a running turn is sampled locally.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(15);
-/// CPU must stay almost idle across this much of the silent stretch, not one sample window.
+/// A command whose output its agent tells must have used almost no CPU for at least this long.
 pub const CPU_LOW_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// Samples taken closer than this to the previous one are skipped.
 pub const MIN_SAMPLE_GAP: Duration = Duration::from_secs(10);
@@ -339,9 +339,10 @@ struct CommandState {
     origin: Origin,
     cpu_ms: Option<u64>,
     cpu_percent: Option<f64>,
-    /// Whether CPU was low across the last window, judged from several samples.
-    low_cpu: bool,
-    samples: VecDeque<CpuSample>,
+    /// The last sample of its CPU.
+    last_cpu: Option<CpuSample>,
+    /// Since when its CPU has stayed almost idle, sample to sample, with one tree.
+    low_since: Option<u64>,
     last_sample_at: Option<u64>,
     /// When Kuvo stopped its processes, and for which stall.
     stopped: Option<(u64, Option<StallReason>)>,
@@ -364,8 +365,8 @@ impl CommandState {
             origin: Origin::Unsure("it hasn't been looked at yet"),
             cpu_ms: None,
             cpu_percent: None,
-            low_cpu: false,
-            samples: VecDeque::new(),
+            last_cpu: None,
+            low_since: None,
             last_sample_at: None,
             stopped: None,
             stall: None,
@@ -399,32 +400,33 @@ impl CommandState {
         let Some(cpu_ms) = cpu_ms else {
             self.cpu_ms = None;
             self.cpu_percent = None;
-            self.low_cpu = false;
-            self.samples.clear();
+            self.last_cpu = None;
+            self.low_since = None;
             return;
         };
-        // (A tree that changed, a process starting or ending, is activity: its window starts over.)
-        if self.samples.back().is_some_and(|last| last.tree != tree) {
-            self.samples.clear();
-        }
-        self.cpu_percent = self.samples.back().and_then(|last| percent(last, now, cpu_ms));
-        self.samples.push_back(CpuSample { at: now, cpu_ms, tree });
-        let window_start = now.saturating_sub(CPU_LOW_WINDOW.as_millis() as u64);
-        while self.samples.len() > 2 && self.samples[1].at <= window_start {
-            self.samples.pop_front();
-        }
+        let sample = CpuSample { at: now, cpu_ms, tree };
+        let last = self.last_cpu.as_ref().filter(|last| last.tree == sample.tree);
+        self.cpu_percent = last.and_then(|last| percent(last, now, cpu_ms));
+        self.low_since = low_since(self.last_cpu.as_ref(), self.low_since, &sample);
+        self.last_cpu = Some(sample);
         self.cpu_ms = Some(cpu_ms);
-        self.low_cpu = low_cpu_over_window(&self.samples, now);
     }
 
-    fn slept(&mut self, slept: u64) {
-        self.last_output_at = self.last_output_at.saturating_add(slept);
+    /// How long its CPU has stayed almost idle, up to its last sample.
+    fn low_for(&self) -> u64 {
+        self.low_since
+            .zip(self.last_cpu.as_ref())
+            .map_or(0, |(since, last)| last.at.saturating_sub(since))
+    }
+
+    fn slept(&mut self, slept: u64, now: u64) {
+        self.last_output_at = self.last_output_at.saturating_add(slept).min(now);
         if let Some((at, _)) = &mut self.stopped {
-            *at = at.saturating_add(slept);
+            *at = at.saturating_add(slept).min(now);
         }
         // (CPU while asleep says nothing of the command.)
-        self.samples.clear();
-        self.low_cpu = false;
+        self.last_cpu = None;
+        self.low_since = None;
         self.cpu_percent = None;
         self.stall = None;
     }
@@ -435,20 +437,13 @@ fn percent(before: &CpuSample, now: u64, cpu_ms: u64) -> Option<f64> {
         .then(|| (cpu_ms - before.cpu_ms) as f64 / (now - before.at) as f64 * 100.0)
 }
 
-/// Whether every interval covering the last `CPU_LOW_WINDOW` stayed almost idle. Unknown or changed
-/// trees, and too little history, are not low.
-fn low_cpu_over_window(samples: &VecDeque<CpuSample>, now: u64) -> bool {
-    let window_start = now.saturating_sub(CPU_LOW_WINDOW.as_millis() as u64);
-    let Some(start) = samples.iter().rposition(|sample| sample.at <= window_start) else {
-        return false;
-    };
-    let covering: Vec<&CpuSample> = samples.iter().skip(start).collect();
-    covering.len() >= 2
-        && covering.windows(2).all(|pair| {
-            pair[0].tree == pair[1].tree
-                && percent(pair[0], pair[1].at, pair[1].cpu_ms)
-                    .is_some_and(|percent| percent <= ALMOST_NO_CPU_PERCENT)
-        })
+/// Since when CPU has stayed almost idle, once `next` follows `last`: from the earlier sample if the
+/// stretch between them was idle with one tree; none if it rose, or a process started or ended.
+fn low_since(last: Option<&CpuSample>, since: Option<u64>, next: &CpuSample) -> Option<u64> {
+    let last = last.filter(|last| last.tree == next.tree)?;
+    percent(last, next.at, next.cpu_ms)
+        .is_some_and(|percent| percent <= ALMOST_NO_CPU_PERCENT)
+        .then(|| since.unwrap_or(last.at))
 }
 
 #[derive(Clone)]
@@ -462,13 +457,16 @@ struct StallState {
     command: Option<String>,
     /// Kuvo stopped its processes and its agent still lists it.
     after_stop: bool,
+    /// Its agent tells what the command prints, so its quiet means nothing was printed.
+    output_known: bool,
 }
 
 impl StallState {
     fn view(&self) -> StallView {
         let (words, warning) = match (self.reason, self.after_stop) {
             (_, true) => ("Stuck: still waits on a stopped command", true),
-            (StallReason::NoOutput, false) => ("No new output", false),
+            (StallReason::NoOutput, false) if self.output_known => ("No new output", false),
+            (StallReason::NoOutput, false) => ("Low activity", false),
             (StallReason::Silent, false) => ("Stuck: agent has produced nothing", true),
         };
         StallView {
@@ -523,16 +521,19 @@ struct Tracker {
 }
 
 impl Tracker {
-    fn slept(&mut self, slept: u64) {
+    /// The computer slept `slept` ms since the last check, at `now`: what came before counts as
+    /// that much later, and what came after it woke stays when it was (never later than now).
+    fn slept(&mut self, slept: u64, now: u64) {
+        let later = |at: u64| at.saturating_add(slept).min(now);
         for command in self.commands.values_mut() {
-            command.slept(slept);
+            command.slept(slept, now);
         }
         for session in self.sessions.values_mut() {
-            session.last_activity = session.last_activity.saturating_add(slept);
+            session.last_activity = later(session.last_activity);
             session.stall = None;
         }
         for activity in self.activity.values_mut() {
-            activity.at = activity.at.saturating_add(slept);
+            activity.at = later(activity.at);
         }
     }
 
@@ -596,8 +597,6 @@ struct Due {
     cpu_percent: Option<f64>,
     /// Why Kuvo can't stop just this command, when it can't.
     unstoppable: Option<&'static str>,
-    /// Whether its agent tells what the command prints while it runs.
-    output_known: bool,
 }
 
 impl Stalls {
@@ -895,7 +894,7 @@ impl Stalls {
                     let awake_passed = u64::try_from(awake.saturating_sub(awake_before)).unwrap_or(0);
                     let slept = wall.saturating_sub(awake_passed);
                     if slept >= SLEPT_AT_LEAST.as_millis() as u64 {
-                        tracker.slept(slept);
+                        tracker.slept(slept, now);
                     }
                 }
                 tracker.clock = Some((now, awake));
@@ -928,6 +927,7 @@ impl Stalls {
                     state.sample(table, now);
                 }
                 let condition = command_stall(state, now);
+                let output_known = state.output_known();
                 state.stall = condition.map(|(reason, since, after_stop)| {
                     let at = state
                         .stall
@@ -946,6 +946,7 @@ impl Stalls {
                         command_id: Some(command.id.clone()),
                         command: Some(command.command.clone()),
                         after_stop,
+                        output_known,
                     }
                 });
             }
@@ -991,6 +992,7 @@ impl Stalls {
                         command_id: None,
                         command: None,
                         after_stop: false,
+                        output_known: true,
                     });
                 }
             }
@@ -1018,7 +1020,6 @@ impl Stalls {
                     output_total: command.map_or(0, |state| state.last_output_total),
                     cpu_ms: command.and_then(|state| state.cpu_ms),
                     cpu_percent: command.and_then(|state| state.cpu_percent),
-                    output_known: command.is_none_or(CommandState::output_known),
                     unstoppable: command.and_then(|state| match state.origin {
                         Origin::Sure(_) if !stall.after_stop => None,
                         Origin::Sure(_) => Some("its process has already been stopped"),
@@ -1082,9 +1083,11 @@ impl Stalls {
             }
         }
         let minutes = minutes(notice.age_ms);
+        let output_known = notice.stall.output_known;
         let subtitle = match (reason, notice.stall.after_stop) {
             (_, true) => "Still waiting on a stopped command",
-            (StallReason::NoOutput, _) => "No new output and little CPU",
+            (StallReason::NoOutput, _) if output_known => "No new output and little CPU",
+            (StallReason::NoOutput, _) => "Low activity",
             (StallReason::Silent, _) => "No tokens or tool calls",
         };
         let body = match (reason, notice.stall.command.as_deref()) {
@@ -1096,7 +1099,8 @@ impl Stalls {
                 first_line(command)
             ),
             (_, Some(command)) => format!(
-                "No new output for {minutes} min (CPU {}): {}. It may be a legitimate wait.",
+                "{} for {minutes} min (CPU {}): {}. It may be a legitimate wait.",
+                if output_known { "No new output" } else { "Low activity" },
                 cpu_words(notice.cpu_ms, notice.cpu_percent, notice.unstoppable),
                 first_line(command)
             ),
@@ -1217,11 +1221,12 @@ impl Stalls {
         let (reason, now) = {
             let mut tracker = self.tracker();
             let now = tracker.checked_at.unwrap_or_else(now_ms_u64);
-            let reason = tracker.commands.get_mut(&command.id).and_then(|state| {
-                let reason = state.stall.take().map(|stall| stall.reason);
-                state.stopped = Some((now, reason));
-                reason
+            let stall = tracker.commands.get_mut(&command.id).and_then(|state| {
+                let stall = state.stall.take();
+                state.stopped = Some((now, stall.as_ref().map(|stall| stall.reason)));
+                stall
             });
+            let reason = stall.filter(|stall| stall.output_known).map(|stall| stall.reason);
             if let Some(state) = tracker.sessions.get_mut(session) {
                 state.stall = None;
             }
@@ -1270,12 +1275,18 @@ fn command_stall(state: &CommandState, now: u64) -> Option<(StallReason, u64, bo
         return (now >= stopped_at.saturating_add(STOP_SETTLE.as_millis() as u64))
             .then(|| (reason.unwrap_or(StallReason::NoOutput), stopped_at, true));
     }
-    let quiet = now.saturating_sub(state.last_output_at);
-    // (Where its output isn't told while it runs, only a long idle stretch of its own processes
-    // says it; CPU is low only where they are known.)
-    let enough = if state.output_known() { NO_OUTPUT_STALL } else { IDLE_COMMAND_STALL };
-    (quiet >= enough.as_millis() as u64 && state.low_cpu)
-        .then_some((StallReason::NoOutput, state.last_output_at, false))
+    let low_for = state.low_for();
+    if state.output_known() {
+        let quiet = now.saturating_sub(state.last_output_at);
+        return (quiet >= NO_OUTPUT_STALL.as_millis() as u64
+            && low_for >= CPU_LOW_WINDOW.as_millis() as u64)
+            .then_some((StallReason::NoOutput, state.last_output_at, false));
+    }
+    // (Where its output isn't told while it runs, only its own processes idle for the whole stretch
+    // say it; CPU is low only where they are known.)
+    let since = state.low_since?.max(state.last_output_at);
+    (low_for >= IDLE_COMMAND_STALL.as_millis() as u64)
+        .then_some((StallReason::NoOutput, since, false))
 }
 
 fn tool_call_id(data: &Value) -> Option<String> {
@@ -1362,14 +1373,18 @@ fn note_text(notice: &Due, title: &str) -> String {
             "Session “{title}” (address {session}) is still stuck: Kuvo stopped its command's processes {minutes} min ago, but its agent still waits on the command.\nCommand: {command}\nCommand id: {id}\nCheck it with read_conversation; stop_session ends the session."
         );
     }
-    let quiet = if notice.output_known {
-        format!("its command has produced no new output for {minutes} min")
+    let quiet = if notice.stall.output_known {
+        format!(
+            "its command has produced no new output for {minutes} min, and its process tree has used little CPU over the last {} min",
+            CPU_LOW_WINDOW.as_secs() / 60
+        )
     } else {
-        format!("its command has run for {minutes} min (its agent doesn't show what it prints until it ends)")
+        format!(
+            "its command's process tree has used little CPU for {minutes} min (its agent doesn't show what it prints until it ends)"
+        )
     };
     let how = format!(
-        "{quiet}, and its process tree has used little CPU over the last {} min. It may be a legitimate wait, for example on a slow download, a lock, or work it hands to another process (a container build, a remote shell, a build daemon), so check what it waits on before stopping it.",
-        CPU_LOW_WINDOW.as_secs() / 60
+        "{quiet}. It may be a legitimate wait, for example on a slow download, a lock, or work it hands to another process (a container build, a remote shell, a build daemon), so check what it waits on before stopping it."
     );
     let output = if notice.output.trim().is_empty() {
         "(no output yet)".to_owned()
@@ -1583,14 +1598,16 @@ mod tests {
     }
 
     #[test]
-    fn low_cpu_needs_the_whole_window_with_one_tree() {
+    fn low_cpu_counts_from_the_last_busy_moment_with_one_tree() {
         let tree = vec![ProcessIdentity { pid: 1, start_identity: "a".into() }];
         let at = |minutes: u64, cpu_ms: u64| CpuSample { at: T0 + minutes * 60_000, cpu_ms, tree: tree.clone() };
-        let calm: VecDeque<_> = [at(0, 0), at(3, 100), at(6, 200)].into();
-        assert!(low_cpu_over_window(&calm, T0 + 6 * 60_000));
-        let short: VecDeque<_> = [at(3, 0), at(6, 10)].into();
-        assert!(!low_cpu_over_window(&short, T0 + 6 * 60_000), "less than a window known");
-        let busy: VecDeque<_> = [at(0, 0), at(3, 100), at(4, 30_000), at(6, 30_100)].into();
-        assert!(!low_cpu_over_window(&busy, T0 + 6 * 60_000), "a busy minute inside the window");
+        let run = |samples: &[CpuSample]| {
+            samples.windows(2).fold(None, |since, pair| low_since(Some(&pair[0]), since, &pair[1]))
+        };
+        assert_eq!(run(&[at(0, 0), at(3, 100), at(6, 200)]), Some(T0));
+        assert_eq!(run(&[at(0, 0)]), None, "one sample says nothing");
+        assert_eq!(run(&[at(0, 0), at(3, 100), at(4, 30_000), at(6, 30_100)]), Some(T0 + 4 * 60_000));
+        let other = CpuSample { tree: vec![ProcessIdentity { pid: 2, start_identity: "b".into() }], ..at(6, 200) };
+        assert_eq!(low_since(Some(&at(3, 100)), Some(T0), &other), None, "a changed tree is activity");
     }
 }
