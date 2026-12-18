@@ -311,8 +311,10 @@ fn an_unread_accounts_note_only_appears_below_the_list_when_picked(cx: &mut Test
 fn a_single_account_starts_open(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-1");
-    assert!(shown(cx, "ledger-codex-pin-unpinned"));
-    assert!(bounds(cx, "ledger-codex").unwrap().bottom() <= bounds(cx, "card-codex-line-primary").unwrap().top());
+    // No line to pick its one account, and no title over it: the mark, then its windows.
+    assert!(!shown(cx, "ledger-codex") && !shown(cx, "ledger-codex-pin-unpinned"), "nothing to pick from one account");
+    assert!(!shown(cx, "ring-card-title"), "no agent · plan · account line at the top");
+    assert!(bounds(cx, "ring-card-refresh").unwrap().bottom() <= bounds(cx, "card-codex-line-primary").unwrap().top());
     let height = bounds(cx, "card-codex-line-primary").unwrap().size.height;
     for window in ["primary", "secondary"] {
         let line = bounds(cx, &format!("card-codex-line-{window}")).unwrap();
@@ -320,7 +322,7 @@ fn a_single_account_starts_open(cx: &mut TestAppContext) {
         assert!(shown(cx, &format!("card-codex-line-{window}-percent-calm")));
         assert!(shown(cx, &format!("usage-cap-{window}")), "{window}: its pause slider");
     }
-    assert!(shown(cx, "ring-card-title") && shown(cx, "ring-card-refresh"));
+    assert!(shown(cx, "ring-card-mark") && shown(cx, "ring-card-refresh"));
     assert!(shown(cx, "ring-card-updated-Updated 2m ago"), "its last reading, beside ↻");
     assert!(!shown(cx, "ledger-foot"), "no footer under the card");
 }
@@ -659,8 +661,8 @@ fn a_cards_refresh_asks_the_box_once_a_click_beside_when_it_was_read(cx: &mut Te
     rest_on(cx, "ring-1");
     assert!(shown(cx, "ring-card-refresh"), "Codex's card has its ↻");
     assert!(shown(cx, "ring-card-updated-Updated 2m ago"), "beside when it was read, as the box says");
-    let (refresh, title) = (bounds(cx, "ring-card-refresh").unwrap(), bounds(cx, "ring-card-title").unwrap());
-    assert!(refresh.left() > title.right() && (refresh.center().y - title.center().y).abs() < px(4.), "at the head's right");
+    let (refresh, mark) = (bounds(cx, "ring-card-refresh").unwrap(), bounds(cx, "ring-card-mark").unwrap());
+    assert!(refresh.left() > bounds(cx, "ring-card").unwrap().center().x && (refresh.center().y - mark.center().y).abs() < px(4.), "at the head's right");
 
     assert_eq!(stand_in.usage_refreshes(), 0);
     click(cx, "ring-card-refresh");
@@ -1124,7 +1126,7 @@ fn pinned_usage_saves_the_selected_account_once_per_drag(cx: &mut TestAppContext
     click(cx, "ring-1");
     settle(cx);
     assert!(shown(cx, "usage-insights") && shown(cx, "usage-cap-secondary"));
-    assert!(shown(cx, "ledger-codex-pin-unpinned") && shown(cx, "ledger-codex"));
+    assert!(!shown(cx, "ledger-codex"), "one account: no line to pick it");
     click(cx, "ring-card-refresh");
     assert_eq!(stand.usage_refreshes(), 1);
     let bar = bounds(cx, "usage-cap-primary").unwrap();
@@ -1177,8 +1179,7 @@ fn pinned_usage_edits_the_week_of_the_account_selected_in_the_card(cx: &mut Test
 fn hovering_and_clicking_a_ring_show_the_same_card(cx: &mut TestAppContext) {
     for (ring, ids) in [
         ("ring-1", vec![
-            "ring-card-title", "ring-card-refresh", "ring-card-updated-Updated 2m ago",
-            "ledger-codex", "ledger-codex-pin-unpinned",
+            "ring-card-mark", "ring-card-refresh", "ring-card-updated-Updated 2m ago",
             "card-codex-line-primary", "card-codex-line-primary-percent-calm",
             "card-codex-line-secondary", "card-codex-line-secondary-percent-calm",
             "usage-cap-primary", "usage-cap-secondary", "usage-insights",

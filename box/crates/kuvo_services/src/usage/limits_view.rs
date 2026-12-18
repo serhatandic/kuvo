@@ -1302,8 +1302,9 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
         let members = candidates.iter().copied()
             .filter(|row| railed(row) || pinned(row, pins)).collect::<Vec<_>>();
         // One account has its own ring; from two they share one, with every account a row.
+        // (One account has nothing to pick or pin, so its card offers no choice.)
         if candidates.len() < GROUP_FROM {
-            let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"],"meter":rail_meter(row),"pinned":pinned_id,"pinOptions":pin_options});
+            let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"],"meter":rail_meter(row),"pinned":pinned_id,"pinOptions":[]});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();
             }
