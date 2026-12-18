@@ -65,6 +65,19 @@ function botHarness(env = {}, routineVerdict) {
   /** The box's answer to the stand-in's request `id`. */
   const answered = id => until(() => claude.heard().find(line => line.type === "control_response" && line.response?.request_id === id)?.response,
     `The box never answered ${id}.`, 20000);
+  /**
+   * A question never holds its session: Claude Code is told at once that the answer comes later
+   * (its request `id`), and the bot's answer reaches the session as a message of its own, each
+   * part's question with its answer (`parts`, question to answer).
+   */
+  const answerReaches = async (id, parts) => {
+    const reply = (await answered(id)).response;
+    assert.equal(reply.behavior, "deny", JSON.stringify(reply));
+    assert.match(reply.message, /answer will arrive as a new message/);
+    const words = Object.entries(parts).map(([question, answer]) => `${question}\n${answer}`).join("\n\n");
+    await until(() => said().some(text => text.includes(words)),
+      () => `The answer never reached the session:\n${words}\n---\n${said().slice(-4).join("\n---\n")}`, 20000, 100);
+  };
 
   before(async () => {
     claude = await scriptedClaude({ env, routineVerdict });
@@ -87,7 +100,7 @@ function botHarness(env = {}, routineVerdict) {
   return {
     get claude() { return claude; }, get bot() { return bot; },
     get listener() { return listener; }, set listener(started) { listener = started; },
-    ask, tool, said, wakes, start, answered, heardSoFar,
+    ask, tool, said, wakes, start, answered, answerReaches, heardSoFar,
   };
 }
 
@@ -160,7 +173,7 @@ const usageLimit = seconds => result(["$UUID"], "error_during_execution", {
 
 describe("a bot and the sessions it starts", () => {
   const h = botHarness();
-  const { ask, tool, said, wakes, start, answered, heardSoFar } = h;
+  const { ask, tool, said, wakes, start, answerReaches, heardSoFar } = h;
   let claude, bot, listener;
   before(() => { ({ claude, bot, listener } = h); });
 
@@ -185,10 +198,8 @@ describe("a bot and the sessions it starts", () => {
     assert.match(short.text, /Part 3 has no answer/);
     const answer = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "sqlite", Features: ["Auth", "Billing"], 3: "Call it Lagoon" }) });
     assert.equal(answer.isError, false, answer.text);
-    const response = (await answered("ask3")).response;
-    assert.equal(response.behavior, "allow", JSON.stringify(response));
-    assert.deepEqual(response.updatedInput.answers, { "Which database?": "SQLite", "Which features?": "Auth, Billing", "What's it called?": "Call it Lagoon" });
-    await claude.idles(session, 1);
+    await answerReaches("ask3", { "Which database?": "SQLite", "Which features?": "Auth, Billing", "What's it called?": "Call it Lagoon" });
+    await claude.idles(session, 2);
   });
 
   test("a Claude output watch never holds a report or counts as another process", async () => {
@@ -228,7 +239,8 @@ describe("a bot and the sessions it starts", () => {
     const session = await start("Build and ask", [
       bash("tool_long", "cargo build --release"), started("t_long", "tool_long"), live(["t_long"]),
       canUse("askbg", "AskUserQuestion", { questions: [{ question: "Ship it now?", header: "Ship", options: [{ label: "Yes" }, { label: "No" }], multiSelect: false }] }, "toolu_askbg"),
-      { reply: "askbg" }, say("Waiting on the build."), result(["$UUID"]), { until: "long-build-ends" }, ended("t_long", "tool_long"), live([]),
+      { reply: "askbg" }, say("Waiting on the build."), result(["$UUID"]),
+      { background: [ended("t_long", "tool_long"), live([])], afterFile: "long-build-ends" },
     ]);
     const asked = Date.now();
     const wake = await until(() => wakes(session).find(text => text.startsWith("[Session asks]")), "The bot wasn't woken while the build ran.", 15000, 100).catch(async error => {
@@ -242,7 +254,8 @@ describe("a bot and the sessions it starts", () => {
     assert.ok((await claude.work()).sessions[session], "the build still runs");
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Yes" })).isError, false);
-    assert.deepEqual((await answered("askbg")).response.updatedInput.answers, { "Ship it now?": "Yes" });
+    await answerReaches("askbg", { "Ship it now?": "Yes" });
+    await claude.idles(session, 2);
     const report = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "The report waited for the build.", 20000, 100);
     assert.match(report, /Waiting on the build[.][\s\S]*cargo build --release/);
     assert.match((await tool("list_sessions", {})).text, /finished .*cargo build --release/);
@@ -260,7 +273,8 @@ describe("a bot and the sessions it starts", () => {
     const second = /\(ask (\S+?)\)/.exec(again)[1];
     assert.equal((await tool("answer_ask", { session, ask: second, reason: "Keep", answer: "Yes" })).isError, false);
     claude.go("completion-report-ends");
-    await claude.idles(session, 2);
+    await answerReaches("askAfter", { "Keep the release build?": "Yes" });
+    await claude.idles(session, 4);
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.deepEqual(wakes(session).map(text => text.split(" ")[0] + " " + text.split(" ")[1]), ["[Session asks]", "[Session finished]", "[Session asks]"],
@@ -357,7 +371,7 @@ describe("a bot and the sessions it starts", () => {
     assert.match(wake, /Which lane\?/);
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go on", answer: "Wait" })).isError, false);
-    assert.deepEqual((await answered("askAgain")).response.updatedInput.answers, { "Which lane?": "Wait" });
+    await answerReaches("askAgain", { "Which lane?": "Wait" });
   });
 
   test("its turn's end reaches the bot with its whole final message", async () => {
@@ -820,7 +834,7 @@ describe("a session's report, and what it left running", () => {
 // bot, read again from the sessions themselves.
 describe("a bot whose box hears none of its sessions' events", () => {
   const h = botHarness({ KUVO_TEST_AGENT_EVENTS_UNHEARD: "1" });
-  const { tool, wakes, start, answered } = h;
+  const { tool, wakes, start, answerReaches } = h;
 
   test("a question its session asks still reaches the bot", async () => {
     const session = await start("Ask unheard", [
@@ -832,7 +846,7 @@ describe("a bot whose box hears none of its sessions' events", () => {
     assert.match(wake, /Which way\?/);
     const id = /\(ask (\S+?)\)/.exec(wake)[1];
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Left" })).isError, false);
-    assert.deepEqual((await answered("askUnheard")).response.updatedInput.answers, { "Which way?": "Left" });
+    await answerReaches("askUnheard", { "Which way?": "Left" });
   });
 
   test("its turn's end still reaches the bot", async () => {
