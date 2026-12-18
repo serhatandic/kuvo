@@ -9,7 +9,6 @@
 pub mod accounts;
 pub mod activity;
 pub mod advanced;
-pub mod agents;
 pub mod archived;
 pub mod browser;
 pub mod clock;

@@ -12,7 +12,10 @@ pub const FILE: &str = "box/subagents-v1.json";
 pub const IMPORT: &str = "run/subagents-import-v1.json";
 
 pub fn reserved(name: &str) -> bool {
-    kuvo_protocol::settings_pages::agents::built_in(name)
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "build" | "plan" | "general" | "explore" | "compaction" | "title" | "summary"
+    )
 }
 
 pub fn read(home: &Path) -> io::Result<Option<Map<String, Value>>> {
