@@ -4048,6 +4048,47 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
   assert.deepEqual(fs.readdirSync(home).sort(), ["bin", "box", "engine", "workspace"]);
 });
 
+// A 0.7 Mac whose newest app was downloaded by hand: that app carries a release after 0.8.0
+// (box/2), which never moves an earlier Kuvo Code's sessions (kuvo_keeper::stone). It says so,
+// and leaves the earlier app's home and ~/.kuvo-code as they were.
+test("the Mac installer of a release after 0.8.0 leaves an earlier app's home to 0.8.0", t => {
+  if (process.platform !== "darwin") return t.skip("Uses the native Mac installer.");
+  const { binary, env, key, release, body } = box(t);
+  const identifier = "run.kuvo.code.stone-fixture";
+  const bundle = macInstallerBundle(env.HOME, identifier);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const legacy = path.join(env.HOME, "Library/Application Support", identifier);
+  write(path.join(legacy, "Chats/c1/notes.md"), "the earlier app's work");
+  write(path.join(legacy, "opencode/data/session.json"), "{}");
+  write(path.join(release, "box.tar.gz"), "pack");
+  write(path.join(release, "boxes.json"), encode(envelope({
+    ...body, kuvo: "box/2", version: "0.8.1", requires: "0.8.0", launch: "rust", packs: { [target]: body.pack },
+  }, key)));
+  const entry = path.join(release, "kuvo-install");
+  fs.copyFileSync(new URL("../../box/resources/install/kuvo-install", import.meta.url), entry);
+  fs.copyFileSync(binary.file, path.join(release, "kuvo-install-bin"));
+  const inventory = folder => fs.readdirSync(folder, { recursive: true }).sort().map(relative => {
+    const file = path.join(folder, relative);
+    return [relative, fs.statSync(file).isDirectory() ? null : digest(fs.readFileSync(file))];
+  });
+  const before = inventory(legacy);
+  const replies = ["status", "move", "new"].map(verb => {
+    const run = spawnSync("/bin/sh", [entry, verb, "--app", bundle], {
+      cwd: env.HOME, env: { ...env, KUVO_TEST_RELEASE_KEY: key.key }, encoding: "utf8", timeout: 15000,
+    });
+    assert.ifError(run.error);
+    const { verdict, verb: offered, message, result } = JSON.parse(run.stdout.trim().split("\n").at(-1));
+    return [run.status, verdict, offered ?? result, message];
+  });
+  assert.deepEqual(replies, [
+    [0, "app-07", "move", undefined],
+    [1, "app-07", "refused", "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version."],
+    [1, "app-07", "refused", "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead."],
+  ]);
+  assert.deepEqual(inventory(legacy), before, "the earlier app's home is as it was");
+  assert.equal(fs.existsSync(home), false, "nothing of the newer release's is made");
+});
+
 test("a release that starts Rust is never installed from its compatibility pack, even without its installer program", t => {
   if (process.platform === "win32") return t.skip("kuvo-install is the Mac and Linux installer.");
   const { env, key, release, body } = box(t);
