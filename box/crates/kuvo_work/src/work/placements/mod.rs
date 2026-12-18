@@ -211,13 +211,18 @@ impl Placements {
         let placements = self.clone();
         Some(tokio::spawn(async move {
             loop {
-                let again: Vec<String> = placements.all().into_iter()
-                    .filter(|p| looks_again(p, || placements.reachable(&p.from)))
-                    .map(|p| p.id).collect();
-                for id in again { placements.run(&id); }
+                placements.look_again();
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
         }))
+    }
+
+    /// One pass of the look-again loop: never asks a stopped run to go again.
+    fn look_again(&self) {
+        let again: Vec<String> = self.all().into_iter()
+            .filter(|p| looks_again(p, || self.reachable(&p.from)))
+            .map(|p| p.id).collect();
+        for id in again { self.run(&id); }
     }
 
     /// The Vault's keys or grants changed: those waiting for a key try again.
@@ -478,14 +483,14 @@ impl Placements {
                 placement
             }
         };
-        self.run(&placement.id);
+        self.rerun(&placement.id);
         placement
     }
 
     /// Tries `id` again from where it is.
     pub fn retry(&self, id: &str) -> Option<Placement> {
         let placement = self.update(id, |p| if !p.state.busy() { p.state = State::Checking; p.error = None; p.waiting = None; })?;
-        self.run(id);
+        self.rerun(id);
         Some(placement)
     }
 
@@ -515,24 +520,32 @@ impl Placements {
     /// The `.env` files, sent now (the person said yes on the computer they're on).
     pub fn env_now(&self, id: &str) -> Option<Placement> {
         let placement = self.update(id, |p| { p.env_only = p.state == State::Ready; p.env.asked = true; if !p.state.busy() { p.state = State::Checking; } })?;
-        self.run(id);
+        self.rerun(id);
         Some(placement)
     }
 
+    /// Runs `id` unless a run of it is under way.
     fn run(&self, id: &str) {
-        self.start(id, |placements, id, cancel| async move { placements.work(&id, cancel).await });
+        self.start(id, false, |placements, id, cancel| async move { placements.work(&id, cancel).await });
     }
 
-    /// Runs `body` for `id`, unless a run of it is under way. One that was stopped but is still
-    /// finishing a write runs again once it has ended.
-    fn start<F, Fut>(&self, id: &str, body: F)
+    /// Runs `id` as the person asked (Try Again, a session in it, its `.env` files): where a
+    /// stopped run is still finishing its write, once that has ended.
+    fn rerun(&self, id: &str) {
+        self.start(id, true, |placements, id, cancel| async move { placements.work(&id, cancel).await });
+    }
+
+    /// Runs `body` for `id`, unless a run of it is under way. `asked`: a stopped run still
+    /// finishing its write runs again once it has ended (never for the look-again loop, which
+    /// would undo a Stop).
+    fn start<F, Fut>(&self, id: &str, asked: bool, body: F)
     where
         F: FnOnce(Placements, String, Arc<AtomicBool>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let Ok(mut running) = self.running.lock() else { return };
         if let Some(task) = running.get_mut(id).filter(|task| !task.abort.is_finished()) {
-            if task.cancel.load(Ordering::SeqCst) { task.again = true; }
+            if asked && task.cancel.load(Ordering::SeqCst) { task.again = true; }
             return;
         }
         let (placements, id_owned) = (self.clone(), id.to_owned());
@@ -764,6 +777,7 @@ impl Placements {
         let bad = |error: &std::io::Error| format!("The folder {} isn't writable, so the project can't be placed there: {error}", parent.display());
         std::fs::create_dir_all(parent).map_err(|error| bad(&error))?;
         std::fs::create_dir_all(staging).map_err(|error| bad(&error))?;
+        Self::hide(staging);
         let probe = staging.join(".kuvo-write-check");
         match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
             Ok(file) => {
@@ -773,6 +787,25 @@ impl Placements {
             }
             Err(error) => Err(bad(&error)),
         }
+    }
+
+    /// The staging folder hidden in a file browser: its `.` name does that on a Mac and Linux,
+    /// the hidden attribute on Windows.
+    fn hide(staging: &Path) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SetFileAttributesW};
+            let wide: Vec<u16> = staging.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives both calls.
+            let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+            if attributes != INVALID_FILE_ATTRIBUTES && attributes & FILE_ATTRIBUTE_HIDDEN == 0 {
+                // SAFETY: as above; a failure only leaves the folder visible.
+                unsafe { SetFileAttributesW(wide.as_ptr(), attributes | FILE_ATTRIBUTE_HIDDEN) };
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = staging;
     }
 
     fn remove_staging(&self, placement: &Placement) {
@@ -2277,7 +2310,7 @@ mod tests {
         let (mut reached, release) = pack::hold_apply_at(&folder);
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = runs.clone();
-        here.start("plc_again", move |placements, id, cancel| async move {
+        here.start("plc_again", false, move |placements, id, cancel| async move {
             counted.fetch_add(1, Ordering::SeqCst);
             placements.copy_pulled(&placement, false, false, &folder, &staging, &part, Some(&placed), cancel).await;
             let _ = id;
@@ -2315,6 +2348,43 @@ mod tests {
         assert_eq!(std::fs::read_to_string(folder.join("extra.txt")).unwrap(), "extra\n");
         assert!(!pack::own_changes(&folder, ended_placed).await, "the folder is whole and matches what's recorded");
         assert_ne!(ended.behind_reason.as_deref(), Some("has_own_changes"));
+    }
+
+    /// Stop while a refresh writes the project: the look-again loop passing meanwhile never
+    /// starts it again, so it ends Stopped once the write is done.
+    #[tokio::test]
+    async fn the_look_again_loop_never_undoes_a_stop_while_a_refresh_writes() {
+        let home = tempfile::tempdir().unwrap();
+        let Refresh { folder, staging, part, placed, new_head } = refresh_pulled(home.path(), "plc_stays").await;
+        let here = placements(home.path());
+        let placement = here.get("plc_stays").unwrap();
+        let (mut reached, release) = pack::hold_apply_at(&folder);
+        let (folder_, staging_) = (folder.clone(), staging.clone());
+        here.start("plc_stays", false, move |placements, _id, cancel| async move {
+            placements.copy_pulled(&placement, false, false, &folder_, &staging_, &part, Some(&placed), cancel).await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), reached.recv()).await.unwrap().unwrap();
+        assert_eq!(here.cancel("plc_stays").unwrap().state, State::Copying, "still under way while it writes");
+        here.look_again();
+        assert!(!here.running.lock().unwrap().get("plc_stays").expect("still running").again, "the loop doesn't ask it again");
+
+        let mut changed = here.changed();
+        release.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let now = here.get("plc_stays").unwrap();
+                let idle = here.running.lock().unwrap().get("plc_stays").is_none_or(|task| task.abort.is_finished());
+                if !now.state.busy() && idle { return now; }
+                changed.changed().await.unwrap();
+            }
+        }).await.unwrap();
+        assert_eq!(ended.state, State::Cancelled, "a Stop stays a Stop");
+        assert_eq!(ended.placed.as_ref().and_then(|p| p.head.clone()), new_head, "the write it finished is recorded");
+        here.look_again();
+        assert_eq!(here.get("plc_stays").unwrap().state, State::Cancelled, "and the loop leaves it stopped");
+        assert!(here.running.lock().unwrap().get("plc_stays").is_none());
+        assert_eq!(std::fs::read_to_string(folder.join("README.md")).unwrap(), "third\n");
+        assert!(!staging.exists());
     }
 
     #[tokio::test]
