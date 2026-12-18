@@ -70,7 +70,7 @@ one only turns rentals (or that provider) off, with one line in the log ([below]
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
 | `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers |
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
-| `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying |
+| `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying. Default: the service's own page, `PUBLIC_BASE_URL` + `/v1/sandbox/paid` |
 | `TURNSTILE_SECRET` | Checks the website's waitlist form with Cloudflare Turnstile. Empty: no check |
 | `WEBSITE_ORIGINS` | The website's origins, whose pages may post to `POST /waitlist` (CORS). Default `https://kuvo.run,https://www.kuvo.run` |
 | `WEBSITE_URL` | The website, for links in mail and the page an unsubscribe link lands on (`/unsubscribed/`). Default `https://www.kuvo.run` |
@@ -105,6 +105,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `GET /waitlist/confirm` | a link mailed before single opt-in | A page saying the person is on the list (migration 0005 counted them) |
 | `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
+| `GET /sandbox/paid` | anyone | The page Creem sends the buyer's browser to after paying (`CHECKOUT_SUCCESS_URL`'s default): says the sandbox is getting ready in Kuvo. Plain HTML, no scripts, `noindex`; it reads nothing from the request |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |

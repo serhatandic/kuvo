@@ -1,6 +1,7 @@
 // The service: HTTP routes over the modules, and the minute job. Requests and answers are the
 // web's Request and Response; http.ts carries them over node:http.
 
+import { createHash } from "node:crypto";
 import {
   cancelSubscription,
   changeSubscription,
@@ -13,6 +14,7 @@ import {
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
+import { SANDBOX_PAID_PATH } from "./config.ts";
 import { mainComputerSeen, Rentals } from "./rentals.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
@@ -120,18 +122,41 @@ function noContent(): Response {
   return new Response(null, { status: 204 });
 }
 
-function html(body: string, status = 200): Response {
-  const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kuvo</title></head><body>${body}</body></html>`;
-  return new Response(page, {
-    status,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      // The pages load nothing, can't be framed, and never pass their link (it holds a token) on.
-      "content-security-policy": "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
-      "referrer-policy": "no-referrer",
-    },
-  });
+interface PageOptions {
+  title?: string;
+  /** Inline CSS, allowed by its hash and nothing else. */
+  style?: string;
+  /** Kept out of search engines. */
+  noindex?: boolean;
 }
+
+function html(body: string, status = 200, { title = "Kuvo", style, noindex = false }: PageOptions = {}): Response {
+  const head = [
+    `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`,
+    noindex ? `<meta name="robots" content="noindex">` : "",
+    `<title>${title}</title>`,
+    style ? `<style>${style}</style>` : "",
+  ].join("");
+  const page = `<!doctype html><html lang="en"><head>${head}</head><body>${body}</body></html>`;
+  // The pages load nothing, can't be framed, and never pass their link (it holds a token) on.
+  let csp = "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+  if (style) csp += `; style-src 'sha256-${createHash("sha256").update(style).digest("base64")}'`;
+  const headers = new Headers({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp, "referrer-policy": "no-referrer" });
+  if (noindex) headers.set("x-robots-tag", "noindex");
+  return new Response(page, { status, headers });
+}
+
+/** The after-payment page's look: plain and centred, the system's font, light or dark as the system is. */
+const PAID_STYLE = [
+  ":root{color-scheme:light dark;--bg:#fafafa;--fg:#1c1c1e;--muted:#5f5f66}",
+  "@media (prefers-color-scheme:dark){:root{--bg:#161618;--fg:#f2f2f4;--muted:#a1a1a8}}",
+  "html,body{margin:0;height:100%}",
+  "body{display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:var(--bg);color:var(--fg);",
+  "font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;-webkit-font-smoothing:antialiased}",
+  "main{max-width:28rem;text-align:center}",
+  "h1{margin:0 0 12px;font-size:24px;font-weight:600;letter-spacing:-0.01em}",
+  "p{margin:0;color:var(--muted)}",
+].join("");
 
 function text(value: unknown, maxLength: number): string {
   if (typeof value !== "string" || value.length === 0 || value.length > maxLength) throw new ApiError("invalid_request");
@@ -322,6 +347,14 @@ export function createService(deps: Deps): Service {
     if (!unsubscribe(deps, c.url.searchParams.get("token") ?? "")) throw new ApiError("not_found");
     return json({ unsubscribed: true });
   });
+
+  // Where Creem sends the buyer's browser once a sandbox is paid (CHECKOUT_SUCCESS_URL's default).
+  // Anyone may open it: it reads nothing from the request (Creem's query included) and says
+  // nothing about the purchase. The app shows the sandbox itself.
+  route("GET", SANDBOX_PAID_PATH, () => html(
+    "<main><h1>Payment received.</h1><p>Your sandbox is getting ready in Kuvo, where it shows under Computers as “Getting ready…”. You can close this tab.</p></main>",
+    200, { title: "Payment received · Kuvo", style: PAID_STYLE, noindex: true },
+  ));
 
   // Creem's webhooks: the raw body, so its signature can be checked.
   route("POST", "/v1/webhooks/creem", async (c) => {

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- After paying for a sandbox, the browser tab shows "Payment received." and says the sandbox is getting ready in Kuvo, instead of a missing page.
 - Resubscribe on the banner over a conversation with an ended sandbox now brings back that sandbox, as its page's Resubscribe does, instead of only opening Plans.
 - A bot's request for a Vault item no longer shows a value it may use that it wrote with other spacing (a tab or line break in place of a space), once the request is on one line in its card, the bell or a notification.
 - A work licence paid from a checkout you opened before buying a sandbox that includes one now stops renewing too, instead of charging you for both.
