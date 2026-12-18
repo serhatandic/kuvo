@@ -46,7 +46,7 @@ export interface Config {
     webhookSecret: string;
     /** Creem's product id for each thing we sell. */
     products: Map<string, string>;
-    /** Where Creem sends the buyer after paying. */
+    /** Where Creem sends the buyer after paying: by default the service's own page (SANDBOX_PAID_PATH). */
     successUrl: string;
   };
   /** Cloudflare Turnstile's secret, checking website waitlist joins; none: no check. */
@@ -70,6 +70,9 @@ const MIN_SECRET_LENGTH = 32;
 
 /** The website, for links in mail. */
 export const DEFAULT_WEBSITE_URL = "https://www.kuvo.run";
+
+/** The service's own after-payment page, on PUBLIC_BASE_URL: CHECKOUT_SUCCESS_URL's default. */
+export const SANDBOX_PAID_PATH = "/v1/sandbox/paid";
 
 /** kuvo.run and www.kuvo.run: where the website's waitlist form is. */
 export const DEFAULT_WEBSITE_ORIGINS = "https://kuvo.run,https://www.kuvo.run";
@@ -141,7 +144,8 @@ export function parseConfig(env: Env): Config {
   const creemApiKey = required("CREEM_API_KEY");
   const creemWebhookSecret = secret("CREEM_WEBHOOK_SECRET");
   const products = parseProducts(env.CREEM_PRODUCTS ?? "", problems);
-  const successUrl = url("CHECKOUT_SUCCESS_URL");
+  // Unset: the service's own after-payment page.
+  const successUrl = url("CHECKOUT_SUCCESS_URL", publicBaseUrl ? new URL(SANDBOX_PAID_PATH, publicBaseUrl).toString() : undefined);
   const websiteUrl = url("WEBSITE_URL", DEFAULT_WEBSITE_URL);
 
   const thresholds: Thresholds = {

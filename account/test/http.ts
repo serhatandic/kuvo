@@ -86,7 +86,6 @@ export function testEnv(overrides: Env = {}): Env {
     CREEM_API_KEY: "creem_test_fake_key",
     CREEM_WEBHOOK_SECRET: WEBHOOK_SECRET,
     CREEM_PRODUCTS: Object.entries(PRODUCT_IDS).map(([k, v]) => `${k}=${v}`).join(","),
-    CHECKOUT_SUCCESS_URL: "https://kuvo.run/sandbox/paid",
     ...overrides,
   };
 }

@@ -344,7 +344,7 @@ impl Cloud {
                 self.holds.push(plan.clone());
                 self.counts.push(body["count"].as_u64().unwrap_or(1));
                 self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
-                ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": "https://kuvo.run/sandbox/paid", "state": "paid" })), false)
+                ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": "https://api.kuvo.run/v1/sandbox/paid", "state": "paid" })), false)
             }
             ("POST", "holds" | "licence/checkout") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
             ("POST", "holds") if self.refuse_hold.is_some() => {
