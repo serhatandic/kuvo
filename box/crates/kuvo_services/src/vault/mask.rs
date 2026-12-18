@@ -74,7 +74,7 @@ const MOST_EXPANDED: usize = 64 * 1024;
 /// longest wins, so one value that contains another is hidden under the item it came from.
 pub fn mask(text: String, hidden: &[Hidden]) -> String {
     // (Too many forms to search at once: nothing of the output is shown.)
-    replaced(text, hidden, |item| format!("[vault: {item}]")).unwrap_or_else(|| "[vault: output hidden]".into())
+    replaced(text, hidden, false, |item| format!("[vault: {item}]")).unwrap_or_else(|| "[vault: output hidden]".into())
 }
 
 /// What stands for a value in words shown to the person. It says no item's name (one can be
@@ -83,12 +83,28 @@ const DOTS: &str = "•••";
 
 /// The same, with every value as the same dots.
 pub(super) fn dots(text: String, hidden: &[Hidden]) -> String {
-    replaced(text, hidden, |_| DOTS.into()).unwrap_or_else(|| DOTS.into())
+    replaced(text, hidden, false, |_| DOTS.into()).unwrap_or_else(|| DOTS.into())
 }
 
-/// `text` with each value as `show` says for its item; none where there are too many forms to search.
-fn replaced(text: String, hidden: &[Hidden], show: impl Fn(&str) -> String) -> Option<String> {
+/// The same, on one line as the bell and notices show it: its tabs, line breaks and runs of
+/// spaces as one space. A value is looked for again in that form, so one written with other
+/// spacing (a tab for its space, a line break for its tab) doesn't show once it's on one line.
+pub(super) fn dots_line(text: String, hidden: &[Hidden]) -> String {
+    let line = squeezed(&dots(text, hidden));
+    replaced(line, hidden, true, |_| DOTS.into()).unwrap_or_else(|| DOTS.into())
+}
+
+/// `text` with its tabs, line breaks and runs of spaces as one space, and none at either end.
+pub(super) fn squeezed(text: &str) -> String {
+    text.split([' ', '\t', '\r', '\n']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// `text` with each value as `show` says for its item; none where there are too many forms to
+/// search. `squeeze`: each form looked for as `squeezed` makes it, in text already made so.
+fn replaced(text: String, hidden: &[Hidden], squeeze: bool, show: impl Fn(&str) -> String) -> Option<String> {
     let mut forms = Vec::new();
+    // (Squeezed, a form may be shorter than it is: it's measured once it's squeezed.)
+    let room = if squeeze { usize::MAX } else { text.len() };
     for entry in hidden {
         if units(entry.value.expose()) < 4 {
             continue;
@@ -96,13 +112,13 @@ fn replaced(text: String, hidden: &[Hidden], show: impl Fn(&str) -> String) -> O
         // (A form longer than the output can't be in it; a long value is hidden in the forms
         // that matter, not made into thousands of pieces.)
         if entry.exact || entry.value.expose().len() > MOST_EXPANDED {
-            if entry.value.expose().len() <= text.len() {
+            if entry.value.expose().len() <= room {
                 forms.push((Zeroizing::new(entry.value.expose().to_owned()), entry.item.as_str()));
             }
             if !entry.exact {
                 let encoded = Zeroizing::new(STANDARD.encode(entry.value.expose()));
                 for form in [encoded.to_string(), wrapped(&encoded, 64), wrapped(&encoded, 76)] {
-                    if form.len() <= text.len() {
+                    if form.len() <= room {
                         forms.push((Zeroizing::new(form), entry.item.as_str()));
                     }
                 }
@@ -112,9 +128,17 @@ fn replaced(text: String, hidden: &[Hidden], show: impl Fn(&str) -> String) -> O
         forms.extend(
             forms_of(entry.value.expose())
                 .into_iter()
-                .filter(|form| form.len() <= text.len())
+                .filter(|form| form.len() <= room)
                 .map(|form| (form, entry.item.as_str())),
         );
+    }
+    if squeeze {
+        // (Every form, not only the value: wrapped base64 and a note's lines have breaks too.)
+        forms = forms
+            .into_iter()
+            .map(|(form, item)| (Zeroizing::new(squeezed(&form)), item))
+            .filter(|(form, _)| units(form) >= 4 && form.len() <= text.len())
+            .collect();
     }
     if forms.is_empty() {
         return Some(text);

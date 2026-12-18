@@ -329,7 +329,9 @@ advertise `vault.run`.
 - **Hiding in requests.** What an agent writes for the person (`need` and `why` of `vault_ask`, `why` of
   `vault_run` and of a browser sign-in) is searched the same way as it's taken, before it's cut to length,
   noted in the activity, kept, or shown on a card, in the bell or in a notice (`hear`). Each value shows as
-  the same dots, never its item's name, which can be another item's value. Hidden are the values that agent
+  the same dots, never its item's name, which can be another item's value. The words are then put on one
+  line (tabs, line breaks and runs of spaces as one space) and searched again with each form put on one
+  line the same way, so a value written with other spacing doesn't show there. Hidden are the values that agent
   may have from `vault_run` (granted, asking first or not, or allowed once and not used yet). If those
   values can't all be read (the vault locked, its files changed, its setup's list not here yet), the
   request still goes out with the agent's words left out, and says why.

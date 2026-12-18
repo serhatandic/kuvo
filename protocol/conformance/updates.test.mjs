@@ -2759,6 +2759,57 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
   }
 });
 
+test("the shell keeper ends a trial whose release to go back to is gone, and keeps one that's only damaged", async t => {
+  if (process.platform === "win32") {
+    return t.skip("This is the Unix keeper's trial.");
+  }
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = fs.readFileSync(fileURLToPath(new URL("../../box/resources/keeper/kuvo-start", import.meta.url)), "utf8")
+    .replaceAll("@ENGINE@", "2.2.6");
+  const gone = "versions/0.8.0-beta.64-000000000000/bin";
+  const damaged = "versions/0.8.0-beta.63-111111111111/bin";
+  const selected = "versions/0.8.0-beta.65-123456789abc/bin";
+  write(path.join(home, selected, "kuvo-start"), starter, { mode: 0o700 });
+  write(path.join(home, selected, "..", "box.json"), '{"launch":"rust"}');
+  // (Its folder is there, without its launcher: something may still be got back from it.)
+  fs.mkdirSync(path.join(home, damaged), { recursive: true });
+  fs.symlinkSync(selected, path.join(home, "bin"));
+  const keep = path.join(home, "bin/kuvo-start");
+  const keeper = launch(process.execPath, ["-e", "process.stdin.resume()", keep], env, home);
+  const guard = () => spawnSync("/bin/sh", [keep, "start-guard", selected, String(keeper.child.pid)], {
+    cwd: home, env, encoding: "utf8", timeout: 30000,
+  });
+  try {
+    await until(() => spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(keeper.child.pid)], {
+      encoding: "utf8",
+    }).stdout?.includes(keep), "the stand-in keeper must own the trial");
+    write(path.join(home, "run/box.pid"), String(keeper.child.pid) + "\n");
+
+    // Only damaged: left as it is, for a person or the repair to look at.
+    write(path.join(home, "run/previous"), damaged + "\n");
+    const kept = guard();
+    assert.ifError(kept.error);
+    assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+    assert.equal(fs.readFileSync(path.join(home, "run/previous"), "utf8"), damaged + "\n");
+
+    // Gone: there's nothing to go back to, so the trial ends on the release it's on, and later
+    // updates and retiring old releases aren't held by it.
+    write(path.join(home, "run/previous"), gone + "\n");
+    const ended = guard();
+    assert.ifError(ended.error);
+    assert.equal(ended.status, 0, ended.stdout + ended.stderr);
+    assert.match(ended.stderr, /release to go back to is gone/);
+    assert.equal(fs.existsSync(path.join(home, "run/previous")), false);
+    assert.equal(fs.readlinkSync(path.join(home, "bin")), selected);
+    assert.equal(fs.existsSync(path.join(home, "run/update-cannot")), false);
+  } finally {
+    await keeper.stop();
+  }
+});
+
 function seedReleasedMachine(root, tag, fixture) {
   const account = path.join(root, `${tag}-released-machine`);
   const machineTools = path.join(account, "tools");

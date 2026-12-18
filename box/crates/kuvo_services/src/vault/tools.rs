@@ -15,6 +15,7 @@ use super::{
     helper::millis,
     identity::Identity,
     items::one_line,
+    mask,
     routes::{Resident, body, typed},
 };
 
@@ -287,8 +288,8 @@ impl Resident {
             Some([need, why, shown_name, shown_site, shown_host]) => (
                 Some(one_line(&need, 200).trim().to_owned()),
                 one_line(&why, 300).trim().to_owned(),
-                (shown_name == name).then(|| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty()),
-                (shown_site == site && shown_host == host && !host.is_empty()).then_some(host),
+                (shown_name == mask::squeezed(name)).then(|| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty()),
+                (shown_site == mask::squeezed(site) && shown_host == mask::squeezed(&host) && !host.is_empty()).then_some(host),
             ),
             None => (None, UNCHECKED.to_owned(), None, None),
         };
@@ -637,6 +638,38 @@ mod tests {
         let given = json!({"need": "a sign-in", "why": format!("{}{PASSWORD}", "a ".repeat(147))});
         let (asked, _) = ask(root.path(), &resident, "vault_ask", given, asks::Answer::default()).await;
         assert!(!asked.everywhere.contains(&PASSWORD[..4]));
+    }
+
+    /// A value written with other spacing than it's saved with (a tab for its space, a line break
+    /// for its tab) doesn't show once the request is on one line, in its card, the bell or a
+    /// notice. What the bot is told, and the request a retry finds, stay as they were.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_value_written_with_other_spacing_never_shows_on_one_line() {
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        add(&resident, json!({"kind":"key","name":"Spaced key","values":{"value":"plum tart quince"}}), None);
+        add(&resident, json!({"kind":"note","name":"Tabbed note","values":{"text":"apple\tpear\nfig"}}), None);
+
+        let why = "It's plum\ttart\nquince, then apple pear  fig, then apple\r\npear\tfig.";
+        let given = json!({"need": "a key, not plum\ntart quince", "why": why, "name": "apple pear\tfig"});
+        let (asked, _) = ask(root.path(), &resident, "vault_ask", given.clone(), asks::Answer::default()).await;
+        assert_eq!(asked.need.as_deref(), Some("a key, not •••"));
+        assert_eq!(asked.why.as_deref(), Some("It's •••, then •••, then •••."));
+        assert_eq!(asked.notice.why.as_deref(), Some("It's •••, then •••, then •••."));
+        for shown in ["plum tart", "tart quince", "apple pear", "pear fig"] {
+            assert!(!asked.everywhere.contains(shown), "{shown}: {}", asked.everywhere);
+        }
+        // (A name that shows a value isn't suggested.)
+        assert!(!asked.everywhere.contains("apple"), "{}", asked.everywhere);
+
+        // The same call is the same request; the bot is told the same as for words without a value.
+        let (first, told) = leave(&resident, "vault_ask", given.clone()).await;
+        assert_eq!(leave(&resident, "vault_ask", given).await.0, first);
+        let plain = json!({"need": "a key, not plum\ntart pie", "why": "It expired.", "name": "apple pie"});
+        let (other, plain_told) = leave(&resident, "vault_ask", plain).await;
+        assert_ne!(other, first);
+        assert_eq!(told, plain_told);
     }
 
     /// Everything Scout is told while it asks with guesses in its words, in a vault where the key

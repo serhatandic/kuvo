@@ -1023,11 +1023,13 @@ impl ComputersView {
         self.manage(Manage { what: What::Billing, key: rental, confirm: None, does: None }, cx);
     }
 
-    /// Resubscribe on an ended sandbox: Plans, paying to bring that same sandbox back on its plan.
+    /// Resubscribe on an ended sandbox (its page, or the banner over its conversations): Plans,
+    /// paying to bring that same sandbox back on its plan. (Plans alone where this list doesn't
+    /// have it yet.)
     pub(crate) fn resubscribe(&mut self, rental: String, cx: &mut Context<Self>) {
+        cx.emit(ComputersEvent::Select(Some("plans".into())));
         let Reading::Ready(computers) = &self.computers else { return };
         let Some(sandbox) = computers.iter().filter_map(|computer| computer.sandbox.as_ref()).find(|sandbox| sandbox.id == rental).cloned() else { return };
-        cx.emit(ComputersEvent::Select(Some("plans".into())));
         if let Some(plans) = self.plans.clone() {
             plans.update(cx, |plans, cx| plans.resubscribe(sandbox.id, sandbox.plan, sandbox.billing, cx));
         }

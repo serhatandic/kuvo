@@ -71,12 +71,12 @@ impl Workspace {
         self.wire_conversation(&view, window, cx);
         let rentals = self.rentals();
         let workspace = cx.entity().downgrade();
-        let show_plans: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-            workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
+        let resubscribe: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |sandbox: &str, window: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.show_in_computers(&format!("resubscribe:{sandbox}"), window, cx)).ok();
         });
         view.update(cx, |view, cx| {
             view.set_rentals(rentals, cx);
-            view.set_show_plans(show_plans);
+            view.set_resubscribe(resubscribe);
         });
         self._open_reading = Some(self.follow_reading(&view, session, cx));
         window.focus(&view.focus_handle(cx), cx);

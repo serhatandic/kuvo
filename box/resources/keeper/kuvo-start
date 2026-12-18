@@ -182,10 +182,10 @@ switch_waiting() {
   keeper_verb "$owner" start-guard && return 0
   [ "$(previous)" = "$(bin_target)" ] && keeper_verb "$owner" 'stop --switch'
 }
-valid_bin() {
-  printf '%s\n' "$1" | grep -Eq '^versions/[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?-[0-9a-f]{12}/bin$' &&
-    [ -f "$K/$1/kuvo-start" ]
+release_path() {
+  printf '%s\n' "$1" | grep -Eq '^versions/[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?-[0-9a-f]{12}/bin$'
 }
+valid_bin() { release_path "$1" && [ -f "$K/$1/kuvo-start" ]; }
 # Older stagers may have published only the signed identity inside bin.
 rust_target() {
   local manifest="$K/${1%/bin}/box.json" marker="$K/$1/.kuvo-release.json"
@@ -498,6 +498,19 @@ switch-engine)
 start-guard)
   selected=$2; keeper=$3
   old=$(previous)
+  # The release to go back to is gone, not only damaged: there's nothing to go back to, so the
+  # trial ends on the release it's on, and doesn't hold later updates or retiring old releases.
+  if valid_bin "$selected" && [ "$old" != "$selected" ] && release_path "$old" && [ ! -e "$K/${old%/bin}" ]; then
+    lock || exit 1
+    trap 'trap "" HUP INT TERM; unlock' EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && [ "$(previous)" = "$old" ] &&
+       [ "$(bin_target)" = "$selected" ] && [ ! -e "$K/${old%/bin}" ]; then
+      rm -f "$R/previous"
+      echo "The release to go back to is gone ($old). Kuvo stays on $selected." >&2
+    fi
+    exit 0
+  fi
   valid_bin "$old" && valid_bin "$selected" && [ "$old" != "$selected" ] || { echo "No Kuvo release is on trial." >&2; exit 0; }
   release=${selected#versions/}; release=${release%/bin}
   version=${release%-*}; digest=${release##*-}

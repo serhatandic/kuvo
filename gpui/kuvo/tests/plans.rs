@@ -634,6 +634,41 @@ fn an_ended_plan_lists_its_days_and_offers_its_export(cx: &mut TestAppContext) {
     assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]));
 }
 
+/// The banner over a conversation on an ended sandbox: its Resubscribe brings that same sandbox
+/// back, as its page's does, not only Plans.
+#[gpui::test]
+fn resubscribe_over_a_conversation_brings_back_its_sandbox(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let ended = serde_json::json!({ "line": { "words": "Ended · 12 days to export", "tone": "quiet" },
+        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+    let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
+    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_recipes", window, cx));
+    cx.run_until_parked();
+    // (Its conversation is on the sandbox, away.)
+    workspace.update(cx, |workspace, cx| {
+        let view = workspace.conversation().expect("the conversation").clone();
+        let client = view.read(cx).client().clone();
+        let mut conversation = kuvo::conversation::read_now(&client, "ses_recipes").expect("the conversation");
+        conversation.running = false;
+        conversation.away = Some(kuvo_box::messages::Away {
+            computer: kuvo_box::messages::AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() },
+            last_seen: None,
+            updating: false,
+            back_at: None,
+            standby: false,
+        });
+        view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    });
+    cx.run_until_parked();
+    click(cx, "conversation-sandbox-resubscribe");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]));
+}
+
 /// Ended because its payment failed, it offers Update Payment rather than Resubscribe: the service
 /// brings back only a cancelled plan, and paying the unpaid one brings this one back.
 #[gpui::test]

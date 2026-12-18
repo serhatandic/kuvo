@@ -352,12 +352,12 @@ impl Resident {
         Ok(Ok(allowed))
     }
 
-    /// Takes the `words` an agent wrote on a request. What's shown of them has every value
-    /// `caller` may have from `vault_run` as dots, since it's kept on disk and read in the bell,
-    /// the chat and notices; nothing is shown where that can't be checked (the vault locked, a
-    /// value that can't be read). It allows nothing, asks nobody, and says no value or reason
-    /// anywhere. Never tell the agent what's shown, or whether it differs from what it wrote: that
-    /// would confirm a guess of a value it has to ask for.
+    /// Takes the `words` an agent wrote on a request. What's shown of them is on one line
+    /// (`mask::dots_line`), with every value `caller` may have from `vault_run` as dots, since
+    /// it's kept on disk and read in the bell, the chat and notices; nothing is shown where that
+    /// can't be checked (the vault locked, a value that can't be read). It allows nothing, asks
+    /// nobody, and says no value or reason anywhere. Never tell the agent what's shown, or whether
+    /// it differs from what it wrote: that would confirm a guess of a value it has to ask for.
     pub(super) async fn hear<const N: usize>(&self, caller: &Identity, words: [String; N]) -> Result<Heard<N>> {
         let caller = caller.clone();
         self.on_lane(move |resident| {
@@ -383,7 +383,7 @@ impl Resident {
                         }
                     }
                 }
-                Ok(words.map(|words| mask::dots(words, &hidden)))
+                Ok(words.map(|words| mask::dots_line(words, &hidden)))
             }).ok();
             Ok(Heard { shown, mark })
         }).await
