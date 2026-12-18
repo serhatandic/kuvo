@@ -223,8 +223,13 @@ impl SettingsView {
         }
         let program = matches!(account_layout, Some(AccountLayout::Program(_)));
         let sign_in = matches!(account_layout, Some(AccountLayout::SignIn));
+        let sign_in_chip = match &account_layout {
+            Some(AccountLayout::SignedIn { chip, .. }) => chip.as_ref().map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().into_any_element()),
+            _ => None,
+        };
+        let signed_in = sign_in_chip.is_some() || matches!(account_layout, Some(AccountLayout::SignedIn { .. }));
         // A list with nothing in it (or nothing that matches): the empty state, as its card's row.
-        if !sign_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
+        if !sign_in && !signed_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
             return Empty::new(SharedString::from(key.clone()), detail).selector(key).in_card(first, last).into_any_element();
         }
         // A folded line: its chevron first, pressed whole to open or fold it.
@@ -265,6 +270,10 @@ impl SettingsView {
             Leading::Face { bot, look } => {
                 let id = format!("{key}-face");
                 Some(kuvo_ui::AvatarFrame::new(tile).selector(id).child(crate::bot_face::bot_face(&bot, &look, kuvo_ui::AvatarSize::Medium.pixels())).into_any_element())
+            }
+            Leading::Disc(icon) => {
+                let id = format!("{key}-glyph");
+                Some(kuvo_ui::AvatarFrame::new(tile).edge().selector(id).child(Icon::new(icon).size(IconSize::Nav).color(c.icon)).into_any_element())
             }
         };
         // A list's search, across its card's row.
@@ -348,6 +357,9 @@ impl SettingsView {
         }
         if let Some(badge) = badge {
             drawn = drawn.title_extra(badge);
+        }
+        if let Some(chip) = sign_in_chip {
+            drawn = drawn.title_extra(chip);
         }
 
         // Why it can't be changed from here, in the box's words: drawn, never hidden.

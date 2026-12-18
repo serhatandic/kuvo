@@ -3231,7 +3231,10 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
   const before = await read(tab);
   const known = row(before.sections[0], agent);
   assert.equal(known.value.state, "signedIn");
-  assert.match(known.title, /OpenAI API key/);
+  assert.equal(known.title, "OpenAI");
+  assert.equal(known.line, "");
+  assert.equal(known.value.glyph, "key");
+  assert.equal(known.value.chip, "API key");
   const healthy = row(before.sections[0], provider);
   assert.equal(healthy.value.state, "signedIn");
   const config = path.join(codex, "config.toml");
@@ -3254,7 +3257,7 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     const pending = (await frames.next()).value;
     assert.equal(pending.retryAfter, 2000);
     const account = row(pending.sections[0], agent);
-    assert.match(known.title, /^OpenAI API key/);
+    assert.deepEqual([known.title, known.value.glyph, known.value.chip], ["OpenAI", "key", "API key"]);
     assert.equal(account.line, UNCONFIRMED_CODEX);
     assert.equal(account.value.state, "unchecked");
     assert.equal(account.tone, "warning");

@@ -452,10 +452,23 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         Some("agentsDown") => Some(AccountLayout::Banner),
         Some("program") => Some(AccountLayout::Program(account
             .and_then(|value| value.get("details")).and_then(|details| serde_json::from_value(details.clone()).ok()))),
-        Some("signIn") => Some(AccountLayout::SignIn),
+        Some("signIn") => match account.and_then(|value| value["glyph"].as_str()) {
+            Some("person") => Some(AccountLayout::SignedIn {
+                glyph: kuvo_ui::IconName::User,
+                chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
+            }),
+            Some("key") => Some(AccountLayout::SignedIn {
+                glyph: kuvo_ui::IconName::Key,
+                chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
+            }),
+            _ => Some(AccountLayout::SignIn),
+        },
         _ => None,
     };
-    if matches!(drawn.account_layout, Some(AccountLayout::SignIn | AccountLayout::Banner)) {
+    if let Some(AccountLayout::SignedIn { glyph, .. }) = &drawn.account_layout {
+        let glyph = *glyph;
+        drawn = drawn.leading(Leading::Disc(glyph));
+    } else if matches!(drawn.account_layout, Some(AccountLayout::SignIn | AccountLayout::Banner)) {
         // The card head identifies the agent. Only OpenCode's sign-ins have their own marks.
         if matches!(drawn.account_layout, Some(AccountLayout::SignIn))
             && let Some(provider) = account.filter(|v| v["side"] == "engine").and_then(|v| v["id"].as_str())
