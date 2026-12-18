@@ -80,7 +80,14 @@ function botHarness(env = {}, routineVerdict) {
   };
 
   before(async () => {
-    claude = await scriptedClaude({ env, routineVerdict });
+    // (The small pass that checks routine news runs on the cheapest model Claude Code lists: its
+    // Haiku, listed as it lists it.)
+    const catalog = routineVerdict && [
+      { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Recommended" },
+      { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", description: "Opus 5.5 · Most capable" },
+      { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5", description: "Haiku 5.5 · Fastest" },
+    ];
+    claude = await scriptedClaude({ env, routineVerdict, ...(catalog && { catalog }) });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
     // (A session's own wake-ups, as an install keeps the command its tools run.)
     write(path.join(claude.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
@@ -632,6 +639,10 @@ describe("a bot and the sessions it starts", () => {
     const sent = await tool("send_message", { to: bot.session, text: "A note from the user's session." }, own);
     assert.equal(sent.isError, false, sent.text);
     await until(() => said().some(text => text.includes("A note from the user's session.")), "It never reached the bot.", 20000, 100);
+    // (A note from a session not on its list is information only: the bot's turn on it hands out
+    // no work. It ends before the next case has the bot start one.)
+    await until(async () => (await ask("GET", `kuvo/sessions/${bot.session}/open`)).json?.running === false,
+      "The bot's turn on the note never ended.", 20000, 100);
   });
 
   test("a stop at a usage limit is said as that, not as the user's pause", async () => {
@@ -1345,7 +1356,8 @@ function idleLead(verdict, window = 45000) {
   h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
   h.waiting = (ready, turns = 1) => until(async () => {
     const line = h.pending();
-    assert.equal((await h.claude.rows(h.bot.session)).filter(row => row.type === "user").length, turns, "Premature turn");
+    const users = (await h.claude.rows(h.bot.session)).filter(row => row.type === "user");
+    assert.equal(users.length, turns, `Premature turn: ${JSON.stringify(users.map(row => [row.id, row.text?.slice(0, 300), row.metadata?.kuvo]))}`);
     assert.ok(line.every(item => !item.sendNow), "Automatic queue release forced Send Now");
     return ready(line) && line;
   }, () => JSON.stringify(h.pending()), 35000, 150);
