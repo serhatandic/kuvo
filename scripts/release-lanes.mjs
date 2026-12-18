@@ -1,0 +1,168 @@
+// The two feeds on GitHub, and where each release's files go (docs/releases.md, "Two feeds").
+//
+// Every computer below 0.8.0 updates to 0.8.0 first, then onward. The versions before 0.8.0 read
+// appcast.xml and boxes.json on the release marked Latest (and on the `beta` tag): from 0.8.0 on,
+// those two are 0.8.0's for good, so they never offer anything newer. Every release after it puts
+// those very bytes on its own tag again before it's published. Computers past 0.8.0 read the live
+// feeds beside them, appcast-current.xml and boxes-current.json. A release's own signed record, for
+// repair, is boxes-release.json on its own tag from 0.8.0 on. No file of a published release changes.
+//
+//   node scripts/release-lanes.mjs lane <version>                    before, stone or after
+//   node scripts/release-lanes.mjs staged <version> appcast|boxes    the name it's staged under
+//   node scripts/release-lanes.mjs copies <version>                  "<copy> <of>" a line: staged under both names
+//   node scripts/release-lanes.mjs entries <plan.json> own|channel   "<name> <staged|scheduled|gateway> <source>" a line
+//   node scripts/release-lanes.mjs pins <appcast.xml> <boxes.json>   0.8.0's pins, as release-gateway.json has them
+//   node scripts/release-lanes.mjs plan <version> <files.txt>        what goes where, as JSON (scripts/release.sh)
+//   node scripts/release-lanes.mjs pinned <file> <name>              the file is 0.8.0's pinned one, or it ends with 1
+//   node scripts/release-lanes.mjs whole <plan.json> own|channel <folder>
+//       the tag's files (gh's list on standard input, "<name> <size> <sha256 or -> …" a line) are each
+//       the one in <folder> under its name, and the frozen ones 0.8.0's pinned ones; or it says what
+//       isn't and ends with 1. Nothing is published, or called whole, before this holds.
+// RELEASE_GATEWAY names another pins file (a test release's).
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { newerVersion } from "./release-version.mjs";
+
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+
+/** The one stepping stone. Keep with STONE in box/crates/kuvo_keeper/src/stone.rs. */
+export const STONE = "0.8.0";
+/** What every version before 0.8.0 reads: 0.8.0's own, once it's out. */
+export const GATEWAY = ["appcast.xml", "boxes.json"];
+/** What computers past 0.8.0 read. */
+export const CURRENT_APPCAST = "appcast-current.xml";
+export const CURRENT_BOXES = "boxes-current.json";
+/** A release's own signed record on its own tag, from 0.8.0 on. */
+export const RECORD = "boxes-release.json";
+/** The installers on a channel, beside its feeds; install.sh goes last. */
+const INSTALLERS = ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe"];
+
+const valid = version => /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version);
+export const isStable = version => /^\d+\.\d+\.\d+$/.test(version);
+
+/** Which side of 0.8.0 a release is on: `before` it, the `stone` itself, or `after` it. */
+export function lane(version) {
+  if (!valid(version)) throw new Error(`${version} isn't a release's version.`);
+  if (version === STONE) return "stone";
+  return newerVersion(version, STONE) ? "after" : "before";
+}
+
+/** The names a release's feed and signed record are staged under, in its release/ folder. */
+export function staged(version) {
+  return lane(version) === "after"
+    ? { appcast: CURRENT_APPCAST, boxes: RECORD }
+    : { appcast: "appcast.xml", boxes: "boxes.json" };
+}
+
+/** What's staged besides: 0.8.0 carries its feed and record under both names. */
+export function stagedCopies(version) {
+  return lane(version) === "stone" ? [[CURRENT_APPCAST, "appcast.xml"], [RECORD, "boxes.json"]] : [];
+}
+
+/**
+ * Where each file of a release goes once it's published, and where from:
+ *   {staged: name}      the file staged in release/
+ *   {scheduled: name}   the staged signed manifest, signed again as published now (once, the same bytes everywhere)
+ *   {gateway: name}     0.8.0's own file, as pinned (scripts/release-gateway.json)
+ * `own` is the release's own tag, v<version>; for a stable release it's marked Latest once it's whole.
+ * `channel` is the `beta` tag, replaced file by file: installers, the frozen feeds, the live ones, install.sh last.
+ * `listedNames` are the files files.txt lists (the staged ones that go on the own tag).
+ */
+export function plan(version, listedNames) {
+  const kind = lane(version);
+  const names = staged(version);
+  const own = [...listedNames.map(name => ({ name, from: { staged: name } })), { name: "files.txt", from: { staged: "files.txt" } }];
+  const scheduled = { scheduled: names.boxes };
+  const stable = isStable(version);
+  // A stable release's own tag becomes Latest: it carries what every computer reads there.
+  if (stable && kind === "stone") own.push({ name: "boxes.json", from: scheduled }, { name: CURRENT_BOXES, from: scheduled });
+  if (stable && kind === "after") {
+    own.push(...GATEWAY.map(name => ({ name, from: { gateway: name } })), { name: CURRENT_BOXES, from: scheduled });
+  }
+  if (kind === "before" && stable) throw new Error(`${version} is a release before ${STONE}: only betas come before it.`);
+  const channel = INSTALLERS.map(name => ({ name, from: { staged: name } }));
+  if (kind === "after") channel.push(...GATEWAY.map(name => ({ name, from: { gateway: name } })));
+  else channel.push({ name: "appcast.xml", from: { staged: "appcast.xml" } }, { name: "boxes.json", from: scheduled });
+  if (kind !== "before") channel.push({ name: CURRENT_APPCAST, from: { staged: names.appcast } }, { name: CURRENT_BOXES, from: scheduled });
+  channel.push({ name: "install.sh", from: { staged: "install.sh" } });
+  return { version, lane: kind, stable, latest: stable, own, channel, live: kind === "after" ? { appcast: CURRENT_APPCAST, boxes: CURRENT_BOXES } : { appcast: "appcast.xml", boxes: "boxes.json" } };
+}
+
+/** 0.8.0's frozen feeds, as pinned in the checkout once 0.8.0 is published; undefined before. */
+export function gatewayPins(file = process.env.RELEASE_GATEWAY || path.join(root, "scripts/release-gateway.json")) {
+  // (A test release's own pins are there once its 0.8.0 is laid out or published.)
+  if (process.env.RELEASE_GATEWAY && file === process.env.RELEASE_GATEWAY && !fs.existsSync(file)) return undefined;
+  const pins = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (pins.version !== STONE) throw new Error(`release-gateway.json pins ${pins.version}, not ${STONE}.`);
+  if (!pins.files) return undefined;
+  for (const name of GATEWAY) {
+    if (!/^[0-9a-f]{64}$/.test(pins.files[name]?.sha256 ?? "") || !(pins.files[name]?.size > 0)) throw new Error(`release-gateway.json pins no ${name}.`);
+  }
+  return pins.files;
+}
+
+const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
+
+/**
+ * Faults that keep a tag from being published (or a channel from being called whole): each file the
+ * plan names for it, there with the bytes it should have. `have` maps a name to its SHA-256 (or to
+ * nothing where it isn't there), `want` maps a name to the SHA-256 it must have; a frozen file must
+ * also be 0.8.0's pinned one.
+ */
+export function incomplete(files, have, want, pins) {
+  const faults = [];
+  for (const { name, from } of files) {
+    if (from.gateway) {
+      if (!pins) { faults.push(`${STONE}'s ${name} isn't pinned yet (scripts/release-gateway.json): no release after ${STONE} is published without it.`); continue; }
+      if (want[name] !== undefined && want[name] !== pins[from.gateway].sha256) faults.push(`${name} isn't ${STONE}'s pinned one.`);
+    }
+    if (have[name] === undefined) faults.push(`No ${name}.`);
+    else if (want[name] !== undefined && have[name] !== want[name]) faults.push(`${name} isn't the file it should be.`);
+  }
+  return faults;
+}
+
+/** Whether a file is 0.8.0's pinned one. */
+export function isPinned(data, name, pins) {
+  return Boolean(pins?.[name]) && pins[name].sha256 === sha256(data) && pins[name].size === data.length;
+}
+
+// (Run as a command; imported, it only lends its parts.)
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+  const [what, ...rest] = process.argv.slice(2);
+  try {
+    if (what === "lane" && rest.length === 1) console.log(lane(rest[0]));
+    else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
+    else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);
+    else if (what === "entries" && rest.length === 2 && ["own", "channel"].includes(rest[1])) {
+      for (const { name, from } of JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]]) console.log(`${name} ${Object.keys(from)[0]} ${Object.values(from)[0]}`);
+    } else if (what === "pins" && rest.length === 2) {
+      const pin = file => { const data = fs.readFileSync(file); return { sha256: sha256(data), size: data.length }; };
+      console.log(JSON.stringify({ about: JSON.parse(fs.readFileSync(path.join(root, "scripts/release-gateway.json"), "utf8")).about, version: STONE,
+        files: { "appcast.xml": pin(rest[0]), "boxes.json": pin(rest[1]) } }, null, 2));
+    }
+    else if (what === "plan" && rest.length === 2) {
+      const names = fs.readFileSync(rest[1], "utf8").split("\n").filter(Boolean).map(line => line.trim().split(/\s+/)[2]);
+      console.log(JSON.stringify(plan(rest[0], names)));
+    } else if (what === "pinned" && rest.length === 2) {
+      process.exit(isPinned(fs.readFileSync(rest[0]), rest[1], gatewayPins()) ? 0 : 1);
+    } else if (what === "whole" && rest.length === 3 && ["own", "channel"].includes(rest[1])) {
+      const files = JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]];
+      // (GitHub gives most files' SHA-256; one it doesn't, "-", was checked by downloading it as it went up.)
+      const there = new Map(fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(line => line.split(" ")).map(([name, , sum]) => [name, sum]));
+      const have = {}, want = {};
+      for (const { name } of files) {
+        const file = path.join(rest[2], name);
+        if (fs.existsSync(file)) want[name] = sha256(fs.readFileSync(file));
+        if (there.has(name)) have[name] = there.get(name) === "-" ? want[name] : there.get(name);
+      }
+      const faults = incomplete(files, have, want, gatewayPins());
+      for (const fault of faults) console.error(`  ✗ ${fault}`);
+      process.exit(faults.length ? 1 : 0);
+    } else { console.error("Usage: node scripts/release-lanes.mjs lane <version> | plan <version> <files.txt> | pinned <file> <name>"); process.exit(2); }
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}

@@ -177,10 +177,15 @@ setup() {
     fi
 }
 
+# The feed's live appcast and box manifest: from a build after 0.8.0 on, the -current ones (appcast.xml
+# and boxes.json then stay as the last build before it left them, as on GitHub: docs/releases.md).
+live_appcast() { if [ -f "$FEED_DIR/appcast-current.xml" ]; then echo "$FEED_DIR/appcast-current.xml"; else echo "$FEED_DIR/appcast.xml"; fi; }
+live_boxes() { if [ -f "$FEED_DIR/boxes-current.json" ]; then echo "$FEED_DIR/boxes-current.json"; else echo "$FEED_DIR/boxes.json"; fi; }
+
 # The newest version in the feed (its shortVersionString), or nothing.
 newest_in_feed() {
-    [ -f "$FEED_DIR/appcast.xml" ] || return 0
-    sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$FEED_DIR/appcast.xml" | head -n 1
+    [ -f "$(live_appcast)" ] || return 0
+    sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$(live_appcast)" | head -n 1
 }
 
 # Sparkle's order (scripts/merge-appcast.py's): exits 1 when $1 isn't newer than $2.
@@ -223,10 +228,10 @@ const read = file => { try { return JSON.parse(Buffer.from(JSON.parse(fs.readFil
 const name = url => new URL(url).pathname.split("/").pop();
 const names = manifest => [manifest.pack, ...Object.values(manifest.packs ?? {}), ...Object.values(manifest.apps ?? {}),
   ...(manifest.bridge ? [JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack] : [])].map(pack => name(pack.url));
-const served = read(path.join(feed, "boxes.json"));
-const kept = served ? new Set(names(served)) : new Set();
+const served = ["boxes.json", "boxes-current.json"].map(file => read(path.join(feed, file))).filter(Boolean);
+const kept = new Set(served.flatMap(names));
 for (const version of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
-  const manifest = read(path.join(builds, `${version}.json`)) ?? (served?.version === version ? served : undefined);
+  const manifest = read(path.join(builds, `${version}.json`)) ?? served.find(one => one.version === version);
   if (!manifest) process.exit(3);
   for (const pack of names(manifest)) kept.add(pack);
 }
@@ -266,14 +271,14 @@ build() {
     current=$(newest_in_feed)
     # An interrupted publish may have exposed the box manifest before the appcast. Never
     # replace a pack under a version either manifest has already advertised.
-    if [ -e "$FEED_DIR/boxes.json" ]; then
+    if [ -e "$(live_boxes)" ]; then
         box_current=$("$NODE" -e '
 const fs = require("node:fs");
 const envelope = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 const { version } = JSON.parse(Buffer.from(envelope.manifest, "base64"));
 if (typeof version !== "string" || !/^\d+\.\d+\.\d+-beta\.\d+$/.test(version)) process.exit(1);
 process.stdout.write(version);
-' "$FEED_DIR/boxes.json") || die "can't read the current box release in the private feed."
+' "$(live_boxes)") || die "can't read the current box release in the private feed."
         if [ -z "$current" ] || newer "$box_current" "$current"; then current=$box_current; fi
     fi
     if [ $# -ge 1 ]; then
@@ -290,6 +295,10 @@ process.stdout.write(version);
     if [ -n "$current" ] && ! newer "$VERSION" "$current"; then
         die "$VERSION isn't newer than the feed's $current."
     fi
+    # (After 0.8.0, a build goes in the live feeds only, and the app reads those: computers before 0.8.0
+    # aren't offered it, as they never take a release after it before 0.8.0 itself.)
+    lane=$("$NODE" scripts/release-lanes.mjs lane "$VERSION") || die "$VERSION isn't a release's version."
+    if [ "$lane" != before ]; then url="$base/appcast-current.xml"; fi
     # The Rust release the app carries: as given, or the folders built for this version.
     if [ -z "${RUST_PROGRAMS:-}" ]; then
         prepared="$RUST_RELEASES/$VERSION"
@@ -352,7 +361,7 @@ process.stdout.write(version);
     SPARKLE_PRIVATE_KEY="$feed_key" ./scripts/appcast.sh "$VERSION" "$work/$DMG" "$base/$DMG" "$work/notes.md" >"$work/signed.xml"
     feed_key=""
     sed -e '/<sparkle:channel>/d' -e '/<sparkle:fullReleaseNotesLink>/d' "$work/signed.xml" >"$work/item.xml"
-    python3 scripts/merge-appcast.py "$work/item.xml" "$FEED_DIR/appcast.xml" >"$work/appcast.xml"
+    python3 scripts/merge-appcast.py "$work/item.xml" "$(live_appcast)" >"$work/appcast.xml"
     [ "$(sed -n 's|.*<sparkle:shortVersionString>\(.*\)</sparkle:shortVersionString>.*|\1|p' "$work/appcast.xml" | head -n 1)" = "$VERSION" ] ||
         die "the feed written doesn't offer $VERSION."
 
@@ -372,19 +381,22 @@ process.stdout.write(version);
         cp "$pack" "$FEED_DIR/$name.partial"
         mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
     done
-    cp "$work/boxes.json" "$FEED_DIR/boxes.json.new"
-    mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
     # (Its manifest, kept beside the feed while the build is in it: every pack it names stays.)
     mkdir -p "$ROOT/builds"
-    cp "$FEED_DIR/boxes.json" "$ROOT/builds/$VERSION.json"
-    mv "$work/appcast.xml" "$FEED_DIR/appcast.xml.new" && mv "$FEED_DIR/appcast.xml.new" "$FEED_DIR/appcast.xml"
+    cp "$work/boxes.json" "$ROOT/builds/$VERSION.json"
+    if [ "$lane" = before ]; then names="boxes.json appcast.xml"; else names="boxes-current.json appcast-current.xml"; fi
+    for name in $names; do
+        case "$name" in boxes*) from="$work/boxes.json" ;; *) from="$work/appcast.xml" ;; esac
+        cp "$from" "$FEED_DIR/$name.new"
+        mv "$FEED_DIR/$name.new" "$FEED_DIR/$name"
+    done
 
     prune
     # (The server's log, kept small.)
     if [ -f "$ROOT/server.log" ] && [ "$(wc -c <"$ROOT/server.log")" -gt 1000000 ]; then : >"$ROOT/server.log"; fi
 
     say "In the private feed: Kuvo $VERSION ($url)."
-    say "Signed box release: $base/boxes.json"
+    say "Signed box release: $base/$(basename "$(live_boxes)")"
     say "Your copy finds it at its next check, or now with Kuvo › Check for Updates…"
     say "A first install, on your MacBook: $base/$DMG"
 }

@@ -93,10 +93,14 @@ esac
 # newest newer beta, in the "beta" channel (scripts/merge-appcast.py), so "Get beta updates" works
 # from either: publishing refreshes the beta tag's with each beta and each release, and the newest
 # full release's with each beta. (No build carries either yet: public builds are parked.)
-# scripts/check-desktop-app.sh reads both lines.
+# From 0.8.0 on, a build reads the live feeds, appcast-current.xml beside them: appcast.xml stays
+# 0.8.0's for good, so every app before it updates to 0.8.0 first (docs/releases.md, "Two feeds").
+# scripts/check-desktop-app.sh reads these lines.
 REAL_FEED_URL="https://github.com/serhatandic/kuvo/releases/latest/download/appcast.xml"
 REAL_BETA_FEED_URL="https://github.com/serhatandic/kuvo/releases/download/beta/appcast.xml"
-real_feed() { [ "$1" = "$REAL_FEED_URL" ] || [ "$1" = "$REAL_BETA_FEED_URL" ]; }
+REAL_CURRENT_FEED_URL="https://github.com/serhatandic/kuvo/releases/latest/download/appcast-current.xml"
+REAL_CURRENT_BETA_FEED_URL="https://github.com/serhatandic/kuvo/releases/download/beta/appcast-current.xml"
+real_feed() { case "$1" in "$REAL_FEED_URL"|"$REAL_BETA_FEED_URL"|"$REAL_CURRENT_FEED_URL"|"$REAL_CURRENT_BETA_FEED_URL") return 0 ;; esac; return 1; }
 REAL_UPDATE_PUBLIC_KEY="uG/YbzL4kf+DAYCiTTfK8ztEOBo96hkEAuKk9rw9BE4="
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
     # (The user's own copy, before the first release with a feed: its own feed and key, both.)
@@ -118,7 +122,13 @@ elif [ "${RELEASE:-}" = 1 ]; then
         echo "A release's build is Kuvo Code itself (run.kuvo.code), reading its own feed: no FEED_URL or UPDATE_PUBLIC_KEY." >&2
         exit 2
     fi
-    case "$VERSION" in *-beta.*) FEED_URL=$REAL_BETA_FEED_URL ;; *) FEED_URL=$REAL_FEED_URL ;; esac
+    LANE=$("${NODE:-node}" scripts/release-lanes.mjs lane "$VERSION") || { echo "$VERSION isn't a release's version." >&2; exit 2; }
+    case "$LANE:$VERSION" in
+        before:*-beta.*) FEED_URL=$REAL_BETA_FEED_URL ;;
+        before:*) FEED_URL=$REAL_FEED_URL ;;
+        *-beta.*) FEED_URL=$REAL_CURRENT_BETA_FEED_URL ;;
+        *) FEED_URL=$REAL_CURRENT_FEED_URL ;;
+    esac
     UPDATE_PUBLIC_KEY=$REAL_UPDATE_PUBLIC_KEY
 elif [ "$APP_ID" = run.kuvo.code ]; then
     if [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then

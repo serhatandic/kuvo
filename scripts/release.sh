@@ -13,10 +13,14 @@
 #       in your own Terminal (the Developer ID, the notary profile kuvo-notary and the release key in the
 #       login Keychain): signs what the build waits for, and prints what it did.
 #   scripts/release.sh publish <version> [--dry-run]
-#       in your own Terminal (gh signed in, the release key): the GitHub prerelease v<version>, its files
-#       checked by downloading them again; then on the `beta` tag the installers, appcast.xml, boxes.json
-#       (signed as published now) and install.sh, last. --dry-run says what it would do, and does nothing.
-#       It asks for the version, typed. Run again after a failure, it goes on where it was.
+#       in your own Terminal (gh signed in, the release key): the GitHub release v<version> (a prerelease for
+#       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by downloading
+#       them again, and only once it's whole published; then on the `beta` tag the installers, the feeds and
+#       install.sh, last. Which feeds, under which names, is scripts/release-lanes.mjs's: after 0.8.0,
+#       appcast.xml and boxes.json are 0.8.0's for good (pinned in scripts/release-gateway.json), put on each
+#       release again, and its own are appcast-current.xml and boxes-current.json (signed as published now).
+#       --dry-run says what it would do, and does nothing. It asks for the version, typed. Run again after a
+#       failure, it goes on where it was.
 #       (--test <folder> --trial <folder>: a test release, published to a stand-in for GitHub on this computer,
 #       whose folder holds the gh it's run with.)
 #   scripts/release.sh check <version> [--from <address>]
@@ -63,6 +67,7 @@ pack_target() { case "$1" in windows-x64) echo x86_64-pc-windows-gnullvm ;; wind
 json() { node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]]; process.stdout.write(v === undefined ? "" : String(v))' "$@"; }
 # A clone where the disk can (APFS), a copy where not.
 copy() { cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"; }
+lanes() { node scripts/release-lanes.mjs "$@"; }
 
 # --- Which release, and where -------------------------------------------------------------------
 
@@ -78,10 +83,14 @@ release_of() {
         shift 2
     fi
     REST=("$@")
-    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]] || die "a release's version is a beta, like 0.8.0-beta.63 (stable releases aren't made this way yet): $VERSION"
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || die "a release's version is a beta, like 0.8.0-beta.63, or a release from 0.8.0 on: $VERSION"
+    LANE=$(lanes lane "$VERSION") || exit 1
+    [[ "$VERSION" == *-beta.* || "$LANE" != before ]] || die "only betas come before 0.8.0: $VERSION"
     if [[ -n "$TEST" ]]; then
         R="$BUILD_HOME/test-releases/$VERSION"
         ADDRESS=$(cat "$TEST/address")
+        # (A test release's 0.8.0 is pinned in its own folder, once it's laid out or published.)
+        export RELEASE_GATEWAY="$TEST/release-gateway.json"
     else
         R="$BUILD_HOME/releases/$VERSION"
         ADDRESS=$GITHUB
@@ -199,7 +208,11 @@ build_mac() {
     mkdir -p "$R/mac"
     local feed=()
     if [[ -n "$TEST" ]]; then
-        feed=(FEED_URL="$ADDRESS/download/beta/appcast.xml" UPDATE_PUBLIC_KEY="$(json "$TEST/keys.json" sparkle)")
+        # (As build-desktop-app.sh names the real one: from 0.8.0 on, the live feed.)
+        local folder=download/beta appcast=appcast.xml
+        [[ "$VERSION" == *-beta.* ]] || folder=latest/download
+        [[ "$LANE" == before ]] || appcast=appcast-current.xml
+        feed=(FEED_URL="$ADDRESS/$folder/$appcast" UPDATE_PUBLIC_KEY="$(json "$TEST/keys.json" sparkle)")
     else
         feed=(RELEASE=1)
     fi
@@ -283,13 +296,17 @@ assemble() {
     local dir="$R/release.partial" name
     rm -rf "$dir"
     mkdir "$dir"
-    for name in KuvoCode.dmg appcast.xml; do copy "$R/signed/mac/$name" "$dir/$name"; done
+    copy "$R/signed/mac/KuvoCode.dmg" "$dir/KuvoCode.dmg"
+    # (The feed and signed record under the names scripts/release-lanes.mjs gives them; 0.8.0's under both.)
+    copy "$R/signed/mac/appcast.xml" "$dir/$(lanes staged "$VERSION" appcast)"
     for name in KuvoSetup-x64.exe KuvoSetup-arm64.exe Kuvo-linux-x86_64.tar.gz Kuvo-linux-aarch64.tar.gz install.sh; do copy "$R/pc/$name" "$dir/$name"; done
     for name in "$R"/pc/app-"$VERSION"-*.tar.gz "$R/signed/mac/app-$VERSION-aarch64-apple-darwin.zip"; do copy "$name" "$dir/$(basename "$name")"; done
     copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
     for name in $TARGETS; do copy "$R/signed/carried/box-$VERSION-$name.tar.gz" "$dir/box-$VERSION-$name.tar.gz"; done
     copy "$R/signed/bridge-pack.tar.gz" "$dir/$(bridge_pack_name)"
-    copy "$R/signed/boxes.json" "$dir/boxes.json"
+    copy "$R/signed/boxes.json" "$dir/$(lanes staged "$VERSION" boxes)"
+    local of
+    while read -r name of; do copy "$dir/$of" "$dir/$name"; done < <(lanes copies "$VERSION")
     node scripts/release-check.mjs list "$R" || die "nothing staged: the release isn't whole (above)."
     check_dmg "$dir/KuvoCode.dmg" || die "nothing staged: the Mac's disk image isn't right (above)."
     rm -rf "$R/release"
@@ -562,21 +579,102 @@ EOF
     say "Test keys in $folder; their release is served at $address. Its release key's public half (KUVO_TEST_RELEASE_KEY): $(json "$folder/keys.json" release)"
 }
 
-# A test release laid out as GitHub serves it once published: its own tag's files, then the beta tag's,
-# boxes.json signed as published now, install.sh last. Each file is copied beside its place and renamed.
+# A test release laid out as GitHub serves it once published, by the same plan (scripts/release-lanes.mjs):
+# its own tag's files (a stable release's under latest/ too), then the beta tag's, install.sh last. Each file
+# is copied beside its place and renamed. Laying out 0.8.0 pins its feeds in the test folder.
 site() {
     release_of "$@"
     [[ -n "$TEST" && ${#REST[@]} == 1 ]] || die "site takes a test release: site <version> --test <folder> <site>."
     [[ -d "$R/release" ]] || die "$VERSION isn't staged."
     local site=${REST[0]} name
-    mkdir -p "$site/download/v$VERSION" "$site/download/beta"
+    mkdir -p "$site/download/v$VERSION" "$site/download/beta" "$R/tmp"
+    site=$(cd "$site" && pwd -P)
     put() { copy "$1" "$2.new" && mv "$2.new" "$2"; }
-    for name in "$R"/release/*; do [[ "$(basename "$name")" == boxes.json ]] || put "$name" "$site/download/v$VERSION/$(basename "$name")"; done
-    for name in KuvoCode.dmg KuvoSetup-x64.exe KuvoSetup-arm64.exe appcast.xml; do put "$R/release/$name" "$site/download/beta/$name"; done
-    KUVO_BOX_SIGNING_KEY="$(cat "$TEST/release.pem")" node scripts/sign-box.mjs --schedule "$R/release/boxes.json" > "$site/download/beta/boxes.json.new"
-    mv "$site/download/beta/boxes.json.new" "$site/download/beta/boxes.json"
-    put "$R/release/install.sh" "$site/download/beta/install.sh"
+    PLAN="$R/tmp/plan.json"
+    lanes plan "$VERSION" "$R/release/files.txt" > "$PLAN" || die "no plan for $VERSION (above)."
+    FROM="file://$site"
+    prepare_files
+    while read -r name _ _; do put "$R/out/own/$name" "$site/download/v$VERSION/$name"; done < <(lanes entries "$PLAN" own)
+    if [[ "$(json "$PLAN" latest)" == true ]]; then
+        rm -rf "$site/latest.new"
+        mkdir -p "$site/latest.new/download"
+        cp -R "$site/download/v$VERSION/." "$site/latest.new/download/"
+        rm -rf "$site/latest"
+        mv "$site/latest.new" "$site/latest"
+    fi
+    while read -r name _ _; do put "$R/out/channel/$name" "$site/download/beta/$name"; done < <(lanes entries "$PLAN" channel)
+    [[ "$LANE" != stone ]] || { lanes pins "$R/out/own/appcast.xml" "$R/out/own/boxes.json" > "$TEST/release-gateway.json"; say "0.8.0's feeds pinned in $TEST/release-gateway.json."; }
     say "$VERSION laid out in $site as $ADDRESS serves it."
+}
+
+# The name of the channel's live feed (boxes or appcast) for this release: the -current one from 0.8.0 on.
+live_name() {
+    case "$LANE:$1" in before:boxes) echo boxes.json ;; before:appcast) echo appcast.xml ;; *:boxes) echo boxes-current.json ;; *) echo appcast-current.xml ;; esac
+}
+
+# Whether two signed manifests are the same release, signed at other times.
+same_release() {
+    node - "$1" "$2" <<'EOF'
+const fs = require("node:fs");
+const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
+process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
+EOF
+}
+
+# Every file the plan puts on a tag, as it goes there: $R/out/own/<name> and $R/out/channel/<name>. The
+# manifest signed as published now is signed once and kept ($R/published/), so a run again puts the same
+# bytes everywhere; 0.8.0's frozen feeds are downloaded from its own tag and checked against their pins.
+# FROM is where the releases are read (GitHub's, or a test site's folder).
+prepare_files() {
+    local which name kind source
+    while read -r name kind source; do
+        case "$kind" in
+            scheduled) schedule "$source" ;;
+            gateway) gateway "$source" ;;
+        esac
+    done < <(lanes entries "$PLAN" own; lanes entries "$PLAN" channel)
+    for which in own channel; do
+        rm -rf "$R/out/$which"
+        mkdir -p "$R/out/$which"
+        while read -r name kind source; do
+            case "$kind" in
+                staged) copy "$R/release/$source" "$R/out/$which/$name" ;;
+                scheduled) copy "$R/published/$source" "$R/out/$which/$name" ;;
+                gateway) copy "$R/gateway/$source" "$R/out/$which/$name" ;;
+            esac
+        done < <(lanes entries "$PLAN" "$which")
+    done
+}
+schedule() {
+    local source=$1 staged="$R/release/$1" out="$R/published/$1" live
+    mkdir -p "$R/published"
+    [[ -f "$out" ]] && same_release "$out" "$staged" && return 0
+    live=$(live_name boxes)
+    # (One a run cut short put on the channel already, or left waiting beside it: kept as it was signed.)
+    rm -rf "$R/tmp/waiting"
+    mkdir -p "$R/tmp/waiting"
+    # (A stable release's own tag, published already, carries it too: its files never change.)
+    if curl -fsSL -o "$R/tmp/waiting/live" "$FROM/download/beta/$live" 2>/dev/null && same_release "$R/tmp/waiting/live" "$staged"; then
+        cp "$R/tmp/waiting/live" "$out.new"
+    elif curl -fsSL -o "$R/tmp/waiting/own" "$FROM/download/v$VERSION/$live" 2>/dev/null && same_release "$R/tmp/waiting/own" "$staged"; then
+        cp "$R/tmp/waiting/own" "$out.new"
+    elif [[ -n "${PUBLISHING:-}" ]] && "$GH" release download beta --repo "$REPO" --pattern "$live.next" --dir "$R/tmp/waiting" >/dev/null 2>&1 &&
+        same_release "$R/tmp/waiting/$live.next" "$staged"; then
+        cp "$R/tmp/waiting/$live.next" "$out.new"
+    else
+        KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$staged" > "$out.new"
+    fi
+    mv "$out.new" "$out"
+}
+gateway() {
+    local name=$1
+    mkdir -p "$R/gateway"
+    [[ -f "$R/gateway/$name" ]] && lanes pinned "$R/gateway/$name" "$name" && return 0
+    curl -fsSL -o "$R/gateway/$name.new" "$FROM/download/v0.8.0/$name" ||
+        die "0.8.0's $name can't be read from its own tag: run it again. Nothing was published."
+    lanes pinned "$R/gateway/$name.new" "$name" ||
+        die "0.8.0's $name isn't the one pinned in scripts/release-gateway.json: computers before 0.8.0 could be offered another. Nothing was published."
+    mv "$R/gateway/$name.new" "$R/gateway/$name"
 }
 
 # --- Publishing ---------------------------------------------------------------------------------
@@ -658,41 +756,65 @@ publish() {
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
     "$GH" api "repos/$REPO/commits/$COMMIT" >/dev/null 2>&1 || die "$COMMIT isn't on GitHub: the release's tag is made at it, so it's pushed first."
 
-    local tag="v$VERSION" name plan=() files=()
-    while read -r _ _ name; do files+=("$name"); done < "$R/release/files.txt"
-    files+=(files.txt)
+    local tag="v$VERSION" name kind source plan=() stable=0 what="a beta"
+    [[ "$VERSION" == *-beta.* ]] || { stable=1; what="the latest release"; }
+    PLAN="$R/tmp/plan.json"
+    lanes plan "$VERSION" "$R/release/files.txt" > "$PLAN" || die "no plan for $VERSION (above): nothing was done."
+    FROM=$GITHUB
+    PUBLISHING=1
+    # (After 0.8.0, its pinned feeds go on every release: without the pins, nothing is published.)
+    if [[ "$LANE" == after ]] && ! node --input-type=module -e 'import { gatewayPins } from "./scripts/release-lanes.mjs"; process.exit(gatewayPins() ? 0 : 1)'; then
+        die "0.8.0's appcast.xml and boxes.json aren't pinned in scripts/release-gateway.json: nothing after 0.8.0 is published before. Nothing was done."
+    fi
     read_release "$tag"
     local own_state=$RELEASE_STATE own_assets=$RELEASE_ASSETS
     case "$own_state" in
-        missing) plan+=("make the release $tag (a draft prerelease, of $COMMIT)") ;;
+        missing) plan+=("make the release $tag (a draft, of $COMMIT)") ;;
         draft) plan+=("go on with the draft $tag") ;;
         published) plan+=("$tag is published already: its files are only checked") ;;
     esac
     local line
-    for name in "${files[@]}"; do
+    while read -r name kind source; do
         line=$(RELEASE_ASSETS=$own_assets asset "$name")
-        if [[ -z "$line" ]]; then
-            [[ "$own_state" != published ]] || die "$tag is published without $name: a published release's files never change. Nothing was done."
-            plan+=("upload $name to $tag ($(size_of "$R/release/$name") bytes), and download it again to check it")
-        elif [[ "$(awk '{print $3}' <<< "$line")" != "$(sha_of "$R/release/$name")" ]]; then
-            [[ "$own_state" != published ]] || die "$tag is published with another $name: a published release's files never change. Nothing was done."
-            plan+=("upload $name to $tag again: what's there isn't this file")
-        fi
-    done
-    [[ "$own_state" == published ]] || plan+=("publish $tag as a prerelease (never the latest release), and check each file at its public address")
+        case "$kind" in
+            staged)
+                if [[ -z "$line" ]]; then
+                    [[ "$own_state" != published ]] || die "$tag is published without $name: a published release's files never change. Nothing was done."
+                    plan+=("upload $name to $tag ($(size_of "$R/release/$source") bytes), and download it again to check it")
+                elif [[ "$(awk '{print $3}' <<< "$line")" != "$(sha_of "$R/release/$source")" ]]; then
+                    [[ "$own_state" != published ]] || die "$tag is published with another $name: a published release's files never change. Nothing was done."
+                    plan+=("upload $name to $tag again: what's there isn't this file")
+                fi ;;
+            scheduled)
+                [[ -n "$line" || "$own_state" != published ]] || die "$tag is published without $name: a published release's files never change. Nothing was done."
+                [[ -n "$line" ]] || plan+=("sign $source as published now, and upload it to $tag as $name") ;;
+            gateway)
+                [[ -n "$line" || "$own_state" != published ]] || die "$tag is published without $name: a published release's files never change. Nothing was done."
+                [[ -n "$line" ]] || plan+=("upload 0.8.0's own $name to $tag, as pinned, for every computer before 0.8.0") ;;
+        esac
+    done < <(lanes entries "$PLAN" own)
+    [[ "$own_state" == published ]] || plan+=("check $tag holds every file it should, then publish it as $what, and check each file at its public address")
     read_release beta
     local beta_state=$RELEASE_STATE
     # (Never a version older than the one the beta channel has: its computers wouldn't take it, and
     # install.sh would put the older one on new computers.)
-    # Both files that say it are read (a publish that stopped between them leaves them apart); one that's there
-    # but can't be read stops it.
+    # Every file that says it is read, the frozen 0.8.0 ones and the live ones (a publish that stopped between
+    # them leaves them apart); one that's there but can't be read stops it. A stable release after 0.8.0 reads
+    # the latest release's live feed too.
+    local said where said_on=()
     if [[ "$beta_state" == published ]]; then
-        local said
-        for said in boxes.json appcast.xml; do
-            [[ -n "$(RELEASE_ASSETS=$RELEASE_ASSETS asset "$said")" ]] || continue
-            curl -fsSL -o "$R/tmp/beta-now-$said" "$GITHUB/download/beta/$said" ||
-                die "the beta channel's $said can't be read, so it isn't known which version it has: run publish again. Nothing was done."
-            node --input-type=module - "$R/tmp/beta-now-$said" "$VERSION" <<'EOF' || die "the beta channel has a newer release than $VERSION ($said). Nothing was done."
+        for said in boxes.json appcast.xml boxes-current.json appcast-current.xml; do
+            [[ -z "$(asset "$said")" ]] || said_on+=("$GITHUB/download/beta/$said")
+        done
+    fi
+    if ((stable)) && [[ "$LANE" == after ]] && curl -fsSL -o /dev/null "$GITHUB/latest/download/boxes-current.json" 2>/dev/null; then
+        said_on+=("$GITHUB/latest/download/boxes-current.json")
+    fi
+    for where in ${said_on[@]+"${said_on[@]}"}; do
+        said=${where##*/}
+        curl -fsSL -o "$R/tmp/now-$said" "$where" ||
+            die "$where can't be read, so it isn't known which version it has: run publish again. Nothing was done."
+        node --input-type=module - "$R/tmp/now-$said" "$VERSION" <<'EOF' || die "$where has a newer release than $VERSION. Nothing was done."
 import fs from "node:fs";
 import { newerVersion } from "./scripts/release-version.mjs";
 const [file, mine] = process.argv.slice(2);
@@ -702,15 +824,17 @@ const versions = file.endsWith(".xml")
   : [JSON.parse(Buffer.from(JSON.parse(text).manifest, "base64")).version];
 process.exit(versions.every(version => version === mine || newerVersion(mine, version)) ? 0 : 1);
 EOF
-        done
-    fi
+    done
     [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $COMMIT): the beta channel's fixed tag")
     [[ "$beta_state" != draft ]] || die "the beta tag's release is a draft: it has to be published. Nothing was done."
-    for name in KuvoCode.dmg KuvoSetup-x64.exe KuvoSetup-arm64.exe appcast.xml boxes.json install.sh; do
-        if [[ "$name" == boxes.json ]]; then plan+=("sign boxes.json as published now (each computer switches when ready), and put it on beta")
-        else plan+=("put $name on beta (uploaded beside it, checked, then renamed in place of the one there)"); fi
-    done
-    plan+=("check the release from its links, as a computer sees it")
+    while read -r name kind source; do
+        case "$kind" in
+            scheduled) plan+=("put $name on beta: $source signed as published now (each computer switches when ready)") ;;
+            gateway) plan+=("put 0.8.0's own $name on beta, as pinned (uploaded beside it, checked, then renamed in place of the one there)") ;;
+            *) plan+=("put $name on beta (uploaded beside it, checked, then renamed in place of the one there)") ;;
+        esac
+    done < <(lanes entries "$PLAN" channel)
+    plan+=("check the beta tag holds every file it should, and the release from its links, as a computer sees it")
     say ""
     say "Publishing Kuvo $VERSION (built from $COMMIT) on github.com/$REPO:"
     local i=1
@@ -721,63 +845,58 @@ EOF
     if [[ -n "$trial" ]]; then read -r typed; else read -r typed < /dev/tty; fi
     [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
 
+    # Every file as it goes up: the manifest signed as published now, 0.8.0's frozen feeds checked.
+    prepare_files
+
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then
-        "$GH" release create "$tag" --repo "$REPO" --draft --prerelease --target "$COMMIT" --title "Kuvo $VERSION" \
-            --notes "Kuvo $VERSION, a beta. On a Mac: KuvoCode.dmg. On Windows: KuvoSetup-x64.exe (or -arm64). On Linux: curl -fsSL https://kuvo.run/install.sh | sh" >/dev/null
+        local kind_flag=(--prerelease) notes="Kuvo $VERSION, a beta."
+        ((stable)) && { kind_flag=(--latest=false); notes="Kuvo $VERSION."; }
+        "$GH" release create "$tag" --repo "$REPO" --draft "${kind_flag[@]}" --target "$COMMIT" --title "Kuvo $VERSION" \
+            --notes "$notes On a Mac: KuvoCode.dmg. On Windows: KuvoSetup-x64.exe (or -arm64). On Linux: curl -fsSL https://kuvo.run/install.sh | sh" >/dev/null
         own_state=draft
     fi
     if [[ "$own_state" == draft ]]; then
-        for name in "${files[@]}"; do
+        while read -r name _ _; do
+            local file="$R/out/own/$name"
             read_release "$tag"
             line=$(asset "$name")
             # (GitHub gives most files' SHA-256; one it doesn't is checked by downloading it.)
-            if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" =~ ^($(sha_of "$R/release/$name")|-)$ ]] && downloaded_is "$tag" "$name" "$R/release/$name"; then
+            if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" =~ ^($(sha_of "$file")|-)$ ]] && downloaded_is "$tag" "$name" "$file"; then
                 say "✓ $name is on $tag"; continue
             fi
             [[ -z "$line" ]] || "$GH" release delete-asset "$tag" "$name" --repo "$REPO" --yes >/dev/null
-            "$GH" release upload "$tag" "$R/release/$name" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded: run publish again."
-            downloaded_is "$tag" "$name" "$R/release/$name" || die "$name, downloaded again, isn't the file: run publish again."
+            "$GH" release upload "$tag" "$file" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded: run publish again."
+            downloaded_is "$tag" "$name" "$file" || die "$name, downloaded again, isn't the file: run publish again."
             say "✓ uploaded $name to $tag, and checked it"
-        done
-        "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease --latest=false >/dev/null
-        say "✓ published $tag"
+        done < <(lanes entries "$PLAN" own)
+        # (Never published short of a file: a stable release becomes what every computer reads.)
+        read_release "$tag"
+        lanes whole "$PLAN" own "$R/out/own" <<< "$RELEASE_ASSETS" || die "$tag isn't whole (above), so it isn't published: run publish again."
+        if ((stable)); then "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease=false --latest >/dev/null
+        else "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease --latest=false >/dev/null; fi
+        say "✓ published $tag as $what"
+    else
+        lanes whole "$PLAN" own "$R/out/own" <<< "$own_assets" || die "$tag is published, but not whole (above): a published release's files never change. Nothing on beta was changed."
     fi
-    for name in "${files[@]}"; do
-        public_is "$GITHUB/download/$tag/$name" "$R/release/$name" || die "$GITHUB/download/$tag/$name isn't the file: nothing on beta was changed. Run publish again."
-    done
-    say "✓ every file of $tag, downloaded from its public address, is the one staged"
+    while read -r name _ _; do
+        public_is "$GITHUB/download/$tag/$name" "$R/out/own/$name" || die "$GITHUB/download/$tag/$name isn't the file: nothing on beta was changed. Run publish again."
+    done < <(lanes entries "$PLAN" own)
+    say "✓ every file of $tag, downloaded from its public address, is the one it should be"
+    if [[ "$LANE" == stone ]]; then
+        lanes pins "$R/out/own/appcast.xml" "$R/out/own/boxes.json" > "$R/release-gateway.json"
+        if [[ -n "$TEST" ]]; then cp "$R/release-gateway.json" "$TEST/release-gateway.json"
+        else say "0.8.0's feeds, as every release after it carries them: cp '$R/release-gateway.json' scripts/release-gateway.json, then commit it."; fi
+    fi
 
-    # 2. The beta tag's files, each in one rename, install.sh last.
+    # 2. The beta tag's files, each in one rename: the installers, the frozen feeds, the live ones, install.sh last.
     if [[ "$beta_state" == missing ]]; then
         "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$COMMIT" --title "Kuvo beta" \
             --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null
     fi
-    local scheduled="$R/tmp/boxes.json"
-    for name in KuvoCode.dmg KuvoSetup-x64.exe KuvoSetup-arm64.exe appcast.xml boxes.json install.sh; do
-        local file="$R/release/$name"
-        if [[ "$name" == boxes.json ]]; then
-            if curl -fsSL -o "$R/tmp/beta-boxes.json" "$GITHUB/download/beta/boxes.json" 2>/dev/null &&
-                node - "$R/tmp/beta-boxes.json" "$file" <<'EOF'
-const fs = require("node:fs");
-const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
-process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
-EOF
-            then say "✓ boxes.json on beta is $VERSION's already"; continue; fi
-            # (One signed by a run cut short at its rename, waiting beside the name: this release's, kept as signed.)
-            rm -rf "$R/tmp/waiting"; mkdir -p "$R/tmp/waiting"
-            if "$GH" release download beta --repo "$REPO" --pattern boxes.json.next --dir "$R/tmp/waiting" >/dev/null 2>&1 &&
-                node - "$R/tmp/waiting/boxes.json.next" "$file" <<'EOF'
-const fs = require("node:fs");
-const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
-process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
-EOF
-            then cp "$R/tmp/waiting/boxes.json.next" "$scheduled"
-            else KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$file" > "$scheduled"; fi
-            file=$scheduled
-        fi
-        replace_on_beta "$name" "$file"
-    done
+    while read -r name _ _; do replace_on_beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
+    read_release beta
+    lanes whole "$PLAN" channel "$R/out/channel" <<< "$RELEASE_ASSETS" || die "the beta tag isn't whole (above): run publish again."
     say ""
     "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
     say "Kuvo $VERSION is published: $GITHUB/tag/$tag"

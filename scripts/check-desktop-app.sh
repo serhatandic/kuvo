@@ -74,10 +74,20 @@ test ! -e "$SPARKLE/Versions/B/XPCServices" || fail "Sparkle still has its XPC s
 # too, updates checked before they're unpacked, and Kuvo Code's own for Kuvo Code, never for a copy.
 # (A release's own feed is the newest release's; a beta's, the beta tag's: as the keeper's
 # CHANNELS, box/crates/kuvo_keeper/src/updater.rs.)
+# (From 0.8.0 on, the live one beside it, appcast-current.xml: docs/releases.md, "Two feeds".)
 STABLE_FEED=$(sed -n 's/^REAL_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
 BETA_FEED=$(sed -n 's/^REAL_BETA_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
-case "$VERSION" in *-beta.*) REAL_FEED=$BETA_FEED ;; *) REAL_FEED=$STABLE_FEED ;; esac
-real_feed() { [ "$1" = "$STABLE_FEED" ] || [ "$1" = "$BETA_FEED" ]; }
+CURRENT_FEED=$(sed -n 's/^REAL_CURRENT_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
+CURRENT_BETA_FEED=$(sed -n 's/^REAL_CURRENT_BETA_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
+[ -n "$STABLE_FEED" ] && [ -n "$BETA_FEED" ] && [ -n "$CURRENT_FEED" ] && [ -n "$CURRENT_BETA_FEED" ] || fail "Kuvo Code's own feeds couldn't be read from scripts/build-desktop-app.sh."
+case "$("$NODE" scripts/release-lanes.mjs lane "$VERSION" 2>/dev/null || echo none):$VERSION" in
+    before:*-beta.*) REAL_FEED=$BETA_FEED ;;
+    before:*) REAL_FEED=$STABLE_FEED ;;
+    none:*) REAL_FEED="" ;;
+    *-beta.*) REAL_FEED=$CURRENT_BETA_FEED ;;
+    *) REAL_FEED=$CURRENT_FEED ;;
+esac
+real_feed() { case "$1" in "$STABLE_FEED"|"$BETA_FEED"|"$CURRENT_FEED"|"$CURRENT_BETA_FEED") return 0 ;; esac; return 1; }
 REAL_KEY=$(sed -n 's/^REAL_UPDATE_PUBLIC_KEY="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
 if FEED=$(info SUFeedURL); then
     UPDATE_KEY=$(info SUPublicEDKey) || fail "its Info.plist names a feed but no update key (SUPublicEDKey)."

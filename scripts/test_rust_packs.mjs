@@ -99,6 +99,9 @@ test("native packs sign together with a separately signed stored bridge", t => {
   const manifest = JSON.parse(signedBytes);
   assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 0);
   assert.equal(manifest.launch, "rust");
+  // (A release after 0.8.0: box/2, which no reader before 0.8.0 takes, requiring 0.8.0 run first.)
+  assert.equal(manifest.kuvo, "box/2");
+  assert.equal(manifest.requires, "0.8.0");
   assert.equal(manifest.bridge, bridge);
   assert.equal(manifest.pack.sha256, manifest.packs["aarch64-apple-darwin"].sha256);
   for (const target of targets) assert.equal(manifest.packs[target].sha256, sum(path.join(release, `box-${version}-${target}.tar.gz`)));
