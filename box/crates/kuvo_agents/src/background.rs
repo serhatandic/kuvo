@@ -180,7 +180,8 @@ struct ChildWork {
     cancel: tokio_util::sync::CancellationToken,
 }
 
-pub(crate) struct ChildActivity {
+/// A subagent at work under its parent, listed until this is dropped.
+pub struct ChildActivity {
     owner: Background,
     id: String,
     order: WorkOrder,
@@ -422,7 +423,8 @@ impl Background {
         true
     }
 
-    pub(crate) fn begin_child(&self, parent: &str, id: &str, background: bool) -> ChildActivity {
+    /// Lists subagent `id` at work under `parent` while the returned activity lives.
+    pub fn begin_child(&self, parent: &str, id: &str, background: bool) -> ChildActivity {
         let cancel = tokio_util::sync::CancellationToken::new();
         let order = WorkOrder::next();
         self.change(|state| {
@@ -462,7 +464,8 @@ impl Background {
         });
     }
 
-    pub(crate) fn child_parents(&self) -> BTreeSet<String> {
+    /// The sessions with a subagent at work now.
+    pub fn child_parents(&self) -> BTreeSet<String> {
         self.read(|state| {
             state
                 .children
@@ -487,7 +490,9 @@ impl Background {
         self.read(|state| state.tasks.contains_key(session))
     }
 
-    pub(crate) fn has_child(&self, id: &str) -> bool {
+    /// Whether `id` is a subagent at work now (its activity reaches its parent, not the session's
+    /// own events).
+    pub fn has_child(&self, id: &str) -> bool {
         self.read(|state| state.children.contains_key(id))
     }
 

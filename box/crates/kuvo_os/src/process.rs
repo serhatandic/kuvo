@@ -370,6 +370,20 @@ pub struct ProcessInfo {
     pub identity: ProcessIdentity,
 }
 
+/// Whether `row` is a child of `parent`, not just a process naming its PID as its parent. On
+/// Windows a process keeps its parent's PID after the parent ends, and the PID is soon reused, so
+/// a child must also have started no earlier than its parent, and one whose start isn't known
+/// isn't taken for one. Elsewhere an orphan is handed to another parent, so the PID says.
+pub fn started_under(row: &ProcessInfo, parent: &ProcessInfo) -> bool {
+    if row.ppid != parent.pid || row.pid == parent.pid {
+        return false;
+    }
+    match (row.started_ms, parent.started_ms) {
+        (Some(child), Some(parent)) => child >= parent,
+        _ => !cfg!(windows),
+    }
+}
+
 /// Every live process of this account, as one snapshot. One that exits mid-read is skipped.
 pub fn process_table() -> io::Result<Vec<ProcessInfo>> {
     sys::table()
@@ -401,7 +415,10 @@ pub fn stop_processes(identities: &[ProcessIdentity], grace: Duration) -> io::Re
                 if roots.contains(&row.pid) {
                     continue;
                 }
-                if roots.contains(&row.ppid) && !all.contains(&row.identity) {
+                if roots.contains(&row.ppid)
+                    && by_pid.get(&row.ppid).is_some_and(|parent| started_under(row, parent))
+                    && !all.contains(&row.identity)
+                {
                     roots.insert(row.pid);
                     all.push(row.identity.clone());
                     added = true;

@@ -112,8 +112,8 @@ pub struct Facts {
     /// `limit`; a word a newer box may add to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
-    /// Its turn is stuck: a command with no new output, a command far too long, or an agent
-    /// producing nothing; with the box's own words.
+    /// Its turn may be stuck: a command with no new output and little CPU, or an agent producing
+    /// nothing; with the box's own words, and whether to show it as stuck.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled: Option<Stalled>,
     /// It's retrying what stopped it (a limit, an error), as its engine says.
@@ -137,7 +137,7 @@ pub struct Facts {
 /// A stuck session's facts, as its box words them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stalled {
-    /// `noOutput`, `longRunning` or `silent`; a word a newer box may add to.
+    /// `noOutput` or `silent`; a word a newer box may add to.
     pub reason: String,
     /// Since when it has been stuck (ms).
     #[serde(default)]
@@ -150,6 +150,10 @@ pub struct Stalled {
     pub command_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
+    /// Shown as stuck; otherwise it may still be working where its computer can't see (a quiet
+    /// command), and its row says only how long it has been quiet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warning: bool,
 }
 
 impl Stalled {

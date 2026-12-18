@@ -1532,10 +1532,18 @@ fn same_file(found: &Path, expected: &Path) -> bool {
 pub async fn shell_process(home: &Path, directory: &Path, shell: &str) -> Option<(u32, Option<u64>)> {
     let bytes = fs::read(home.join("run/agents/opencode/server.json")).ok()?;
     let record: Record = serde_json::from_slice(&bytes).ok()?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?;
+    // (One client for every ask: each check of a running command may ask. It keeps no idle
+    // connection, which would belong to the runtime that opened it.)
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_default()
+    });
     let response = client
         .get(record.url(&format!("api/shell/{}", encode(shell))))
         .basic_auth("opencode", Some(&record.password))

@@ -861,6 +861,12 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     // (At work as its box says: a subagent by its one rule, never for a command it only left running.)
     let running = facts.as_ref().is_some_and(Facts::is_at_work);
     let stalled = facts.as_ref().and_then(|facts| facts.stalled.as_ref());
+    // (A quiet command may be working where its computer can't see: at work, saying how long.)
+    let quiet = stalled.filter(|stalled| !stalled.warning).map(|stalled| {
+        let since = time::relative(stalled.since, workspace.now(), time::Direction::Past).short;
+        if since.is_empty() { stalled.words().to_owned() } else { format!("{} for {since}", stalled.words()) }
+    });
+    let stalled = stalled.filter(|stalled| stalled.warning);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
     // (Its own reply, or one of its subagents' not listed under it.)
     let unread = workspace.listing().session_unread(id) || (section != "subagent" && unread_subagent_hidden(workspace, id));
@@ -905,7 +911,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             Some(SharedString::from(stalled.words().to_owned())),
         )
     } else if running {
-        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, on_row(c.text_muted, APCA_MUTED)).into_any_element(), Some("At work".into()))
+        let means = quiet.map_or_else(|| SharedString::from("At work"), SharedString::from);
+        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, on_row(c.text_muted, APCA_MUTED)).into_any_element(), Some(means))
     } else if asked {
         (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some("Waiting on you".into()))
     } else if unread && !selected {

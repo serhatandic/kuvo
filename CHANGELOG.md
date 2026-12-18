@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Kuvo notices a stuck session or subagent whose command stopped printing or ran far too long, or whose agent produced nothing with no command running, marks its row as stuck, and wakes whoever oversees it once with the command, output and CPU; the new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A long build that keeps printing is not flagged, and time the computer slept doesn't count.
+- Kuvo notices a session whose command has printed nothing for ten minutes while using almost no CPU, or whose agent has produced nothing with no command running, and wakes whoever oversees it once with the command, output and CPU. A quiet command's row says how long it has been quiet; an agent producing nothing is marked stuck. The new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A command that keeps printing or using CPU is never flagged however long it runs, a working subagent or long thinking isn't taken for silence, and time the computer slept doesn't count.
 - A session's sidebar hover card shows a tinted state tile, its title, and a panel of rows for its folder, branch, changes, pull request, model and when it was updated.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.

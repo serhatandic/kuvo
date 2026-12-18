@@ -269,7 +269,7 @@ fn extend_session_unread(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 // The box names the stalled sessions (a stuck command or silent agent): the visible row's
 // optional fact, with the box's own short words. Additive; older clients ignore it.
 fn extend_session_stalled(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
-    const STALL: &str = r#"{"object":{"reason":"string","since":"number","at?":"number","command?":"string","commandId?":"string","words?":"string"}}"#;
+    const STALL: &str = r#"{"object":{"reason":"string","since":"number","at?":"number","command?":"string","commandId?":"string","words?":"string","warning?":"bool"}}"#;
     for route in &mut answers.routes {
         let path: &[&str] = match route.route.as_str() {
             "GET kuvo/sessions/list"

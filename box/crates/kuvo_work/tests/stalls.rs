@@ -28,7 +28,7 @@ use kuvo_work::{
     work::{
         Work, WorkSettings,
         stalls::{
-            ALMOST_NO_CPU_PERCENT, LONG_COMMAND, MIN_SAMPLE_GAP, NO_OUTPUT_STALL, ProcessProbe,
+            ALMOST_NO_CPU_PERCENT, MIN_SAMPLE_GAP, NO_OUTPUT_STALL, ProcessProbe,
             SILENT_TURN, STOP_SETTLE,
         },
         watch::tools::Said,
@@ -477,6 +477,9 @@ async fn a_silent_command_with_almost_no_cpu_wakes_its_overseer_once_with_its_fa
     assert_eq!(visible["ses_stuck"]["reason"], "noOutput", "{visible}");
     assert_eq!(visible["ses_stuck"]["commandId"], id.as_str());
     assert_eq!(visible["ses_stuck"]["command"], command);
+    // (Its work may run where Kuvo can't see: the row says it's quiet, not stuck.)
+    assert_eq!(visible["ses_stuck"]["warning"], false, "{visible}");
+    assert_eq!(visible["ses_stuck"]["words"], "No new output", "{visible}");
 
     let texts = texts(&fixture.agent.prompts_for("ses_lead"));
     assert_eq!(texts.len(), 1, "{texts:?}");
@@ -535,8 +538,10 @@ async fn a_busy_command_with_no_output_is_not_flagged_while_it_uses_cpu() {
     assert!(fixture.agent.prompts_for("ses_lead").is_empty());
 }
 
+/// However long a command runs, it isn't stuck while it keeps working: a three-hour build using
+/// CPU with no new output is never flagged, and its overseer never woken.
 #[tokio::test]
-async fn a_command_past_ordinary_length_is_flagged_even_while_busy() {
+async fn a_busy_command_is_never_flagged_however_long_it_runs() {
     let probe = FakeProcesses::new(Vec::new());
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
@@ -545,17 +550,14 @@ async fn a_command_past_ordinary_length_is_flagged_even_while_busy() {
     let t0 = 1_700_300_000_000u64;
     probe.set(command_tree(600, t0));
     let (source, _stopped) = TestCommand::new("still going\n");
-    add_foreground(&fixture, "ses_long", "yes > /dev/null", &source, t0);
-    fixture.work.stalls().check_at(t0).await;
-    source.print("more\n");
-    probe.set_cpu(602, 61 * MIN * 8 / 10);
-    fixture.work.stalls().check_at(t0 + ms(LONG_COMMAND) + MIN).await;
-    assert_eq!(stalls_file(home)["ses_long"]["reason"], "longRunning");
-    let texts = texts(&fixture.agent.prompts_for("ses_lead"));
-    assert_eq!(texts.len(), 1, "{texts:?}");
-    for part in ["61 min", "far past ordinary length", "may be legitimate", "long build"] {
-        assert!(texts[0].contains(part), "{part:?} missing from {}", texts[0]);
+    add_foreground(&fixture, "ses_long", "cargo build --release", &source, t0);
+    for step in 0..=36u64 {
+        probe.set_cpu(602, step * 5 * MIN * 8 / 10);
+        fixture.work.stalls().check_at(t0 + step * 5 * MIN).await;
+        assert_eq!(stalls_file(home).get("ses_long"), None, "flagged after {} min", step * 5);
     }
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    assert!(fixture.work.notices.read().is_empty());
 }
 
 #[tokio::test]
@@ -569,6 +571,7 @@ async fn an_agent_producing_nothing_with_no_command_is_flagged_and_clears_on_act
     let silent_at = t0 + ms(SILENT_TURN) + MIN;
     fixture.work.stalls().check_at(silent_at).await;
     assert_eq!(stalls_file(home)["ses_silent"]["reason"], "silent");
+    assert_eq!(stalls_file(home)["ses_silent"]["warning"], true);
     let texts = texts(&fixture.agent.prompts_for("ses_lead"));
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert!(texts[0].contains("no tokens or tool calls"), "{}", texts[0]);
@@ -806,9 +809,9 @@ async fn a_command_its_agent_names_a_process_for_stops_only_that_shell() {
 }
 
 /// A shared app-server's holder (Codex's: its turns name two conversations) can't say whose its
-/// processes are: the stall is still told, with its CPU unknown, and stop_command refuses.
+/// processes are: their CPU is unknown, so the command isn't called quiet, and stop_command refuses.
 #[tokio::test]
-async fn a_command_under_a_shared_server_is_reported_but_never_stopped() {
+async fn a_command_under_a_shared_server_is_never_stopped() {
     let probe = FakeProcesses::new(Vec::new());
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
@@ -837,24 +840,18 @@ async fn a_command_under_a_shared_server_is_reported_but_never_stopped() {
     let (source, _) = TestCommand::new("compiling...\n");
     let id = add_foreground(&fixture, "ses_a", "make release", &source, t0);
     fixture.work.stalls().check_at(t0).await;
-    fixture.work.stalls().check_at(t0 + ms(NO_OUTPUT_STALL) + MIN).await;
-    assert_eq!(stalls_file(home).get("ses_a"), None, "no output-and-CPU stall without its processes");
-
-    fixture.work.stalls().check_at(t0 + ms(LONG_COMMAND) + MIN).await;
-    assert_eq!(stalls_file(home)["ses_a"]["reason"], "longRunning");
-    let texts = texts(&fixture.agent.prompts_for("ses_lead"));
-    assert_eq!(texts.len(), 1, "{texts:?}");
-    for part in ["CPU so far: unknown", "may be legitimate", "can't stop just this command", "stop_session"] {
-        assert!(texts[0].contains(part), "{part:?} missing from {}", texts[0]);
+    for minutes in [11, 30, 61, 120] {
+        fixture.work.stalls().check_at(t0 + minutes * MIN).await;
+        assert_eq!(stalls_file(home).get("ses_a"), None, "no output-and-CPU stall without its processes");
     }
-    assert!(!texts[0].contains("call stop_command"), "{}", texts[0]);
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
 
     let answer = stop(&fixture, "ses_lead", "ses_a", &id).await;
     assert!(answer.refused, "{}", answer.text);
     assert!(answer.text.contains("Nothing was stopped"), "{}", answer.text);
+    assert!(answer.text.contains("stop_session"), "{}", answer.text);
     assert!(probe.stopped().is_empty(), "nothing is stopped when unsure");
     assert_eq!(probe.table().unwrap().len(), 3);
-    assert_eq!(stalls_file(home)["ses_a"]["reason"], "longRunning", "the stall stays");
 }
 
 #[tokio::test]
@@ -1043,6 +1040,7 @@ async fn a_command_still_listed_after_its_stop_is_flagged_again() {
     assert_eq!(stalls_file(home).get("ses_stuck"), None, "its agent gets a moment to let go");
     fixture.work.stalls().check_at(detected + ms(STOP_SETTLE) + 30_000).await;
     assert_eq!(stalls_file(home)["ses_stuck"]["reason"], "noOutput");
+    assert_eq!(stalls_file(home)["ses_stuck"]["warning"], true, "still waited on after its stop: stuck");
     let texts = texts(&fixture.agent.prompts_for("ses_lead"));
     assert_eq!(texts.len(), 2, "{texts:?}");
     assert!(texts[1].contains("still waits on the command"), "{}", texts[1]);
@@ -1056,30 +1054,81 @@ async fn time_asleep_counts_toward_no_stall() {
     let probe = FakeProcesses::new(Vec::new());
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
-    led(&fixture, "ses_build", "Build");
-    holder(home, "ses_build", 700);
+    led(&fixture, "ses_wait", "Wait");
+    holder(home, "ses_wait", 700);
     let t0 = 1_701_800_000_000u64;
     probe.set(command_tree(700, t0));
-    let (source, _stopped) = TestCommand::new("compiling\n");
-    add_foreground(&fixture, "ses_build", "cargo build", &source, t0);
+    let (source, _stopped) = TestCommand::new("waiting for the lock\n");
+    add_foreground(&fixture, "ses_wait", "flock /tmp/x true", &source, t0);
     let stalls = fixture.work.stalls();
     let awake0 = 5_000_000i64;
     stalls.check(t0, Some(awake0)).await;
     stalls.check(t0 + MIN, Some(awake0 + MIN as i64)).await;
     // Ten hours pass on the wall clock, fifteen seconds awake.
     let woke = t0 + MIN + 10 * 60 * MIN;
-    stalls.check(woke, Some(awake0 + MIN as i64 + 15_000)).await;
-    assert_eq!(stalls_file(home).get("ses_build"), None);
-    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
-    // Awake again, it counts: an hour more and it's far too long.
-    let mut at = woke;
     let mut awake = awake0 + MIN as i64 + 15_000;
-    while at < woke + 61 * MIN {
-        at += 5 * MIN;
-        awake += 5 * MIN as i64;
-        source.print("more\n");
-        probe.set_cpu(702, (at - woke) / 2);
+    stalls.check(woke, Some(awake)).await;
+    assert_eq!(stalls_file(home).get("ses_wait"), None);
+    // Awake again, quiet and idle, it counts: about ten minutes more and it's flagged.
+    let mut at = woke;
+    for _ in 0..7 {
+        at += MIN;
+        awake += MIN as i64;
+        stalls.check(at, Some(awake)).await;
+        assert_eq!(stalls_file(home).get("ses_wait"), None, "{} min after waking", (at - woke) / MIN);
+    }
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    for _ in 0..3 {
+        at += MIN;
+        awake += MIN as i64;
         stalls.check(at, Some(awake)).await;
     }
-    assert_eq!(stalls_file(home)["ses_build"]["reason"], "longRunning");
+    assert_eq!(stalls_file(home)["ses_wait"]["reason"], "noOutput");
+}
+
+/// A subagent's activity reaches its parent's feed, not its own events: one at work for long is
+/// never flagged for producing nothing, nor its parent woken, nor the parent while it waits on it.
+#[tokio::test]
+async fn a_working_subagent_is_never_flagged_as_producing_nothing() {
+    let fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    let home = fixture._home.path();
+    fixture.agent.add_session("ses_parent", "Parent", Some("ses_lead"));
+    fixture.agent.add_session("ses_sub", "Explore the code", None);
+    fixture.agent.sessions.lock().unwrap().get_mut("ses_sub").unwrap().insert("parentID".into(), json!("ses_parent"));
+    fixture.agent.add_session("ses_lead", "Lead", None);
+    fixture.agent.set_running(&["ses_parent", "ses_sub"]);
+    let t0 = 1_701_900_000_000u64;
+    for background in [false, true] {
+        let child = fixture.background.begin_child("ses_parent", "ses_sub", background);
+        for minutes in [0, 11, 30, 60] {
+            fixture.work.stalls().check_at(t0 + minutes * MIN).await;
+            let visible = stalls_file(home);
+            assert_eq!(visible.get("ses_sub"), None, "{visible}");
+            assert_eq!(visible.get("ses_parent"), None, "{visible}");
+        }
+        drop(child);
+    }
+    assert!(fixture.agent.prompts_for("ses_parent").is_empty(), "its parent isn't woken");
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    assert!(fixture.work.notices.read().is_empty());
+}
+
+/// Long thinking or a large write streams pieces of text, which come as no event: activity all
+/// the same, and only once they stop does the quiet count.
+#[tokio::test]
+async fn streamed_thinking_or_writing_is_not_silence() {
+    let fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    let home = fixture._home.path();
+    led(&fixture, "ses_think", "Thinking");
+    let t0 = 1_702_000_000_000u64;
+    let stalls = fixture.work.stalls();
+    stalls.check_at(t0).await;
+    for minutes in (1..=30).step_by(3) {
+        stalls.note_streamed("ses_think", t0 + minutes * MIN);
+        stalls.check_at(t0 + minutes * MIN + 30_000).await;
+        assert_eq!(stalls_file(home).get("ses_think"), None, "flagged at {minutes} min");
+    }
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    stalls.check_at(t0 + 28 * MIN + ms(SILENT_TURN) + MIN).await;
+    assert_eq!(stalls_file(home)["ses_think"]["reason"], "silent");
 }
