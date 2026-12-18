@@ -378,6 +378,8 @@ impl Placements {
         }
         let key = decode_exact::<32>(computer).filter(|key| link.reader().view().roster.member(key).is_some())
             .ok_or((404, "There's no such computer in this setup.".to_owned()))?;
+        // (Picked to start in: one on standby is woken for it.)
+        link.wake_for(&key).await;
         if !link.reachable(&key) {
             return Err((503, "That computer isn't answering now.".to_owned()));
         }
@@ -1412,8 +1414,9 @@ impl Placements {
     }
 
     async fn remote_source(&self, computer: &str, id: &str) -> Result<String, (u16, String)> {
-        let answer = self.forward(computer, None, id, "look").await.ok();
-        answer.and_then(|a| a["placement"]["source"].as_str().map(str::to_owned)).ok_or((404, "There's no such project there.".into()))
+        // (One that didn't answer says so: never that it has no such project.)
+        let answer = self.forward(computer, None, id, "look").await?;
+        answer["placement"]["source"].as_str().map(str::to_owned).ok_or((404, "There's no such project there.".into()))
     }
 
     async fn forward(&self, computer: &str, here: Option<&str>, id: &str, action: &str) -> Result<Value, (u16, String)> {
@@ -1423,6 +1426,7 @@ impl Placements {
         }
         let link = self.link.get().ok_or((503, "This computer isn't connected to your others yet.".to_owned()))?;
         let key = decode_exact::<32>(computer).ok_or((404, "There's no such computer in this setup.".to_owned()))?;
+        link.wake_for(&key).await;
         let asked = json!({"action": {"placement": id, "action": if action == "look" { "look" } else { action }}});
         match link.ask(key, asked, FACTS_WITHIN).await {
             Ok(answer) => Ok(answer),
