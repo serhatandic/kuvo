@@ -940,10 +940,12 @@ impl Composer {
         if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Placed(_) | StartIn::Chat)) || self.on == key {
             return;
         }
-        // (Only one Runs on lists and can be reached: this window's own box otherwise.)
+        // (Only one Runs on lists and doesn't say is away: this window's own box otherwise. One it
+        // doesn't reach yet, a rented one asleep on standby say, by its key: what it offers is read
+        // there once it's reached, as its box wakes it for the projects it's asked for there.)
         let client = match &key {
-            Some(key) => match self.runs_on.iter().find(|row| row.computer.id == *key && !row.away && !row.here).and_then(|_| self.home.peer(key)) {
-                Some(client) => client,
+            Some(key) => match self.runs_on.iter().find(|row| row.computer.id == *key && !row.away && !row.here) {
+                Some(row) => self.home.peer(key).unwrap_or_else(|| self.home.peer_for_owner(key, &row.computer.name)),
                 None => return,
             },
             None => self.home.clone(),
@@ -1475,6 +1477,11 @@ impl Composer {
             self.computer = name;
             cx.notify();
         }
+    }
+
+    /// Whether its box couldn't say all it offers when last read (it's asked again in a while).
+    pub fn models_unsaid(&self) -> bool {
+        self.unsaid
     }
 
     /// Whether it reads the box by itself (the app), rather than showing what it's handed.
