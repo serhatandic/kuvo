@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo notices a session whose command has printed nothing for ten minutes while using almost no CPU (half an hour where its agent shows a command's output only at the end), or whose agent has produced nothing with no command running, and wakes whoever oversees it once with the command, output and CPU. A quiet command's row says how long it has been quiet; an agent producing nothing is marked stuck. The new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A command that keeps printing or using CPU is never flagged however long it runs, a working subagent or long thinking isn't taken for silence, and time the computer slept doesn't count.
 - In Settings › a computer › Accounts, each signed-in account row leads with a person or key glyph, shows the email or account name, and puts a known plan or “API key” in a quiet chip; an unknown plan shows nothing instead of “Plan not checked”.
 - Saving an edit to a waiting message that's still being handed to the agent says to try again after 20 seconds, instead of waiting until the agent answers; the message stays as it was.
 - Browser downloads arrive in a folder of Kuvo's own and move to Downloads once complete, so a large or slow download is kept and named, and one that finished just as Kuvo quit is kept at the next start.

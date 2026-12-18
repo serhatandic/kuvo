@@ -452,6 +452,7 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
         "Listing its sessions",
     ),
     ("stop_session", "Stopped a session", "Stopping a session"),
+    ("stop_command", "Stopped a command", "Stopping a command"),
     (
         "compact_session",
         "Summarized a session",

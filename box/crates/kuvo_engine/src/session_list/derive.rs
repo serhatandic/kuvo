@@ -133,6 +133,7 @@ struct Base {
     row: Row,
     left_running: Option<AtWork>,
     activity: Option<u64>,
+    stall: Option<Value>,
     facts: Facts,
     /// The last measure that saw it.
     seen: u64,
@@ -199,6 +200,7 @@ struct Inputs {
     rows: Arc<Vec<Row>>,
     background: HashMap<String, AtWork>,
     kept_subagents: HashSet<String>,
+    stalls: BTreeMap<String, Value>,
     databases: Arc<super::engine_facts::Databases>,
 }
 
@@ -263,6 +265,11 @@ impl Derive {
         let kept = kuvo_store::background::Kept::read(&home.join("run"));
         let now = crate::disk::now();
         let (background, kept_subagents) = (kept.at_work(now), kept.subagents(now));
+        let stalls: BTreeMap<String, Value> = kuvo_store::files::text_of(&home.join("run/work/stalls.json"))
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.as_object().cloned())
+            .map(|object| object.into_iter().collect())
+            .unwrap_or_default();
         let mut dirty = BTreeSet::new();
         // (The rows in the same places as last time, what they left running and their activity
         // the same: only those whose header or run changed are looked at.)
@@ -270,6 +277,7 @@ impl Derive {
             !all
                 && last.rows.len() == rows.len()
                 && last.background == background
+                && last.stalls == stalls
                 && Arc::ptr_eq(&last.databases, &engine.databases)
         });
         let changed = changed.and_then(|last| {
@@ -293,29 +301,38 @@ impl Derive {
             let id = &row.session.id;
             let left_running = background.get(id).copied();
             let activity = engine.activity(id);
+            let stall = stalls.get(id).cloned();
             if let Some(base) = self.base.get_mut(id) {
                 base.seen = generation;
                 if !all
                     && base.row == *row
                     && base.left_running == left_running
                     && base.activity == activity
+                    && base.stall == stall
                 {
                     continue;
                 }
-                let made = facts(&row.session, home, &filing, row.running, left_running);
+                let mut made = facts(&row.session, home, &filing, row.running, left_running);
+                if let Some(stall) = &stall {
+                    made.extra.insert("stalled".into(), stall.clone());
+                }
                 base.row = row.clone();
                 base.left_running = left_running;
                 base.activity = activity;
+                base.stall = stall;
                 if base.facts != made {
                     base.facts = made;
                     dirty.insert(id.clone());
                 }
                 continue;
             }
-            let made = facts(&row.session, home, &filing, row.running, left_running);
+            let mut made = facts(&row.session, home, &filing, row.running, left_running);
+            if let Some(stall) = &stall {
+                made.extra.insert("stalled".into(), stall.clone());
+            }
             self.base.insert(
                 id.clone(),
-                Base { row: row.clone(), left_running, activity, facts: made, seen: generation },
+                Base { row: row.clone(), left_running, activity, stall, facts: made, seen: generation },
             );
             dirty.insert(id.clone());
         }
@@ -333,6 +350,7 @@ impl Derive {
             rows: Arc::clone(rows),
             background,
             kept_subagents,
+            stalls,
             databases: Arc::clone(&engine.databases),
         });
         for id in dirty.iter().chain(&gone) {

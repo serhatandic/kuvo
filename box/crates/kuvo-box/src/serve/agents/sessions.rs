@@ -1451,7 +1451,12 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                     Err(broadcast::error::RecvError::Closed) => ended = None,
                 },
                 event = line.recv() => match event {
-                    Ok(event) if event.is_delta() => {}
+                    // (Pieces of text or thinking aren't events; only when one came is kept.)
+                    Ok(event) if event.is_delta() => {
+                        if let kuvo_agents::inbox::InboxEvent::Told { session, .. } = &event {
+                            words.streamed(session);
+                        }
+                    }
                     Ok(event) => {
                         let (session, kind, data) = event.engine_words();
                         let sequence = event.sequence();

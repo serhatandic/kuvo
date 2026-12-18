@@ -76,6 +76,22 @@ pub trait CommandSource: Send + Sync {
     fn pushes_output(&self) -> bool {
         false
     }
+    /// What its agent's own record says of the command's process (nothing, for most).
+    fn process(&self) -> BoxFuture<'_, CommandProcess> {
+        Box::pin(async { CommandProcess::default() })
+    }
+}
+
+/// What a command's agent says of its process, from its own record of the step: never guessed
+/// from what's running.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandProcess {
+    /// The command's own first process, as its agent names it (the shell OpenCode runs it in).
+    pub pid: Option<u32>,
+    /// When that process started (Unix ms), as its agent says.
+    pub started: Option<u64>,
+    /// Its agent tells what the command prints while it runs, so no new output means none.
+    pub follows_output: bool,
 }
 
 /// A subagent or task at work, since when (ms).
@@ -164,7 +180,8 @@ struct ChildWork {
     cancel: tokio_util::sync::CancellationToken,
 }
 
-pub(crate) struct ChildActivity {
+/// A subagent at work under its parent, listed until this is dropped.
+pub struct ChildActivity {
     owner: Background,
     id: String,
     order: WorkOrder,
@@ -344,6 +361,18 @@ impl Background {
             .collect()
     }
 
+    /// What it printed so far: its stored end and how many bytes it printed in all.
+    pub async fn printed(&self, id: &str) -> Option<Printed> {
+        let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
+        Some(source.output().await)
+    }
+
+    /// What its agent says of the command's process.
+    pub async fn process(&self, id: &str) -> Option<CommandProcess> {
+        let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
+        Some(source.process().await)
+    }
+
     /// What it printed from byte `cursor` on, `limit` bytes at most. Only its end is known: what's
     /// asked from before that comes from where it begins.
     pub async fn output(&self, id: &str, cursor: u64, limit: Option<u64>) -> Option<Read> {
@@ -394,7 +423,8 @@ impl Background {
         true
     }
 
-    pub(crate) fn begin_child(&self, parent: &str, id: &str, background: bool) -> ChildActivity {
+    /// Lists subagent `id` at work under `parent` while the returned activity lives.
+    pub fn begin_child(&self, parent: &str, id: &str, background: bool) -> ChildActivity {
         let cancel = tokio_util::sync::CancellationToken::new();
         let order = WorkOrder::next();
         self.change(|state| {
@@ -434,7 +464,8 @@ impl Background {
         });
     }
 
-    pub(crate) fn child_parents(&self) -> BTreeSet<String> {
+    /// The sessions with a subagent at work now.
+    pub fn child_parents(&self) -> BTreeSet<String> {
         self.read(|state| {
             state
                 .children
@@ -459,7 +490,9 @@ impl Background {
         self.read(|state| state.tasks.contains_key(session))
     }
 
-    pub(crate) fn has_child(&self, id: &str) -> bool {
+    /// Whether `id` is a subagent at work now (its activity reaches its parent, not the session's
+    /// own events).
+    pub fn has_child(&self, id: &str) -> bool {
         self.read(|state| state.children.contains_key(id))
     }
 

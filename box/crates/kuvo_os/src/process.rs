@@ -357,6 +357,139 @@ pub fn tcp_listeners() -> io::Result<Vec<(u32, u16)>> {
     sys::tcp_listeners()
 }
 
+/// A running process of this account, as an observation of the process table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    /// Processor time the process has used so far; none where the system wouldn't say.
+    pub cpu_ms: Option<u64>,
+    /// When the process started (Unix milliseconds), where the system says.
+    pub started_ms: Option<u64>,
+    /// Its exact start identity, for telling a reused PID from the process seen.
+    pub identity: ProcessIdentity,
+}
+
+/// Whether `row` is a child of `parent`, not just a process naming its PID as its parent. On
+/// Windows a process keeps its parent's PID after the parent ends, and the PID is soon reused, so
+/// a child must also have started no earlier than its parent, and one whose start isn't known
+/// isn't taken for one. Elsewhere an orphan is handed to another parent, so the PID says.
+pub fn started_under(row: &ProcessInfo, parent: &ProcessInfo) -> bool {
+    if row.ppid != parent.pid || row.pid == parent.pid {
+        return false;
+    }
+    match (row.started_ms, parent.started_ms) {
+        (Some(child), Some(parent)) => child >= parent,
+        _ => !cfg!(windows),
+    }
+}
+
+/// Every live process of this account, as one snapshot. One that exits mid-read is skipped.
+pub fn process_table() -> io::Result<Vec<ProcessInfo>> {
+    sys::table()
+}
+
+/// Stop these exact processes and their descendants: SIGTERM, then SIGKILL after `grace`, or
+/// termination on Windows. Each process is checked against its start identity before signalling,
+/// so a recycled PID is never touched. Descendants still alive after their parent are included
+/// from the current table when their parent's identity matched.
+pub fn stop_processes(identities: &[ProcessIdentity], grace: Duration) -> io::Result<()> {
+    if identities.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no process identity was given to stop",
+        ));
+    }
+    let mut all = identities.to_vec();
+    if let Ok(table) = process_table() {
+        let by_pid: std::collections::HashMap<u32, &ProcessInfo> =
+            table.iter().map(|row| (row.pid, row)).collect();
+        let mut roots: std::collections::HashSet<u32> = identities
+            .iter()
+            .filter(|known| by_pid.get(&known.pid).is_some_and(|row| row.identity == **known))
+            .map(|known| known.pid)
+            .collect();
+        loop {
+            let mut added = false;
+            for row in &table {
+                if roots.contains(&row.pid) {
+                    continue;
+                }
+                if roots.contains(&row.ppid)
+                    && by_pid.get(&row.ppid).is_some_and(|parent| started_under(row, parent))
+                    && !all.contains(&row.identity)
+                {
+                    roots.insert(row.pid);
+                    all.push(row.identity.clone());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+    }
+    // (Only exact live identities, never a recycled PID.)
+    let mut opened: Vec<(ProcessIdentity, AdoptedProcess)> = Vec::new();
+    for identity in &all {
+        if let Ok(Some(process)) =
+            AdoptedProcess::open(identity.pid, Some(&identity.start_identity), |_| true, None)
+        {
+            opened.push((identity.clone(), process));
+        }
+    }
+    if opened.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "none of the command's processes was open or running",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let mut signalled = false;
+        let mut last_error = None;
+        for (_, process) in &opened {
+            match process.terminate() {
+                Ok(()) => signalled = true,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !signalled {
+            return Err(last_error.unwrap_or_else(|| {
+                io::Error::other("none of the command's processes could be signalled")
+            }));
+        }
+        let until = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < until
+            && opened.iter().any(|(identity, _)| identity.state() == ProcessState::Live)
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for (identity, mut process) in opened {
+            if identity.state() == ProcessState::Live {
+                let _ = process.stop(Duration::ZERO);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let mut last_error = None;
+        let mut stopped = false;
+        for (_, mut process) in opened {
+            match process.stop(grace) {
+                Ok(()) => stopped = true,
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !stopped {
+            return Err(last_error.unwrap_or_else(|| {
+                io::Error::other("none of the command's processes could be stopped")
+            }));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default, Debug)]
 pub enum Stdio {
     #[default]

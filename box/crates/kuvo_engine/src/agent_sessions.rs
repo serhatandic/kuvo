@@ -178,7 +178,15 @@ pub struct AgentEventHub {
     unheard: bool,
     /// The turns' ends noted where they're said (none: none are kept here).
     ends: Option<TurnEndsRead>,
+    streamed: Streamed,
 }
+
+/// When each conversation last streamed a piece of text or thinking (ms). The feed leaves those
+/// pieces out; this keeps only the time, nothing of what was said.
+type Streamed = Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>;
+
+/// How many conversations' stream times are kept before those an hour old are let go.
+const STREAMED_KEPT: usize = 1024;
 
 struct Feed {
     send: broadcast::Sender<Fed>,
@@ -231,6 +239,7 @@ impl AgentEventHub {
             })),
             unheard: std::env::var_os("KUVO_TEST_AGENT_EVENTS_UNHEARD").is_some_and(|set| set == "1"),
             ends: None,
+            streamed: Streamed::default(),
         }
     }
 
@@ -248,6 +257,23 @@ impl AgentEventHub {
         let _ = feed.send.send(if self.unheard { Fed::Missed } else { Fed::Event(crate::disk::now(), event) });
     }
 
+    /// `session` streamed a piece of text or thinking now, which isn't sent as an event.
+    pub fn streamed(&self, session: &str) {
+        let now = crate::disk::now();
+        let mut streamed = self.streamed.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(at) = streamed.get_mut(session) {
+            *at = now;
+            return;
+        }
+        if streamed.len() >= STREAMED_KEPT {
+            streamed.retain(|_, at| now.saturating_sub(*at) < 3_600_000);
+            if streamed.len() >= STREAMED_KEPT {
+                streamed.clear();
+            }
+        }
+        streamed.insert(session.to_owned(), now);
+    }
+
     /// Events that never reached the feed: everyone hears they missed some.
     pub fn missed(&self) {
         let _ = self.feed.lock().expect("agent events").send.send(Fed::Missed);
@@ -259,6 +285,7 @@ impl AgentEventHub {
             feed: feed.send.subscribe(),
             heard: HeardUntil { sequence: feed.sequence, at: crate::disk::now() },
             ends: self.ends.clone(),
+            streamed: self.streamed.clone(),
         }
     }
 }
@@ -274,6 +301,7 @@ pub struct AgentEvents {
     feed: broadcast::Receiver<Fed>,
     heard: HeardUntil,
     ends: Option<TurnEndsRead>,
+    streamed: Streamed,
 }
 
 impl AgentEvents {
@@ -296,6 +324,11 @@ impl AgentEvents {
     /// Until where it heard every event: those it missed came after.
     pub fn heard_until(&self) -> HeardUntil {
         self.heard
+    }
+
+    /// When `session` last streamed a piece of text or thinking (ms), which comes as no event.
+    pub fn streamed_at(&self, session: &str) -> Option<u64> {
+        self.streamed.lock().unwrap_or_else(|error| error.into_inner()).get(session).copied()
     }
 
     /// The turns' ends noted by now, where they're kept: every one said so far is among them.
