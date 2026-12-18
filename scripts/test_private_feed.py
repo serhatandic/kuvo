@@ -43,9 +43,12 @@ class Feed:
     def put(self, name, text="pack"):
         (self.feed / name).write_text(text)
 
-    def build(self, version, manifest, recorded=True):
-        """A build as `build` leaves it: its image, its packs, boxes.json naming them."""
+    def build(self, version, manifest, recorded=True, live=False, appcast=False):
+        """A build as `build` leaves it: its image, its packs, boxes.json naming them, and the appcast
+        offering it (after 0.8.0, `live`: the -current ones, beside 0.8.0's frozen ones)."""
         self.put(f"Kuvo-{version}.dmg", "image")
+        if live or appcast:
+            self.put("appcast-current.xml" if live else "appcast.xml", f'<rss><channel><item><enclosure url="{BASE}/Kuvo-{version}.dmg" type="application/octet-stream"/></item></channel></rss>')
         names = [manifest["pack"]["url"]] + [p["url"] for p in manifest.get("packs", {}).values()]
         if "bridge" in manifest:
             bridge = json.loads(base64.b64decode(json.loads(manifest["bridge"])["manifest"]))
@@ -53,7 +56,7 @@ class Feed:
         for url in names:
             self.put(url.rsplit("/", 1)[1])
         text = json.dumps(envelope(manifest))
-        (self.feed / "boxes.json").write_text(text)
+        (self.feed / ("boxes-current.json" if live else "boxes.json")).write_text(text)
         if recorded:
             self.builds.mkdir(exist_ok=True)
             (self.builds / f"{version}.json").write_text(text)
@@ -119,6 +122,21 @@ class Prune(unittest.TestCase):
         said = feed.prune(keep=2)
         self.assertEqual(feed.files(), [name for name in before if name != "Kuvo-0.8.0-beta.51.dmg"])
         self.assertIn("kept every pack", said)
+
+    def test_the_last_build_before_0_8_0_stays_while_its_frozen_feed_offers_it(self):
+        # Builds after 0.8.0 go in the live feeds; appcast.xml and boxes.json stay the last build's
+        # before it, which every earlier copy still reads: its image and packs stay.
+        feed = Feed(self)
+        feed.build("0.8.0-beta.60", rust("0.8.0-beta.60", "0.8.0-beta.49"), appcast=True)
+        feed.build("0.8.1-beta.1", rust("0.8.1-beta.1", "0.8.0-beta.49"), live=True)
+        feed.build("0.8.1-beta.2", rust("0.8.1-beta.2", "0.8.0-beta.49"), live=True)
+        said = feed.prune()
+        self.assertIn("Removed 0.8.1-beta.1", said)
+        self.assertNotIn("Removed 0.8.0-beta.60", said)
+        self.assertEqual(feed.files(), sorted(
+            ["appcast.xml", "appcast-current.xml", "boxes.json", "boxes-current.json"]
+            + rust_files("0.8.0-beta.60", "0.8.0-beta.49")
+            + [name for name in rust_files("0.8.1-beta.2", "0.8.0-beta.49") if name != "box-0.8.0-beta.49.tar.gz"]))
 
 
 if __name__ == "__main__":
