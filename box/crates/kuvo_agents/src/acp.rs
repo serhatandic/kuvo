@@ -4,6 +4,7 @@
 
 mod antigravity;
 mod flavour;
+mod generate;
 mod grok;
 pub(crate) use grok::grok_home;
 pub(crate) mod local;
@@ -177,6 +178,22 @@ impl Agent for Acp {
 
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
         self.flavour().models(refresh)
+    }
+
+    fn can_generate(&self) -> bool {
+        true
+    }
+
+    fn generate<'a>(
+        &'a self,
+        prompt: &'a str,
+        model: Option<&'a crate::session::ModelRef>,
+    ) -> AdapterCall<'a, String> {
+        Box::pin(generate::answer(
+            self.shared.clone(),
+            prompt.to_owned(),
+            model.cloned(),
+        ))
     }
 
     /// Antigravity's is read from its home's files, at once: as it is the moment its sign-in ends.
