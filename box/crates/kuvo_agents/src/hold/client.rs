@@ -577,6 +577,17 @@ impl ControllerInput {
         .await
     }
 
+    /// An answer to the agent's request whose line has `digest` (`line_digest`): a holder that
+    /// has another request open under its number never passes it on.
+    pub async fn answer(&mut self, line: impl Into<String>, digest: String) -> io::Result<()> {
+        self.send(Input {
+            line: Some(line.into()),
+            answers: Some(digest),
+            ..Input::default()
+        })
+        .await
+    }
+
     pub async fn acknowledge(&mut self, sequence: u64) -> io::Result<()> {
         self.send(Input {
             ack: Some(sequence),

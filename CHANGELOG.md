@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Claude Code turn now goes on when only Kuvo's connection to it drops for a moment, instead of ending as "connection lost": what Claude Code asked meanwhile is shown once, and a message Kuvo can't tell arrived is never sent twice (that turn still ends as before).
 - When a background command ends and its conversation can't be woken right then (it's moving, or its sandbox is paused), Kuvo tries again over the next few minutes instead of waiting for its next start; records of commands it was told about over a week ago go with their output.
 - A project copied to another computer keeps an edit a session makes there while a refresh's new commits are still arriving, instead of the refresh writing over it. Bringing changes back works where the project already has a branch named from-<computer>, and a copy's package (with any .env files) is removed from disk a day later even if no other copy is made.
 - Deleting a conversation in Storage finishes once it has begun, even if the app disconnects partway, instead of leaving the conversation closed until Kuvo restarts.

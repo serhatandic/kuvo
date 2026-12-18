@@ -5,7 +5,7 @@ use std::io;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::hold::ControllerInput;
+use crate::rpc::link::Writer;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -46,16 +46,12 @@ pub(super) fn control_request(id: &str, request: Value) -> Value {
     json!({"type":"control_request", "request_id":id, "request":request})
 }
 
-pub(super) async fn request(
-    input: &mut ControllerInput,
-    id: &str,
-    request: Value,
-) -> io::Result<()> {
+pub(super) async fn request(input: &mut Writer, id: &str, request: Value) -> io::Result<()> {
     input.write(control_request(id, request).to_string()).await
 }
 
 pub(super) async fn reply(
-    input: &mut ControllerInput,
+    input: &mut Writer,
     id: &str,
     body: Result<Value, &str>,
 ) -> io::Result<()> {

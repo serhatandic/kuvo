@@ -10,7 +10,7 @@
 //! its frames over the holder's socket and takes the same holder up again when
 //! only that socket went.
 
-mod link;
+pub(crate) mod link;
 
 use kuvo_os::timer_fires::{self, Timer};
 use crate::hold::{AgentProcess, Controller, Metadata, Output};
@@ -159,6 +159,8 @@ pub(crate) enum Write {
     Prepare(u64),
     Unpin,
     Signal(String),
+    /// Close the agent's input.
+    End,
     Bye,
 }
 
@@ -214,7 +216,7 @@ impl Rpc {
         let cursor = controller.cursor;
         let (frames, read) = mpsc::channel(64);
         let (writes, written) = mpsc::channel::<Write>(64);
-        link::start(controller, agent.clone(), frames, written);
+        link::start(controller, agent.clone(), frames, written, link::Dialect::JsonRpc);
         let (mut rpc, incoming) = Self::over_frames(read, writes, options, early, cursor);
         rpc.agent = agent;
         (rpc, incoming)

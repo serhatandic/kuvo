@@ -25,7 +25,7 @@ pub(crate) struct StandIn {
 
 impl StandIn {
     /// Holds a stand-in agent: its record in `folder`, its socket in `at`.
-    pub async fn start(folder: &Path, at: &Path, key: &str) -> Self {
+    pub async fn start(folder: &Path, at: &Path, key: &str, kind: protocol::HoldKind) -> Self {
         let (stdin, heard) = mpsc::channel(32);
         let (says, stdout) = mpsc::channel(1);
         let (stderr_kept, stderr) = mpsc::channel(1);
@@ -40,7 +40,7 @@ impl StandIn {
             runtime.block_on(async move {
                 kuvo_store::files::private_folder(&own).unwrap();
                 let listener = endpoint(&at, ID).unwrap().bind().unwrap();
-                let mut state = state(&own, key);
+                let mut state = state(&own, key, kind);
                 state.publish().unwrap();
                 let agent = Agent {
                     group: None,
@@ -116,11 +116,10 @@ impl StandIn {
     }
 }
 
-fn state(folder: &Path, key: String) -> State {
+fn state(folder: &Path, key: String, kind: protocol::HoldKind) -> State {
     let pid = std::process::id();
     let journal_path = folder.join(format!("{ID}.journal"));
     let _ = fs::remove_file(&journal_path);
-    let kind = protocol::HoldKind::JsonRpc;
     State {
         record: Record {
             proto: PROTOCOL.into(),
@@ -193,8 +192,13 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
-    /// A wire, and the stand-in holder behind it.
+    /// A wire, and the stand-in holder of a JSON-RPC agent behind it.
     pub async fn start() -> (Self, StandIn) {
+        Self::start_as(protocol::HoldKind::JsonRpc).await
+    }
+
+    /// A wire, and the stand-in holder of a `kind` agent behind it.
+    pub async fn start_as(kind: protocol::HoldKind) -> (Self, StandIn) {
         let home = tempfile::Builder::new()
             .prefix("kw-")
             .tempdir_in("/tmp")
@@ -202,7 +206,7 @@ impl Wire {
         let root = kuvo_store::home::Home::new(home.path().to_owned()).unwrap();
         let folder = root.run().join("agents/hold");
         let behind = home.path().join("behind");
-        let agent = StandIn::start(&folder, &behind, "the holder's own key").await;
+        let agent = StandIn::start(&folder, &behind, "the holder's own key", kind).await;
         let mut listener = endpoint(&folder, ID).unwrap().bind().unwrap();
         let behind = Arc::new(Mutex::new(behind));
         let connections = Arc::new(Mutex::new(Vec::new()));

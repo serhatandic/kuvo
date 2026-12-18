@@ -1,6 +1,6 @@
 use super::{
     BOUNDED_JOURNAL, HANDSHAKE, PROTOCOL, RUST_HOLDER, SAFE_INTEGER, endpoint, invalid,
-    journal::Journal,
+    journal::{Answered, Journal},
     protocol::{self, Exit, Hello, Identity, Input, Launch, Output, Ready, Record, Welcome},
 };
 use kuvo_os::timer_fires::{self, Timer};
@@ -25,6 +25,8 @@ use tokio::{
     time::{Instant, timeout},
 };
 
+#[cfg(all(test, unix))]
+mod answers;
 #[cfg(all(test, unix))]
 pub(crate) mod stand_in;
 
@@ -626,7 +628,7 @@ impl State {
                         Control::Input(connection, frame) if self.current(connection)
                             && self.controller.as_ref().is_some_and(|controller| !controller.gap_sent) => {
                             if let Some(line) = frame.line {
-                                pending_input = Some(line);
+                                pending_input = Some((line, frame.answers));
                                 false
                             } else {
                                 self.handle(frame, &mut agent)?
@@ -649,13 +651,22 @@ impl State {
                     if permit.is_err() && self.detach() { return Ok(()); }
                 }
                 permit = async { stdin.as_ref().expect("stdin available").reserve().await }, if pending_input.is_some() => {
-                    let line = pending_input.take().expect("pending input");
+                    let (line, answers) = pending_input.take().expect("pending input");
                     if let Ok(permit) = permit {
                         // The previous controller may have submitted the answer
                         // just as its successor replayed the open request. Only
                         // the first response reaches the same native process.
-                        if self.journal.acknowledge_answer(&line) && self.note_answer_input(&line)? {
-                            permit.send(line);
+                        match self.journal.acknowledge_answer(&line, answers.as_deref()) {
+                            Answered::Deliver => {
+                                if self.note_answer_input(&line)? {
+                                    permit.send(line);
+                                }
+                            }
+                            Answered::Duplicate => {}
+                            Answered::OtherRequest => self.report(
+                                "answer for another request refused",
+                                serde_json::json!({ "seq": self.journal.seq }),
+                            ),
                         }
                     } else {
                         agent.stdin.take();
