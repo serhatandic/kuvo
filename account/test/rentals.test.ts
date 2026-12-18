@@ -157,6 +157,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   boat().exportNullDigest = true;
   assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200);
   boat().exportNullDigest = false;
+  boat().exportStaleNewest = true;
+  assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200, "a chain that ends in another snapshot");
+  boat().exportStaleNewest = false;
   boat().exportGenerations = 1;
   const stranger = await signIn("stranger@example.com");
   assert.equal((await call("GET", `${path}/export`, { token: stranger })).status, 404);

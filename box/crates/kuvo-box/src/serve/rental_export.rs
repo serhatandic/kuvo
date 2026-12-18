@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 const LIMIT: u64 = 1024 * 1024 * 1024 * 1024;
 /// The manifest's one format, asked for by name (without it the service answers as boxes before it read).
 pub(super) const MANIFEST_FORMAT: &str = "chunks-v1";
-const MAX_FILES: usize = 1024;
+const MAX_FILES: usize = 8192;
 const MAX_CHUNKS: usize = 8192;
 /// Beside the files, named for no provider (the manifest can't name a file this).
 const README: &str = "This is an export of a Kuvo Sandbox's files. Every file beside this one was checked against the size and SHA-256 of each of its parts as it was downloaded. Archives numbered in sequence (…-000000.tar.zst, …-000001.tar.zst and so on) are layers: extract them in ascending order into the same new, empty folder, each over the one before. Use a trusted archive reader, and inspect links and paths before extracting.\n";

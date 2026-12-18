@@ -717,9 +717,10 @@ window) gives the files the owner's box downloads, whatever provider holds the d
 `{format: "chunks-v1", entries: [{name, size, chunks: [{size, sha256, url}]}]}`, each file its chunks'
 bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a signed, time-limited
 https link. The service checks every provider's manifest whole before passing it on
-(`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 1024
+(`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
 files, 8192 chunks and 1 TiB) and never fetches the bytes. Without `format` it answers in the shape
-boxes released before chunks-v1 read (interim, for them only).
+boxes released before chunks-v1 read (interim, for them only). A box that asks for chunks-v1 refuses
+any other answer, so this service is deployed before such a box is released.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is

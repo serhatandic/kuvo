@@ -25,6 +25,8 @@ export class FakeBoat {
   exportNullDigest = false;
   /** Generations in the snapshot's chain, base included. */
   exportGenerations = 1;
+  /** The newest generation's chunks name another snapshot than the one asked for. */
+  exportStaleNewest = false;
   base = "";
   loseCreate = false;
   hideMachines = false;
@@ -152,7 +154,7 @@ export class FakeBoat {
       // Every generation the same two chunks (the base's left out with exportMissingBase), newest first.
       const chunks = Array.from({ length: this.exportGenerations }, (_, generation) => generation).filter((g) => !(this.exportMissingBase && g === 0)).reverse()
         .flatMap((generation) => [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
-          snapshotId:generation === last ? id : `${id}-${generation}`,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
+          snapshotId:generation === last && !this.exportStaleNewest ? id : `${id}-${generation}`,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
           sha256:this.exportNullDigest ? null : this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
           signedUrl:`${this.exportWrongHost ? "https://wrong.test" : this.base}/export-chunks/${index}?sig=fixture`,
         })));

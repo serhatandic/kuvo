@@ -27,7 +27,7 @@ export interface ExportManifest {
 }
 
 /** Bounds a box holds an export to: the same, so the service never passes one a box would refuse. */
-export const EXPORT_LIMITS = { bytes: 1024 ** 4, entries: 1024, chunks: 8192 } as const;
+export const EXPORT_LIMITS = { bytes: 1024 ** 4, entries: 8192, chunks: 8192 } as const;
 /** A plain file name any computer can write, that fits a tar header (100 bytes): no folders, no leading or trailing dot, no Windows device name. */
 const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$/;
 const DEVICE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
@@ -82,7 +82,8 @@ export function checkExportManifest(given: unknown): ExportManifest {
 /**
  * The same export as boxes released before chunks-v1 read it: each file a "generation", its chunks
  * in order, all of one snapshot, and no inventory. Such a box names the files `generation-*.tar.zst`
- * itself. INTERIM: only for those boxes (a box that reads chunks-v1 asks for it); goes once none is left.
+ * itself. INTERIM: only for those boxes; goes once every box that can export sends `?format=chunks-v1`
+ * (released from the commit that added this file on).
  */
 export function releasedBoxManifest(manifest: ExportManifest) {
   const snapshotId = "export";

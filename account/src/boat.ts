@@ -198,6 +198,8 @@ export class BoatClient {
       if (generation.snapshotId !== chunk.snapshotId) throw new Error("Invalid snapshot chain");
       generation.chunks.push({ index: chunk.chunkIndex, chunk: { size: chunk.sizeBytes, sha256: chunk.sha256, url: url(chunk.signedUrl) } });
     }
+    // The newest generation is the snapshot asked for: a chain ending anywhere else isn't this disk.
+    if (generations[manifest.generation]?.snapshotId !== snapshot.id) throw new Error("Boat snapshot mismatch");
     const entries = Array.from({ length: manifest.generation + 1 }, (_, number) => {
       // Every generation from the base, each with its chunks 0, 1, 2… once: a gap is a broken chain.
       const chunks = generations[number]?.chunks.sort((a, b) => a.index - b.index);
