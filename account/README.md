@@ -100,7 +100,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
 | `POST /signin/holder` | anyone | `{setupId}` returns only the holder hint or null. The hint is base64url SHA-256 of the setup ID followed by the raw computer key. |
 | `POST /signin/recover` | email code | `{challengeId, code, label?, setupId, holder, token}` replaces the active setup session for the verified account atomically. The computer first saves the new random 256-bit token. No account is created. |
-| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken, source?}` with `list` one of `launch`, `windows`, `linux` (a release list) and optional `source` from the page's `utm_source` or `utm_content`: joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}` (and `source`). The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
+| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
 | `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
 | `GET /waitlist/confirm` | a link mailed before single opt-in | A page saying the person is on the list (migration 0005 counted them) |
 | `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
@@ -282,9 +282,7 @@ Before enabling it, the deployer must:
   serves `/track`; e.g. `http://openpanel-op-api:<internal-port>/track`). Set
   `OPENPANEL_CLIENT_ID` and `OPENPANEL_CLIENT_SECRET` from a write-only project client in the
   private `.env`, never in git. All three must be set together; with none the route returns
-  503 and the rest of the service works as before. When they're set, each new release-list
-  sign-up also sends one fire-and-forget `waitlist_join` event with only the list and its source
-  (letters, digits and `-_.,`, up to 40 characters; anything else is left out).
+  503 and the rest of the service works as before.
 - Install the updated `nginx/kuvo-account.conf` and `relay/nginx/01-kuvo-common.conf` in the
   edge proxy, validate its configuration, then reload it. `TRUST_PROXY=1` requires the
   existing trusted Cloudflare-only edge to overwrite `X-Real-IP` from the visitor address.

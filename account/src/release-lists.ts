@@ -3,7 +3,6 @@
 // when room opens. Single opt-in: a sign-up counts at once and nothing is mailed for it; the one
 // mail each list gets carries a link (and List-Unsubscribe headers) that takes the address off.
 
-import { trackWaitlistJoin } from "./analytics.ts";
 import { randomToken, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 
@@ -21,10 +20,8 @@ export function parseReleaseList(value: unknown): ReleaseList | null {
 }
 
 /** Adds `email` to `list`: true if it wasn't on it. Nothing changes if it's on already. */
-export function joinReleaseList(deps: Deps, email: string, list: ReleaseList, source?: unknown): boolean {
-  const added = deps.db.run("INSERT INTO release_lists (email, list, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email, list) DO NOTHING", email, list, deps.clock.now()) > 0;
-  if (added) trackWaitlistJoin(deps.config.openPanel, list, source);
-  return added;
+export function joinReleaseList(deps: Deps, email: string, list: ReleaseList): boolean {
+  return deps.db.run("INSERT INTO release_lists (email, list, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email, list) DO NOTHING", email, list, deps.clock.now()) > 0;
 }
 
 // Answers. Right after joining the launch list on the website, the page asks two optional things:
