@@ -389,9 +389,9 @@ impl Writer {
             let _guard = guard;
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
-            if let Some(kept) = operation.as_deref().map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten() {
+            if let Some((answer, id)) = operation.as_deref().map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
-                return Ok(kept);
+                return Ok::<_, Refusal>(IssueAdd::Replay { answer, id });
             }
             writer.admit(&owner)?;
             writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &owner, None)?;
@@ -457,12 +457,9 @@ impl Writer {
             published.commit();
             document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
-            Ok::<_, Refusal>((answer, id))
+            Ok::<_, Refusal>(IssueAdd::New { answer, id })
         }).await.map_err(internal)??;
-        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
-            feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
-        });
-        Ok(added)
+        Ok(added.finished())
     }
 
     fn current_name(&self, row: &Value) -> Result<String, Refusal> {
@@ -551,6 +548,25 @@ impl Writer {
             }));
         }
         Ok(())
+    }
+}
+
+enum IssueAdd {
+    New { answer: Value, id: String },
+    Replay { answer: Value, id: String },
+}
+
+impl IssueAdd {
+    fn finished(self) -> (Value, String) {
+        match self {
+            Self::New { answer, id } => {
+                kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+                    feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
+                });
+                (answer, id)
+            }
+            Self::Replay { answer, id } => (answer, id),
+        }
     }
 }
 
@@ -717,4 +733,91 @@ fn with_links(mut answer: Value, linked: &str) -> Value {
         answer["text"] = format!("{text} It's {linked} now.").into();
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn capture() -> (Arc<Mutex<Vec<Value>>>, String) {
+        let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/analytics/v1/batch", listener.local_addr().unwrap().port());
+        let kept = events.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    let body = loop {
+                        let Ok(read) = stream.read(&mut buffer).await else { return };
+                        if read == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&buffer[..read]);
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length: usize = head
+                                .lines()
+                                .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse().unwrap()))
+                                .unwrap_or(0);
+                            if body.len() >= length {
+                                break body[..length].to_owned();
+                            }
+                        }
+                    };
+                    let batch: Value = serde_json::from_str(&body).unwrap();
+                    if let Some(list) = batch["events"].as_array() {
+                        kept.lock().unwrap().extend(list.iter().cloned());
+                    }
+                    let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await;
+                });
+            }
+        });
+        (events, url)
+    }
+
+    #[tokio::test]
+    async fn an_issue_add_replay_does_not_record_feature_use_again() {
+        let (events, url) = capture().await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = kuvo_telemetry::Config::from_env("0.8.1", move |name| match name {
+            "KUVO_TEST_ANALYTICS_URL" => Some(url.clone()),
+            "KUVO_TEST_ANALYTICS_BATCH_MS" => Some("0".into()),
+            _ => None,
+        });
+        let (analytics, _) = kuvo_telemetry::Analytics::start(dir.path().join("analytics"), config);
+        analytics.change(None, true).await.unwrap();
+        analytics.install();
+        let added = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| {
+                    event["name"] == "feature_used"
+                        && event["properties"]["feature"] == "work_queue_added"
+                })
+                .count()
+        };
+        let answer = json!({"text":"Added gh:o/r#1 \"Title\" (open on GitHub) as Todo.","isError":false});
+        assert_eq!(
+            IssueAdd::Replay { answer: answer.clone(), id: "wqi_one".into() }.finished(),
+            (answer.clone(), "wqi_one".to_owned())
+        );
+        analytics.flush().await;
+        assert_eq!(added(), 0);
+        assert_eq!(
+            IssueAdd::New { answer: answer.clone(), id: "wqi_two".into() }.finished(),
+            (answer, "wqi_two".to_owned())
+        );
+        analytics.flush().await;
+        assert_eq!(added(), 1);
+    }
 }

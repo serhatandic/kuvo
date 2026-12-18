@@ -1119,6 +1119,24 @@ mod antigravity_tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_linked_lock_file_never_creates_a_file_outside_the_profile() {
+        let computer = Computer::new();
+        computer.own("notes", "v1");
+        let outside = computer.profile.parent().unwrap().join("outside-lock");
+        let lock = computer.profile.join("config/skills/.kuvo-skills.lock");
+        std::os::unix::fs::symlink(&outside, &lock).unwrap();
+        let set = SkillSet {
+            global_enabled: discover(computer.home.root()).unwrap(),
+            ..SkillSet::default()
+        };
+        let result = set.antigravity(&computer.home, &computer.profile);
+        assert!(result.is_err(), "a linked lock file must be refused: {result:?}");
+        assert!(!outside.exists(), "delivery created the file the lock linked to");
+        assert!(lock.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[cfg(unix)]
     fn swap_skill_folder(update: bool) {
         let computer = Computer::new();
         let own = computer.own("moving", "v1");

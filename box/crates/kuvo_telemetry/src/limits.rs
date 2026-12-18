@@ -92,6 +92,7 @@ fn save(waiting: &BTreeMap<String, Waiting>) {
 
 /// A turn stopped at a usage limit: keep what the next turn you start is compared against.
 pub fn limited(session: &str, agent: Option<Agent>, model: &str) {
+    let _writing = crate::send::writing();
     if !crate::send::sending() {
         return;
     }
@@ -111,6 +112,7 @@ pub fn limited(session: &str, agent: Option<Agent>, model: &str) {
 /// The next turn you started followed the pending limit, if one waited in `session`: which way
 /// it followed, and how long after the limit.
 pub fn followed(session: &str, agent: Option<Agent>, model: &str) -> Option<(LimitChoice, u64)> {
+    let _writing = crate::send::writing();
     if !crate::send::sending() {
         return None;
     }
