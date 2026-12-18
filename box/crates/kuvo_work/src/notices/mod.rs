@@ -202,7 +202,6 @@ impl Notices {
         });
         let bytes = serde_json::to_vec(&kept).ok()?;
         let written = kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes);
-        sent(&entry.notice.category, written.is_ok());
         if let Err(error) = &written {
             kuvo_telemetry::classify::failed(kuvo_telemetry::catalog::Operation::Notification, kuvo_telemetry::classify::code(error));
         }
@@ -236,14 +235,6 @@ impl Notices {
     pub fn tell(&self, notice: Notice) -> bool {
         matches!(self.keep(notice, false, |_| None), Some(Ok(_)))
     }
-}
-
-/// A notification handed to your clients, or not, by its kind.
-fn sent(category: &str, shown: bool) {
-    use kuvo_telemetry::catalog::{NotificationResult, NotificationSent};
-    let kind = kuvo_telemetry::classify::notification(category);
-    let result = if shown { NotificationResult::Shown } else { NotificationResult::Failed };
-    kuvo_telemetry::record(NotificationSent { kind: Some(kind), result: Some(result) });
 }
 
 #[cfg(test)]

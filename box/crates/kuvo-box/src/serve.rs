@@ -62,7 +62,6 @@ pub async fn run(
     };
     // (Released as this returns, after every stop write below.)
     let _home_lock = resident.keep_lock();
-    stop_when_replaced();
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
     let home_for_recovery = home.to_owned();
@@ -73,6 +72,7 @@ pub async fn run(
         eprintln!("Settling what an earlier box left: {error}");
     }
     let analytics = analytics::start(home);
+    stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
     let generation = resident.record().generation;
     stamp("Tidying saved projects");
@@ -651,6 +651,11 @@ pub async fn run(
         analytics::register(analytics.clone(), setup_routes.clone(), &mut routes);
         analytics::inventory(analytics, &setup_routes, home, agent_shutdown.clone());
         analytics::follow_computers(analytics.clone(), peers.reader());
+        analytics::follow_relay(
+            analytics.clone(),
+            peers.relay_handle(),
+            peers.reader().view().relay_connected,
+        );
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
     setup_routes.register_with_record_edits(&mut routes, Some(work_queue.record_edits()));
@@ -1006,10 +1011,40 @@ pub async fn run(
     bots.finish_joined_primaries().await;
     stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
-    if let Some((id, setup_id)) = primary_bot_origin {
+    // (Chief never holds up the start: one that can't be made now, say with an unreadable
+    // deletion list that mustn't bring a deleted one back, is tried again at the next start.)
+    let starting_primary = match primary_bot_origin {
         // Once a complete guide exists, seal its receipt before allowing moves or deletion.
-        bots.ensure_primary(&id, &setup_id).await?;
+        Some((id, setup_id)) => Some((id, setup_id, false)),
+        None => setup.handle().primary_bot_adoption().map(|(id, setup_id)| (id, setup_id, true)),
+    };
+    if let Some((id, setup_id, ready)) = starting_primary
+        && let Err(error) = bots.ensure_primary(&id, &setup_id, ready).await
+    {
+        eprintln!("Kuvo could not make Chief this time: {error}");
     }
+    // An existing setup's one Chief, once the setup decides it (`kuvo_setup` primary_bot): made
+    // here by the computer that decided it, as soon as it does, and retried at each start until
+    // its receipt.
+    let primary_bot_made = {
+        let bots = bots.clone();
+        let mut setup = setup.handle();
+        tokio::spawn(async move {
+            let mut made = None;
+            while setup.changed().await {
+                let wanted = setup.primary_bot_adoption();
+                if wanted.is_none() || wanted == made {
+                    continue;
+                }
+                if let Some((id, setup_id)) = &wanted {
+                    match bots.ensure_primary(id, setup_id, true).await {
+                        Ok(()) => made = wanted,
+                        Err(error) => eprintln!("Kuvo could not make Chief: {error}"),
+                    }
+                }
+            }
+        })
+    };
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
     // Bots are told again what their personality is when you change one, here or elsewhere.
@@ -1313,7 +1348,6 @@ pub async fn run(
     help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
     let info_updates = peers.reader();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;
-    let archive_queue_changes = engine.queue_changes();
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let mut info = info.clone();
@@ -1427,12 +1461,10 @@ pub async fn run(
         let dispatcher = dispatcher.clone();
         let mut sessions = sessions.clone();
         let mut setup = setup.handle();
-        let mut queue_changes = archive_queue_changes;
         let mut moves = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         moves.set_targets(Vec::new(), vec![(home.join("run/moves"), false)]);
         async move {
             let mut previous = None;
-            let mut previous_queue = *queue_changes.borrow();
             let mut published_to = Vec::new();
             let mut peer_changes = peers.reader();
             let mut zone = None;
@@ -1443,7 +1475,6 @@ pub async fn run(
                 if !first {
                     tokio::select! {
                         changed = sessions.changed() => if !changed { break },
-                        changed = queue_changes.changed() => if changed.is_err() { break },
                         changed = peer_changes.changed() => if changed.is_err() { break },
                         changed = setup.changed() => if !changed { break },
                         _ = moves.changed() => forced = true,
@@ -1469,12 +1500,10 @@ pub async fn run(
                     continue;
                 }
                 let revised = sessions.archive_revision();
-                let next_queue = *queue_changes.borrow();
                 let next_zone = setup.time_zone();
                 let next_held = view.local.ownership.held.clone();
                 if !forced
                     && revised == previous
-                    && next_queue == previous_queue
                     && members == published_to
                     && zone == next_zone
                     && held.as_ref() == Some(&next_held)
@@ -1489,7 +1518,6 @@ pub async fn run(
                         continue;
                     }
                     previous = revised;
-                    previous_queue = next_queue;
                     published_to = members;
                     zone = next_zone;
                     held = Some(next_held);
@@ -1544,6 +1572,9 @@ pub async fn run(
         steps.push(("server", std::time::Instant::now()));
         let process_began = *crate::PROCESS_STARTED.get().unwrap_or(&began);
         analytics::started(analytics, &steps, began, process_began);
+        if kuvo_telemetry::send::phase() == kuvo_telemetry::catalog::CrashPhase::Startup {
+            kuvo_telemetry::send::set_phase(kuvo_telemetry::catalog::CrashPhase::Idle);
+        }
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
@@ -1579,7 +1610,7 @@ pub async fn run(
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
-        analytics::finish(analytics).await;
+        analytics::finish(analytics, home).await;
     }
     analytics_follow.inspect(tokio::task::JoinHandle::abort);
     if let Some((runs, runtime)) = agent_handover {
@@ -1623,6 +1654,7 @@ pub async fn run(
     if let Some(task) = rental_lease { task.abort(); }
     firing.stop().await;
     bots_settled.abort();
+    primary_bot_made.abort();
     primary_checklist.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
@@ -1711,10 +1743,23 @@ fn stop_when_replaced() {
     tokio::spawn(async move {
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         files.set_files(vec![epoch]);
+        let mut beat = std::time::Instant::now();
         loop {
             if kuvo_store::fence::superseded() {
                 eprintln!("kuvo-box: a newer box took over this computer; this one stops.");
+                analytics::replaced().await;
                 std::process::exit(0);
+            }
+            // The run's uptime, kept now and then while sharing is on (never while it's off).
+            if beat.elapsed() >= std::time::Duration::from_secs(300)
+                && let Some(analytics) = kuvo_telemetry::send::current().filter(|analytics| analytics.status().sending)
+            {
+                beat = std::time::Instant::now();
+                let uptime_s = crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs());
+                let analytics = analytics.clone();
+                if let Err(error) = tokio::task::spawn_blocking(move || analytics.heartbeat(uptime_s)).await {
+                    eprintln!("analytics: heartbeat task: {error}");
+                }
             }
             // (The watch is the prompt way; the poll covers a file system that can't be watched.)
             tokio::select! {

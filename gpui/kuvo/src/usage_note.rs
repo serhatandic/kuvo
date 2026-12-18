@@ -127,10 +127,49 @@ pub fn launched(launched: Instant, cx: &mut App) {
     cx.set_global(Startup { launched, window_ms: None });
 }
 
+/// The area that opened first, in the published list's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenedArea {
+    Sessions,
+    Home,
+    Settings,
+    Library,
+    Marketplace,
+    Other,
+}
+
+impl OpenedArea {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Sessions => "sessions",
+            Self::Home => "home",
+            Self::Settings => "settings",
+            Self::Library => "library",
+            Self::Marketplace => "marketplace",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The area shown by the first usable workspace frame: the Sessions landing view is `home`,
+/// an open conversation is `sessions`, and the other rail areas are named where the list has
+/// words for them.
+pub(crate) fn opened_area(area: crate::area::Area, landing: bool, library: bool, marketplace: bool) -> OpenedArea {
+    use crate::area::Area;
+    match area {
+        Area::Settings => OpenedArea::Settings,
+        Area::Library if library => OpenedArea::Library,
+        Area::Marketplace if marketplace => OpenedArea::Marketplace,
+        Area::Sessions if landing => OpenedArea::Home,
+        Area::Sessions => OpenedArea::Sessions,
+        _ => OpenedArea::Other,
+    }
+}
+
 /// Called only for the usable workspace, after the starting and first-run screens.
 /// Take the times after the frame has drawn. When Sessions is shown at startup, wait for its
 /// list; otherwise the launch is recorded on this frame with the window time alone.
-pub(crate) fn workspace_frame(sessions_visible: bool, list_drawn: bool, cx: &mut App) {
+pub(crate) fn workspace_frame(sessions_visible: bool, list_drawn: bool, area: OpenedArea, cx: &mut App) {
     let Some(start) = cx.try_global::<Startup>() else { return };
     if sessions_visible && start.window_ms.is_some() && !list_drawn {
         return;
@@ -145,10 +184,10 @@ pub(crate) fn workspace_frame(sessions_visible: bool, list_drawn: bool, cx: &mut
         let window_ms = *start.window_ms.get_or_insert(elapsed);
         if sessions_visible && list_drawn {
             cx.remove_global::<Startup>();
-            tell("app_started", serde_json::json!({ "window_ms": window_ms, "first_list_ms": elapsed }), cx);
+            tell("app_started", serde_json::json!({ "window_ms": window_ms, "first_list_ms": elapsed, "opened_area": area.word() }), cx);
         } else if !sessions_visible {
             cx.remove_global::<Startup>();
-            tell("app_started", serde_json::json!({ "window_ms": window_ms }), cx);
+            tell("app_started", serde_json::json!({ "window_ms": window_ms, "opened_area": area.word() }), cx);
         }
     });
 }
@@ -169,4 +208,22 @@ pub fn tell(name: &'static str, properties: serde_json::Value, cx: &mut App) {
         let _ = client.app_events(events);
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::area::Area;
+
+    #[test]
+    fn opened_areas_use_their_published_words() {
+        assert_eq!(opened_area(Area::Sessions, true, false, false).word(), "home");
+        assert_eq!(opened_area(Area::Sessions, false, false, false).word(), "sessions");
+        assert_eq!(opened_area(Area::Settings, false, false, false).word(), "settings");
+        assert_eq!(opened_area(Area::Library, false, true, false).word(), "library");
+        assert_eq!(opened_area(Area::Marketplace, false, false, true).word(), "marketplace");
+        assert_eq!(opened_area(Area::Bots, false, false, false).word(), "other");
+        assert_eq!(opened_area(Area::Queue, false, false, false).word(), "other");
+        assert_eq!(opened_area(Area::Insights, false, false, false).word(), "other");
+    }
 }

@@ -13,7 +13,7 @@ use kuvo_telemetry::{
     classify,
     send::now_ms,
     store::{self, Outgoing},
-    values::{Count, Domain, Model, Ms, Tokens, Usd, Version},
+    values::{Count, Domain, Frames, Model, Ms, Seconds, Tokens, Usd, Version},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -217,9 +217,75 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
     // The next run sends what waited; only a 200 or 202 counted as sent.
     let (up, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
     until(|| up.events().iter().any(|e| e["name"] == "agent_crashed")).await;
     analytics.flush().await;
     assert!(store::Store::new(folder).queue(now_ms()).is_empty());
+}
+
+#[tokio::test]
+async fn turning_sharing_off_clears_run_state_and_turning_it_on_marks_a_fresh_run() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, _ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
+    assert!(folder.join("running").exists() && folder.join("daily.json").exists());
+    analytics.store().keep_crash(&store::CrashMark {
+        commit: Some("45240f21b".into()),
+        phase: Some("turn".into()),
+        uptime_s: Some(5),
+    }).unwrap();
+    std::fs::write(folder.join("daily.json"), br#"{"last":1}"#).unwrap();
+
+    analytics.change(Some(false), false).await.unwrap();
+    assert!(!folder.join("running").exists(), "off ends the run");
+    assert!(!folder.join("crashed").exists(), "off clears the crash fallback");
+    assert!(!folder.join("daily.json").exists(), "off clears the day's state");
+    analytics.heartbeat(999);
+    analytics.pause(Duration::from_secs(3));
+    assert!(!folder.join("running").exists(), "a heartbeat while off writes nothing");
+
+    analytics.change(Some(true), false).await.unwrap();
+    assert!(folder.join("running").exists(), "turning on marks a fresh run");
+    let running: Value = serde_json::from_slice(&std::fs::read(folder.join("running")).unwrap()).unwrap();
+    assert_eq!(running["version"], "0.8.1");
+    assert!(!folder.join("crashed").exists());
+    analytics.flush().await;
+    assert!(capture.events().iter().all(|event| event["name"] != "system_crashed" && event["name"] != "system_unclean_exit"));
+}
+
+#[tokio::test]
+async fn a_persisted_crash_clears_its_fallback_mark_and_is_sent_once() {
+    let (_down, url) = Capture::start(&[500; 20]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(None, true, None).unwrap();
+    store.keep_crash(&store::CrashMark {
+        commit: Some("45240f21b".into()),
+        phase: Some("turn".into()),
+        uptime_s: Some(12),
+    }).unwrap();
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
+    until(|| !folder.join("crashed").exists()).await;
+    assert!(store::Store::new(folder.clone()).queue(now_ms()).iter().any(|event| event.name == "system_crashed"), "the fallback mark goes once the crash is queued");
+    drop(analytics);
+    ended.wait().await;
+    assert!(folder.join("running").exists(), "the first run stopped without ending cleanly");
+
+    // The next run sends the queued crash once, with no second crash from the cleared mark.
+    let (up, url) = Capture::start(&[]).await;
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
+    analytics.flush().await;
+    let events = up.events();
+    let crashes: Vec<_> = events.iter().filter(|event| event["name"] == "system_crashed").collect();
+    assert_eq!(crashes.len(), 1, "{events:?}");
+    assert_eq!(crashes[0]["properties"]["phase"], "turn");
+    assert!(events.iter().any(|event| event["name"] == "system_unclean_exit"));
 }
 
 #[tokio::test]
@@ -231,6 +297,7 @@ async fn update_steps_wait_on_disk_and_survive_a_restart() {
     analytics.change(None, true).await.unwrap();
     analytics.record(UpdateStep {
         step: Some(UpdateStage::Prepared),
+        code: None,
         from_version: Version::new("0.8.0"),
         to_version: Version::new("0.8.1"),
     });
@@ -242,6 +309,7 @@ async fn update_steps_wait_on_disk_and_survive_a_restart() {
     // The next run sends it once the server answers.
     let (up, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
     until(|| up.events().iter().any(|event| event["name"] == "update_step")).await;
     analytics.flush().await;
     let event = up.events().into_iter().find(|event| event["name"] == "update_step").unwrap();
@@ -293,7 +361,7 @@ async fn a_marker_in_anything_private_never_goes_out() {
     analytics.record(IntegrationStatus { name: Some(classify::integration(MARKER)), state: Some(IntegrationState::Failed), ..Default::default() });
     analytics.record(SiteVisited { domain: Domain::of_url(&format!("https://docs.example.com/{MARKER}?q={MARKER}#{MARKER}")) });
     analytics.record(SiteVisited { domain: Domain::of_url(&format!("file:///Users/{MARKER}/notes.txt")) });
-    analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER) });
+    analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER), previous_uptime_s: None });
     // From the app: an unlisted property or value is refused whole.
     let refused = analytics.record_app(vec![("notification_acted".into(), serde_json::Map::from_iter([("kind".to_owned(), json!(MARKER))]))]);
     assert!(refused.is_err());
@@ -353,31 +421,74 @@ async fn an_event_for_each_dashboard_arrives_checked() {
     let events: Vec<Event> = vec![
         TurnFinished { agent: Some(Agent::OpenCode), end: Some(TurnEnd::Completed), started_by: Some(StartedBy::User), ..Default::default() }.into(),
         ComputerAdded { outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
-        UpdateStep { step: Some(UpdateStage::Switched), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
-        SystemCrashed { commit: None }.into(),
+        UpdateStep { step: Some(UpdateStage::Failed), code: Some(UpdateCode::Network), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
+        SystemCrashed { commit: None, phase: Some(CrashPhase::Turn), uptime_s: Seconds::new(75) }.into(),
+        SystemUncleanExit { previous_version: Version::new("0.8.0"), previous_uptime_s: Seconds::new(30) }.into(),
+        SystemStalled { duration_ms: Ms::new(2000), frames: Frames::new("kuvo_server::dispatch::dispatch_scoped"), area: Some(StallArea::Server) }.into(),
         AgentSignIn { agent: Some(Agent::Grok), step: Some(SignInStep::Succeeded), method: Some(SignInMethod::Browser), plan: Some(Plan::Subscription) }.into(),
         ProviderChanged { provider: Some(Provider::Xai), change: Some(ProviderChange::Connected) }.into(),
         DailyInventory { computers: Count::new(3), ..Default::default() }.into(),
         ComputerConnected { connect_ms: Ms::new(900) }.into(),
+        ComputerDisconnected { reason: Some(DisconnectReason::Network), connected_s: Seconds::new(120) }.into(),
         SetupCurrent { spread_ms: Ms::new(60_000), computers: Count::new(3) }.into(),
         FeatureUsed { feature: Some(Feature::WorktreeCreated) }.into(),
         RoutineFinished { kind: Some(RoutineKind::Watch), status: Some(RoutineStatus::Completed), duration_ms: Ms::new(10) }.into(),
         BoxStarted { start_ms: Ms::new(300), ..Default::default() }.into(),
         ToolUsed { agent: Some(Agent::Cursor), tool: Some(ToolKind::Shell), calls: Count::new(2) }.into(),
         SiteVisited { domain: Domain::of_host("github.com") }.into(),
-        NotificationSent { kind: Some(NotificationKind::TurnDone), result: Some(NotificationResult::Shown) }.into(),
         AskFinished { agent: Some(Agent::Antigravity), kind: Some(AskKind::Question), outcome: Some(AskOutcome::Answered), wait_ms: Ms::new(5) }.into(),
     ];
     let wanted: Vec<&str> = events.iter().map(Event::name).collect();
     for event in events {
         analytics.record(event);
     }
+    let app = |name: &str, properties: Value| {
+        let map: serde_json::Map<String, Value> = properties.as_object().expect("object").clone();
+        (name.to_owned(), map)
+    };
+    analytics
+        .record_app(vec![
+            app("notification_sent", json!({"kind": "turn_done", "result": "shown", "permission": "allowed", "foreground": false})),
+            app("app_started", json!({"window_ms": 5, "opened_area": "sessions"})),
+        ])
+        .unwrap();
     analytics.flush().await;
     let sent = capture.events();
-    for name in wanted {
+    for name in wanted.into_iter().chain(["notification_sent", "app_started"]) {
         let event = sent.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name} wasn't sent"));
         catalog::check(name, event["properties"].as_object().unwrap()).unwrap();
     }
+}
+
+#[tokio::test]
+async fn crash_and_unclean_context_survives_a_restart_and_reports_uptime() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(None, true, None).unwrap();
+    store.began("0.8.0", 77).unwrap();
+    store.keep_crash(&store::CrashMark {
+        commit: Some("45240f21b".into()),
+        phase: Some("turn".into()),
+        uptime_s: Some(12),
+    }).unwrap();
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
+    analytics.flush().await;
+    let events = capture.events();
+    let crash = events.iter().find(|event| event["name"] == "system_crashed").expect("system_crashed");
+    assert_eq!(crash["properties"]["commit"], "45240f21b");
+    assert_eq!(crash["properties"]["phase"], "turn");
+    assert_eq!(crash["properties"]["uptime_s"], 12);
+    let unclean = events.iter().find(|event| event["name"] == "system_unclean_exit").expect("system_unclean_exit");
+    assert_eq!(unclean["properties"]["previous_version"], "0.8.0");
+    assert_eq!(unclean["properties"]["previous_uptime_s"], 77);
+    assert!(!folder.join("crashed").exists(), "the crash marker is sent once");
+    analytics.heartbeat(90);
+    let running: Value = serde_json::from_slice(&std::fs::read(folder.join("running")).unwrap()).unwrap();
+    assert_eq!(running["uptime_s"], 90);
 }
 
 /// An idle computer with analytics on makes no requests and its sender doesn't wake.
@@ -390,10 +501,13 @@ async fn an_idle_sender_makes_no_requests_and_takes_no_wakeups() {
     store::Store::new(folder.clone()).set_local(None, true, None).unwrap();
     let (capture, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder, config(&url, 180_000));
+    analytics.setup_switch(SetupSwitch::Local);
+    analytics.flush().await;
     assert!(analytics.status().sending);
+    let woke = analytics.wakes();
     tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
     assert_eq!(capture.requests(), 0);
-    assert_eq!(analytics.wakes(), 0, "the sender slept through six idle hours");
+    assert_eq!(analytics.wakes(), woke, "the sender slept through six idle hours");
 }
 
 #[tokio::test]
@@ -597,8 +711,8 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
-    make_due(&folder);
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    make_due(&folder);
     analytics.setup_switch(SetupSwitch::Kept {
         enabled: true,
         noted: true,
@@ -615,8 +729,8 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
 
     // 2. Setup with a date 28 days ago -> setup_weeks == 4 on daily_summary (and nowhere else).
     let (capture, url) = Capture::start(&[]).await;
-    make_due(&folder);
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    make_due(&folder);
     analytics.setup_switch(SetupSwitch::Kept {
         enabled: true,
         noted: true,
@@ -634,8 +748,8 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
 
     // 3. Joining another setup (14 days old): the joined setup's date holds (setup_weeks == 2).
     let (capture, url) = Capture::start(&[]).await;
-    make_due(&folder);
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    make_due(&folder);
     analytics.setup_switch(SetupSwitch::Kept {
         enabled: true,
         noted: true,
@@ -654,9 +768,128 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let (capture, url) = Capture::start(&[]).await;
     let solo = tempfile::tempdir().unwrap();
     let solo_folder = solo.path().join("analytics");
+    let (analytics, _) = Analytics::start(solo_folder.clone(), config(&url, 0));
     make_due(&solo_folder);
-    let analytics = noted(solo_folder, config(&url, 0)).await;
+    analytics.change(None, true).await.unwrap();
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
     assert_eq!(summary["properties"]["setup_weeks"], 0);
+}
+
+/// A sender whose endpoint never answers: nothing goes out, and nothing waits on the network.
+fn unreachable() -> Config {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}/analytics/v1/batch", closed.local_addr().unwrap().port());
+    drop(closed);
+    config(&url, 600_000)
+}
+
+fn files_in(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// With sharing off nothing is recorded or written, and no timer wakes the sender: not the
+/// day's summary, not a heartbeat, over days.
+#[tokio::test(start_paused = true)]
+async fn off_writes_nothing_and_runs_no_timer() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let analytics = noted(folder.clone(), unreachable()).await;
+    analytics.heartbeat(30);
+    analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
+    analytics.flush().await;
+    assert!(folder.join("running").exists() && folder.join("daily.json").exists());
+
+    analytics.change(Some(false), false).await.unwrap();
+    // What stays: the computer's random IDs and its switch, which holds the "off".
+    let left = files_in(&folder);
+    assert_eq!(left, ["identity.json", "switch.json"], "off clears everything pending");
+    let woke = analytics.wakes();
+    tokio::time::sleep(Duration::from_secs(3 * 86_400)).await;
+    assert_eq!(analytics.wakes(), woke, "no daily timer while off");
+
+    analytics.heartbeat(999);
+    analytics.pause(Duration::from_secs(5));
+    analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
+    assert_eq!(analytics.while_sending(|_| ()), None, "nothing runs a write while off");
+    analytics.flush().await;
+    assert_eq!(files_in(&folder), left, "nothing written while off");
+}
+
+/// Turning sharing off clears the main computer's version record and any crash files, whether
+/// it's turned off here or by the setup.
+#[tokio::test]
+async fn off_clears_versions_and_crash_files() {
+    for setup_off in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("analytics");
+        let analytics = noted(folder.clone(), unreachable()).await;
+        let store = analytics.store();
+        analytics.while_sending(|store| std::fs::write(store.folder().join(store::VERSIONS), br#"{"first":{},"current":"0.8.1"}"#).unwrap()).unwrap();
+        store.keep_crash(&store::CrashMark { commit: None, phase: Some("idle".into()), uptime_s: Some(3) }).unwrap();
+        assert!(folder.join(store::VERSIONS).exists() && folder.join("crashed").exists());
+        if setup_off {
+            let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+            analytics.setup_switch(SetupSwitch::Kept { enabled: false, noted: true, setup_id, setup_since: None, revision: 2 });
+            analytics.flush().await;
+        } else {
+            analytics.change(Some(false), false).await.unwrap();
+        }
+        assert!(!analytics.status().sending);
+        assert!(!folder.join(store::VERSIONS).exists(), "versions.json is cleared (setup off: {setup_off})");
+        assert!(!folder.join("crashed").exists(), "the crash mark is cleared (setup off: {setup_off})");
+        assert!(!folder.join("running").exists() && !folder.join("queue.jsonl").exists());
+    }
+}
+
+/// Start-up clears and sends nothing until the setup's switch arrives: a computer whose own
+/// switch is stale off keeps its crash and reports it once the setup says sharing is on; one whose
+/// setup turned sharing off while it was away never sends what it kept, and clears it.
+#[tokio::test]
+async fn start_waits_for_the_setups_switch_before_clearing_or_sending() {
+    let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+    let kept = |enabled: bool| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 4 };
+
+    // Stale off here, on in the setup.
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(Some(false), true, None).unwrap();
+    store.began("0.8.0", 40).unwrap();
+    store.keep_crash(&store::CrashMark { commit: None, phase: Some("turn".into()), uptime_s: Some(9) }).unwrap();
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    analytics.flush().await;
+    assert!(!analytics.status().sending);
+    assert!(folder.join("crashed").exists() && folder.join("running").exists(), "nothing cleared before the setup's switch");
+    analytics.setup_switch(kept(true));
+    analytics.flush().await;
+    let sent = names(&capture.events());
+    for name in ["system_crashed", "system_unclean_exit", "feature_used"] {
+        assert!(sent.iter().any(|sent| sent == name), "{name} in {sent:?}");
+    }
+
+    // On here, turned off by the setup while this computer was away.
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(None, true, None).unwrap();
+    store.began("0.8.0", 40).unwrap();
+    let waiting = Outgoing { name: "agent_crashed".into(), at: now_ms(), properties: Default::default() };
+    std::fs::write(folder.join("queue.jsonl"), format!("{}\n", serde_json::to_string(&waiting).unwrap())).unwrap();
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    analytics.flush().await;
+    analytics.setup_switch(kept(false));
+    analytics.flush().await;
+    assert_eq!(capture.requests(), 0, "nothing kept goes out once the setup says off");
+    assert_eq!(files_in(&folder), ["identity.json", "switch.json"]);
 }
