@@ -1569,6 +1569,13 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     assert!(a.owns_skill_library() && !b.owns_skill_library());
     b.check_skill_updates().await;
     assert!(b.skill_updates.lock().unwrap().is_empty());
+    let skill = InstalledSkill {
+        name: "pr-checklist".into(), files: vec![crate::skills::store::pack_file("SKILL.md", b"# a")],
+        source: None, origin: "github".into(), version: None,
+    };
+    b.skill_updates.lock().unwrap().insert("pr-checklist".into(), AvailableUpdate { version: "2.0.0".into(), skill: skill.clone() });
+    assert!(b.source_update(&skill).is_none(), "a member shows no update found by an owner");
+    assert!(b.skill_updates.lock().unwrap().is_empty(), "and forgets it");
     let body = json!({"title":"Example","url":"https://example.test/mcp","auth":"open"});
     assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
     assert!(b.installations.read().unwrap().apps.is_empty(), "the member is deliberately behind");

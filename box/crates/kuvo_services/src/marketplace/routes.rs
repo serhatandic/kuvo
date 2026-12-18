@@ -256,16 +256,41 @@ impl MarketplaceService {
 
     /// Whether this computer owns the shared skill library: the main computer of a setup, or a
     /// computer with no setup. Members receive the list from their main and don't check it.
-    fn owns_skill_library(&self) -> bool {
+    pub(super) fn owns_skill_library(&self) -> bool {
         match self.installations.setup_state() {
             Some(setup) => setup.main_here,
             None => !self.installations.has_setup_handle(),
         }
     }
 
+    /// What the daily check leaves in a small file of its own under `run/`: `{"checked": <unix s>}`.
+    fn skill_check_file(&self) -> PathBuf { self.home.join("run/skill-updates.json") }
+
+    pub(super) fn last_skill_check(&self) -> Option<i64> {
+        let bytes = kuvo_store::files::read(&self.skill_check_file()).ok()??;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        value.get("checked")?.as_i64().filter(|at| *at > 0)
+    }
+
+    pub(super) fn record_skill_check(&self, at: i64) {
+        let run = self.home.join("run");
+        let _ = kuvo_store::files::create_private_dirs(&run);
+        let bytes = serde_json::to_vec(&json!({ "checked": at })).unwrap_or_default();
+        let _ = kuvo_store::files::write_atomic(&self.skill_check_file(), &bytes);
+    }
+
+    /// A computer that stopped owning the list must not show what its checks found.
+    pub(super) fn forget_skill_updates(&self) {
+        if let Ok(mut updates) = self.skill_updates.lock() { updates.clear(); }
+    }
+
     /// The newer version of a GitHub skill found by the daily check, while it's still newer
-    /// than what's installed.
+    /// than what's installed and this computer owns the list.
     fn source_update(&self, skill: &InstalledSkill) -> Option<AvailableUpdate> {
+        if !self.owns_skill_library() {
+            self.forget_skill_updates();
+            return None;
+        }
         let update = self.skill_updates.lock().ok()?.get(&skill.name).cloned()?;
         (skill_revision(&update.skill) != skill_revision(skill)).then_some(update)
     }
@@ -306,19 +331,34 @@ impl MarketplaceService {
         available
     }
 
-    /// The once-a-day check of installed skills. Skills from GitHub are fetched with the same
-    /// check "Check for Update" uses; catalog skills come from the catalog refresh and are
-    /// compared when read. A failed fetch leaves what was known before. Only the computer that
-    /// owns the shared list checks, so a setup's members don't fetch too.
-    pub async fn check_skill_updates(&self) {
+    /// The once-a-day check of installed skills. GitHub skills compare their source's commit
+    /// SHA first and download files only when it changed, with the same check "Check for
+    /// Update" uses; catalog skills come from the catalog refresh and are compared when read.
+    /// A failed fetch leaves what was known before. Only the computer that owns the shared
+    /// list checks, so a setup's members don't fetch too.
+    pub async fn check_skill_updates(&self) -> bool {
         self.wait_for_setup().await;
-        if !self.owns_skill_library() { return; }
-        let state = match self.read_state() { Ok(state) => state, Err(_) => return };
+        if !self.owns_skill_library() {
+            self.forget_skill_updates();
+            return false;
+        }
+        let state = match self.read_state() { Ok(state) => state, Err(_) => return false };
         let previous = self.skill_updates.lock().map(|updates| updates.clone()).unwrap_or_default();
         let mut next = HashMap::new();
         for skill in &state.skills {
             let Some(src) = &skill.source else { continue };
-            match self.skill_library.github_skill(&github_source_body(src, None), false).await {
+            let given = github_source_body(src, None);
+            let remember = |next: &mut HashMap<String, AvailableUpdate>| {
+                if let Some(known) = previous.get(&skill.name) {
+                    next.insert(skill.name.clone(), known.clone());
+                }
+            };
+            let commit = match self.skill_library.github_commit(&given).await {
+                Ok(commit) => commit,
+                Err(_) => { remember(&mut next); continue; }
+            };
+            if commit == src.commit { continue; }
+            match self.skill_library.github_skill(&given, false).await {
                 Ok(p) => {
                     let offered = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
                     if skill_revision(&offered) != skill_revision(skill) {
@@ -326,16 +366,14 @@ impl MarketplaceService {
                         next.insert(skill.name.clone(), AvailableUpdate { version, skill: offered });
                     }
                 }
-                Err(_) => {
-                    if let Some(known) = previous.get(&skill.name) {
-                        next.insert(skill.name.clone(), known.clone());
-                    }
-                }
+                Err(_) => remember(&mut next),
             }
         }
         if let Ok(mut updates) = self.skill_updates.lock() {
             *updates = next;
         }
+        self.record_skill_check(kuvo_store::now_secs());
+        true
     }
 
     fn catalog_app(&self, id: &str) -> Option<InstalledApp> {

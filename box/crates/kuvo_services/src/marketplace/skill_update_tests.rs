@@ -1,6 +1,6 @@
 //! The once-a-day skill check and what skill details carry when a newer version is known.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use http::{HeaderMap, Method};
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
@@ -34,6 +34,7 @@ struct GitHubState {
     skill: String,
     extra: Option<String>,
     fail: bool,
+    asked: Vec<String>,
 }
 
 impl GitHub {
@@ -45,6 +46,7 @@ impl GitHub {
             skill: skill.into(),
             extra: None,
             fail: false,
+            asked: Vec::new(),
         }));
         let seen = state.clone();
         let server = tokio::spawn(async move {
@@ -58,6 +60,7 @@ impl GitHub {
                 }
                 let request = String::from_utf8_lossy(&request);
                 let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                seen.lock().unwrap().asked.push(path.clone());
                 let (status, body) = answer(&seen, &path);
                 let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
                 let _ = socket.write_all(head.as_bytes()).await;
@@ -77,6 +80,14 @@ impl GitHub {
 
     fn fail(&self, fail: bool) {
         self.state.lock().unwrap().fail = fail;
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.state.lock().unwrap().asked.clone()
+    }
+
+    fn clear_asked(&self) {
+        self.state.lock().unwrap().asked.clear();
     }
 }
 
@@ -273,15 +284,95 @@ async fn a_newer_github_skill_is_marked_with_what_changed_and_installs_its_previ
 }
 
 #[tokio::test]
-async fn an_unchanged_skill_isnt_marked() {
+async fn an_unchanged_sha_isnt_marked_and_downloads_no_files() {
     let github = GitHub::with(&skill_md("Same version.")).await;
     let b = boxes(Some(&github)).await;
     install_github(&b.dispatcher).await;
+    github.clear_asked();
     b.service.check_skill_updates().await;
+    let asked = github.asked();
+    assert!(asked.iter().any(|path| path.ends_with("/commits/main")), "it compares the commit SHA first: {asked:?}");
+    assert!(
+        asked.iter().all(|path| !path.contains("/git/trees/") && !path.contains("/pr-checklist/")),
+        "an unchanged commit downloads no files: {asked:?}"
+    );
     let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
     assert!(details.get("available").is_none(), "{details}");
     let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
     assert!(!row_update(&page, "pr-checklist"), "{page}");
+}
+
+#[test]
+fn a_missing_check_time_waits_a_short_while_and_a_recent_one_waits_a_day() {
+    let now = 1_800_000_000;
+    assert_eq!(crate::marketplace::skill_check_wait(None, now, now), Duration::from_secs(600));
+    assert_eq!(crate::marketplace::skill_check_wait(Some(now - 400), now, now), Duration::from_secs(24 * 60 * 60 - 400));
+    assert_eq!(crate::marketplace::skill_check_wait(Some(now - 2 * 24 * 60 * 60), now, now), Duration::ZERO);
+    assert_eq!(crate::marketplace::skill_check_wait(Some(now), now, now + 24 * 60 * 60), Duration::ZERO);
+}
+
+async fn wait_until(mut done: impl FnMut() -> bool, what: &str) {
+    for _ in 0..300 {
+        if done() { return; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting until {what}");
+}
+
+#[tokio::test]
+async fn a_recent_last_check_waits_instead_of_fetching_on_start() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    b.service.record_skill_check(kuvo_store::now_secs());
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    github.clear_asked();
+    let (_owner, receiver) = tokio::sync::watch::channel(true);
+    let task = tokio::spawn(crate::marketplace::skill_update_loop(b.service.clone(), receiver));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(github.asked().is_empty(), "a recent check time waits instead of fetching on start: {:?}", github.asked());
+    assert!(b.service.skill_updates.lock().unwrap().is_empty());
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn becoming_the_owner_starts_a_check() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    b.service.record_skill_check(kuvo_store::now_secs() - 2 * 24 * 60 * 60);
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    github.clear_asked();
+    let (owner, receiver) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(crate::marketplace::skill_update_loop(b.service.clone(), receiver));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(github.asked().is_empty(), "a computer that doesn't own the list doesn't check: {:?}", github.asked());
+    owner.send(true).unwrap();
+    let service = b.service.clone();
+    wait_until(|| !service.skill_updates.lock().unwrap().is_empty(), "the new owner checks").await;
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert_eq!(details["available"]["version"], json!(COMMIT_2), "{details}");
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn losing_ownership_clears_what_was_found() {
+    let github = GitHub::with(&skill_md("First version.")).await;
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    github.advance(COMMIT_2, &skill_md("Second version."), None);
+    b.service.check_skill_updates().await;
+    assert!(b.service.skill_updates.lock().unwrap().contains_key("pr-checklist"));
+    b.service.record_skill_check(kuvo_store::now_secs());
+    let (owner, receiver) = tokio::sync::watch::channel(true);
+    let task = tokio::spawn(crate::marketplace::skill_update_loop(b.service.clone(), receiver));
+    owner.send(false).unwrap();
+    let service = b.service.clone();
+    wait_until(|| service.skill_updates.lock().unwrap().is_empty(), "losing ownership clears updates").await;
+    task.abort();
+    let _ = task.await;
 }
 
 #[tokio::test]

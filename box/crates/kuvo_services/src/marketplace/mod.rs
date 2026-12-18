@@ -10,7 +10,7 @@ pub mod routes;
 pub mod skill_sources;
 
 use kuvo_os::watch::{FileSet, WatchHub};
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use kuvo_server::Registry;
 use kuvo_setup::SetupHandle;
@@ -51,6 +51,7 @@ impl ResidentMarketplace {
     ) -> Self {
         let config = ConfigPaths::for_home(home, is_mac);
         let config_path = config.config_file.clone();
+        let setup_for_checks = setup.clone();
         let mut setup_changes = setup.clone();
         let mut vault_changes = vault.changes();
         let catalog = Arc::new(catalog::CatalogStore::new(home, account_home));
@@ -128,7 +129,7 @@ impl ResidentMarketplace {
         });
         let sharing = tokio::spawn(share_older_skills(service.clone()));
         let confirming = tokio::spawn(service.clone().keep_list_confirmed());
-        let skill_updates = tokio::spawn(check_skill_updates(service.clone()));
+        let skill_updates = tokio::spawn(check_skill_updates(service.clone(), setup_for_checks));
         Self {
             service,
             relay,
@@ -153,17 +154,106 @@ impl ResidentMarketplace {
     }
 }
 
-/// One timer for the box: once a day, at start and every day after, check installed skills for
-/// newer versions. The service does nothing on a computer that doesn't own the shared list.
-async fn check_skill_updates(service: Arc<routes::MarketplaceService>) {
-    use kuvo_os::timer_fires::{self, Timer};
-    use std::time::Duration;
-    let mut daily = timer_fires::interval(Timer::SkillsUpdateCheck, Duration::from_secs(24 * 60 * 60));
-    daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        daily.tick().await;
-        service.check_skill_updates().await;
+const SKILL_CHECK_DAY: i64 = 24 * 60 * 60;
+/// Wait this long after start when there is no usable last-check time, so a restart doesn't
+/// fetch every skill at once.
+const SKILL_CHECK_START_DELAY: i64 = 10 * 60;
+
+/// How long until the next daily skill check: 24 hours after the last check, or a short while
+/// after the box started when there is no usable last check time yet.
+pub(crate) fn skill_check_wait(last: Option<i64>, started: i64, now: i64) -> Duration {
+    if let Some(checked) = last.filter(|checked| *checked > 0 && *checked <= now + SKILL_CHECK_DAY) {
+        return Duration::from_secs((checked + SKILL_CHECK_DAY - now).max(0) as u64);
     }
+    Duration::from_secs((started + SKILL_CHECK_START_DELAY - now).max(0) as u64)
+}
+
+/// One timer for the box: checks the owner's skills once a day, waits for the last check's time
+/// on start, and starts checking soon when this computer becomes the owner. Clears what was
+/// found when it stops being the owner.
+pub(crate) async fn skill_update_loop(
+    service: Arc<routes::MarketplaceService>,
+    owner_changes: tokio::sync::watch::Receiver<bool>,
+) {
+    use kuvo_os::timer_fires::{self, Timer};
+    let started = kuvo_store::now_secs();
+    let mut changes = owner_changes.clone();
+    let values = owner_changes;
+    let mut owner = *values.borrow();
+    if !owner {
+        service.forget_skill_updates();
+    }
+    let mut last = service.last_skill_check();
+    let mut due = owner.then(|| tokio::time::Instant::now() + skill_check_wait(last, started, started));
+    let mut changes_open = true;
+    loop {
+        let sleep_due = due;
+        let sleep = async move {
+            match sleep_due {
+                Some(at) => timer_fires::sleep_until(Timer::SkillsUpdateCheck, at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = sleep, if due.is_some() => {
+                if *values.borrow() {
+                    service.check_skill_updates().await;
+                    last = Some(kuvo_store::now_secs());
+                    let now = kuvo_store::now_secs();
+                    due = Some(tokio::time::Instant::now() + skill_check_wait(last, started, now));
+                } else {
+                    owner = false;
+                    service.forget_skill_updates();
+                    due = None;
+                }
+            }
+            changed = changes.changed(), if changes_open => {
+                if changed.is_err() {
+                    changes_open = false;
+                    continue;
+                }
+                let owns = *values.borrow();
+                if owns {
+                    if !owner {
+                        last = service.last_skill_check();
+                        let now = kuvo_store::now_secs();
+                        due = Some(tokio::time::Instant::now() + skill_check_wait(last, started, now));
+                    }
+                    owner = true;
+                } else {
+                    owner = false;
+                    service.forget_skill_updates();
+                    due = None;
+                }
+            }
+        }
+    }
+}
+
+/// The task that watches the setup and runs the skill check loop with this computer's
+/// ownership. One watcher lives as long as the task; the watch channel keeps the latest
+/// ownership value for the loop.
+async fn check_skill_updates(service: Arc<routes::MarketplaceService>, setup: Option<SetupHandle>) {
+    let owner = service.owns_skill_library();
+    let (sender, receiver) = tokio::sync::watch::channel(owner);
+    let watcher = setup.map(|mut setup| {
+        let service = service.clone();
+        let sender = sender.clone();
+        tokio::spawn(async move {
+            while setup.changed().await {
+                if sender.send(service.owns_skill_library()).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) { self.0.abort(); }
+    }
+    let _watcher = watcher.map(AbortOnDrop);
+    skill_update_loop(service, receiver).await;
+    drop(sender);
 }
 
 /// COMPAT(2027-03-11): This computer's older skills (from before the shared library) are shared with every computer
