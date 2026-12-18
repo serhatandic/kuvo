@@ -18,6 +18,8 @@ pub const QUEUE_BYTES: usize = 1 << 20;
 pub(crate) const QUEUE_DAYS: u64 = 7;
 /// The sent log keeps a week, and at most this much.
 pub(crate) const LOG_BYTES: u64 = 1 << 20;
+/// When the setup first ran each version, kept by the main computer for `setup_current`.
+pub const VERSIONS: &str = "versions.json";
 
 /// An event as it goes out: its name, when it happened (ms since 1970) and its properties.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

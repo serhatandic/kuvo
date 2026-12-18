@@ -26,6 +26,8 @@ const BATCH_EVENTS: usize = 100;
 const BATCH_BYTES: usize = 60_000;
 /// Events kept in memory while sending fails.
 const MEMORY_EVENTS: usize = 1000;
+/// Events kept in memory while the setup's switch hasn't reached the sender yet.
+const EARLY_EVENTS: usize = 100;
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(300);
 /// The events that wait on disk until they're sent.
@@ -256,6 +258,8 @@ impl Analytics {
             held: Vec::new(),
             local,
             setup: SetupSwitch::Local,
+            known: false,
+            early: Vec::new(),
             pending: Vec::new(),
             due: None,
             daily: store::Daily::default(),
@@ -271,7 +275,9 @@ impl Analytics {
                 .build()
                 .unwrap_or_default(),
         };
-        // Nothing is read or written before sending starts: not even the computer's IDs.
+        // Nothing is read or written before sending starts: not even the computer's IDs. Nor is
+        // anything cleared: until the setup's switch reaches the sender (`setup_switch`) or the
+        // person changes it here, this computer's own switch may be out of date.
         sender.refresh();
         let wakes = sender.wakes.clone();
         let analytics = Self { tx, wakes, status: sender.status.subscribe(), store };
@@ -386,9 +392,14 @@ impl Analytics {
     /// Keeps the current uptime in `run/analytics/running` while sharing is on, so an unclean
     /// exit can say how long the previous run had been up.
     pub fn heartbeat(&self, uptime_s: u64) {
-        if self.status.borrow().sending {
-            self.store.heartbeat(uptime_s);
-        }
+        self.while_sending(|store| store.heartbeat(uptime_s));
+    }
+
+    /// Runs `write` only while sharing is on, and never at the same time as turning it off
+    /// clears what waits: a write that starts here can't leave a file behind afterwards.
+    pub fn while_sending<T>(&self, write: impl FnOnce(&Store) -> T) -> Option<T> {
+        let _writing = writing();
+        self.status.borrow().sending.then(|| write(&self.store))
     }
 }
 
@@ -448,6 +459,10 @@ struct Sender {
     held: Vec<Outgoing>,
     local: Local,
     setup: SetupSwitch,
+    /// The setup's switch reached the sender, or the person changed it here: until then nothing
+    /// is sent, written or cleared, and events wait in memory (`early`).
+    known: bool,
+    early: Vec<(Outgoing, Option<(String, bool)>)>,
     status: watch::Sender<Status>,
     /// Events in memory, and the failures also kept on disk.
     pending: Vec<Outgoing>,
@@ -476,7 +491,7 @@ impl Sender {
                 + Duration::from_millis((self.daily.last + DAY_MS).saturating_sub(now_ms()));
             let message = tokio::select! {
                 message = rx.recv() => message,
-                () = sleep_until(daily), if self.identity.is_some() => {
+                () = sleep_until(daily), if self.sending() => {
                     self.day().await;
                     continue;
                 }
@@ -490,6 +505,11 @@ impl Sender {
                 None => {
                     self.send().await;
                     return;
+                }
+                Some(Msg::Event(event, pricing)) if !self.known => {
+                    if self.early.len() < EARLY_EVENTS {
+                        self.early.push((event, pricing));
+                    }
                 }
                 Some(Msg::Event(event, pricing)) => self.take(event, pricing),
                 Some(Msg::Pause(length)) => {
@@ -517,10 +537,12 @@ impl Sender {
                     );
                     if !older_on {
                         self.setup = switch;
+                        self.known = true;
                         self.refresh();
                     }
                 }
                 Some(Msg::Change(enabled, noted, reply)) => {
+                    self.known = true;
                     let _ = reply.send(self.change(enabled, noted).await);
                 }
                 Some(Msg::Taken(id, revision)) => self.taken(id, revision),
@@ -540,6 +562,11 @@ impl Sender {
         self.settle_pending_off();
         let was_sending = self.sending();
         let mut status = status(&self.config, &self.local, &self.setup, self.identity.as_ref());
+        if !self.known {
+            status.sending = false;
+            self.status.send_replace(status);
+            return;
+        }
         if status.sending && self.identity.is_none() {
             match self.begin() {
                 Ok(identity) => status.identity = Some(identity),
@@ -573,6 +600,9 @@ impl Sender {
         }
         for event in std::mem::take(&mut self.held) {
             self.take(event, None);
+        }
+        for (event, pricing) in std::mem::take(&mut self.early) {
+            self.take(event, pricing);
         }
     }
 
@@ -619,7 +649,6 @@ impl Sender {
     /// and what the last run left: an unclean end, or a crash.
     fn begin(&mut self) -> std::io::Result<Identity> {
         let (identity, new) = self.store.identity()?;
-        self.identity = Some(identity.clone());
         self.queue = self.store.queue(now_ms());
         if !self.queue.is_empty() {
             self.due = Some(Instant::now());
@@ -651,6 +680,8 @@ impl Sender {
             let previous_uptime_s = uptime_s.and_then(Seconds::new);
             events.push(catalog::SystemUncleanExit { previous_version, previous_uptime_s }.into());
         }
+        // Only now: a start that failed above runs again in full the next time.
+        self.identity = Some(identity.clone());
         // Taken once the status says it sends.
         self.held = events
             .into_iter()
@@ -673,7 +704,9 @@ impl Sender {
         self.store.ended();
         self.store.clear_crash();
         let _ = self.store.remove_named("daily.json");
+        let _ = self.store.remove_named(store::VERSIONS);
         self.daily = store::Daily::default();
+        self.sampled = None;
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {
@@ -983,6 +1016,7 @@ mod tests {
         let config = Config {
             version: "0.8.1".into(),
             commit: None,
+            process_started: None,
             endpoint: Ok(format!("http://127.0.0.1:{port}/analytics/v1/batch")),
             batch: Duration::from_secs(600),
         };

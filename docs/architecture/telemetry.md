@@ -171,7 +171,14 @@ Neither includes IDs, addresses or other details.
   `run/analytics/sent.log` (a week, at most 1 MiB). While sending is on,
   `run/analytics/{limits,routines,tasks}.json` keep the few open lifecycles (a turn after a
   limit, a routine run, an agent task) so their follow-up or finish survives a restart; turning
-  sharing off deletes them and clears their in-memory state.
+  sharing off deletes them and clears their in-memory state, along with the waiting queue, the
+  day's state (`daily.json`), the run and crash marks (`running`, `crashed`), `update-seen` and
+  the main computer's `versions.json`.
+- **At start:** the sender sends, writes and clears nothing until the setup's switch reaches it
+  (the box gives it before the rest of start-up records) or the switch is changed here: this
+  computer's own switch may be out of date, on or off. Events meanwhile wait in memory (at most
+  100). So a computer whose setup turned sharing off while it was away never sends what it kept,
+  and one whose own switch is stale off keeps a crash to report once the setup says it's on.
 - **Lifecycles across restarts:** a turn that stopped at a limit keeps its conversation, the
   agent's fixed word, a hash of the model id and time in `limits.json` (never the raw model or
   provider); the next turn you start in that conversation reports `limit_followed` from it, even
@@ -179,18 +186,20 @@ Neither includes IDs, addresses or other details.
   resumed child turn closes the same task rather than starting a second one. The task's duration
   runs from the saved start when one is found. `turn_finished.retries_exhausted` is `true` only
   when the turn ended after its bounded process restarts were used up, otherwise `false`.
-- **Idle:** no timer runs while nothing waits, except the day's summary. Memory and processor
+- **Idle:** no timer runs while nothing waits, except the day's summary, and that one only
+  while sharing is on. The run's uptime is kept in `running` every 5 minutes while sharing is on. Memory and processor
   use are sampled only when the sender is awake anyway, at most every 10 minutes. The stall
   watch ticks four times a second only while an agent's turn runs.
 - **Crashes:** a panic marks `run/analytics/crashed` with the version, commit, fixed `phase`
   (`startup`, `turn`, `idle`, `update`, `other`) and `uptime_s`, and records `system_crashed`,
   never the message; a run that didn't end cleanly says so next start with `previous_uptime_s`
-  from the last known uptime in `run/analytics/running` (kept while running). A run that panics
+  from the last known uptime in `run/analytics/running` (kept every 5 minutes while running). A run that panics
   during an update's own markers is `update`; otherwise it is what the box last set while
   starting, serving or running turns.
 - **Updates:** the keeper runs apart, so it appends each real transition to its own small log
   (`run/update-steps.jsonl`: `prepared` with both versions, `switched`, `health_failed`,
-  `rolled_back`, and `failed` with a fixed `code`: `network`, `signature`, `disk_full`, `stage`,
+  `rolled_back`, and `failed` (a download, staging or start that failed; a failed check of the
+  release feed isn't a step) with a fixed `code`: `network`, `signature`, `disk_full`, `stage`,
   `health_check`, `start_failed`, `other`). The resident reads the lines after the last byte it
   read at start (`run/analytics/update-seen`) and sends one `update_step` for each, so later feed
   checks overwriting `update.json`'s single `last` record don't erase steps. Each `update_step`

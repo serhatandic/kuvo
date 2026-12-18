@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When you share anonymous usage, Kuvo now also sends why an update failed, which area the app opened to, where a freeze happened, what Kuvo was doing when it crashed and how long it had run, why a computer's link dropped, and whether macOS let a notification show; each is a fixed word or a number, listed in docs/telemetry.md. With sharing off, Kuvo keeps nothing for it on disk and runs no timer for it, and a computer that starts while your other computers have sharing off sends nothing it kept from before.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
 - Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.

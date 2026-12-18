@@ -170,11 +170,13 @@ const LAST_RETRY: Duration = Duration::from_secs(60);
 /// What the keeper did since this computer last said: it runs apart, so the next run says it
 /// from the append-only steps log (`run/update-steps.jsonl`).
 pub(super) fn updates(home: &Path, analytics: &Analytics) {
-    if !analytics.status().sending {
-        return;
-    }
+    // (Read and noted only while sharing is on, and never while turning it off clears the note.)
+    analytics.while_sending(|store| read_updates(home, store.folder(), analytics));
+}
+
+fn read_updates(home: &Path, folder: &Path, analytics: &Analytics) {
     let run = home.join("run");
-    let seen_file = analytics.store().folder().join("update-seen");
+    let seen_file = folder.join("update-seen");
     let journal = kuvo_store::files::read(&run.join("update-steps.jsonl")).ok().flatten().unwrap_or_default();
     // No offset yet (a fresh start, or sharing was off): what is already in the log was written
     // while sharing wasn't on, so start from its end and skip it.
@@ -283,6 +285,9 @@ fn taken(analytics: &Analytics, pending: &PendingOff, changed: &AnalyticsChanged
 /// Follow the setup's switch; on the main computer, give the setup its value the first time; and
 /// pass an "off" made here to the main computer until it's taken (it holds here meanwhile).
 pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::task::JoinHandle<()> {
+    // The sender starts, and clears, nothing until it has the setup's switch: given here, before
+    // anything later in start-up records.
+    analytics.setup_switch(switch_of(setup.analytics()));
     tokio::spawn(async move {
         let mut status = analytics.watch_status();
         // The pending "off" last passed on without needing another try, and when to try again.
@@ -569,11 +574,13 @@ pub(super) fn follow_computers(analytics: Analytics, mut peers: kuvo_peers::setu
                 .into_iter()
                 .filter_map(|(key, _)| view.has_announcement(&key).then_some(key));
             note_announced_computers(&analytics, &mut heard, began, announced);
-            if analytics.status().sending && view.leads() {
+            if view.leads() {
                 let versions: Vec<Option<String>> = std::iter::once(view.running_version().map(str::to_owned))
                     .chain(view.member_versions().into_iter().map(|(_, version)| version.map(str::to_owned)))
                     .collect();
-                if let Some((spread, computers)) = current(analytics.store().folder(), &versions) {
+                if let Some((spread, computers)) =
+                    analytics.while_sending(|store| current(store.folder(), &versions)).flatten()
+                {
                     analytics.record(SetupCurrent { spread_ms: Ms::new(spread), computers: Count::new(computers) });
                 }
             }
@@ -609,7 +616,7 @@ fn current(folder: &Path, versions: &[Option<String>]) -> Option<(u64, u64)> {
         first: std::collections::BTreeMap<String, u64>,
         current: Option<String>,
     }
-    let path = folder.join("versions.json");
+    let path = folder.join(kuvo_telemetry::store::VERSIONS);
     let mut seen: Seen = kuvo_store::files::read(&path).ok().flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let now = now_ms();
     let mut changed = false;
@@ -1047,7 +1054,7 @@ mod tests {
         use kuvo_telemetry::values::Word as _;
         kuvo_keeper::update_status::failure_code(
             &std::io::Error::new(std::io::ErrorKind::TimedOut, message),
-            kuvo_keeper::update_status::FailureStage::Feed,
+            kuvo_keeper::update_status::FailureStage::Download,
         )
         .text()
     }

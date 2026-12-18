@@ -1712,8 +1712,9 @@ fn stop_when_replaced() {
                 analytics::replaced().await;
                 std::process::exit(0);
             }
-            if beat.elapsed() >= std::time::Duration::from_secs(60)
-                && let Some(analytics) = kuvo_telemetry::send::current()
+            // The run's uptime, kept now and then while sharing is on (never while it's off).
+            if beat.elapsed() >= std::time::Duration::from_secs(300)
+                && let Some(analytics) = kuvo_telemetry::send::current().filter(|analytics| analytics.status().sending)
             {
                 beat = std::time::Instant::now();
                 let uptime_s = crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs());
