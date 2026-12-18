@@ -29,6 +29,19 @@ pub const CURRENT_FEED: &str = "boxes-current.json";
 /// A release's own signed record on its own tag, for repair, from 0.8.0 on (before: `boxes.json`).
 pub const RELEASE_RECORD: &str = "boxes-release.json";
 
+/// The Mac's disk image on every release's own tag (scripts/release.sh, scripts/release-lanes.mjs).
+pub const MAC_INSTALLER: &str = "KuvoCode.dmg";
+
+/// Where `version`'s Mac disk image is, on its own tag (`v<version>`), as scripts/release.sh
+/// publishes it and its appcast names it: for a Mac with an earlier Kuvo Code given a newer app by
+/// hand, which takes this version (the stone) first.
+pub fn mac_installer_url(version: &str) -> String {
+    format!(
+        "{}/download/v{version}/{MAC_INSTALLER}",
+        crate::updater::RELEASES
+    )
+}
+
 /// Where a computer stands against the stepping stone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standing {

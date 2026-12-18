@@ -204,10 +204,20 @@ pub struct Answer {
     pub offer: Option<crate::setup::SetupOffer>,
     /// Words to show as they are.
     pub message: Option<String>,
+    /// What to download instead, where the box refused this app's release.
+    pub download: Option<Download>,
     /// Whether what was made runs now.
     pub started: Option<bool>,
     /// How a move stands (`kuvo/box/rehome`'s answer).
     pub status: Value,
+}
+
+/// A download the box offers where it refused this app's release (an earlier Kuvo Code's Mac
+/// takes 0.8.0 first): the button's words, and the link it opens in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Download {
+    pub label: String,
+    pub url: String,
 }
 
 /// What came of one run.
@@ -306,6 +316,8 @@ pub struct Outcome {
     pub ran: Option<Verb>,
     pub offer: Option<crate::setup::SetupOffer>,
     pub message: Option<String>,
+    /// What the box offers to download instead, with its words.
+    pub download: Option<Download>,
     /// Where a move stands that's still at work in a process of its own (`status.progress`): one
     /// an app that quit left running, to draw while it's waited for.
     pub progress: Option<Step>,
@@ -315,7 +327,7 @@ pub struct Outcome {
 impl Outcome {
     /// An outcome with no move still at work behind it.
     pub fn new(end: End, verdict: Option<String>, ran: Option<Verb>, message: Option<String>) -> Outcome {
-        Outcome { end, verdict, ran, offer: None, message, progress: None, moved: MoveFacts::default() }
+        Outcome { end, verdict, ran, offer: None, message, download: None, progress: None, moved: MoveFacts::default() }
     }
 }
 
@@ -395,6 +407,7 @@ impl Installer {
                     verb: word("verb"),
                     offer: said.get("offer").cloned().and_then(|offer| serde_json::from_value(offer).ok()),
                     message: word("message").filter(|message| !message.trim().is_empty()),
+                    download: said.get("download").cloned().and_then(|download| serde_json::from_value::<Download>(download).ok()).filter(|download| !download.label.trim().is_empty() && download.url.starts_with("https://")),
                     started: said.get("started").and_then(Value::as_bool),
                     status: said.get("status").cloned().unwrap_or(Value::Null),
                 });
@@ -446,14 +459,14 @@ impl Installer {
         on(Progress::Running { verb: Verb::New, verdict: Some("fresh".into()), moved: MoveFacts::default() });
         let (exit, answer) = match self.run(Verb::New, on) {
             Ran::Answered { exit, answer } => (exit, answer),
-            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: None, ran: Some(Verb::New), offer: None, message: Some(why), progress: None, moved: MoveFacts::default() },
+            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: None, ran: Some(Verb::New), offer: None, message: Some(why), download: None, progress: None, moved: MoveFacts::default() },
         };
         let end = match stopped(exit, &answer) {
             Some(end) => end,
             None if answer.started == Some(false) => End::NotStarted,
             None => End::Started,
         };
-        Outcome { end, verdict: answer.verdict, ran: Some(Verb::New), offer: answer.offer, message: answer.message, progress: None, moved: MoveFacts::default() }
+        Outcome { end, verdict: answer.verdict, ran: Some(Verb::New), offer: answer.offer, message: answer.message, download: answer.download, progress: None, moved: MoveFacts::default() }
     }
 
     /// Asks what this computer holds, then runs what the box names, if anything.
@@ -465,7 +478,7 @@ impl Installer {
         };
         let before = MoveFacts::said(&status.status);
         if let Some(end) = stopped(exit, &status) {
-            return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, progress: None, moved: before };
+            return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, download: status.download, progress: None, moved: before };
         }
         let verb = match status.verb.as_deref() {
             None => {
@@ -474,7 +487,7 @@ impl Installer {
                 let end = if waits { End::Waits }
                     else if status.offer == Some(crate::setup::SetupOffer::ReinstallLocal) { End::OfferReinstall }
                     else { End::Attach };
-                return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, progress, moved: before };
+                return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, download: status.download, progress, moved: before };
             }
             Some("new") => Verb::New,
             Some("move") => Verb::Move,
@@ -484,7 +497,7 @@ impl Installer {
         on(Progress::Running { verb, verdict: status.verdict.clone(), moved: before.clone() });
         let (exit, answer) = match self.run(verb, on) {
             Ran::Answered { exit, answer } => (exit, answer),
-            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: status.verdict, ran: Some(verb), offer: None, message: Some(why), progress: None, moved: before },
+            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: status.verdict, ran: Some(verb), offer: None, message: Some(why), download: None, progress: None, moved: before },
         };
         // (What it says now, its steps as they were listed where it lists none this time.)
         let mut moved = MoveFacts::said(&answer.status);
@@ -497,7 +510,7 @@ impl Installer {
             None if answer.started == Some(false) => End::NotStarted,
             None => End::Started,
         };
-        Outcome { end, verdict, ran: Some(verb), offer: answer.offer, message: answer.message, progress: None, moved }
+        Outcome { end, verdict, ran: Some(verb), offer: answer.offer, message: answer.message, download: answer.download, progress: None, moved }
     }
 }
 

@@ -299,6 +299,38 @@ fn a_move_the_box_refuses_is_said_in_its_words(cx: &mut TestAppContext) {
     assert_eq!(steps_drawn(cx), ["ahead", "ahead", "ahead", "ahead", "ahead"]);
 }
 
+/// A Mac with an earlier Kuvo Code, given an app past 0.8.0 by hand: the box refuses the move
+/// (0.8.0 moves it) and offers 0.8.0's disk image. That's the one way on, in the box's words,
+/// opened in the browser; no Try Again, which would only be refused again.
+#[gpui::test]
+fn a_move_refused_for_0_8_0_offers_its_download_and_nothing_else(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, installer) = carried(made.path());
+    let first = "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.";
+    let dmg = "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg";
+    bundle.says("status", None, 0, &[&to_move()]);
+    bundle.says("move", None, 1, &[&format!(r#"{{"result":"refused","verdict":"app-07","status":{{{STEPS}}},"message":"{first}","download":{{"label":"Download Kuvo 0.8.0","url":"{dmg}"}}}}"#)]);
+    let here = Here::default();
+    let (launch, cx) = open(cx, installer, &here);
+    assert_eq!(verbs(&bundle), ["status", "move"]);
+    assert_eq!(line(&launch, cx), "Couldn’t move your sessions");
+    assert_eq!(message(&launch, cx).as_deref(), Some(first));
+    assert!(shown(cx, "launch-message") && shown(cx, "launch-download") && !shown(cx, "launch-again") && !opened(&launch, cx));
+    let offered = launch.read_with(cx, |launch, _| match launch.stage() {
+        Stage::Stopped { download, .. } => download.clone().map(|download| download.label),
+        _ => None,
+    });
+    assert_eq!(offered.as_deref(), Some("Download Kuvo 0.8.0"));
+    click(cx, "launch-download");
+    assert_eq!(cx.opened_url().as_deref(), Some(dmg));
+    // Return is the same button: the link again, and the installer isn't asked again.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(dmg));
+    assert_eq!(verbs(&bundle), ["status", "move"]);
+    assert!(shown(cx, "launch-download"));
+}
+
 #[gpui::test]
 fn an_earlier_kuvo_code_s_sessions_are_moved_and_the_app_opens(cx: &mut TestAppContext) {
     let made = tempfile::tempdir().unwrap();

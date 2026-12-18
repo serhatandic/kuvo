@@ -180,14 +180,16 @@ fn move_app(
     }
     let (signed, envelope) = verified()?;
     // A release past 0.8.0 starts only a Mac that never had Kuvo: an earlier Kuvo Code's sessions
-    // move with 0.8.0, and nothing newer opens them first (kuvo_keeper::stone).
+    // move with 0.8.0, and nothing newer opens them first (kuvo_keeper::stone). The app offers
+    // 0.8.0's disk image, which moves them and then updates itself.
     if let Some(requires) = signed.requires()
         && before.verdict != Verdict::Fresh
     {
         println!(
             "{}",
             json!({"result":"refused", "verdict":before.verdict, "status":before.status,
-                "message":format!("This Mac has an earlier Kuvo Code: it moves to Kuvo {requires} first, then updates to this version.")})
+                "message":format!("This Mac has an earlier Kuvo Code: it moves to Kuvo {requires} first, then updates to this version."),
+                "download":{"label":format!("Download Kuvo {requires}"), "url":kuvo_keeper::stone::mac_installer_url(requires)}})
         );
         return Ok(1);
     }

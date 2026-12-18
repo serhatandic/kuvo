@@ -4105,7 +4105,8 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
 
 // A 0.7 Mac whose newest app was downloaded by hand: that app carries a release after 0.8.0
 // (box/2), which never moves an earlier Kuvo Code's sessions (kuvo_keeper::stone). It says so,
-// and leaves the earlier app's home and ~/.kuvo-code as they were.
+// and offers 0.8.0's disk image on its own tag, as the release script publishes it; and leaves the
+// earlier app's home and ~/.kuvo-code as they were.
 test("the Mac installer of a release after 0.8.0 leaves an earlier app's home to 0.8.0", t => {
   if (process.platform !== "darwin") return t.skip("Uses the native Mac installer.");
   const { binary, env, key, release, body } = box(t);
@@ -4132,14 +4133,19 @@ test("the Mac installer of a release after 0.8.0 leaves an earlier app's home to
       cwd: env.HOME, env: { ...env, KUVO_TEST_RELEASE_KEY: key.key }, encoding: "utf8", timeout: 15000,
     });
     assert.ifError(run.error);
-    const { verdict, verb: offered, message, result } = JSON.parse(run.stdout.trim().split("\n").at(-1));
-    return [run.status, verdict, offered ?? result, message];
+    const { verdict, verb: offered, message, result, download } = JSON.parse(run.stdout.trim().split("\n").at(-1));
+    return [run.status, verdict, offered ?? result, message, download];
   });
   assert.deepEqual(replies, [
-    [0, "app-07", "move", undefined],
-    [1, "app-07", "refused", "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version."],
-    [1, "app-07", "refused", "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead."],
+    [0, "app-07", "move", undefined, undefined],
+    [1, "app-07", "refused", "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.",
+      { label: "Download Kuvo 0.8.0", url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg" }],
+    [1, "app-07", "refused", "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.", undefined],
   ]);
+  // (That's where scripts/release.sh publishes a release's disk image, and its appcast names it.)
+  const script = fs.readFileSync(new URL("../../scripts/release.sh", import.meta.url), "utf8");
+  assert.match(script, /^GITHUB=https:\/\/github\.com\/serhatandic\/kuvo\/releases$/m);
+  assert.match(script, /"\$ADDRESS\/download\/v\$VERSION\/KuvoCode\.dmg"/);
   assert.deepEqual(inventory(legacy), before, "the earlier app's home is as it was");
   assert.equal(fs.existsSync(home), false, "nothing of the newer release's is made");
 });
