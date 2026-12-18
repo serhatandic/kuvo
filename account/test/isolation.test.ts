@@ -110,18 +110,19 @@ it("inbound is opened only when BOAT_INBOUND=open says so", async () => {
   await fake.start();
   try {
     fake.expectNetwork = undefined;
-    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, template: "kuvo-test", inboundBoatOnly: false, exportHosts: [] });
+    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, start: { from: "kuvo-test" }, inboundBoatOnly: false, exportHosts: [] });
     await client.create("sbx_inbound", "small", 60, "claim", "https://broker.test/", "sbx_inbound.1");
     assert.equal(fake.calls.at(-1)!.body.network, undefined, "no network field: boat's default");
   } finally { await fake.stop(); }
 });
 
-it("the nginx block for the broker host passes only the claim and heartbeat", () => {
+/** The broker host's https server block (comments left out), and each of its locations. */
+function brokerLocations() {
   const conf = readFileSync(new URL("../nginx/kuvo-sandbox-broker.conf", import.meta.url), "utf8")
     .split("\n").map((line) => line.replace(/#.*$/, "")).join("\n");
   const https = conf.slice(0, conf.indexOf("listen-http.conf"));
   assert.match(https, /server_name sandbox-broker\.kuvo\.run;/);
-  // Every location that reaches the service, and what each matches.
+  // Every location, and what each matches.
   // (A location's pattern can hold braces itself, like {1,76}: its block opens at the line's last brace.)
   const locations: { match: string; body: string }[] = [];
   for (let at = https.indexOf("location "); at !== -1; at = https.indexOf("location ", at + 1)) {
@@ -130,7 +131,13 @@ it("the nginx block for the broker host passes only the claim and heartbeat", ()
     let depth = 1, end = open + 1;
     for (; depth > 0; end++) depth += https[end] === "{" ? 1 : https[end] === "}" ? -1 : 0;
     locations.push({ match: https.slice(at + "location ".length, open).trim(), body: https.slice(open + 1, end - 1) });
+    at = end - 1;
   }
+  return locations;
+}
+
+it("the nginx block for the broker host passes only the claim and heartbeat", () => {
+  const locations = brokerLocations();
   const proxied = locations.filter((l) => l.body.includes("proxy_pass"));
   assert.equal(proxied.length, 1, "exactly one location reaches the service");
   const [kind, quoted] = proxied[0]!.match.split(/\s+/);
@@ -149,4 +156,33 @@ it("the nginx block for the broker host passes only the claim and heartbeat", ()
   for (const path of ["/v1/rentals/sbx_1/claim", "/v1/rentals/sbx_1/heartbeat/", "/v1/rentals/wake-from-relay", "/v1/rentals/wake-from-relay//"]) {
     assert.ok(refused.some((re) => re.test(path)), `api.kuvo.run refuses ${path}`);
   }
+});
+
+// INTERIM (rentals without a template, BOAT_SETUP_*): nginx serves the published Linux pack itself.
+it("the broker host serves a published pack from disk, GET only, cached for good, capped per address by connections", () => {
+  const locations = brokerLocations();
+  const packs = locations.filter((l) => l.body.includes("/opt/edge/nginx/rental-pack/"));
+  assert.equal(packs.length, 1);
+  const pack = packs[0]!;
+  const [kind, quoted] = pack.match.split(/\s+/);
+  assert.equal(kind, "~");
+  assert.match(quoted!, /^"\^.*\$"$/, "quoted, as nginx needs a pattern with braces");
+  const route = new RegExp(quoted!.slice(1, -1));
+  assert.equal(route.exec("/v1/rental-pack/box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz")?.groups?.kuvo_pack, "box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz");
+  for (const path of ["/v1/rental-pack/", "/v1/rental-pack/a/b.tar.gz", "/v1/rental-pack/../boxes.tar.gz", "/v1/rental-pack/x.tar.gz/", "/v1/rental-pack/boxes.json",
+    "/v1/rental-pack/x.tar.gz?x", "/v1/rental-pack/%2e%2e.tar.gz", `/v1/rental-pack/${"a".repeat(101)}.tar.gz`, "/v1/rentals/sbx_1/claim"]) assert.equal(route.test(path), false, path);
+  assert.match(pack.body, /^\s*alias \/opt\/edge\/nginx\/rental-pack\/\$kuvo_pack;$/m);
+  assert.match(pack.body, /limit_except GET \{\s*deny all;\s*\}/);
+  assert.match(pack.body, /^\s*access_log off;$/m);
+  assert.match(pack.body, /^\s*default_type application\/gzip;$/m);
+  assert.match(pack.body, /add_header X-Content-Type-Options "nosniff" always;/);
+  assert.match(pack.body, /add_header Cache-Control "public, max-age=31536000, immutable";/);
+  assert.match(pack.body, /add_header Strict-Transport-Security "max-age=31536000" always;/, "said again, as a location's add_header replaces the server's");
+  assert.equal(/proxy_pass|limit_req/.test(pack.body), false, "never reaches the service; not a request rate");
+  assert.match(pack.body, /^\s*limit_conn kuvobroker_pack 20;$/m);
+  const common = readFileSync(new URL("../../relay/nginx/01-kuvo-common.conf", import.meta.url), "utf8");
+  assert.match(common, /^limit_conn_zone \$binary_remote_addr zone=kuvobroker_pack:10m;$/m);
+  // Everything else on the host stays not found.
+  assert.ok(locations.some((l) => l.match === "/" && /return 404/.test(l.body)));
+  assert.equal(locations.length, 3, "the guest routes, the pack, and not found");
 });

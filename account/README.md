@@ -443,7 +443,11 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_LIVE` | `1` to use a real boat (`BOAT_API_BASE` not on loopback). A loopback stand-in runs without it |
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
 | `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete` and `snapshot.read`: no `exec`, `file.*`, `ssh`, `agent.prompt`, `network.write` or account scopes. Rotate it through this file |
-| `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`) |
+| `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`). The production path: when it's set, the `BOAT_SETUP_*` below are ignored |
+| `BOAT_SETUP_PACK_URL` | **Interim, testing only**, read only while `BOAT_TEMPLATE` is unset ([below](#interim-rentals-without-a-template-testing-only)): the published Linux pack's https address, `https://sandbox-broker.kuvo.run/v1/rental-pack/<its name>`, named as in the release |
+| `BOAT_SETUP_PACK_SHA256` | Interim, with the one above: the pack's SHA-256 (hex), as the release names it |
+| `BOAT_SETUP_PACK_SIZE` | Interim, with the one above: the pack's size in bytes, as the release names it |
+| `BOAT_SETUP_RELEASE` | Interim, with the one above: the signed release the pack comes from (its `boxes.json`), base64 on one line. Its Linux pack must be the one the three above name, or boat stays off and the log says why |
 | `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
 | `BOAT_EXPORT_HOSTS` | Host names boat's snapshot download links point at. Unset: exports are refused, and the log names the host to add the first time one is tried |
 
@@ -503,7 +507,7 @@ the builder. `BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbo
 stop and delete and snapshot read and write (and `file.write` for a feed on this machine); it
 never goes in the template or the service.
 
-**Baseline packages** (`BASELINE_PACKAGES` at the top of `build.mjs`; proposed, the owner
+**Baseline packages** (`BASELINE_PACKAGES` at the top of `setup-script.ts`, the script `build.mjs` runs; proposed, the owner
 confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus
 `nftables` for the rules. `kuvo` can't `apt install`, so whatever building needs must be here;
 rustup and Node install into kuvo's home without root. Claude Code is never preinstalled: the app
@@ -520,10 +524,63 @@ all of it in one cgroup, so the box can tell when nothing is running
 Cron is masked on rented computers: its rescue jobs would start a second keeper outside the
 service.
 
+### Interim: rentals without a template (testing only)
+
+**Not for production.** boat won't save a template while its plan is in its trial (`403
+trial_saved_snapshots_not_allowed`), so for testing a rental can start without one: leave
+`BOAT_TEMPLATE` unset and set the four `BOAT_SETUP_*`. Each create then starts from boat's default
+image with a setup script instead of `from` (boat: at most 64 KB; it runs in the background
+after the machine is made). It's the template's own script (`boat-template/setup-script.ts`,
+shared with `build.mjs`): the baseline packages, the `kuvo` user, the outbound rules, Kuvo's
+service with `prepare` and `run`, and the signed release from `BOAT_SETUP_RELEASE`. It downloads
+the pack from `BOAT_SETUP_PACK_URL` as `kuvo` (User-Agent `Kuvo`), checks its SHA-256 and size
+before installing anything from it, and then starts Kuvo's service, which claims the rental as
+usual. The claim still goes only in boat's file; the script holds nothing of one rental.
+
+The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
+`GET /v1/rental-pack/<name>.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
+access log, cached for good, at most 20 open connections per address). The service never sees
+those requests. A name is never reused for other bytes: a new release is a new file.
+
+What it costs, and why production goes back to the template: every rental spends several minutes
+on `apt` and the download before it claims (its claim lasts 30 minutes, the owner's main computer
+renews the invitation until it joins, so nothing gives up sooner); each one depends on the pack's
+host and Ubuntu's mirrors at its first start; and it starts on whatever release the settings name,
+not on one a builder has already installed once. To go back: build the template, set
+`BOAT_TEMPLATE`, remove the four `BOAT_SETUP_*`, and remove the `rental-pack` location and its
+`kuvobroker_pack` zone.
+
+**Acceptance, the VPS Manager** (instead of the template's name in step 2 below):
+
+1. Fetch the release from the Mac mini's private feed (`scripts/private-feed.sh`, over Tailscale):
+   its `boxes.json` and its Linux pack, `packs["x86_64-unknown-linux-musl"]` in the manifest
+   (today `box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz`, 36463706 bytes). Check the pack's
+   size and `sha256sum` against the manifest.
+2. Put the pack, under the same name, in the edge proxy's `/opt/edge/nginx/rental-pack/`, readable
+   by nginx. Install the updated `nginx/kuvo-sandbox-broker.conf` and
+   `relay/nginx/01-kuvo-common.conf`; `nginx -t`; reload.
+3. From outside: `curl -sI https://sandbox-broker.kuvo.run/v1/rental-pack/<name>` answers 200 with
+   the pack's `content-length`, `content-type: application/gzip` and `cache-control: public,
+   max-age=31536000, immutable`; a download's `sha256sum` matches; `curl -X POST` on it answers
+   403; another name answers 404, and so do `/v1/rental-pack/` and `/v1/admin/overview`.
+4. In `account/.env`: no `BOAT_TEMPLATE`, and
+   ```sh
+   BOAT_SETUP_PACK_URL=https://sandbox-broker.kuvo.run/v1/rental-pack/box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz
+   BOAT_SETUP_PACK_SHA256=<the manifest's sha256 for that pack>
+   BOAT_SETUP_PACK_SIZE=36463706
+   BOAT_SETUP_RELEASE=<base64 -w0 of that same boxes.json>
+   ```
+   Recreate the container: the log says `rentals on (boat)` and no `Rentals are off` line (a
+   mismatch between the four names what's wrong).
+5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
+   for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
+   `setupError`).
+
 ### The broker host and the relay's wake
 
 - `nginx/kuvo-sandbox-broker.conf`: `sandbox-broker.kuvo.run` passes `POST /v1/rentals/sbx_…/claim`
-  and `…/heartbeat` to the service and answers 404 to everything else. The service applies the
+  and `…/heartbeat` to the service and answers 404 to everything else (but, for the interim
+  rentals without a template, the published packs it serves itself: above). The service applies the
   same rule to requests with that Host. `nginx/kuvo-account.conf` refuses those two routes on
   `api.kuvo.run`, and `POST /v1/rentals/wake-from-relay` everywhere.
 - The relay wakes a sleeping rental when it holds a message for it, over the internal Docker

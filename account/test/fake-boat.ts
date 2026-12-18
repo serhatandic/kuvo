@@ -98,7 +98,7 @@ export class FakeBoat {
     }
     if (url.pathname === "/sandboxes" && method === "POST") {
       const id = `bx_${++this.made}`;
-      if (body.setupScript !== undefined) {
+      if (body.labels?.["kuvo-template-build"] !== undefined) {
         // A template build: an ordinary sandbox whose setup script runs once after it's ready.
         const waits = this.setupWaitsFor !== null;
         const machine = { id, state: "ready", ...body, setupStatus: waits ? "running" : this.setupResult, ...(this.setupResult === "failed" && !waits ? { setupError: "exit 1" } : {}) };
@@ -112,6 +112,10 @@ export class FakeBoat {
       assert.equal(body.visibility, undefined, "visibility is for organization sandboxes only");
       assert.deepEqual(body.network, this.expectNetwork);
       assert.deepEqual(body.files.map((f: any) => f.path), ["/tmp/kuvo-rental.env"]);
+      // From the template, or (INTERIM, BOAT_SETUP_*) from boat's default image with the setup script: never both.
+      assert.equal((body.from === undefined) !== (body.setupScript === undefined), true, "a template or a setup script");
+      if (body.setupScript !== undefined) assert.ok(Buffer.byteLength(body.setupScript) <= 64 * 1024, "boat's setup script limit");
+      assert.ok(body.files.reduce((n: number, f: any) => n + Buffer.byteLength(f.content), 0) <= 256 * 1024, "boat's limit on files at create");
       if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
       // What the guest reads from its file, kept as `env` for the scenarios.
       const env = Object.fromEntries(body.files[0].content.trim().split("\n").map((line: string) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
