@@ -1808,6 +1808,13 @@ impl StandIn {
         state.bots.refuse(bot, computer, message, at);
     }
 
+    /// The computer `bot` lives on took the edit held for it: the box no longer holds it. (What it
+    /// took is that computer's to show.)
+    pub fn take_held_bot_edit(&self, bot: &str) {
+        let mut state = self.state();
+        state.bots.held.retain(|held| held["bot"] != json!(bot));
+    }
+
     /// `bot`, here or on another computer, is one whose making never finished: listed only to be
     /// deleted (`unfinished`).
     pub fn set_bot_unfinished(&self, bot: &str) {

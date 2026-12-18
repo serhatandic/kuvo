@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Browser downloads arrive in a folder of Kuvo's own and move to Downloads once complete, so a large or slow download is kept and named, and one that finished just as Kuvo quit is kept at the next start.
+- A bot edit waiting for its computer keeps its words through a restart and a later refusal, and Escape in that field goes back to the waiting words without sending anything.
+- Unarchive in Archived Sessions works from any of your computers, also when a message is waiting in the conversation.
 - A session's sidebar hover card shows a tinted state tile, its title, and a panel of rows for its folder, branch, changes, pull request, model and when it was updated.
 - When you share anonymous usage, Kuvo now also sends why an update failed, which area the app opened to, where a freeze happened, what Kuvo was doing when it crashed and how long it had run, why a computer's link dropped, and whether macOS let a notification show; each is a fixed word or a number, listed in docs/telemetry.md. With sharing off, Kuvo keeps nothing for it on disk and runs no timer for it, and a computer that starts while your other computers have sharing off sends nothing it kept from before.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
