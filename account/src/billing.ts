@@ -15,9 +15,9 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { buyerRefusal, createHold, endSandbox, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
+import { buyerRefusal, createHold, endSandbox, planFits, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
-import { cancelGrantedSubscription, isGranted, takeGrant } from "./grants.ts";
+import { cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -70,7 +70,7 @@ export interface SandboxCheckout extends HoldView {
  */
 export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null,
   resubscribe: string | null = null, quantity = 1): Promise<SandboxCheckout> {
-  const resumes = resubscribe === null ? null : resumable(deps, who, resubscribe, plan);
+  const resumes = resubscribe === null ? null : resumable(deps, who.accountId, resubscribe, plan);
   // The admin's grant comes first: no checkout, the sandboxes are made (or one comes back) at once.
   const granted = takeGrant(deps, who, plan, billing, rentalSetup, resumes, quantity);
   if (granted) return granted;
@@ -567,8 +567,10 @@ export interface SandboxView {
   computerKey?: string | null;
   /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
   exportUntil?: string | null;
-  /** While its erase is held because it's still its owner's main computer: when it's erased anyway (ms). */
-  erasesAt?: number | null;
+  /** While its erase is held because it's still its owner's main computer: when it's erased anyway. */
+  erasesAt?: string | null;
+  /** Ended: whether Resubscribe brings it back now (apart from whether a new one is on sale). */
+  resumable?: boolean;
   pendingPlan: PlanId | null;
   pendingBilling: Billing | null;
   overCapacity: boolean;
@@ -587,6 +589,17 @@ export interface SubscriptionView {
   sandbox: SandboxView | null;
   /** Every sandbox it bills: one, or several of one plan bought in one checkout. */
   sandboxes: SandboxView[];
+}
+
+/**
+ * Whether Resubscribe brings the account's ended sandbox back now: its machine kept and its old plan
+ * over for good, and room for it: on its grant while that stands (sales paused or not), else on sale.
+ */
+function resumableNow(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): boolean {
+  let grantId: string | null;
+  try { grantId = resumable(deps, accountId, sandboxId, plan).grantId; } catch (error) { if (error instanceof ApiError) return false; throw error; }
+  const state = salesState(deps);
+  return grantStands(deps, grantId, plan) ? PLANS[plan].units <= state.freeUnits : planFits(state, plan);
 }
 
 function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
@@ -609,14 +622,15 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
         ? new Date(rental.ended_at + EXPORT_WINDOW).toISOString() : null;
       // (Held as the admin overview's main holds are.)
       const erasesAt = rental && rental.ended_at !== null && rental.erase_held_at !== null && rental.is_main === 1 && !rental.erase_requested && rental.deleted_at === null
-        ? rental.ended_at + EXPORT_WINDOW + MAIN_HOLD : null;
+        ? new Date(rental.ended_at + EXPORT_WINDOW + MAIN_HOLD).toISOString() : null;
       return {
         id: sandbox.id,
         plan: sandbox.plan,
         billing: sandbox.billing,
         state: rentals ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
           row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
-        ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt } : {}),
+        ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt,
+          resumable: sandbox.state === "ended" && resumableNow(deps, row.account_id, sandbox.id, sandbox.plan) } : {}),
         pendingPlan: sandbox.pending_plan,
         pendingBilling: sandbox.pending_billing,
         overCapacity: sandbox.over_capacity === 1,

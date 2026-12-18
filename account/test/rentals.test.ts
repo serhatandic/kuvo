@@ -326,3 +326,60 @@ it("a lost create that never shows up is given up an hour after its claim, so re
   clock.advance(2*HOUR);await minuteJob();
   assert.equal((await call("GET",path,{token})).json.phase,"deleted");
 });
+
+it("a guest woken for work may work while boat still reads it as resuming; a refresh-only wake stays fenced", async () => {
+  await setCapacity(2);
+  const token = await signIn("cold-wake@example.com");
+  const { sandboxId } = await buy(token, "starter");
+  const path = `/v1/rentals/${sandboxId}`;
+  await call("POST", `${path}/bind`, { token, body: { setupId: "setup-cold" } });
+  await minuteJob();
+  const machine = [...boat().machines.values()][0];
+  const guest = generateKeyPairSync("x25519");
+  const computerKey = guest.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
+  const registered = await call("POST", `${path}/claim`, { body: { claim: machine.env.KUVO_RENTAL_CLAIM, computerKey } });
+  assert.equal(registered.status, 200, registered.text);
+  assert.equal((await call("POST", `${path}/bind`, { token, body: { setupId: "setup-cold", computerKey, invitation: "opaque" } })).status, 200);
+  const brokerKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b656e032100", "hex"), Buffer.from(registered.json.brokerKey, "base64url")]), format: "der", type: "spki" });
+  const key = diffieHellman({ privateKey: guest.privateKey, publicKey: brokerKey }).toString("hex");
+  let nonce = 0, demandRevision = 0;
+  const heartbeat = async (drained: boolean) => {
+    const at = clock.now();
+    nonce++;
+    const proof = createHmac("sha256", key).update(JSON.stringify(["rental-heartbeat-v1", sandboxId, nonce, at, 0, null, drained, true, demandRevision])).digest("hex");
+    const answer = await call("POST", `${path}/heartbeat`, { body: { nonce, at, revision: 0, deadline: null, drained, joined: true, demandRevision, proof } });
+    assert.equal(answer.status, 200, answer.text);
+    demandRevision = answer.json.demandRevision;
+    return answer.json;
+  };
+  await heartbeat(false);
+  assert.equal((await call("POST", `${path}/joined`, { token, body: { setupId: "setup-cold", computerKey } })).status, 200);
+  await heartbeat(false);
+  await minuteJob();
+  // Idle, it's stopped.
+  clock.advance(15 * MINUTE);
+  await heartbeat(true);
+  await minuteJob();
+  await minuteJob();
+  assert.equal(machine.state, "archived");
+  boat().slowResumes = true;
+  // Its owner wakes it: boat answers "resuming", and its guest's first heartbeat comes before boat says ready.
+  assert.equal((await call("POST", `${path}/wake`, { token })).status, 202);
+  await minuteJob();
+  assert.equal(machine.state, "resuming");
+  assert.equal((await call("GET", path, { token })).json.phase, "resuming");
+  assert.equal((await heartbeat(false)).mayWork, true, "a cold-woken resident starts working, not exiting once");
+  boat().finishResumes();
+  await minuteJob();
+  assert.equal((await heartbeat(false)).mayWork, true);
+  // Back to sleep; a week on, its disk is refreshed with no one asking: that wake never works.
+  clock.advance(15 * MINUTE);
+  await heartbeat(true);
+  await minuteJob();
+  await minuteJob();
+  assert.equal(machine.state, "archived");
+  clock.advance(7 * DAY);
+  await minuteJob();
+  assert.equal(machine.state, "resuming");
+  assert.equal((await heartbeat(false)).mayWork, false, "retention-only boot must stay fenced");
+});

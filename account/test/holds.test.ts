@@ -46,15 +46,15 @@ describe("capacity holds", () => {
       sales: "open",
       plans: [
         {
-          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, paused: false, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
           recommended: false,
         },
         {
-          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, paused: false, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
           recommended: true,
         },
         {
-          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
+          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, paused: false, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
           recommended: false,
         },
       ],
@@ -349,4 +349,15 @@ describe("spikes", () => {
     const other = await signIn("innocent@example.com");
     assert.equal((await hold(other, "starter")).json.error, "sales_paused");
   });
+});
+
+it("with rentals off, a granted plan isn't on sale and its hold is refused, whatever the capacity", async () => {
+  await setCapacity(1);
+  assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
+  const token = await signIn("granted@example.com");
+  assert.equal((await admin("POST", "/grants", { email: "granted@example.com", plan: "starter" })).status, 201);
+  const shown = (await call("GET", "/v1/availability", { token })).json;
+  assert.equal(shown.sales, "paused", "nowhere to make it");
+  assert.equal(shown.plans.find((p: { id: string }) => p.id === "starter").available, false);
+  assert.equal((await hold(token, "starter")).json.error, "sales_paused");
 });

@@ -30,6 +30,9 @@ export class FakeBoat {
   failNext: { prefix: string; status: number; code: string; retryAfter?: number } | null = null;
   /** The next rental create is refused with this code (nothing made). */
   refuseCreate: string | null = null;
+  /** Resumes as boat's live API does: 202 "resuming", the machine reading "resuming" until `finishResumes()`. */
+  slowResumes = false;
+  finishResumes() { for (const machine of this.machines.values()) if (machine.state === "resuming") machine.state = "ready"; }
   /** How a template build's setup script ends. */
   setupResult: "done" | "failed" = "done";
   /** A template build's setup script that waits for a file written through the API runs until it's there. */
@@ -184,7 +187,7 @@ export class FakeBoat {
       return reply(already ? 200 : 202, { ...sample("stop-sandbox.202"), id, status: "archived", sandbox: shown(machine) });
     }
     if (method === "POST" && action === "resume") {
-      assert.equal(machine.state, "archived"); machine.state = "ready"; machine.ttlSeconds = body.ttlSeconds;
+      assert.equal(machine.state, "archived"); machine.state = this.slowResumes ? "resuming" : "ready"; machine.ttlSeconds = body.ttlSeconds;
       const gate=this.resumeGate; this.resumeGate=null;
       if(gate){gate.arrived();await gate.release;}
       return reply(202, { ...sample("resume-sandbox.202"), id, sandbox: shown(machine) });

@@ -95,7 +95,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
 | `POST /signin/holder` | anyone | `{setupId}` returns only the holder hint or null. The hint is base64url SHA-256 of the setup ID followed by the raw computer key. |
@@ -459,7 +459,8 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
 
 - Signed in as that email, the app shows the granted plan on sale, even while sales are paused.
   Renting it takes a hold under capacity (a grant skips only the pause) and makes the sandbox at
-  once: the app opens the after-payment page instead of Creem's checkout and moves on.
+  once: the hold comes back already paid, so the app opens no checkout and goes straight to
+  Computers, where it's getting ready. Plans lets it take as many at once as the grant has room for.
 - It counts against capacity like a sale: set capacity to cover it (Small 1 unit, Medium 2, Large 4).
 - From there it's a paid sandbox: the same machine, joining, sleep, wake, lease and refresh. Its
   subscription renews itself monthly and never reaches Creem; changing it in the app is refused
@@ -617,7 +618,7 @@ unless it says root):
 13. **Keep-alive**: while it works, `boat ls` shows its stop time about two hours ahead, moving on.
 14. **Revoke → export → delete**: `POST /v1/admin/grants/<id>/revoke`. It stops within a minute
     and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
-    lists it "Deletes in 3 days"; its page's Export Data saves it to a file and says
+    lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
     is `completed`; the download links' host is the one for `BOAT_EXPORT_HOSTS`). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
@@ -635,10 +636,13 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box node --disable-warning=ExperimentalWarnin
 
 ### The broker's routes
 
-A subscription also says `granted` (an admin's grant: no renewal charge, no Cancel or Change), and
-with rentals on its sandbox says `exportUntil` (ISO), until when an ended plan's data can be
-exported, or null. While its erase is held because it's still its owner's main computer, the sandbox
-also says `erasesAt` (ms), when it's erased anyway; null otherwise.
+A subscription also says `granted` (an admin's grant: no renewal charge and no Change; Cancel ends
+it at its period's end), and with rentals on its sandbox says `exportUntil` (ISO), until when an
+ended plan's data can be exported, or null. While its erase is held because it's still its owner's
+main computer, the sandbox also says `erasesAt` (ISO), when it's erased anyway; null otherwise. An
+ended one says `resumable`: whether Resubscribe brings it back now (its machine kept, its old plan
+over for good, and its grant still standing or its plan on sale), apart from whether a new one is on
+sale.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is

@@ -213,7 +213,7 @@ export function createService(deps: Deps): Service {
   // Public. Signed in (the box sends its session when it has one), an admin's grant shows its
   // plans on sale to that account; a session that doesn't check out just sees what anyone sees.
   route("GET", "/v1/availability", (c) => {
-    let granted = new Set<PlanId>();
+    let granted = new Map<PlanId, number>();
     if (c.header("authorization")) {
       try { granted = grantedPlans(deps, c.signedIn()); } catch (error) { if (!(error instanceof ApiError)) throw error; }
     }

@@ -224,7 +224,9 @@ export class Rentals {
     const due = current ? deadline : row.deadline;
     // A new demand may arrive while a provider stop is still in progress. Its generation
     // alone does not authorize work; only an observed running provider after resume does.
-    const mayWork = paid && ["getting_ready","ready","starting"].includes(row.phase);
+    // A heartbeat proves it's running, so one woken for work may work while its provider still
+    // reads it as resuming (a provider's resume may answer before the machine reads ready).
+    const mayWork = paid && (["getting_ready","ready","starting"].includes(row.phase) || row.phase === "resuming" && row.demand === 1);
     const joined = body.joined && row.joined_at !== null && mayWork;
     const ackDemand = demandRevision === row.demand_revision && joined && !body.drained;
     const drained = joined && body.drained && !row.demand && demandRevision === row.demand_revision && current && Math.abs(now - at) <= 30_000 && (due === null || due > now + 2 * MINUTE);
