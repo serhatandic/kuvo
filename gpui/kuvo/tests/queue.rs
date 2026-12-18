@@ -2285,6 +2285,176 @@ mod live {
         let file = std::fs::read_to_string(folder.path().join("unsent.json")).unwrap_or_default();
         assert!(!file.contains("Before the restart"), "{file}");
     }
+
+    /// The app quits and starts again, with a new page over the same box.
+    fn restart(cx: &mut VisualTestContext, stand_in: &StandIn, folder: &std::path::Path) -> Entity<QueueView> {
+        cx.update(|_, cx| {
+            kuvo::unsent::write_now(cx).expect("written");
+            kuvo::unsent::init(folder.to_owned(), None, cx);
+        });
+        let host = cx.update(|window, _| window.root::<Host>()).flatten().expect("the window");
+        let client = BoxClient::new(stand_in.clone());
+        let said = client.work_queue_view().expect("the stand-in's queue");
+        let page = host.update(cx, |host, cx| {
+            host.page = cx.new(|cx| QueueView::new(client, true, cx));
+            cx.notify();
+            host.page.clone()
+        });
+        page.update(cx, |page, cx| {
+            page.set_now(NOW);
+            page.set_said(Reading::Ready(said), cx);
+        });
+        cx.run_until_parked();
+        page
+    }
+
+    fn kept_on_disk(cx: &mut VisualTestContext, folder: &std::path::Path) -> String {
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).expect("written"));
+        std::fs::read_to_string(folder.join("unsent.json")).unwrap_or_default()
+    }
+
+    /// A description saved with a picture is the item's as the box keeps it: its field takes the
+    /// saved words with the box's own link to the picture, and nothing of it is kept as unsaved.
+    #[gpui::test]
+    fn a_description_saved_with_a_picture_is_the_items_own_after(cx: &mut TestAppContext) {
+        use gpui::{ClipboardItem, Image, ImageFormat};
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        let pasted = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.path().to_path_buf())));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(30, 20).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("See this ");
+        cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, out.into_inner())));
+        keys(cx, "cmd-v");
+        keys(cx, "cmd-enter");
+        let saved = item_said(&stand_in, "wqi_234")["body"].as_str().unwrap_or_default().to_owned();
+        assert!(saved.starts_with("See this") && !saved.contains("draft/"), "{saved}");
+        assert_eq!(written(&page, cx).1, saved, "the field holds what the item says");
+        assert!(!shown(cx, "item-body-editor"));
+        let file = kept_on_disk(cx, folder.path());
+        assert!(!file.contains("See this"), "{file}");
+        // Written again, it's over the item as saved, its picture's link as the box has it.
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        keys(cx, "cmd-enter");
+        assert!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").len() == 1, "nothing changed, nothing sent");
+    }
+
+    /// A field written in again while its save was on its way saves what's written next over the
+    /// item as that save left it: a change made meanwhile is never written over.
+    #[gpui::test]
+    fn words_written_again_while_a_save_is_out_save_over_the_item_as_it_left_it(cx: &mut TestAppContext) {
+        use gpui::Focusable;
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("First");
+        // Saved, and the title pressed again before the box answers.
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            let title = page.read(cx).item_fields().0.clone();
+            window.focus(&title.focus_handle(cx), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "First");
+        cx.simulate_input(" again");
+        BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { title: Some("Theirs".into()), ..ItemChange::default() }).expect("changed meanwhile");
+        keys(cx, "cmd-enter");
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Theirs", "never written over");
+        assert!(shown(cx, "item-meanwhile"));
+        assert_eq!(written(&page, cx).0, "First again");
+    }
+
+    /// The title written further while its save was out goes again before the description
+    /// waiting behind it: one save at a time for an item, so neither refuses the other.
+    #[gpui::test]
+    fn a_title_sent_again_goes_before_the_description_waiting_behind_it(cx: &mut TestAppContext) {
+        use gpui::Focusable;
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("One");
+        cx.update(|window, cx| {
+            let enter = gpui::Keystroke::parse("cmd-enter").unwrap();
+            window.dispatch_keystroke(enter.clone(), cx);
+            let (title, body) = page.read(cx).item_fields();
+            let (title, body) = (title.clone(), body.clone());
+            title.update(cx, |field, cx| field.set_text("One two", cx));
+            page.update(cx, |page, cx| page.write_body(cx));
+            for _ in 0..2 {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+            assert!(body.focus_handle(cx).is_focused(window));
+            body.update(cx, |field, cx| field.set_text("Plan", cx));
+            window.dispatch_keystroke(enter, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "One two");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Plan");
+        assert!(!shown(cx, "item-meanwhile") && !page.read_with(cx, |page, _| page.changed_meanwhile()));
+    }
+
+    /// A title not saved, kept over the item as a description's save left it, is kept on disk over
+    /// that too: after a restart it saves without being refused.
+    #[gpui::test]
+    fn a_title_kept_through_a_description_saved_saves_after_a_restart(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("Kept title");
+        stand_in.set_down(true);
+        keys(cx, "cmd-enter");
+        stand_in.set_down(false);
+        click(cx, "item-no-body");
+        cx.simulate_input("Its plan");
+        keys(cx, "cmd-enter");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Its plan");
+        let page = restart(cx, &stand_in, folder.path());
+        show(&page, cx, Some("item:wqi_234"));
+        assert_eq!(written(&page, cx).0, "Kept title");
+        click(cx, "item-title");
+        keys(cx, "cmd-enter");
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Kept title");
+        assert!(!shown(cx, "item-meanwhile"));
+    }
+
+    /// A title that couldn't be saved, put back as it was and saved, is over: so is its problem.
+    #[gpui::test]
+    fn a_title_put_back_after_a_failed_save_clears_its_problem(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        let before = written(&page, cx).0;
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("Not this");
+        stand_in.set_down(true);
+        keys(cx, "cmd-enter");
+        stand_in.set_down(false);
+        assert!(shown(cx, "queue-problem"));
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input(&before);
+        keys(cx, "cmd-enter");
+        assert!(!shown(cx, "queue-problem"));
+        assert!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").is_empty());
+    }
 }
 
 #[gpui::test]
