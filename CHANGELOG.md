@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Browser downloads arrive in a folder of Kuvo's own and move to Downloads once complete, so a large or slow download is kept and named, and one that finished just as Kuvo quit is kept at the next start.
+- A bot edit waiting for its computer keeps its words through a restart and a later refusal, and Escape in that field goes back to the waiting words without sending anything.
+- Unarchive in Archived Sessions works from any of your computers, also when a message is waiting in the conversation.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
 - Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.
