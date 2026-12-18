@@ -201,7 +201,6 @@ pub fn note_failure(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureStage {
-    Feed,
     Download,
     Staging,
     Start,
@@ -210,7 +209,7 @@ pub enum FailureStage {
 /// Why an update attempt failed, as one of the published fixed words.
 pub fn failure_code(error: &io::Error, stage: FailureStage) -> UpdateCode {
     let message = error.to_string().to_ascii_lowercase();
-    let disk_full = error.raw_os_error() == Some(28)
+    let disk_full = error.raw_os_error().is_some_and(|code| if cfg!(windows) { code == 39 || code == 112 } else { code == 28 })
         || message.contains("no space left")
         || message.contains("disk full")
         || message.contains("enospc");
@@ -233,11 +232,11 @@ pub fn failure_code(error: &io::Error, stage: FailureStage) -> UpdateCode {
         || message.contains("connection reset")
         || message.contains("dns")
         || message.contains("offline");
-    if matches!(stage, FailureStage::Feed | FailureStage::Download) && network {
+    if stage == FailureStage::Download && network {
         return UpdateCode::Network;
     }
     match stage {
-        FailureStage::Feed | FailureStage::Download => UpdateCode::Other,
+        FailureStage::Download => UpdateCode::Other,
         FailureStage::Staging => UpdateCode::Stage,
         FailureStage::Start => UpdateCode::StartFailed,
     }

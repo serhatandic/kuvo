@@ -1112,8 +1112,6 @@ impl Updater {
                             }
                             let at = kuvo_store::now_ms();
                             let round = at.to_string();
-                            let code = update_status::failure_code(&error, update_status::FailureStage::Feed);
-                            let _ = update_status::note_failure(home, at, None, None, code);
                             let _ = update_status::note_check(
                                 home,
                                 None,
