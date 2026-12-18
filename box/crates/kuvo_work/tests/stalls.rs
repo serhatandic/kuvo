@@ -28,7 +28,7 @@ use kuvo_work::{
     work::{
         Work, WorkSettings,
         stalls::{
-            ALMOST_NO_CPU_PERCENT, MIN_SAMPLE_GAP, NO_OUTPUT_STALL, ProcessProbe,
+            ALMOST_NO_CPU_PERCENT, IDLE_COMMAND_STALL, MIN_SAMPLE_GAP, NO_OUTPUT_STALL, ProcessProbe,
             SILENT_TURN, STOP_SETTLE,
         },
         watch::tools::Said,
@@ -354,11 +354,12 @@ async fn fixture(probe: Option<Arc<dyn ProcessProbe>>) -> Fixture {
 }
 
 /// A holder whose agent process (`agent`) runs `session` alone, as Claude Code's or Cursor's does.
-fn holder(home: &Path, session: &str, agent: u32) {
-    holder_record(home, &format!("{session}-{agent}"), agent, json!({ "session": session }));
+/// `started`: when its holder started the agent, as its process says.
+fn holder(home: &Path, session: &str, agent: u32, started: u64) {
+    holder_record(home, &format!("{session}-{agent}"), agent, started, json!({ "session": session }));
 }
 
-fn holder_record(home: &Path, name: &str, agent: u32, meta: Value) {
+fn holder_record(home: &Path, name: &str, agent: u32, started: u64, meta: Value) {
     let folder = home.join("run/agents/hold");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -366,7 +367,7 @@ fn holder_record(home: &Path, name: &str, agent: u32, meta: Value) {
         json!({
             "pid": agent + 100_000,
             "child": agent,
-            "started": 1_600_000_000_000u64,
+            "started": started,
             "meta": meta,
             "exited": null
         })
@@ -458,8 +459,8 @@ async fn a_silent_command_with_almost_no_cpu_wakes_its_overseer_once_with_its_fa
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_stuck", "Stuck one");
-    holder(home, "ses_stuck", 900);
     let t0 = 1_700_000_000_000u64;
+    holder(home, "ses_stuck", 900, t0 - 3_600_000);
     let command = "find /tmp -name needle";
     probe.set(command_tree(900, t0));
     let (source, _stopped) = TestCommand::new("searching...\n");
@@ -503,8 +504,8 @@ async fn a_busy_long_build_that_prints_output_is_never_flagged_for_silence() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_build", "Long build");
-    holder(home, "ses_build", 800);
     let t0 = 1_700_100_000_000u64;
+    holder(home, "ses_build", 800, t0 - 3_600_000);
     probe.set(command_tree(800, t0));
     let (source, _stopped) = TestCommand::new("compiling crate\n");
     add_foreground(&fixture, "ses_build", "cargo test --workspace", &source, t0);
@@ -525,8 +526,8 @@ async fn a_busy_command_with_no_output_is_not_flagged_while_it_uses_cpu() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_quiet_build", "Quiet build");
-    holder(home, "ses_quiet_build", 700);
     let t0 = 1_700_200_000_000u64;
+    holder(home, "ses_quiet_build", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::named("", 701, None);
     add_foreground(&fixture, "ses_quiet_build", "make -j8", &source, t0);
@@ -546,8 +547,8 @@ async fn a_busy_command_is_never_flagged_however_long_it_runs() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_long", "Long command");
-    holder(home, "ses_long", 600);
     let t0 = 1_700_300_000_000u64;
+    holder(home, "ses_long", 600, t0 - 3_600_000);
     probe.set(command_tree(600, t0));
     let (source, _stopped) = TestCommand::new("still going\n");
     add_foreground(&fixture, "ses_long", "cargo build --release", &source, t0);
@@ -651,7 +652,8 @@ async fn the_stop_tool_ends_only_the_stuck_command_while_the_session_continues()
     let home = fixture._home.path();
     led(&fixture, "ses_stuck", "Stuck one");
     // (This test's own process stands in for the agent running the conversation.)
-    holder(home, "ses_stuck", std::process::id());
+    let own = kuvo_os::process::process_table().unwrap().into_iter().find(|row| row.pid == std::process::id());
+    holder(home, "ses_stuck", std::process::id(), own.and_then(|row| row.started_ms).unwrap());
     let started = now_ms_u64().saturating_sub(10 * MIN + 30_000);
     let unique = format!("sleep 41.7 && echo kuvo-stall-test-{}", std::process::id());
     let mut child = std::process::Command::new("/bin/sh").arg("-c").arg(&unique).spawn().unwrap();
@@ -702,8 +704,8 @@ async fn a_command_is_its_agents_one_new_process_whatever_that_process_runs() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_origin", "Origin");
-    holder(home, "ses_origin", 900);
     let t0 = 1_700_600_000_000u64;
+    holder(home, "ses_origin", 900, t0 - 3_600_000);
     probe.set(vec![
         proc(900, 1, t0 - 3_600_000, 0),
         proc(905, 900, t0 - 3_000_000, 0), // a tool server started long before
@@ -737,9 +739,9 @@ async fn two_sessions_running_the_same_command_stop_only_their_own_tree() {
     fixture.agent.add_session("ses_b", "Second", Some("ses_lead"));
     fixture.agent.add_session("ses_lead", "Lead", None);
     fixture.agent.set_running(&["ses_a", "ses_b"]);
-    holder(home, "ses_a", 900);
-    holder(home, "ses_b", 950);
     let t0 = 1_700_700_000_000u64;
+    holder(home, "ses_a", 900, t0 - 3_600_000);
+    holder(home, "ses_b", 950, t0 - 3_600_000);
     let mut rows = command_tree(900, t0);
     rows.extend(command_tree(950, t0));
     probe.set(rows);
@@ -823,6 +825,7 @@ async fn a_command_under_a_shared_server_is_never_stopped() {
         home,
         "codex",
         700,
+        1_600_000_000_000,
         json!({
             "provider": "codex@x", "fence": "", "fenced": false,
             "turns": {
@@ -860,8 +863,8 @@ async fn a_command_its_agent_reports_no_output_for_is_not_flagged_for_silence() 
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_quiet", "Quiet");
-    holder(home, "ses_quiet", 700);
     let t0 = 1_701_000_000_000u64;
+    holder(home, "ses_quiet", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     // (Its agent tells its output only at the end: nothing seen yet says nothing of it.)
     let (source, _stopped) = TestCommand::new("");
@@ -878,8 +881,8 @@ async fn a_busy_sample_in_the_last_five_minutes_keeps_the_stall_cleared() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_quiet", "Quiet");
-    holder(home, "ses_quiet", 700);
     let t0 = 1_701_100_000_000u64;
+    holder(home, "ses_quiet", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::new("compiling\n");
     add_foreground(&fixture, "ses_quiet", "cargo build", &source, t0);
@@ -902,8 +905,8 @@ async fn samples_taken_less_than_ten_seconds_apart_are_skipped() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_stuck", "Stuck");
-    holder(home, "ses_stuck", 700);
     let t0 = 1_701_200_000_000u64;
+    holder(home, "ses_stuck", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::new("searching\n");
     add_foreground(&fixture, "ses_stuck", "find /", &source, t0);
@@ -938,21 +941,139 @@ async fn a_silent_turn_with_an_open_tool_call_is_not_flagged_until_it_ends() {
     assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
 }
 
+/// A task, or a command its agent waits on, at work for long: no silence while it works, and none
+/// the moment it ends; the quiet counts from its end.
 #[tokio::test]
-async fn a_silent_turn_with_a_task_or_subagent_at_work_is_not_flagged() {
+async fn a_silent_turn_with_a_task_or_command_at_work_is_not_flagged_until_long_after_it_ends() {
     let fixture = fixture(None).await;
     let home = fixture._home.path();
     led(&fixture, "ses_silent", "Waiting task");
     let t0 = 1_701_400_000_000u64;
+    let stalls = fixture.work.stalls();
     fixture.background.set_tasks("ses_silent", vec![Helper { id: "task1".into(), since: t0, order: None }]);
-    fixture.work.stalls().check_at(t0).await;
+    stalls.check_at(t0).await;
     let later = t0 + ms(SILENT_TURN) + MIN;
-    fixture.work.stalls().check_at(later).await;
+    stalls.check_at(later).await;
     assert_eq!(stalls_file(home).get("ses_silent"), None);
     fixture.background.set_tasks("ses_silent", Vec::new());
-    fixture.work.stalls().check_at(later).await;
+    stalls.check_at(later + 15_000).await;
+    assert_eq!(stalls_file(home).get("ses_silent"), None, "the task just ended");
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    stalls.check_at(later + ms(SILENT_TURN) + MIN).await;
     assert_eq!(stalls_file(home)["ses_silent"]["reason"], "silent");
     assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+
+    // A command its agent waited on for fifteen quiet minutes, just ended: not silence either.
+    led(&fixture, "ses_cmd", "Waiting command");
+    let t1 = later + 2 * ms(SILENT_TURN);
+    let (source, _stopped) = TestCommand::new("");
+    let id = add_foreground(&fixture, "ses_cmd", "sleep 900", &source, t1);
+    stalls.check_at(t1).await;
+    stalls.check_at(t1 + 15 * MIN).await;
+    fixture.background.end(&id, Some(0));
+    stalls.check_at(t1 + 15 * MIN + 15_000).await;
+    assert_eq!(stalls_file(home).get("ses_cmd"), None, "the command just ended");
+}
+
+/// A follow-up turn (a bot's periodic wake-up, say) starting long after the last one: its quiet
+/// counts from its own start, not the earlier turn's activity.
+#[tokio::test]
+async fn a_follow_up_turn_counts_its_quiet_from_its_own_start() {
+    let fixture = fixture(None).await;
+    let home = fixture._home.path();
+    led(&fixture, "ses_bot", "Daily check");
+    let t0 = 1_702_100_000_000u64;
+    let stalls = fixture.work.stalls();
+    stalls.check_at(t0).await;
+    stalls.note_event("ses_bot", "session.step.ended", t0 + MIN);
+    stalls.note_streamed("ses_bot", t0 + 2 * MIN);
+    stalls.check_at(t0 + 2 * MIN).await;
+    fixture.agent.set_running(&[]);
+    stalls.check_at(t0 + 3 * MIN).await;
+    // Thirty minutes later the next turn starts: its own events haven't come yet.
+    let next = t0 + 33 * MIN;
+    fixture.agent.set_running(&["ses_bot"]);
+    stalls.check_at(next).await;
+    assert_eq!(stalls_file(home).get("ses_bot"), None, "silent at its first second");
+    stalls.check_at(next + 5 * MIN).await;
+    assert_eq!(stalls_file(home).get("ses_bot"), None);
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    stalls.check_at(next + ms(SILENT_TURN) + MIN).await;
+    assert_eq!(stalls_file(home)["ses_bot"]["reason"], "silent");
+}
+
+/// The notice history the box tells its clients of is the one stalls are told into.
+#[tokio::test]
+async fn a_stall_told_to_the_user_reaches_the_notices_clients_follow() {
+    let mut fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    let home = fixture._home.path().to_owned();
+    let pushed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let notices = kuvo_work::notices::Notices::new(&home);
+    let count = pushed.clone();
+    notices.attach_told(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    fixture.work = fixture.work.clone().with_notices(notices);
+    fixture.agent.add_session("ses_user", "User work", None);
+    fixture.agent.set_running(&["ses_user"]);
+    let t0 = 1_702_200_000_000u64;
+    fixture.work.stalls().check_at(t0).await;
+    fixture.work.stalls().check_at(t0 + ms(SILENT_TURN) + MIN).await;
+    assert_eq!(pushed.load(Ordering::SeqCst), 1, "its clients are told of it as it's made");
+}
+
+/// One told long ago and gone, returning later on the same session, is news again: its overseer is
+/// woken a second time.
+#[tokio::test]
+async fn a_second_stall_on_the_same_session_wakes_its_overseer_again() {
+    let fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    led(&fixture, "ses_again", "Again");
+    let t0 = 1_702_300_000_000u64;
+    let stalls = fixture.work.stalls();
+    stalls.check_at(t0).await;
+    stalls.check_at(t0 + 11 * MIN).await;
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+    // Busy for well over an hour, then quiet again.
+    let mut at = t0 + 11 * MIN;
+    while at < t0 + 90 * MIN {
+        at += 5 * MIN;
+        stalls.note_event("ses_again", "session.step.ended", at);
+        stalls.check_at(at).await;
+    }
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+    stalls.check_at(at + 11 * MIN).await;
+    assert_eq!(stalls_file(fixture._home.path())["ses_again"]["reason"], "silent");
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 2, "the new stall wakes it again");
+}
+
+/// Claude Code tells a command's output only when it ends; its processes are its own agent's new
+/// child. Idle for half an hour, it's noticed: on the row as quiet, not stuck, and its overseer told.
+#[tokio::test]
+async fn a_command_whose_output_is_unseen_is_noticed_after_a_long_idle_stretch() {
+    let probe = FakeProcesses::new(Vec::new());
+    let fixture = fixture(Some(probe.clone())).await;
+    let home = fixture._home.path();
+    led(&fixture, "ses_claude", "Hung command");
+    let t0 = 1_702_400_000_000u64;
+    holder(home, "ses_claude", 700, t0 - 3_600_000);
+    probe.set(command_tree(700, t0));
+    let (source, _stopped) = TestCommand::new("");
+    add_foreground(&fixture, "ses_claude", "npm install", &source, t0);
+    let mut at = t0;
+    while at < t0 + ms(IDLE_COMMAND_STALL) - MIN {
+        fixture.work.stalls().check_at(at).await;
+        assert_eq!(stalls_file(home).get("ses_claude"), None, "{} min", (at - t0) / MIN);
+        at += 5 * MIN;
+    }
+    fixture.work.stalls().check_at(t0 + ms(IDLE_COMMAND_STALL) + MIN).await;
+    let visible = stalls_file(home);
+    assert_eq!(visible["ses_claude"]["reason"], "noOutput", "{visible}");
+    assert_eq!(visible["ses_claude"]["warning"], false, "{visible}");
+    let texts = texts(&fixture.agent.prompts_for("ses_lead"));
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    for part in ["may be stuck", "doesn't show what it prints", "call stop_command"] {
+        assert!(texts[0].contains(part), "{part:?} missing from {}", texts[0]);
+    }
 }
 
 #[tokio::test]
@@ -962,8 +1083,8 @@ async fn a_stall_that_clears_and_returns_does_not_repeat_its_notice() {
     let home = fixture._home.path();
     fixture.agent.add_session("ses_user", "User work", None);
     fixture.agent.set_running(&["ses_user"]);
-    holder(home, "ses_user", 700);
     let t0 = 1_701_500_000_000u64;
+    holder(home, "ses_user", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::new("running\n");
     add_foreground(&fixture, "ses_user", "cargo test", &source, t0);
@@ -988,8 +1109,8 @@ async fn the_stop_tool_says_so_when_nothing_was_stopped() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_stuck", "Stuck");
-    holder(home, "ses_stuck", 700);
     let t0 = 1_701_600_000_000u64;
+    holder(home, "ses_stuck", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::new("working\n");
     let id = add_foreground(&fixture, "ses_stuck", "make", &source, t0);
@@ -1024,8 +1145,8 @@ async fn a_command_still_listed_after_its_stop_is_flagged_again() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_stuck", "Stuck");
-    holder(home, "ses_stuck", 700);
     let t0 = 1_701_700_000_000u64;
+    holder(home, "ses_stuck", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::new("working\n");
     let id = add_foreground(&fixture, "ses_stuck", "make", &source, t0);
@@ -1055,8 +1176,8 @@ async fn time_asleep_counts_toward_no_stall() {
     let fixture = fixture(Some(probe.clone())).await;
     let home = fixture._home.path();
     led(&fixture, "ses_wait", "Wait");
-    holder(home, "ses_wait", 700);
     let t0 = 1_701_800_000_000u64;
+    holder(home, "ses_wait", 700, t0 - 3_600_000);
     probe.set(command_tree(700, t0));
     let (source, _stopped) = TestCommand::new("waiting for the lock\n");
     add_foreground(&fixture, "ses_wait", "flock /tmp/x true", &source, t0);

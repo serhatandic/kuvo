@@ -7,8 +7,9 @@
 //! A command's processes are only ever taken from its agent's own record: the process its agent
 //! names for it (OpenCode's shell), or the one process started since it by an agent process that
 //! runs this conversation alone (Claude Code, Cursor). Where neither says for sure (an app-server
-//! shared by several conversations), the stall is still reported but its CPU is unknown and
-//! `stop_command` refuses rather than risk another conversation's command.
+//! shared by several conversations: Codex, ACP agents), its CPU is unknown, so only the agent
+//! producing nothing is noticed, never the command, and `stop_command` refuses rather than risk
+//! another conversation's command.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -29,6 +30,9 @@ use crate::notices::{Notice, Notices};
 
 /// A command with no new output for this long, using little CPU, is stalled.
 pub const NO_OUTPUT_STALL: Duration = Duration::from_secs(10 * 60);
+/// A command whose output its agent doesn't tell while it runs (Claude Code's), using almost no
+/// CPU for this long, may be stalled.
+pub const IDLE_COMMAND_STALL: Duration = Duration::from_secs(30 * 60);
 /// Across its process tree, this much CPU (percent of one core) is almost none.
 pub const ALMOST_NO_CPU_PERCENT: f64 = 2.0;
 /// A turn producing no tokens or tool calls for this long, with no command running, is stalled.
@@ -277,13 +281,18 @@ fn attribute(
             "more than one agent process runs this conversation"
         });
     };
-    let Some(agent) = table.get(holder.agent).filter(|row| {
-        row.started_ms
-            .zip(holder.started)
-            .is_none_or(|(started, held)| started + STARTED_SLACK_MS >= held)
-    }) else {
+    let Some(agent) = table.get(holder.agent) else {
         return Origin::Unsure("its agent's process isn't running");
     };
+    // (Its holder notes when it started the agent: a process on that PID started at another time
+    // is another process, its PID reused.)
+    let same_agent = agent
+        .started_ms
+        .zip(holder.started)
+        .is_some_and(|(started, held)| started.abs_diff(held) <= STARTED_SLACK_MS);
+    if !same_agent {
+        return Origin::Unsure("its agent's process can't be told from another on the same number");
+    }
     if others.iter().any(|other| {
         other.running
             && other.session == command.session
@@ -587,6 +596,8 @@ struct Due {
     cpu_percent: Option<f64>,
     /// Why Kuvo can't stop just this command, when it can't.
     unstoppable: Option<&'static str>,
+    /// Whether its agent tells what the command prints while it runs.
+    output_known: bool,
 }
 
 impl Stalls {
@@ -606,10 +617,21 @@ impl Stalls {
 
     /// Use another process source (tests).
     pub fn with_probe(self, probe: Arc<dyn ProcessProbe>) -> Self {
+        let notices = self.inner.notices.clone();
+        self.rebuilt(notices, probe)
+    }
+
+    /// Tell into this notice history (the one its clients are told of).
+    pub fn with_notices(self, notices: Notices) -> Self {
+        let probe = self.inner.probe.clone();
+        self.rebuilt(notices, probe)
+    }
+
+    fn rebuilt(self, notices: Notices, probe: Arc<dyn ProcessProbe>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 home: self.inner.home.clone(),
-                notices: self.inner.notices.clone(),
+                notices,
                 engine: self.inner.engine.clone(),
                 background: self.inner.background.clone(),
                 probe,
@@ -931,8 +953,9 @@ impl Stalls {
                 let activity = tracker.activity.get(session);
                 let activity_at = activity.map(|activity| activity.at);
                 let open_tool = activity.is_some_and(SessionActivity::has_open_tool);
+                // (A turn's quiet counts from its start, never from an earlier turn's activity.)
                 let state = tracker.sessions.entry(session.clone()).or_insert_with(|| SessionState {
-                    last_activity: activity_at.unwrap_or(now),
+                    last_activity: now,
                     stall: None,
                 });
                 if let Some(at) = activity_at {
@@ -948,14 +971,13 @@ impl Stalls {
                         || !work.processes.is_empty()
                         || !work.commands.is_empty()
                 });
-                let quiet = now.saturating_sub(state.last_activity);
-                if subagent
-                    || has_command
-                    || asking.contains(session)
-                    || open_tool
-                    || has_work
-                    || quiet < SILENT_TURN.as_millis() as u64
-                {
+                // (Waiting on something is no silence: its quiet counts from when that ends.)
+                if subagent || has_command || asking.contains(session) || open_tool || has_work {
+                    state.last_activity = state.last_activity.max(now);
+                    state.stall = None;
+                    continue;
+                }
+                if now.saturating_sub(state.last_activity) < SILENT_TURN.as_millis() as u64 {
                     state.stall = None;
                     continue;
                 }
@@ -996,6 +1018,7 @@ impl Stalls {
                     output_total: command.map_or(0, |state| state.last_output_total),
                     cpu_ms: command.and_then(|state| state.cpu_ms),
                     cpu_percent: command.and_then(|state| state.cpu_percent),
+                    output_known: command.is_none_or(CommandState::output_known),
                     unstoppable: command.and_then(|state| match state.origin {
                         Origin::Sure(_) if !stall.after_stop => None,
                         Origin::Sure(_) => Some("its process has already been stopped"),
@@ -1051,7 +1074,8 @@ impl Stalls {
                 StallReason::NoOutput => format!("Quiet command in {title}"),
                 StallReason::Silent => format!("{title} is stuck with no activity"),
             };
-            let occurrence = format!("stall:{}:{}", notice.stall.key, notice.round);
+            // (Each stall has its own: one told before, then gone, is news again when it returns.)
+            let occurrence = format!("stall:{}:{}:{}", notice.stall.key, notice.stall.since, notice.round);
             let text = note_text(notice, title);
             if wake.deliver(&starter, &occurrence, &text, Some(&summary)).await.is_ok() {
                 return true;
@@ -1088,7 +1112,10 @@ impl Stalls {
             extra.insert("commandId".into(), json!(id));
         }
         self.inner.notices.tell(Notice {
-            title: format!("{title} is stuck"),
+            title: match (reason, notice.stall.after_stop) {
+                (StallReason::NoOutput, false) => format!("{title} has a quiet command"),
+                _ => format!("{title} is stuck"),
+            },
             subtitle: Some(subtitle.to_owned()),
             body: Some(body),
             category: "blocked".to_owned(),
@@ -1244,7 +1271,10 @@ fn command_stall(state: &CommandState, now: u64) -> Option<(StallReason, u64, bo
             .then(|| (reason.unwrap_or(StallReason::NoOutput), stopped_at, true));
     }
     let quiet = now.saturating_sub(state.last_output_at);
-    (state.output_known() && quiet >= NO_OUTPUT_STALL.as_millis() as u64 && state.low_cpu)
+    // (Where its output isn't told while it runs, only a long idle stretch of its own processes
+    // says it; CPU is low only where they are known.)
+    let enough = if state.output_known() { NO_OUTPUT_STALL } else { IDLE_COMMAND_STALL };
+    (quiet >= enough.as_millis() as u64 && state.low_cpu)
         .then_some((StallReason::NoOutput, state.last_output_at, false))
 }
 
@@ -1332,8 +1362,13 @@ fn note_text(notice: &Due, title: &str) -> String {
             "Session “{title}” (address {session}) is still stuck: Kuvo stopped its command's processes {minutes} min ago, but its agent still waits on the command.\nCommand: {command}\nCommand id: {id}\nCheck it with read_conversation; stop_session ends the session."
         );
     }
+    let quiet = if notice.output_known {
+        format!("its command has produced no new output for {minutes} min")
+    } else {
+        format!("its command has run for {minutes} min (its agent doesn't show what it prints until it ends)")
+    };
     let how = format!(
-        "its command has produced no new output for {minutes} min and its process tree has used little CPU over the last {} min. It may be a legitimate wait, for example on a slow download, a lock, or work it hands to another process (a container build, a remote shell, a build daemon), so check what it waits on before stopping it.",
+        "{quiet}, and its process tree has used little CPU over the last {} min. It may be a legitimate wait, for example on a slow download, a lock, or work it hands to another process (a container build, a remote shell, a build daemon), so check what it waits on before stopping it.",
         CPU_LOW_WINDOW.as_secs() / 60
     );
     let output = if notice.output.trim().is_empty() {
@@ -1351,7 +1386,7 @@ fn note_text(notice: &Due, title: &str) -> String {
         ),
     };
     format!(
-        "Session “{title}” (address {session}) is stuck: {how}\nCommand: {command}\nCommand id: {id}\nOutput so far ({total} bytes):\n{output}\nCPU so far: {cpu}.\n{act}",
+        "Session “{title}” (address {session}) may be stuck: {how}\nCommand: {command}\nCommand id: {id}\nOutput so far ({total} bytes):\n{output}\nCPU so far: {cpu}.\n{act}",
         total = notice.output_total,
     )
 }
@@ -1401,8 +1436,9 @@ mod tests {
         }
     }
 
-    fn holder(meta: Value, agent: u32) -> Holder {
-        Holder { alone_for: alone_for(&meta), agent, started: Some(0) }
+    /// A holder that started its agent `agent` at `started`.
+    fn holder(meta: Value, agent: u32, started: u64) -> Holder {
+        Holder { alone_for: alone_for(&meta), agent, started: Some(started) }
     }
 
     const T0: u64 = 1_700_000_000_000;
@@ -1431,7 +1467,7 @@ mod tests {
             row(902, 900, T0 + 300, Some(0)),
             row(903, 902, T0 + 310, Some(0)),
         ]);
-        let holders = [holder(json!({"session": "ses_a", "turns": {"main": {"session": "ses_a"}}}), 900)];
+        let holders = [holder(json!({"session": "ses_a", "turns": {"main": {"session": "ses_a"}}}), 900, T0 - 60_000)];
         let ours = command("c1", "ses_a", T0);
         assert_eq!(
             attribute(&ours, &CommandProcess::default(), &[], &holders, &table),
@@ -1456,6 +1492,37 @@ mod tests {
         ));
     }
 
+    /// The agent's PID now belongs to a process started long after its holder started the agent
+    /// (the agent ended, its number was reused): that process's new child is never the command.
+    /// Nor where the system won't say when the process on it started.
+    #[test]
+    fn a_reused_agent_pid_gives_no_process() {
+        let meta = json!({"session": "ses_a", "turns": {"main": {"session": "ses_a"}}});
+        let ours = command("c1", "ses_a", T0);
+        let reused = Table::new(vec![
+            row(900, 1, T0 - 600_000, Some(0)),
+            row(902, 900, T0 + 300, Some(0)),
+        ]);
+        let held_long_before = [holder(meta.clone(), 900, T0 - 7_200_000)];
+        assert!(matches!(
+            attribute(&ours, &CommandProcess::default(), &[], &held_long_before, &reused),
+            Origin::Unsure(_)
+        ));
+        let mut unknown = row(900, 1, T0 - 600_000, Some(0));
+        unknown.started_ms = None;
+        let unknown = Table::new(vec![unknown, row(902, 900, T0 + 300, Some(0))]);
+        let held = [holder(meta.clone(), 900, T0 - 600_000)];
+        assert!(matches!(
+            attribute(&ours, &CommandProcess::default(), &[], &held, &unknown),
+            Origin::Unsure(_)
+        ));
+        // The agent it started is still on it: its new child is the command.
+        assert_eq!(
+            attribute(&ours, &CommandProcess::default(), &[], &held, &reused),
+            Origin::Sure(vec![902])
+        );
+    }
+
     /// A shared app-server's holder (Codex-shaped: its turns name two conversations) gives
     /// neither conversation a process, even its new children.
     #[test]
@@ -1468,7 +1535,7 @@ mod tests {
             "provider": "codex@x", "fence": "", "fenced": false,
             "turns": { "thr_a": {"session": "ses_a", "turn": "t1"}, "thr_b": {"session": "ses_b", "turn": "t2"} }
         });
-        let holders = [holder(codex.clone(), 700)];
+        let holders = [holder(codex.clone(), 700, T0 - 60_000)];
         for session in ["ses_a", "ses_b"] {
             let ours = command("c1", session, T0);
             assert!(matches!(

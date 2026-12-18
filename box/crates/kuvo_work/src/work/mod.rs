@@ -138,6 +138,7 @@ impl Work {
 
     /// The same notice history other parts of the box (the daily skill check) tell into.
     pub fn with_notices(mut self, notices: crate::notices::Notices) -> Self {
+        self.stalls = self.stalls.clone().with_notices(notices.clone());
         self.notices = notices;
         self
     }
