@@ -222,6 +222,24 @@ pub(crate) fn rows(files: &Files) -> Result<Vec<Outgoing>, Error> {
     Ok(rows)
 }
 
+/// Whether an outbox file is only this computer's report of its Chief traces naming no Chief:
+/// every computer files one as it starts, so it isn't work of its own (it reports again into a
+/// setup it joins). Anything unreadable counts as work.
+pub(crate) fn traceless_report(files: &Files, name: &str) -> bool {
+    let Some(operation) = name.strip_suffix(".json").filter(|id| safe_token(id, 43, 43)) else {
+        return false;
+    };
+    let Ok(Some(row)) = read_outgoing(files, operation) else {
+        return false;
+    };
+    row.reference.kind == SharedKind::SetupPrimaryBotReports
+        && row.queued_edit.as_ref().is_none_or(|queued| {
+            queued.edit.fields.as_ref().is_some_and(|fields| {
+                crate::actor::primary_bot::traceless(&Value::Object(fields.clone()))
+            })
+        })
+}
+
 impl Outgoing {
     pub fn stage(
         files: &Files,

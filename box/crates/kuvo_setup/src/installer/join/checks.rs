@@ -253,11 +253,11 @@ pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool,
         "run/owned-data/edit-outbox",
         "data/opencode/storage/session",
     ] {
-        if files
-            .names(directory)?
-            .iter()
-            .any(|name| name != ".DS_Store")
-        {
+        if files.names(directory)?.iter().any(|name| {
+            name != ".DS_Store"
+                && !(directory == "run/owned-data/edit-outbox"
+                    && crate::edits::traceless_report(files, name))
+        }) {
             return Ok(true);
         }
     }
@@ -346,9 +346,16 @@ pub(super) fn bootstrap_only(link: &Link) -> bool {
     let Ok(roster) = link.member_list() else {
         return false;
     };
+    // (A computer reports its Chief traces into the setup as it starts: with none, that report
+    // and its outcome are no more setup data than the roster is.)
+    let reports = SharedKind::SetupPrimaryBotReports;
+    let own_reports = link
+        .shared
+        .get(&reports)
+        .is_some_and(|entry| crate::actor::primary_bot::traceless(&entry.value));
     setup.role == Role::Primary
-        && link.shared_outcomes.is_empty()
-        && link.shared.len() == 1
+        && link.shared_outcomes.values().all(|outcome| own_reports && outcome.kind == reports)
+        && link.shared.len() == 1 + usize::from(own_reports)
         && link
             .shared
             .get(&SharedKind::MembershipAndAccess)
