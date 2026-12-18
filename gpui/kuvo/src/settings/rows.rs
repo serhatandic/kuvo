@@ -439,6 +439,8 @@ pub enum Leading {
     Icon(IconName),
     /// A bot, by its face.
     Face { bot: String, look: kuvo_box::areas::Look },
+    /// A person or key in a quiet round disc: a signed-in account's glyph.
+    Disc(IconName),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -446,6 +448,8 @@ pub enum AccountLayout {
     Banner,
     Program(Option<Box<kuvo_box::settings_pages::UpdateDetails>>),
     SignIn,
+    /// A healthy signed-in row: a person or key disc before its name, and a quiet chip after it.
+    SignedIn { glyph: IconName, chip: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -171,11 +171,6 @@ impl Engine {
         self.state.subscribe()
     }
 
-    /// Any conversation's queue as it changes.
-    pub fn queue_changes(&self) -> watch::Receiver<u64> {
-        self.queues.changes()
-    }
-
     pub async fn state(&self) -> State {
         if self.stopped_intentionally().await {
             State::Stopped

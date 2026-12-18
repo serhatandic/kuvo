@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, actions, div,
+    AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::accounts::said;
@@ -21,6 +21,7 @@ use kuvo_ui::{
     menu::Tooltip,
     small::{LoadingLabel, spinner},
     theme::{radius, space},
+    TextField, TextFieldEvent,
 };
 
 use super::marks::{label_chip, status_mark};
@@ -44,20 +45,15 @@ pub(super) const TWO_COLUMNS: f32 = 980.;
 /// Where both columns start under the page's buttons: its title's first line and "Properties" level.
 const COLUMNS_TOP: gpui::Pixels = space::S2;
 
-/// The page's own state, beside the title and description fields it shares with New Item.
+/// The page's own state; its title and description are the item's own ([`ItemWords`]).
 #[derive(Default)]
 pub(super) struct Page {
     /// The list it was opened from, in that list's order: what Up and Down walk.
     pub walk: Vec<String>,
-    /// The item the fields were filled for.
+    /// The item the page was made for.
     pub filled: Option<String>,
-    /// Which field has the keyboard, and the item as it was when the writing began (`updated.at`).
-    pub writing: Option<(Spot, f64)>,
-    pub editing_body: bool,
-    /// A save refused because the item changed meanwhile: which field's words are kept.
-    pub meanwhile: Option<Spot>,
-    /// Which field's words are on their way to be saved, or couldn't be: they stay in it.
-    pub held: Option<Spot>,
+    /// Which of its fields has the keyboard.
+    pub writing: Option<Spot>,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
     /// Comments being sent, by their box ("comment", or a reply's key).
@@ -78,6 +74,164 @@ pub(super) struct Page {
 pub enum Spot {
     Title,
     Body,
+}
+
+impl Spot {
+    fn at(self) -> usize {
+        self as usize
+    }
+
+    fn other(self) -> Spot {
+        match self {
+            Spot::Title => Spot::Body,
+            Spot::Body => Spot::Title,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Spot::Title => "title",
+            Spot::Body => "body",
+        }
+    }
+}
+
+/// One item's title and description as written on its page, in fields of its own: what's written
+/// in them stays with that item, never another's or New Item's, and is kept while it isn't saved
+/// (on disk too, [`crate::unsent`], so a restart keeps it). A save's answer comes back to them.
+pub(super) struct ItemWords {
+    pub title: Entity<TextField>,
+    pub composer: Entity<Composer>,
+    pub body: Entity<TextField>,
+    /// The description is open to write in.
+    pub editing_body: bool,
+    /// Each field's words, by [`Spot`].
+    spots: [Unsaved; 2],
+    /// A title not saved, put aside while the item can't be written: its own title shows then.
+    parked: Option<String>,
+    /// How many files the description held when last noted: a change of them is the person's.
+    files: usize,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// What's become of a field's words.
+#[derive(Default)]
+struct Unsaved {
+    /// They're the person's, not what the item says: kept until they're saved.
+    kept: bool,
+    /// The item as it was when they were taken up (`updated.at`): saved over that.
+    since: Option<f64>,
+    held: Option<Held>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Held {
+    /// On their way to be saved.
+    Saving,
+    /// To be saved once the other field's save answers.
+    Waiting,
+    /// Refused: the item changed meanwhile.
+    Meanwhile,
+    /// Not saved, and why.
+    Failed(String),
+}
+
+impl ItemWords {
+    fn new(id: &str, client: kuvo_box::BoxClient, cx: &mut Context<QueueView>) -> ItemWords {
+        let title = cx.new(|cx| TextField::new(cx).bare().title().multi_line(1, 4).submits_on_enter(true).placeholder("Item title"));
+        let composer = cx.new(|cx| Composer::item(client, cx));
+        let body = composer.read(cx).field().clone();
+        let (at_title, at_body, at_files, at_body_kept) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+        let subscriptions = vec![
+            cx.subscribe(&title, move |this: &mut QueueView, _, event: &TextFieldEvent, cx| match event {
+                // Return in the title goes on to the description; ⌘↩ saves.
+                TextFieldEvent::Submit(_) => {
+                    this.wants_focus = this.pages.get(&at_title).map(|words| words.body.focus_handle(cx));
+                    cx.notify();
+                }
+                TextFieldEvent::Cancel => this.close_sheet(cx),
+                TextFieldEvent::Changed => this.note_words(&at_title, Spot::Title, cx),
+            }),
+            cx.subscribe(&body, move |this: &mut QueueView, field, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Cancel => this.close_sheet(cx),
+                TextFieldEvent::Changed => {
+                    this.note_words(&at_body, Spot::Body, cx);
+                    this.refresh_draft_mentions(&field, cx);
+                }
+                TextFieldEvent::Submit(_) => {}
+            }),
+            cx.observe(&composer, move |this: &mut QueueView, composer, cx| {
+                // (Files added or taken off are written; anything else it redraws isn't.)
+                let count = composer.read(cx).item_attachments().count();
+                if let Some(words) = this.pages.get_mut(&at_files)
+                    && words.files != count
+                {
+                    words.files = count;
+                    this.note_words(&at_files, Spot::Body, cx);
+                }
+                cx.notify();
+            }),
+        ];
+        let mut words = ItemWords { title, composer, body, editing_body: false, spots: Default::default(), parked: None, files: 0, _subscriptions: subscriptions };
+        // What was written and not saved before the app restarted (or this window closed).
+        for spot in [Spot::Title, Spot::Body] {
+            let Some((since, kept)) = crate::unsent::words_under(&kept_key(&at_body_kept, spot), cx) else { continue };
+            let field = words.field(spot).clone();
+            field.update(cx, |field, cx| field.set_text(kept, cx));
+            words.spots[spot.at()] = Unsaved { kept: true, since: since.parse().ok(), held: None };
+            words.editing_body |= spot == Spot::Body;
+        }
+        words
+    }
+
+    fn field(&self, spot: Spot) -> &Entity<TextField> {
+        match spot {
+            Spot::Title => &self.title,
+            Spot::Body => &self.body,
+        }
+    }
+
+    /// Whether anything in them isn't the item's: words kept, on their way or refused, or the
+    /// description open to write in.
+    fn holds(&self) -> bool {
+        self.editing_body || self.parked.is_some() || self.spots.iter().any(|spot| spot.kept || spot.held.is_some())
+    }
+
+    fn meanwhile(&self, spot: Spot) -> bool {
+        self.spots[spot.at()].held == Some(Held::Meanwhile)
+    }
+
+    /// Whether a field's words are on their way to be saved, or wait to go.
+    fn saving(&self, spot: Spot) -> bool {
+        matches!(self.spots[spot.at()].held, Some(Held::Saving | Held::Waiting))
+    }
+
+    /// Why its words couldn't be saved, where one couldn't.
+    fn failed(&self) -> Option<String> {
+        self.spots.iter().find_map(|spot| match &spot.held {
+            Some(Held::Failed(why)) => Some(why.clone()),
+            _ => None,
+        })
+    }
+}
+
+/// Where an item's field's words are kept on disk: under this, then the moment they were written over.
+fn kept_key(id: &str, spot: Spot) -> String {
+    format!("work-item:{id}:{}@", spot.name())
+}
+
+/// Keeps a field's words on disk (none: they're the item's, or saved).
+fn keep_on_disk(id: &str, spot: Spot, since: Option<f64>, words: Option<&str>, cx: &mut gpui::App) {
+    let key = kept_key(id, spot);
+    crate::unsent::forget_words(&key, |_| false, cx);
+    if let Some(words) = words {
+        crate::unsent::keep_words(format!("{key}{}", since.map(|at| at.to_string()).unwrap_or_default()), words, cx);
+    }
+}
+
+/// Whether an item may be written from here, as its box says.
+fn writable(whole: &Whole) -> bool {
+    whole.item.can.edit && !whole.told
 }
 
 /// One line of an item's activity: something that happened, or a comment with its replies.
@@ -171,7 +325,24 @@ impl QueueView {
 
     // MARK: Writing in place
 
-    /// Fills the title and description from the item shown, where they aren't being written.
+    /// The shown item's title and description fields, where its page is what's written in now
+    /// (not New Item's sheet over it).
+    pub(super) fn page_words(&self) -> Option<&ItemWords> {
+        let Shown::Item(id) = &self.shown else { return None };
+        if self.sheet == Some(super::Sheet::New) && self.return_to_draft.is_none() { return None; }
+        self.pages.get(id)
+    }
+
+    /// The description being written now, and its files: the item page's, or New Item's.
+    pub(super) fn description(&self) -> (Entity<TextField>, Entity<Composer>) {
+        match self.page_words() {
+            Some(words) => (words.body.clone(), words.composer.clone()),
+            None => (self.body.clone(), self.body_composer.clone()),
+        }
+    }
+
+    /// Fills the title and description from the item shown, where they hold nothing of the
+    /// person's: its own fields, made as it's first shown, with anything kept for it in them.
     pub(super) fn fill_page(&mut self, cx: &mut Context<Self>) {
         let Shown::Item(id) = self.shown.clone() else { return };
         let new = self.page.filled.as_deref() != Some(&id);
@@ -185,53 +356,134 @@ impl QueueView {
                     composer.field().update(cx, |field, cx| field.set_text("", cx));
                 });
             }
+            // (Another item's fields go once nothing in them is the person's.)
+            self.pages.retain(|each, words| *each == id || words.holds());
+            // Words of its own that couldn't be saved: why, said over its page again.
+            if let Some(why) = self.pages.get(&id).and_then(ItemWords::failed) {
+                self.problem = Some(why);
+            }
+        }
+        if !self.pages.contains_key(&id) {
+            let words = ItemWords::new(&id, self.client.clone(), cx);
+            self.pages.insert(id.clone(), words);
         }
         let title = self.item(&id).map(|item| item.title.clone());
-        let writing = self.page.writing.map(|(spot, _)| spot);
-        let (meanwhile, held) = (self.page.meanwhile, self.page.held);
-        let keeps = |spot: Spot| [writing, meanwhile, held].contains(&Some(spot));
-        if let Some(title) = title.filter(|_| !keeps(Spot::Title))
-            && self.title.read(cx).text() != title
-        {
-            self.title.update(cx, |field, cx| field.set_text(title, cx));
-        }
-        let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach));
-        if let Some((body, attach)) = whole.filter(|_| !keeps(Spot::Body)) {
-            if new || !self.page.editing_body {
-                self.body_composer.update(cx, |composer, cx| {
-                    composer.clear_attachments(cx);
-                    composer.set_attaching(attach, cx);
-                });
+        let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach, writable(whole)));
+        let writable = whole.as_ref().map(|(.., writable)| *writable);
+        let writing = self.page.writing;
+        let Some(words) = self.pages.get_mut(&id) else { return };
+        // The title: what the item says, unless it's the person's. One the item can't take now is
+        // put aside, its own shown, and comes back when it can.
+        let mut target = None;
+        if writable == Some(false) {
+            if words.spots[Spot::Title.at()].kept && words.parked.is_none() {
+                words.parked = Some(words.title.read(cx).text().to_owned());
             }
-            if self.body.read(cx).text() != body {
-                // (Opened to read, from its start: not scrolled to its end.)
-                self.body.update(cx, |field, cx| field.set_text_at_start(body, cx));
+            target = title.clone();
+        } else if writable == Some(true) && let Some(parked) = words.parked.take() {
+            target = Some(parked);
+        } else if writing != Some(Spot::Title) && !words.spots[Spot::Title.at()].kept {
+            target = title.clone();
+        }
+        if let Some(target) = target
+            && words.title.read(cx).text() != target
+        {
+            words.title.update(cx, |field, cx| field.set_text(target, cx));
+        }
+        let Some((body, attach, writable)) = whole else { return };
+        if words.composer.read(cx).item_attaching() != attach {
+            words.composer.update(cx, |composer, cx| composer.set_attaching(attach, cx));
+        }
+        if writing != Some(Spot::Body) && !words.spots[Spot::Body.at()].kept && words.body.read(cx).text() != body {
+            // (Opened to read, from its start: not scrolled to its end.)
+            words.body.update(cx, |field, cx| field.set_text_at_start(body.clone(), cx));
+        }
+        // Words kept that say what the item says now (saved by now, or written the same elsewhere)
+        // are the item's again.
+        if writable {
+            let saved = [title.unwrap_or_default(), body];
+            for spot in [Spot::Title, Spot::Body] {
+                let state = &words.spots[spot.at()];
+                let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
+                if state.kept && state.held.is_none() && writing != Some(spot) && !files && words.field(spot).read(cx).text().trim() == saved[spot.at()].trim() {
+                    words.spots[spot.at()] = Unsaved::default();
+                    keep_on_disk(&id, spot, None, None, cx);
+                }
             }
         }
     }
 
+    /// Notes whether a field of item `id` holds the person's words now, as it changes: kept (on
+    /// disk too) until they're saved. Only while its page is shown and it can be written: what's
+    /// put in it otherwise is the item's.
+    pub(super) fn note_words(&mut self, id: &str, spot: Spot, cx: &mut Context<Self>) {
+        let Some((saved, at)) = self.whole().filter(|whole| whole.item.id == id && writable(whole)).map(|whole| (match spot {
+            Spot::Title => whole.item.title.clone(),
+            Spot::Body => whole.body.clone(),
+        }, whole.item.updated.at)) else { return };
+        let Some(words) = self.pages.get_mut(id) else { return };
+        let text = words.field(spot).read(cx).text().to_owned();
+        let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
+        let kept = files || text.trim() != saved.trim();
+        let state = &mut words.spots[spot.at()];
+        if !kept && state.held.is_some() {
+            // (On its way, refused or not saved: what's become of it is still said.)
+            return;
+        }
+        state.kept = kept;
+        // (Words of the person's are always over the item as they saw it.)
+        if kept && state.since.is_none() {
+            state.since = Some(at);
+        }
+        let since = state.since;
+        keep_on_disk(id, spot, since, kept.then_some(text.as_str()), cx);
+    }
+
     /// Whether something on the page is being written, or a change to an item is on its way.
     pub(super) fn being_written(&self) -> bool {
-        self.page.writing.is_some() || self.page.editing_body || self.page.meanwhile.is_some() || self.page.held.is_some() || self.page.note_editing.is_some() || !self.busy.is_empty()
+        let words = self.whole().filter(|whole| writable(whole)).and_then(|whole| self.pages.get(&whole.item.id));
+        self.page.writing.is_some() || words.is_some_and(ItemWords::holds) || self.page.note_editing.is_some() || !self.busy.is_empty()
+    }
+
+    /// The page's line saying a save was refused as the item changed meanwhile, if it shows.
+    pub fn changed_meanwhile(&self) -> bool {
+        self.page_words().is_some_and(|words| words.meanwhile(Spot::Title) || words.meanwhile(Spot::Body))
     }
 
     /// Notes which field has the keyboard: one it leaves is saved.
     pub(super) fn follow_writing(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !matches!(self.shown, Shown::Item(_)) || self.sheet.is_some() { return; }
-        let now = if self.title.focus_handle(cx).is_focused(window) {
+        let Some(words) = self.page_words() else { return };
+        let now = if words.title.focus_handle(cx).is_focused(window) {
             Some(Spot::Title)
-        } else if self.body.focus_handle(cx).is_focused(window) {
+        } else if words.body.focus_handle(cx).is_focused(window) {
             Some(Spot::Body)
         } else {
             None
         };
-        let was = self.page.writing.map(|(spot, _)| spot);
+        let was = self.page.writing;
         // (A picture opened from the field isn't leaving it: the keyboard comes back when it closes.)
         if was == now || (now.is_none() && crate::image_viewer::is_open(window, cx)) { return; }
         if let Some(spot) = was {
             self.save_spot(spot, cx);
         }
-        self.page.writing = now.and_then(|spot| Some((spot, self.whole()?.item.updated.at)));
+        self.page.writing = now;
+        // New words are written over the item as it is now; kept ones over the item they were.
+        let at = self.whole().map(|whole| whole.item.updated.at);
+        if let (Some(spot), Some(at), Shown::Item(id)) = (now, at, &self.shown)
+            && let Some(state) = self.pages.get_mut(id).map(|words| &mut words.spots[spot.at()])
+            && !state.kept
+        {
+            state.since = Some(at);
+        }
+    }
+
+    /// The page is left (another item, the list, New Item): the field being written is saved, as
+    /// leaving it does. Its answer comes back to its own item.
+    pub(super) fn leave_writing(&mut self, cx: &mut Context<Self>) {
+        if let Some(spot) = self.page.writing.take() {
+            self.save_spot(spot, cx);
+        }
     }
 
     /// Scrolls the page down to its activity (for a shot of it).
@@ -244,105 +496,193 @@ impl QueueView {
     /// Begins writing the description in place, as a press on it does.
     pub fn write_body(&mut self, cx: &mut Context<Self>) {
         self.fill_page(cx);
-        if !self.whole().is_some_and(|whole| whole.item.can.edit && !whole.told) { return; }
-        self.page.editing_body = true;
-        self.wants_focus = Some(self.body.focus_handle(cx));
+        if !self.whole().is_some_and(writable) { return; }
+        let Some(words) = self.whole().map(|whole| whole.item.id.clone()).and_then(|id| self.pages.get_mut(&id)) else { return };
+        words.editing_body = true;
+        self.wants_focus = Some(words.body.focus_handle(cx));
         cx.notify();
     }
 
-    /// Saves what a field says, if it's changed, over the item as it was when the writing began.
+    /// Saves what a field says, if it's changed, over the item as it was when it was written.
     pub(super) fn save_spot(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let base = self.page.writing.filter(|(each, _)| *each == spot).map(|(_, at)| at);
-        self.save_written(spot, base, cx);
+        let since = self.page_words().and_then(|words| words.spots[spot.at()].since);
+        self.save_written(spot, since, cx);
     }
 
     /// Saves it over the item as it is now: what a "changed meanwhile" line offers.
-    pub(super) fn save_anyway(&mut self, cx: &mut Context<Self>) {
-        let Some(spot) = self.page.meanwhile else { return };
+    pub(super) fn save_anyway(&mut self, spot: Spot, cx: &mut Context<Self>) {
         let now = self.whole().map(|whole| whole.item.updated.at);
         self.save_written(spot, now, cx);
     }
 
+    /// Saves a field of the item shown over the item as it was at `base` (none: as it is).
     fn save_written(&mut self, spot: Spot, base: Option<f64>, cx: &mut Context<Self>) {
         let Some(whole) = self.whole().cloned() else { return };
-        if !whole.item.can.edit || whole.told { return; }
+        if !writable(&whole) { return; }
         let id = whole.item.id.clone();
+        let Some(words) = self.pages.get_mut(&id) else { return };
+        // (One on its way: what's written after it goes when it answers.)
+        if words.saving(spot) { return; }
+        let saved = match spot {
+            Spot::Title => whole.item.title.trim().to_owned(),
+            Spot::Body => whole.body.trim().to_owned(),
+        };
+        let text = words.field(spot).read(cx).text().trim().to_owned();
+        let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
+        if text == saved && !files {
+            // Nothing changed: the item's again, and a problem saving it is over.
+            words.spots[spot.at()] = Unsaved::default();
+            if spot == Spot::Body {
+                words.editing_body = false;
+            }
+            if words.failed().is_none() {
+                self.problem = None;
+            }
+            keep_on_disk(&id, spot, None, None, cx);
+            return;
+        }
+        let remote = whole.item.computer.is_some() || whole.told;
+        // (The other field's save on its way: this goes after it, over the item as it leaves it.)
+        if words.spots[spot.other().at()].held == Some(Held::Saving) {
+            words.spots[spot.at()] = Unsaved { kept: true, since: base, held: Some(Held::Waiting) };
+            if spot == Spot::Body {
+                words.editing_body = false;
+            }
+            return;
+        }
+        self.send_words(id, spot, base, remote, cx);
+    }
+
+    /// Sends what item `id`'s field says to its box, over the item as it was at `base`; what the
+    /// box answers comes back to that item and field, wherever the window is by then.
+    fn send_words(&mut self, id: String, spot: Spot, base: Option<f64>, remote: bool, cx: &mut Context<Self>) {
+        let Some(words) = self.pages.get_mut(&id) else { return };
+        let text = words.field(spot).read(cx).text().trim().to_owned();
         let mut change = ItemChange { if_updated: base, ..ItemChange::default() };
         let mut paths = Vec::new();
         match spot {
-            Spot::Title => {
-                let title = self.title.read(cx).text().trim().to_owned();
-                if title == whole.item.title.trim() {
-                    self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
-                    self.page.held = self.page.held.filter(|kept| *kept != spot);
-                    return;
-                }
-                change.title = Some(title);
-            }
+            Spot::Title => change.title = Some(text.clone()),
             Spot::Body => {
-                let files = self.body_composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect();
-                let (body, carried) = attachments::for_save(self.body.read(cx).text().trim(), files);
-                self.page.editing_body = self.page.meanwhile == Some(Spot::Body);
-                if body == whole.body.trim() && carried.is_empty() {
-                    self.page.editing_body = false;
-                    self.page.meanwhile = self.page.meanwhile.filter(|kept| *kept != spot);
-                    self.page.held = self.page.held.filter(|kept| *kept != spot);
-                    return;
-                }
+                let files = words.composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect();
+                let (body, carried) = attachments::for_save(&text, files);
                 change.body = Some(body);
                 paths = carried;
+                words.editing_body = false;
             }
         }
-        self.page.held = Some(spot);
+        words.spots[spot.at()].held = Some(Held::Saving);
         let saved = change.body.clone().filter(|_| paths.is_empty());
         let pasted = crate::pasted::folder(cx);
-        let remote = whole.item.computer.is_some() || whole.told;
         let guarded = base.is_some();
         self.busy.push(id.clone());
+        let asked = id.clone();
         self.run(
-            format!("write-{id}"),
+            // (Its own name: a save of the other field never takes this one's place.)
+            format!("write-{id}-{}", spot.name()),
             move |client| {
                 change.files = kuvo_box::parts::carried(&paths, client.here() && !remote, &|path| path.starts_with(&pasted)).map_err(kuvo_box::Error::BadAnswer)?;
-                client.change_work_item(&id, &change)
+                client.change_work_item(&asked, &change)
             },
-            move |this, answer, cx| {
-                this.busy.retain(|busy| busy != &whole.item.id);
-                match answer {
-                    Ok(item) => {
-                        this.page.meanwhile = None;
-                        this.page.held = None;
-                        if spot == Spot::Body {
-                            this.page.editing_body = false;
-                            this.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
-                        }
-                        // (Shown as saved until it's read again, not as it was.)
-                        if let (Some(body), Reading::Ready(shown)) = (saved, &mut this.whole)
-                            && shown.item.id == item.id
-                        {
-                            shown.body = body;
-                        }
-                        this.took(item, cx);
-                    }
-                    // Changed meanwhile: said in a line, and what was written stays to save again.
-                    Err(kuvo_box::Error::Refused(refusal)) if guarded && refusal.reason.as_deref() == Some("changed-meanwhile") => {
-                        this.page.meanwhile = Some(spot);
-                        this.page.held = None;
-                        if spot == Spot::Body {
-                            this.page.editing_body = true;
-                        }
-                        this.read_newest(cx);
-                    }
-                    // Not saved: why is said, and what was written stays in its field.
-                    Err(error) => {
-                        if spot == Spot::Body && this.page.held == Some(spot) {
-                            this.page.editing_body = true;
-                        }
-                        this.problem = Some(said(&error));
-                    }
-                }
-            },
+            move |this, answer, cx| this.words_answered(id, spot, base, text, saved, guarded, remote, answer, cx),
             cx,
         );
+    }
+
+    /// What the box answered a save of item `id`'s field (`sent`, over the item at `base`): it
+    /// touches that item's fields alone, and its page only where that's the one shown.
+    #[allow(clippy::too_many_arguments)]
+    fn words_answered(&mut self, id: String, spot: Spot, base: Option<f64>, sent: String, saved: Option<String>, guarded: bool, remote: bool, answer: kuvo_box::Result<Item>, cx: &mut Context<Self>) {
+        if let Some(at) = self.busy.iter().position(|busy| *busy == id) {
+            self.busy.remove(at);
+        }
+        let shown = self.shown == Shown::Item(id.clone());
+        let writing = shown && self.page.writing == Some(spot);
+        let Some(words) = self.pages.get_mut(&id) else {
+            if let Ok(item) = answer { self.took(item, cx); }
+            return;
+        };
+        let mut again = false;
+        match answer {
+            Ok(item) => {
+                // The other field's words, written over the item as this found it, are over the
+                // item as it left it: nothing else changed it between.
+                let other = &mut words.spots[spot.other().at()];
+                if base.is_some() && other.since == base {
+                    other.since = Some(item.updated.at);
+                    // (Kept on disk over it too, so a restart saves them over the same.)
+                    if other.kept {
+                        let (since, text) = (other.since, words.field(spot.other()).read(cx).text().to_owned());
+                        keep_on_disk(&id, spot.other(), since, Some(&text), cx);
+                    }
+                }
+                let more = words.field(spot).read(cx).text().trim() != sent;
+                let state = &mut words.spots[spot.at()];
+                state.held = None;
+                if more {
+                    // Written further meanwhile: that goes too, over the item as this left it.
+                    state.since = Some(item.updated.at);
+                    again = !writing;
+                    let (since, text) = (state.since, words.field(spot).read(cx).text().to_owned());
+                    keep_on_disk(&id, spot, since, Some(&text), cx);
+                } else {
+                    // Saved: the item's words now, and anything written next is over it as it is.
+                    *state = Unsaved { since: Some(item.updated.at), ..Unsaved::default() };
+                    if spot == Spot::Body {
+                        // (Its files are the item's now, and what it says of them comes as it's read
+                        // again: the field takes that. Taking them off here isn't writing.)
+                        words.files = 0;
+                        words.composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+                    }
+                    keep_on_disk(&id, spot, None, None, cx);
+                }
+                // (Its own problem is over with it.)
+                if shown && words.failed().is_none() {
+                    self.problem = None;
+                }
+                // (Shown as saved until it's read again, not as it was.)
+                if let (Some(body), Reading::Ready(shown)) = (saved, &mut self.whole)
+                    && shown.item.id == item.id
+                {
+                    shown.body = body;
+                }
+                let at = item.updated.at;
+                self.took(item, cx);
+                if again {
+                    self.send_words(id.clone(), spot, Some(at), remote, cx);
+                }
+            }
+            // Changed meanwhile: said in a line, and what was written stays to save again.
+            Err(kuvo_box::Error::Refused(refusal)) if guarded && refusal.reason.as_deref() == Some("changed-meanwhile") => {
+                words.spots[spot.at()].held = Some(Held::Meanwhile);
+                words.editing_body |= spot == Spot::Body;
+                if shown {
+                    self.read_newest(cx);
+                }
+            }
+            // Not saved: why is said over its page, and what was written stays in its field.
+            Err(error) => {
+                let why = said(&error);
+                words.spots[spot.at()].held = Some(Held::Failed(why.clone()));
+                words.editing_body |= spot == Spot::Body;
+                if shown {
+                    self.problem = Some(why);
+                }
+            }
+        }
+        // The other field's save, waiting behind this one, goes now (one at a time for an item:
+        // after this one's sent again, if it is).
+        let other = spot.other();
+        if !again
+            && let Some(state) = self.pages.get_mut(&id).map(|words| &mut words.spots[other.at()])
+            && state.held == Some(Held::Waiting)
+        {
+            state.held = None;
+            let since = state.since;
+            self.send_words(id.clone(), other, since, remote, cx);
+        }
+        if !shown && self.pages.get(&id).is_some_and(|words| !words.holds()) {
+            self.pages.remove(&id);
+        }
     }
 
     /// Sends a comment, or a reply to one (`key` names the comment it answers).
@@ -695,8 +1035,10 @@ impl QueueView {
     /// Its title (written in place where the box says it may be), and why something can't be
     /// done, in one line, where the box says so. Its number is in the bar above, not here.
     fn title_block(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
-        let can_edit = self.whole().is_some_and(|whole| whole.item.can.edit && !whole.told) && self.return_to_draft.is_none();
-        self.title.update(cx, |field, cx| field.set_disabled(!can_edit, cx));
+        let can_edit = self.whole().is_some_and(writable) && self.return_to_draft.is_none();
+        let Some(words) = self.pages.get(&item.id) else { return div().into_any_element() };
+        let (field, meanwhile) = (words.title.clone(), words.meanwhile(Spot::Title));
+        field.update(cx, |field, cx| field.set_disabled(!can_edit, cx));
         let mut lines: Vec<AnyElement> = Vec::new();
         for (key, icon, words) in self.page_lines(item) {
             let restore = (key == "item-deleted" && item.can.restore).then(|| Button::new("item-restore", "Restore").size(ButtonSize::Small).on_click(cx.listener({
@@ -705,8 +1047,8 @@ impl QueueView {
             })));
             lines.push(self.quiet_line(key, icon, words, restore, cx));
         }
-        if self.page.meanwhile == Some(Spot::Title) {
-            lines.push(self.meanwhile_line(cx));
+        if meanwhile && can_edit {
+            lines.push(self.meanwhile_line(Spot::Title, cx));
         }
         div()
             .flex()
@@ -717,7 +1059,7 @@ impl QueueView {
                 div()
                     .debug_selector(|| "item-title".into())
                     .when(item.struck, |d| d.line_through().opacity(0.7))
-                    .child(self.title.clone()),
+                    .child(field),
             )
             .children(lines)
             .into_any_element()
@@ -759,8 +1101,8 @@ impl QueueView {
             .into_any_element()
     }
 
-    fn meanwhile_line(&self, cx: &mut Context<Self>) -> AnyElement {
-        let save = Button::new("item-save-anyway", "Save Mine").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.save_anyway(cx)));
+    fn meanwhile_line(&self, spot: Spot, cx: &mut Context<Self>) -> AnyElement {
+        let save = Button::new("item-save-anyway", "Save Mine").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.save_anyway(spot, cx)));
         self.quiet_line("item-meanwhile", IconName::Info, "It was changed meanwhile, so this wasn’t saved. What you wrote is kept here.".into(), Some(save), cx)
     }
 
@@ -784,16 +1126,19 @@ impl QueueView {
             // (Its computer isn't answering: why is said once, under its title.)
             return div().into_any_element();
         }
-        let can_edit = whole.item.can.edit && self.return_to_draft.is_none() && !self.busy.contains(&item.id);
-        let editing = self.page.editing_body && can_edit;
+        let Some((composer, editing_body, meanwhile, saving)) = self.pages.get(&item.id).map(|words| (words.composer.clone(), words.editing_body, words.meanwhile(Spot::Body), words.saving(Spot::Body))) else { return div().into_any_element() };
+        // (Its own save on its way: it waits, shown as saved. The title's doesn't hold it up.)
+        let can_edit = whole.item.can.edit && self.return_to_draft.is_none() && !saving;
+        let editing = editing_body && can_edit;
         let block = if editing {
             let extras = self.decorate_editor(false, false, true, cx);
+            let pick = composer.clone();
             div().debug_selector(|| "item-body-editor".into()).flex().flex_col().gap(space::S2)
-                .child(self.body_composer.clone())
+                .child(composer.clone())
                 .when(!extras.is_empty(), |d| d.child(div().flex().flex_wrap().gap(space::S2).children(extras)))
-                .when(self.body_composer.read(cx).item_attaching(), |d| d.child(div().flex().child(
+                .when(composer.read(cx).item_attaching(), |d| d.child(div().flex().child(
                     Button::new("item-body-attach", "Attach").icon(IconName::Paperclip).ghost().size(ButtonSize::Small)
-                        .on_click(cx.listener(|this, _, _, cx| this.body_composer.update(cx, |composer, cx| composer.pick_files(cx)))))))
+                        .on_click(move |_, _, cx| pick.update(cx, |composer, cx| composer.pick_files(cx))))))
                 .into_any_element()
         } else if whole.body.trim().is_empty() {
             div().id("item-no-body").debug_selector(|| "item-no-body".into()).min_h(px(28.)).text_ui(TypeSize::Body).text_color(c.text_faint)
@@ -814,7 +1159,7 @@ impl QueueView {
             .flex_col()
             .gap(space::S2)
             .child(block)
-            .when(self.page.meanwhile == Some(Spot::Body), |d| d.child(self.meanwhile_line(cx)))
+            .when(meanwhile && whole.item.can.edit, |d| d.child(self.meanwhile_line(Spot::Body, cx)))
             .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().gap(space::S2).children(files)))
             .when(!links.is_empty(), |d| d.child(div().flex().flex_col().children(links)))
             .into_any_element()

@@ -15,7 +15,7 @@ use tokio::{
 use crate::{
     catalog::{self, AnalyticsPreferenceChanged, BOX_SCHEMA, DESKTOP_SCHEMA, Event, Surface},
     store::{self, DAY_MS, Identity, Local, Outgoing, PendingOff, Store, Taken},
-    values::Word,
+    values::{Commit, Seconds, Version, Word},
 };
 
 /// Where batches go: our own ingest, which holds OpenPanel's secret (docs/architecture/telemetry.md).
@@ -26,6 +26,8 @@ const BATCH_EVENTS: usize = 100;
 const BATCH_BYTES: usize = 60_000;
 /// Events kept in memory while sending fails.
 const MEMORY_EVENTS: usize = 1000;
+/// Events kept in memory while the setup's switch hasn't reached the sender yet.
+const EARLY_EVENTS: usize = 100;
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(300);
 /// The events that wait on disk until they're sent.
@@ -116,6 +118,8 @@ pub struct Config {
     pub version: String,
     /// The commit a release was built from, for crash reports.
     pub commit: Option<String>,
+    /// When this process started, for the uptime of a crash or a run that didn't stop cleanly.
+    pub process_started: Option<std::time::Instant>,
     pub endpoint: Result<String, Why>,
     pub batch: Duration,
 }
@@ -139,7 +143,33 @@ impl Config {
             .filter(|_| cfg!(debug_assertions))
             .and_then(|ms| ms.parse().ok())
             .map_or(BATCH, Duration::from_millis);
-        Self { version: version.into(), commit: None, endpoint, batch }
+        Self { version: version.into(), commit: None, process_started: None, endpoint, batch }
+    }
+}
+
+static PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// What this process is doing now, for a crash report's fixed `phase` word.
+pub fn set_phase(phase: catalog::CrashPhase) {
+    use catalog::CrashPhase;
+    let value = match phase {
+        CrashPhase::Other => 0,
+        CrashPhase::Startup => 1,
+        CrashPhase::Turn => 2,
+        CrashPhase::Idle => 3,
+        CrashPhase::Update => 4,
+    };
+    PHASE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn phase() -> catalog::CrashPhase {
+    use catalog::CrashPhase;
+    match PHASE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => CrashPhase::Startup,
+        2 => CrashPhase::Turn,
+        3 => CrashPhase::Idle,
+        4 => CrashPhase::Update,
+        _ => CrashPhase::Other,
     }
 }
 
@@ -228,6 +258,8 @@ impl Analytics {
             held: Vec::new(),
             local,
             setup: SetupSwitch::Local,
+            known: false,
+            early: Vec::new(),
             pending: Vec::new(),
             due: None,
             daily: store::Daily::default(),
@@ -243,7 +275,9 @@ impl Analytics {
                 .build()
                 .unwrap_or_default(),
         };
-        // Nothing is read or written before sending starts: not even the computer's IDs.
+        // Nothing is read or written before sending starts: not even the computer's IDs. Nor is
+        // anything cleared: until the setup's switch reaches the sender (`setup_switch`) or the
+        // person changes it here, this computer's own switch may be out of date.
         sender.refresh();
         let wakes = sender.wakes.clone();
         let analytics = Self { tx, wakes, status: sender.status.subscribe(), store };
@@ -354,6 +388,19 @@ impl Analytics {
     pub fn store(&self) -> &Store {
         &self.store
     }
+
+    /// Keeps the current uptime in `run/analytics/running` while sharing is on, so an unclean
+    /// exit can say how long the previous run had been up.
+    pub fn heartbeat(&self, uptime_s: u64) {
+        self.while_sending(|store| store.heartbeat(uptime_s));
+    }
+
+    /// Runs `write` only while sharing is on, and never at the same time as turning it off
+    /// clears what waits: a write that starts here can't leave a file behind afterwards.
+    pub fn while_sending<T>(&self, write: impl FnOnce(&Store) -> T) -> Option<T> {
+        let _writing = writing();
+        self.status.borrow().sending.then(|| write(&self.store))
+    }
 }
 
 /// Resolves when the sender has stopped.
@@ -412,6 +459,10 @@ struct Sender {
     held: Vec<Outgoing>,
     local: Local,
     setup: SetupSwitch,
+    /// The setup's switch reached the sender, or the person changed it here: until then nothing
+    /// is sent, written or cleared, and events wait in memory (`early`).
+    known: bool,
+    early: Vec<(Outgoing, Option<(String, bool)>)>,
     status: watch::Sender<Status>,
     /// Events in memory, and the failures also kept on disk.
     pending: Vec<Outgoing>,
@@ -440,7 +491,7 @@ impl Sender {
                 + Duration::from_millis((self.daily.last + DAY_MS).saturating_sub(now_ms()));
             let message = tokio::select! {
                 message = rx.recv() => message,
-                () = sleep_until(daily), if self.identity.is_some() => {
+                () = sleep_until(daily), if self.sending() => {
                     self.day().await;
                     continue;
                 }
@@ -455,8 +506,16 @@ impl Sender {
                     self.send().await;
                     return;
                 }
+                Some(Msg::Event(event, pricing)) if !self.known => {
+                    if self.early.len() < EARLY_EVENTS {
+                        self.early.push((event, pricing));
+                    }
+                }
                 Some(Msg::Event(event, pricing)) => self.take(event, pricing),
                 Some(Msg::Pause(length)) => {
+                    if !self.sending() {
+                        continue;
+                    }
                     let bucket = [100, 500, 2000, 10_000]
                         .iter()
                         .rposition(|ms| length >= Duration::from_millis(*ms));
@@ -478,10 +537,12 @@ impl Sender {
                     );
                     if !older_on {
                         self.setup = switch;
+                        self.known = true;
                         self.refresh();
                     }
                 }
                 Some(Msg::Change(enabled, noted, reply)) => {
+                    self.known = true;
                     let _ = reply.send(self.change(enabled, noted).await);
                 }
                 Some(Msg::Taken(id, revision)) => self.taken(id, revision),
@@ -499,7 +560,13 @@ impl Sender {
 
     fn refresh(&mut self) {
         self.settle_pending_off();
+        let was_sending = self.sending();
         let mut status = status(&self.config, &self.local, &self.setup, self.identity.as_ref());
+        if !self.known {
+            status.sending = false;
+            self.status.send_replace(status);
+            return;
+        }
         if status.sending && self.identity.is_none() {
             match self.begin() {
                 Ok(identity) => status.identity = Some(identity),
@@ -507,6 +574,17 @@ impl Sender {
                     eprintln!("analytics: couldn't start: {error}");
                     status.sending = false;
                 }
+            }
+        } else if status.sending && !was_sending && self.identity.is_some() {
+            // Sharing came back on in this run: forget() ended the run and cleared its daily
+            // state, so mark this run as going again and start a fresh day.
+            let uptime_s = self.config.process_started.map_or(0, |at| at.elapsed().as_secs());
+            if let Err(error) = self.store.began(&self.config.version, uptime_s) {
+                eprintln!("analytics: couldn't mark this run as going again: {error}");
+            }
+            if self.daily.last == 0 {
+                self.daily.last = now_ms();
+                let _ = self.store.keep_daily(&self.daily);
             }
         }
         if let (Some(identity), SetupSwitch::Kept { setup_id, .. }) = (&mut self.identity, &self.setup)
@@ -522,6 +600,9 @@ impl Sender {
         }
         for event in std::mem::take(&mut self.held) {
             self.take(event, None);
+        }
+        for (event, pricing) in std::mem::take(&mut self.early) {
+            self.take(event, pricing);
         }
     }
 
@@ -568,7 +649,6 @@ impl Sender {
     /// and what the last run left: an unclean end, or a crash.
     fn begin(&mut self) -> std::io::Result<Identity> {
         let (identity, new) = self.store.identity()?;
-        self.identity = Some(identity.clone());
         self.queue = self.store.queue(now_ms());
         if !self.queue.is_empty() {
             self.due = Some(Instant::now());
@@ -578,21 +658,30 @@ impl Sender {
             self.daily.last = now_ms();
             self.store.keep_daily(&self.daily)?;
         }
-        let previous = self.store.began(&self.config.version)?;
-        let crashed = self.store.folder().join("crashed");
+        let uptime_s = self.config.process_started.map_or(0, |at| at.elapsed().as_secs());
+        let previous = self.store.began(&self.config.version, uptime_s)?;
+        let crashed = self.store.crash_mark();
         let mut events: Vec<Event> = Vec::new();
         if new {
             events.push(catalog::BoxInstalled {}.into());
         }
-        if crashed.exists() {
-            let commit = self.config.commit.as_deref().and_then(crate::values::Commit::new);
-            events.push(catalog::SystemCrashed { commit }.into());
-            let _ = std::fs::remove_file(&crashed);
+        if let Some(mark) = crashed {
+            let commit = mark
+                .commit
+                .as_deref()
+                .and_then(Commit::new)
+                .or_else(|| self.config.commit.as_deref().and_then(Commit::new));
+            let phase = mark.phase.as_deref().and_then(|phase| phase.parse().ok());
+            let uptime_s = mark.uptime_s.and_then(Seconds::new);
+            events.push(catalog::SystemCrashed { commit, phase, uptime_s }.into());
         }
-        if let Some(previous) = previous {
-            let previous_version = crate::values::Version::new(previous.trim());
-            events.push(catalog::SystemUncleanExit { previous_version }.into());
+        if let Some((previous, uptime_s)) = previous {
+            let previous_version = Version::new(previous.trim());
+            let previous_uptime_s = uptime_s.and_then(Seconds::new);
+            events.push(catalog::SystemUncleanExit { previous_version, previous_uptime_s }.into());
         }
+        // Only now: a start that failed above runs again in full the next time.
+        self.identity = Some(identity.clone());
         // Taken once the status says it sends.
         self.held = events
             .into_iter()
@@ -612,6 +701,12 @@ impl Sender {
         crate::routines::forget(&self.store);
         crate::tasks::forget(&self.store);
         let _ = self.store.remove_named("update-seen");
+        self.store.ended();
+        self.store.clear_crash();
+        let _ = self.store.remove_named("daily.json");
+        let _ = self.store.remove_named(store::VERSIONS);
+        self.daily = store::Daily::default();
+        self.sampled = None;
     }
 
     fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {
@@ -657,10 +752,16 @@ impl Sender {
         }
         self.count(&event);
         if DURABLE.contains(&event.name.as_str()) {
+            let crash = event.name == "system_crashed";
             self.queue.push(event);
             store::trim_queue(&mut self.queue, now_ms());
-            if let Err(error) = self.store.keep_queue(&self.queue) {
-                eprintln!("analytics: keeping a failure to send: {error}");
+            match self.store.keep_queue(&self.queue) {
+                Ok(()) => {
+                    if crash {
+                        self.store.clear_crash();
+                    }
+                }
+                Err(error) => eprintln!("analytics: keeping a failure to send: {error}"),
             }
         } else {
             self.pending.push(event);
@@ -915,6 +1016,7 @@ mod tests {
         let config = Config {
             version: "0.8.1".into(),
             commit: None,
+            process_started: None,
             endpoint: Ok(format!("http://127.0.0.1:{port}/analytics/v1/batch")),
             batch: Duration::from_secs(600),
         };

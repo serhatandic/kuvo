@@ -614,6 +614,10 @@ impl Updater {
                         .take(300)
                         .collect();
                     let at = kuvo_store::now_ms();
+                    let code = update_status::failure_code(
+                        &error,
+                        if download { update_status::FailureStage::Download } else { update_status::FailureStage::Staging },
+                    );
                     files::write_secret(
                         &failure_path,
                         &serde_json::to_vec(&Failure {
@@ -632,6 +636,13 @@ impl Updater {
                             message: reason,
                         },
                     )?;
+                    let _ = update_status::note_failure(
+                        home,
+                        at,
+                        Some(&installed),
+                        Some(candidate.version()),
+                        code,
+                    );
                 }
                 return Ok(());
             }
@@ -667,7 +678,18 @@ impl Updater {
             step(home, Some(Step::Installing));
             let result = candidate.activate(home, clock_now(home)).await;
             step(home, None);
-            result?;
+            if let Err(error) = result {
+                let at = kuvo_store::now_ms();
+                let code = update_status::failure_code(&error, update_status::FailureStage::Start);
+                let _ = update_status::note_failure(
+                    home,
+                    at,
+                    Some(&installed),
+                    Some(candidate.version()),
+                    code,
+                );
+                return Err(error);
+            }
         }
         Ok(())
     }

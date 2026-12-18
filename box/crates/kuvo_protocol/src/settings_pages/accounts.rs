@@ -141,29 +141,112 @@ fn actions(row: &mut Value) -> &mut Vec<Value> {
     row["actions"].as_array_mut().expect("account actions")
 }
 
+/// An agent account's own name in Accounts, without its agent, plan or plan placeholder.
+/// `Default account` stands only when no name was read at all.
+fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &str, label: Option<&str>) -> String {
+    if let Some(short) = short {
+        let mut who = short;
+        if let Some(plan) = plan {
+            if let Some(rest) = who.strip_prefix(plan) {
+                who = if rest.is_empty() { "" } else { rest.strip_prefix(" · ").unwrap_or(who) };
+            }
+        } else if let Some(rest) = who.strip_prefix("Plan not checked · ") {
+            who = rest;
+        } else if who == "Plan not checked" {
+            who = "";
+        }
+        if !who.trim().is_empty() {
+            return who.to_owned();
+        }
+    }
+    // (An older box or a stand-in without the short name: its line may say who it was signed in as.)
+    let line = line.trim();
+    if let Some(who) = line.strip_prefix("Signed in as ").or_else(|| line.strip_prefix("Signed in with "))
+        && !who.trim().is_empty()
+    {
+        return who.trim().to_owned();
+    }
+    if let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) {
+        return label.to_owned();
+    }
+    "Default account".into()
+}
+
+/// The quiet chip an account's plan has: `Free plan`, `Max plan`; none while the plan isn't known.
+fn plan_chip(plan: Option<&str>) -> Option<String> {
+    plan.map(str::trim).filter(|plan| !plan.is_empty()).map(|plan| format!("{plan} plan"))
+}
+
+/// Whether an engine (OpenCode) provider is signed in by an API key.
+fn key_provider(engine: bool, line: &str) -> bool {
+    engine && (line == "API key" || line.starts_with("API key · ") || line.starts_with("From "))
+}
+
 fn sign_in(entry: &Value, here: bool) -> Value {
     let mut row = account_row(entry, here, "agents");
     let engine = entry["side"] == "engine";
     let state = entry["state"].as_str().unwrap_or_default();
     let name = entry["name"].as_str().unwrap_or_default();
-    let line = entry["line"].as_str().unwrap_or_default();
+    let detail = entry["line"].as_str().unwrap_or_default();
     let short = entry["metadata"]["accountShortName"].as_str().filter(|s| *s != name && !s.is_empty());
-    let title = if engine {
-        name.strip_prefix("OpenCode · ").unwrap_or(name)
-    } else if state == "signedIn" && entry["metadata"]["unchecked"] != true {
-        short.unwrap_or(line)
-    } else if matches!(state, "problem" | "ended") {
-        short.or_else(|| entry["metadata"]["accountLabel"].as_str()).unwrap_or("")
+    let healthy = state == "signedIn" && entry["metadata"]["unchecked"] != true;
+    let (title, line, glyph, chip) = if engine {
+        let provider = name.strip_prefix("OpenCode · ").unwrap_or(name).to_owned();
+        if healthy {
+            if key_provider(engine, detail) {
+                let rest = detail
+                    .strip_prefix("API key")
+                    .map(|rest| rest.trim_start_matches(" · ").trim().to_owned())
+                    .unwrap_or_else(|| detail.to_owned());
+                (provider, rest, Some("key"), Some("API key".to_owned()))
+            } else {
+                let rest = if detail == "Signed in" { String::new() } else { detail.to_owned() };
+                (provider, rest, Some("person"), None)
+            }
+        } else {
+            let line = if !provider.is_empty() && state == "problem" && let Some(reason) = detail.strip_suffix(&format!(" · {provider}")) {
+                reason.to_owned()
+            } else if provider == detail {
+                String::new()
+            } else {
+                detail.to_owned()
+            };
+            (provider, line, None, None)
+        }
+    } else if healthy {
+        let plan = entry["metadata"]["plan"].as_str().map(str::trim).filter(|plan| !plan.is_empty());
+        let mut who = account_main_name(short, plan, detail, entry["metadata"]["accountLabel"].as_str());
+        if plan.is_none() && (who == "API key" || who.ends_with(" API key")) {
+            let stem = who.strip_suffix(" API key").unwrap_or("").trim();
+            who = if stem.is_empty() { "Default account".into() } else { stem.to_owned() };
+            (who, String::new(), Some("key"), Some("API key".to_owned()))
+        } else {
+            (who, String::new(), Some("person"), plan_chip(plan))
+        }
     } else {
-        ""
+        let title = if matches!(state, "problem" | "ended") {
+            short.or_else(|| entry["metadata"]["accountLabel"].as_str()).unwrap_or("").to_owned()
+        } else {
+            String::new()
+        };
+        let line = if !title.is_empty() && state == "problem" && let Some(reason) = detail.strip_suffix(&format!(" · {title}")) {
+            reason.to_owned()
+        } else if title == detail {
+            String::new()
+        } else {
+            detail.to_owned()
+        };
+        (title, line, None, None)
     };
     row["value"]["layout"] = json!("signIn");
-    row["title"] = json!(title);
-    if !title.is_empty() && state == "problem" && let Some(reason) = line.strip_suffix(&format!(" · {title}")) {
-        row["line"] = json!(reason);
-    } else if title == line || (!engine && state == "signedIn" && entry["metadata"]["unchecked"] != true) {
-        row["line"] = json!("");
+    if let Some(glyph) = glyph {
+        row["value"]["glyph"] = json!(glyph);
     }
+    if let Some(chip) = chip {
+        row["value"]["chip"] = json!(chip);
+    }
+    row["title"] = json!(title);
+    row["line"] = json!(line);
     if state == "unchecked" {
         row["tone"] = json!("warning");
     }
@@ -378,4 +461,84 @@ fn two_accounts_whose_sign_in_checks_timed_out_keep_distinct_rows() {
     let single = page(&catalog, true);
     let row = &single["groups"][0]["rows"][1];
     assert_eq!((row["title"].as_str(), row["line"].as_str()), (Some(""), Some(line)));
+}
+
+#[test]
+fn a_signed_in_row_names_the_account_and_puts_its_plan_in_a_quiet_chip() {
+    let row = sign_in(&json!({
+        "id":"codex-cli","name":"Codex","service":"codex","state":"signedIn",
+        "line":"Free · sam@example.test",
+        "metadata":{"accountName":"Codex · Free · sam@example.test","accountShortName":"Free · sam@example.test","plan":"Free"}
+    }), true);
+    assert_eq!((row["title"].as_str(), row["line"].as_str()), (Some("sam@example.test"), Some("")));
+    assert_eq!((row["value"]["glyph"].as_str(), row["value"]["chip"].as_str()), (Some("person"), Some("Free plan")));
+
+    // An added account keeps its label beside the login, under its name.
+    let added = sign_in(&json!({
+        "id":"claude-code@w0rk","name":"Claude Code · Work","service":"claude","state":"signedIn","added":true,
+        "line":"Max · sam@studio.example · Work",
+        "metadata":{"accountLabel":"Work","accountName":"Claude Code · Max · sam@studio.example · Work","accountShortName":"Max · sam@studio.example · Work","plan":"Max"}
+    }), true);
+    assert_eq!((added["title"].as_str(), added["line"].as_str()), (Some("sam@studio.example · Work"), Some("")));
+    assert_eq!((added["value"]["glyph"].as_str(), added["value"]["chip"].as_str()), (Some("person"), Some("Max plan")));
+}
+
+#[test]
+fn an_unknown_plan_says_nothing_and_default_account_stands_only_without_a_name() {
+    let unknown = sign_in(&json!({
+        "id":"antigravity","name":"Antigravity","service":"antigravity","state":"signedIn",
+        "line":"Plan not checked · sam@example.test",
+        "metadata":{"accountName":"Antigravity · Plan not checked · sam@example.test","accountShortName":"Plan not checked · sam@example.test"}
+    }), true);
+    assert_eq!((unknown["title"].as_str(), unknown["line"].as_str()), (Some("sam@example.test"), Some("")));
+    assert_eq!(unknown["value"]["glyph"], "person");
+    assert!(unknown["value"].get("chip").is_none(), "no plan chip when no plan was read");
+
+    let default = sign_in(&json!({
+        "id":"cursor","name":"Cursor","service":"cursor","state":"signedIn",
+        "line":"Plan not checked · Default account",
+        "metadata":{"accountName":"Cursor · Plan not checked · Default account","accountShortName":"Plan not checked · Default account"}
+    }), true);
+    assert_eq!(default["title"], "Default account");
+    assert!(default["value"].get("chip").is_none());
+    assert_eq!(default["value"]["glyph"], "person");
+
+    // A plan read on an account with no login still names it "Default account" beside its plan.
+    let planned = sign_in(&json!({
+        "id":"codex-cli","name":"Codex","service":"codex","state":"signedIn","line":"Pro",
+        "metadata":{"accountName":"Codex · Pro","accountShortName":"Pro","plan":"Pro"}
+    }), true);
+    assert_eq!((planned["title"].as_str(), planned["value"]["chip"].as_str()), (Some("Default account"), Some("Pro plan")));
+}
+
+#[test]
+fn an_api_key_provider_has_a_key_glyph_and_an_api_key_chip() {
+    let go = sign_in(&json!({
+        "id":"opencode-go","name":"OpenCode Go","side":"engine","state":"signedIn","line":"API key","metadata":{}
+    }), true);
+    assert_eq!((go["title"].as_str(), go["line"].as_str()), (Some("OpenCode Go"), Some("")));
+    assert_eq!((go["value"]["glyph"].as_str(), go["value"]["chip"].as_str()), (Some("key"), Some("API key")));
+
+    // A named key keeps its name under the provider, once.
+    let named = sign_in(&json!({
+        "id":"openrouter","name":"OpenCode · OpenRouter","side":"engine","state":"signedIn","line":"API key · Team key","metadata":{}
+    }), true);
+    assert_eq!((named["title"].as_str(), named["line"].as_str()), (Some("OpenRouter"), Some("Team key")));
+    assert_eq!((named["value"]["glyph"].as_str(), named["value"]["chip"].as_str()), (Some("key"), Some("API key")));
+
+    // A coding agent signed in with a key says so beside the key's provider.
+    let codex = sign_in(&json!({
+        "id":"codex-cli","name":"Codex","service":"codex","state":"signedIn","line":"OpenAI API key",
+        "metadata":{"accountName":"Codex · OpenAI API key","accountShortName":"OpenAI API key"}
+    }), true);
+    assert_eq!((codex["title"].as_str(), codex["line"].as_str()), (Some("OpenAI"), Some("")));
+    assert_eq!((codex["value"]["glyph"].as_str(), codex["value"]["chip"].as_str()), (Some("key"), Some("API key")));
+
+    // An ended sign-in is a warning as before, with no glyph or chip.
+    let ended = sign_in(&json!({
+        "id":"gitlab","name":"OpenCode · GitLab Duo","side":"engine","state":"ended","line":"Sign-in ended","metadata":{}
+    }), true);
+    assert_eq!((ended["title"].as_str(), ended["line"].as_str()), (Some("GitLab Duo"), Some("Sign-in ended")));
+    assert!(ended["value"].get("glyph").is_none() && ended["value"].get("chip").is_none());
+    assert_eq!(ended["tone"], "warning");
 }

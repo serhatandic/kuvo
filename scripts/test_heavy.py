@@ -1160,11 +1160,25 @@ class StoppingTests(unittest.TestCase):
                 process.stdout.close()
                 return
 
-    def ready(self):
-        """Waits until the job says it's going; a job that never starts times out."""
+    def ready(self, process):
+        """Waits on the job's own say that its command started (it writes `ready` once its child
+        runs). Waiting isn't timed: a busy Mac may take minutes to start the command. The long limit
+        is only a backstop, and the job ending first fails at once instead of waiting it out."""
         fd = os.open(os.path.join(self.folder, "ready"), os.O_RDWR)  # doesn't wait for a writer
         try:
-            self.assertTrue(select.select([fd], [], [], 30)[0], "the job didn't start")
+            deadline = time.monotonic() + 300
+            while True:
+                remaining = max(0.0, deadline - time.monotonic())
+                readable = select.select([fd, process.stdout], [], [], remaining)[0]
+                if fd in readable:
+                    return
+                if process.stdout in readable:
+                    if not os.read(process.stdout.fileno(), 4096):
+                        process.wait(timeout=30)
+                        self.fail(f"the job didn't start: it ended with {process.returncode}")
+                    continue
+                if remaining == 0:
+                    self.fail("the job didn't start")
         finally:
             os.close(fd)
 
@@ -1181,7 +1195,7 @@ class StoppingTests(unittest.TestCase):
         ready, pidfile = (os.path.join(self.folder, name) for name in ("ready", "pid"))
         script = f'{child} & echo $! > "{pidfile}"; echo "${{KUVO_HEAVY_SLOT-}}" > "{self.folder}/slot"; echo yes > "{ready}"; {job}'
         process = self.run_job(["/bin/sh", "-c", script], kind, env, stderr)
-        self.ready()
+        self.ready(process)
         return process, self.child("pid")
 
     def run_job(self, command, kind="box", env=None, stderr=None):
@@ -1289,7 +1303,7 @@ class StoppingTests(unittest.TestCase):
         ready, inner_pid = (os.path.join(self.folder, name) for name in ("ready", "inner"))
         inner = f"{self.STUBBORN} & echo $! > '{inner_pid}'; echo yes > '{ready}'; wait"
         process = self.run_job(["/bin/sh", "-c", f'"{HEAVY}" rust /bin/sh -c {shlex.quote(inner)}'])
-        self.ready()
+        self.ready(process)
         inner_child = self.child("inner")
         process.send_signal(signal.SIGTERM)
         process.wait(timeout=30)

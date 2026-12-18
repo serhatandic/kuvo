@@ -134,8 +134,7 @@ struct Tabs {
     uploads: HashMap<String, Vec<tempfile::TempDir>>,
     frames: HashMap<String, String>,
     notes: HashMap<String, Vec<String>>,
-    downloads: HashMap<String, (String, Option<String>)>,
-    partials: HashMap<String, downloads::Partial>,
+    downloads: HashMap<String, Download>,
     download_notes: HashMap<String, Vec<String>>,
 }
 impl Tabs {
@@ -192,6 +191,11 @@ impl Tabs {
             .or_else(|| newest(&|_| true))
     }
 }
+struct Download {
+    name: String,
+    session: Option<String>,
+}
+
 struct Living {
     pipe: Pipe,
     passkey_event: String,
@@ -213,8 +217,7 @@ struct Living {
     preview_rules: Mutex<HashMap<String, PathBuf>>,
     /// Kuvo's own secret places, which this browser never opens (#5588).
     secret_places: kuvo_store::secret_places::SecretPlaces,
-    download_folder: PathBuf,
-    started: std::time::SystemTime,
+    download_staging: PathBuf,
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
@@ -315,8 +318,7 @@ impl Living {
         profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     ) -> io::Result<Arc<Self>> {
         // Resolve fallible local setup before launching the browser.
-        let download_folder = downloads::folder(&home)?;
-        files::create_private_dirs(&download_folder)?;
+        let download_staging = downloads::prepare(&home)?;
         let passkey_event = passkeys::event_name()?;
         let locale = PageLocale::current();
         // Chrome's sandbox refuses the superuser.
@@ -399,8 +401,7 @@ impl Living {
             events,
             file_rules: Mutex::default(),
             preview_rules: Mutex::default(),
-            download_folder,
-            started: std::time::SystemTime::now(),
+            download_staging,
             captures: Mutex::default(),
             _profile_lock: profile_lock,
             icons: Mutex::default(),
@@ -496,7 +497,7 @@ impl Living {
         live.pipe
             .call("Target.setDiscoverTargets", json!({"discover":true}), None)
             .await?;
-        live.pipe.call("Browser.setDownloadBehavior",json!({"behavior":"allowAndName","downloadPath":live.download_folder,"eventsEnabled":true}),None).await?;
+        live.pipe.call("Browser.setDownloadBehavior",json!({"behavior":"allowAndName","downloadPath":live.download_staging,"eventsEnabled":true}),None).await?;
         for target in live.refresh_targets().await? {
             let _ = live.attach(&target.target_id).await;
         }
@@ -1594,8 +1595,10 @@ impl Living {
                             )
                         })
                     });
-                    tabs.downloads
-                        .insert(guid.into(), (name.into(), session.clone()));
+                    tabs.downloads.insert(guid.into(), Download {
+                        name: name.into(),
+                        session: session.clone(),
+                    });
                     self.tell(
                         "Kuvo.downloading",
                         download_params(name, session.as_deref()),
@@ -1606,25 +1609,14 @@ impl Living {
                 if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
                     if event.params["state"] == "inProgress" {
-                        if tabs.downloads.contains_key(guid)
-                            && let Some(partial) = downloads::Partial::observe(
-                                &self.home,
-                                guid,
-                                tabs.partials.get_mut(guid),
-                                event.params["receivedBytes"].as_f64(),
-                            )
-                        {
-                            tabs.partials.insert(guid.into(), partial);
-                        }
                         return;
                     }
                     // A canceled progress event does not prove Chrome has abandoned
                     // a closed partial. Only Chrome can safely discard its temporary file.
-                    let partial = tabs.partials.remove(guid);
-                    if let Some((name, session)) = tabs.downloads.remove(guid) {
+                    if let Some(Download { name, session }) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
                             .then(|| finish_download(
-                                &self.home, guid, &name, self.started, partial,
+                                &self.home, guid, &name,
                                 event.params["receivedBytes"].as_f64(),
                             ))
                             .flatten();
@@ -2051,59 +2043,33 @@ fn finish_download(
     home: &Path,
     guid: &str,
     name: &str,
-    started: std::time::SystemTime,
-    partial: Option<downloads::Partial>,
     received: Option<f64>,
 ) -> Option<PathBuf> {
     let name = Path::new(name)
-        .file_name()?
-        .to_str()?
-        .trim_start_matches('.');
-    let name = if name.is_empty() { "download" } else { name };
-    let path = Path::new(name);
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-    let (stem, extension) = if extension.len() > 20 {
-        (name, String::new())
-    } else {
-        (path.file_stem()?.to_str()?, extension)
-    };
-    let mut stem = stem.chars().take(200).collect::<String>();
-    while stem.len() + extension.len() > 200 {
-        stem.pop();
-    }
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.trim_start_matches('.'))
+        .filter(|name| !name.is_empty())
+        .unwrap_or("download");
     let folder = downloads::folder(home).ok()?;
-    let source = folder.join(guid);
-    let completion = downloads::Partial::completed(&folder, guid, started, partial, received)?;
+    let staging = downloads::staging(home).ok()?;
+    let source = staging.join(guid);
+    let completion = downloads::completed(&staging, guid, received)?;
     files::seal_file(&source).ok()?;
-    let safe = format!("{stem}{extension}");
-    for n in 1..10000 {
-        let target = folder.join(if n == 1 {
-            safe.clone()
-        } else {
-            format!("{stem} {n}{extension}")
-        });
-        kuvo_store::fence::check().ok()?;
-        match kuvo_os::files::place_exclusive(&source, &target) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                eprintln!("Couldn't keep a completed browser download: {error}");
-                return None;
-            }
-            Ok(()) => {
-                if let Err(error) = files::sync_parent(&target)
-                    .and_then(|()| completion.record(home, &target))
-                {
-                    eprintln!("Couldn't verify a completed browser download: {error}");
-                }
-                return Some(target);
-            }
+    let target = match downloads::place_named(&source, &folder, name) {
+        Ok(Some(target)) => target,
+        Ok(None) => return None,
+        Err(error) => {
+            eprintln!("Couldn't keep a completed browser download: {error}");
+            return None;
         }
+    };
+    if let Err(error) = files::sync_parent(&target)
+        .and_then(|()| completion.record(home, &target))
+    {
+        eprintln!("Couldn't verify a completed browser download: {error}");
     }
-    None
+    Some(target)
 }
 struct Lease {
     live: Arc<Living>,

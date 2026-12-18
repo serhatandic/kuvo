@@ -206,6 +206,7 @@ impl PreparedSetup {
             next_digest: Instant::now(),
             member_documents: HashMap::new(),
             activity: activity.clone(),
+            primary_report_base: None,
         };
         actor.write_card()?;
         Ok((actor, activity_task))
@@ -391,14 +392,25 @@ pub(super) fn open(
     let own = Identity::read(&link)?;
     bootstrap(files, &mut link, &own, kind)?;
     if fresh {
-        let id = format!("bot_primary{}", random::<10>()?.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+        let id = new_primary_bot_id()?;
         let setup_id = link.setup()?.position.id.clone();
         link.extra.insert("primaryBotOrigin".into(), json!({
-            "setup": setup_id, "id": id,
+            "setup": setup_id, "id": id.clone(),
         }));
+        link.put(
+            &own,
+            SharedKind::SetupPrimaryBot,
+            json!({ "setup": setup_id, "id": id }),
+            None,
+            None,
+        )?;
     }
     write_link(files, &link, kind)?;
     Ok((link, Some(own)))
+}
+
+pub(super) fn new_primary_bot_id() -> Result<String, Error> {
+    Ok(format!("bot_primary{}", random::<10>()?.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
 }
 
 pub(crate) fn bootstrap(

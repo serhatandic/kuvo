@@ -212,6 +212,11 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
     let made = send::recompose(engine, list, &session, &id, &given.words, given.files).await?;
     // Being handed to the agent now: decided once that send is answered, not "busy, try again".
     super::handoff::answered(engine, &session, &id, super::handoff::HANDOFF_WAIT).await?;
+    // Still out once the wait ran out: busy now, not once that send lets the turn go.
+    let prior = engine.queues.get(&session).await.map_err(save_failed)?;
+    if prior.waiting.iter().any(|row| row.id == id) && prior.handoffs.check(&id).is_err() {
+        return Err(NotEdited::Busy.into());
+    }
     let _turn = engine.turn(&session).await;
     let _admitted = crate::session_move::admit(engine, &session, None).await?;
     let current = engine.queues.get(&session).await.map_err(save_failed)?;

@@ -167,6 +167,11 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     "lastSeenShort",
                 )?;
             }
+            "GET kuvo/accounts/catalog" => {
+                for rows in ["agents", "engine"] {
+                    add(answer, &[rows, "*", "metadata"], "plan", r#""string""#)?;
+                }
+            }
             "GET kuvo/wakes/:session"
             | "GET kuvo/wakes/:session/events"
             | "POST kuvo/wakes/:session"

@@ -23,7 +23,11 @@ fn the_published_page_lists_exactly_the_events_in_the_code() {
     let text = std::fs::read_to_string(&path).expect("docs/telemetry.md");
     let app = catalog::Spec::find("app_started").unwrap();
     assert_eq!(app.surface, catalog::Surface::Desktop);
-    assert_eq!(app.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["window_ms", "first_list_ms"]);
+    assert_eq!(app.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["window_ms", "first_list_ms", "opened_area"]);
+    let notice = catalog::Spec::find("notification_sent").unwrap();
+    assert_eq!(notice.surface, catalog::Surface::Desktop);
+    assert_eq!(notice.properties.iter().map(|p| p.name).collect::<Vec<_>>(), ["kind", "result", "permission", "foreground"]);
+    assert!(catalog::Spec::find("computer_disconnected").is_some());
     assert!(catalog::Spec::find("relay_capacity").is_none());
     let architecture = std::fs::read_to_string(docs.join("architecture/telemetry.md")).unwrap();
     let (_, retention, _) = section(&architecture, "retention");
@@ -133,4 +137,56 @@ fn a_notice_is_named_by_its_category() {
     use kuvo_telemetry::{catalog::NotificationKind as Kind, classify::notification};
     let named: Vec<Kind> = ["finished", "permission", "blocked", "question", "ask", "usage", "report", "message", "failed", "update", "anything new"].map(notification).to_vec();
     assert_eq!(named, [Kind::TurnDone, Kind::NeedsYou, Kind::NeedsYou, Kind::Ask, Kind::Ask, Kind::Limit, Kind::Bot, Kind::Other, Kind::Other, Kind::Other, Kind::Other]);
+}
+
+/// Each new field takes exactly the words it was approved with, and nothing else: no free text,
+/// no path, no name. Its numbers are whole seconds within their cap, and `foreground` a flag.
+#[test]
+fn each_new_field_takes_only_its_approved_words() {
+    let words: &[(&str, &str, &[&str])] = &[
+        ("update_step", "code", &["network", "signature", "disk_full", "stage", "health_check", "start_failed", "other"]),
+        ("update_step", "step", &["prepared", "switched", "health_failed", "rolled_back", "failed"]),
+        ("app_started", "opened_area", &["sessions", "home", "settings", "library", "marketplace", "other"]),
+        ("system_stalled", "area", &["server", "agents", "work", "setup", "browser", "update", "other"]),
+        ("system_crashed", "phase", &["startup", "turn", "idle", "update", "other"]),
+        ("computer_disconnected", "reason", &["network", "sleep", "quit", "update", "kicked", "other"]),
+        ("notification_sent", "permission", &["allowed", "denied", "unavailable", "unknown"]),
+        ("notification_sent", "result", &["shown", "failed"]),
+    ];
+    let never = [json!("secret"), json!("/Users/me/project"), json!("someone@example.com"), json!(""), json!("Other"), json!(1), json!(null)];
+    for (event, property, allowed) in words {
+        let spec = catalog::Spec::find(event).unwrap_or_else(|| panic!("{event} is listed"));
+        let kind = spec.kind_of(property).unwrap_or_else(|| panic!("{event}.{property} is listed"));
+        assert_eq!(kind, Kind::Word(*allowed), "{event}.{property} takes exactly its approved words");
+        for word in *allowed {
+            assert!(kind.check(&json!(word)), "{event}.{property} takes {word}");
+        }
+        for value in &never {
+            assert!(!kind.check(value), "{event}.{property} refuses {value}");
+        }
+    }
+    for (event, property) in [
+        ("system_crashed", "uptime_s"),
+        ("system_unclean_exit", "previous_uptime_s"),
+        ("computer_disconnected", "connected_s"),
+    ] {
+        let kind = catalog::Spec::find(event).unwrap().kind_of(property).unwrap();
+        assert!(matches!(kind, Kind::Number { unit: "seconds", .. }), "{event}.{property}: {kind:?}");
+        assert!(kind.check(&json!(0)) && kind.check(&json!(86_400)));
+        for value in [json!(-1), json!("60"), json!(31_536_001), json!("/tmp")] {
+            assert!(!kind.check(&value), "{event}.{property} refuses {value}");
+        }
+    }
+    let foreground = catalog::Spec::find("notification_sent").unwrap().kind_of("foreground").unwrap();
+    assert_eq!(foreground, Kind::Flag);
+    assert!(foreground.check(&json!(true)) && !foreground.check(&json!("yes")));
+    // The fixed words only: none of these events has a property that could hold text.
+    for event in ["update_step", "app_started", "system_stalled", "system_crashed", "system_unclean_exit", "computer_disconnected", "notification_sent"] {
+        for property in catalog::Spec::find(event).unwrap().properties {
+            assert!(
+                matches!(property.kind, Kind::Word(_) | Kind::Number { .. } | Kind::Flag | Kind::Version | Kind::Commit | Kind::Frames),
+                "{event}.{} is {:?}", property.name, property.kind
+            );
+        }
+    }
 }

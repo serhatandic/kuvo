@@ -1313,7 +1313,11 @@ What a client must know that the routes don't say.
   section action route. `busyWords` are the words while the action runs. An install may return
   `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
   On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
-  group title. Its `signIn` rows keep their own action IDs. A program’s `value.details` holds the
+  group title. Its `signIn` rows keep their own action IDs. A healthy sign-in's `title` is the
+  account's name (login, label, or “Default account” when none was read); `value.glyph` is
+  `person` or `key`, and an optional `value.chip` is the quiet chip beside it (`Free plan`,
+  `API key`). Its `line` says nothing of the plan; a named key may keep its label there. A
+  program’s `value.details` holds the
   redacted diagnostic and modal labels. Show the output only on request. `agentsDown` is a banner.
   Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
   send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`, with

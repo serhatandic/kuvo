@@ -194,6 +194,19 @@ async fn clone_into(address: &str, folder: &Path, home: &Path) -> Option<String>
     reach_remote(&["clone", "--quiet", "--", address, &into], None, folder, home).await
 }
 
+/// Clones `address` into `folder` (in the placement's staging area) and makes its first commit
+/// only if it has none. The caller moves it into the project's place when it's ready.
+pub(super) async fn clone_folder(address: &str, folder: &Path, home: &Path) -> Result<(), String> {
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if let Some(why) = clone_into(address, folder, home).await {
+        return Err(format!("Couldn't clone {address}: {why}"));
+    }
+    first_commit(folder).await;
+    Ok(())
+}
+
 /// git reaching a project's remote as the person asked (a clone, or a fetch in `cwd`), the same
 /// way as [`clone_into`]: never asking anything, ssh signing with the Vault where there's no agent
 /// here. `near` is the folder it's about. Why not, if it failed.
