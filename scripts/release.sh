@@ -707,6 +707,23 @@ downloaded_is() {
     "$GH" release download "$tag" --repo "$REPO" --pattern "$name" --dir "$got" >/dev/null 2>&1 || return 1
     [[ "$(sha_of "$got/$name")" == "$(sha_of "$file")" ]]
 }
+# A tag's list as `whole` reads it, each SHA-256 known: one GitHub doesn't give ("-") is the SHA-256 of
+# the file as it downloads now, so nothing is taken as checked that wasn't.
+summed() {
+    local tag=$1 name size sum id state got="$R/tmp/summed"
+    while read -r name size sum id state; do
+        [[ -n "$name" ]] || continue
+        if [[ "$sum" == - ]]; then
+            rm -rf "$got"
+            mkdir -p "$got"
+            if "$GH" release download "$tag" --repo "$REPO" --pattern "$name" --dir "$got" >/dev/null 2>&1 && [[ -f "$got/$name" ]]; then
+                sum=$(sha_of "$got/$name")
+            fi
+        fi
+        echo "$name $size $sum $id $state"
+    done <<< "$2"
+}
+
 # The public address of a file, as anyone downloads it, gives these bytes (GitHub may take a moment).
 public_is() {
     local url=$1 file=$2 try
@@ -872,12 +889,12 @@ EOF
         done < <(lanes entries "$PLAN" own)
         # (Never published short of a file: a stable release becomes what every computer reads.)
         read_release "$tag"
-        lanes whole "$PLAN" own "$R/out/own" <<< "$RELEASE_ASSETS" || die "$tag isn't whole (above), so it isn't published: run publish again."
+        summed "$tag" "$RELEASE_ASSETS" | lanes whole "$PLAN" own "$R/out/own" || die "$tag isn't whole (above), so it isn't published: run publish again."
         if ((stable)); then "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease=false --latest >/dev/null
         else "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease --latest=false >/dev/null; fi
         say "✓ published $tag as $what"
     else
-        lanes whole "$PLAN" own "$R/out/own" <<< "$own_assets" || die "$tag is published, but not whole (above): a published release's files never change. Nothing on beta was changed."
+        summed "$tag" "$own_assets" | lanes whole "$PLAN" own "$R/out/own" || die "$tag is published, but not whole (above): a published release's files never change. Nothing on beta was changed."
     fi
     while read -r name _ _; do
         public_is "$GITHUB/download/$tag/$name" "$R/out/own/$name" || die "$GITHUB/download/$tag/$name isn't the file: nothing on beta was changed. Run publish again."
@@ -896,7 +913,7 @@ EOF
     fi
     while read -r name _ _; do replace_on_beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
     read_release beta
-    lanes whole "$PLAN" channel "$R/out/channel" <<< "$RELEASE_ASSETS" || die "the beta tag isn't whole (above): run publish again."
+    summed beta "$RELEASE_ASSETS" | lanes whole "$PLAN" channel "$R/out/channel" || die "the beta tag isn't whole (above): run publish again."
     say ""
     "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
     say "Kuvo $VERSION is published: $GITHUB/tag/$tag"

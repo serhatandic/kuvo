@@ -79,16 +79,29 @@ test("a tag isn't whole without each file, its bytes, and 0.8.0's pinned feeds",
   const files = plan("0.8.1-beta.1", ["KuvoCode.dmg"]).channel;
   const frozen = { "appcast.xml": "a".repeat(64), "boxes.json": "b".repeat(64) };
   const pins = { "appcast.xml": { sha256: frozen["appcast.xml"], size: 10 }, "boxes.json": { sha256: frozen["boxes.json"], size: 10 } };
-  const want = Object.fromEntries(names(files).map(name => [name, frozen[name] ?? sha(name)]));
-  assert.deepEqual(incomplete(files, { ...want }, want, pins), []);
-  const { "install.sh": _, ...short } = want;
+  const want = Object.fromEntries(names(files).map(name => [name, { sha256: frozen[name] ?? sha(name), size: 10 }]));
+  const have = Object.fromEntries(Object.entries(want).map(([name, file]) => [name, { ...file, state: "uploaded" }]));
+  assert.deepEqual(incomplete(files, have, want, pins), []);
+  const { "install.sh": _, ...short } = have;
   assert.deepEqual(incomplete(files, short, want, pins), ["No install.sh."]);
-  assert.deepEqual(incomplete(files, { ...want, "boxes-current.json": "c".repeat(64) }, want, pins), ["boxes-current.json isn't the file it should be."]);
+  assert.deepEqual(incomplete(files, { ...have, "boxes-current.json": { ...have["boxes-current.json"], sha256: "c".repeat(64) } }, want, pins),
+    ["boxes-current.json isn't the file it should be."]);
   // (A frozen feed that's another one: the computers before 0.8.0 would be offered what it names.)
-  const other = { ...want, "boxes.json": "d".repeat(64) };
-  assert.deepEqual(incomplete(files, other, other, pins), ["boxes.json isn't 0.8.0's pinned one."]);
+  const otherWant = { ...want, "boxes.json": { sha256: "d".repeat(64), size: 10 } };
+  const otherHave = { ...have, "boxes.json": { sha256: "d".repeat(64), size: 10, state: "uploaded" } };
+  assert.deepEqual(incomplete(files, otherHave, otherWant, pins), ["boxes.json isn't 0.8.0's pinned one.", "boxes.json on the tag isn't 0.8.0's pinned one."]);
   // (Before 0.8.0 is published and pinned, nothing after it is.)
-  assert.equal(incomplete(files, { ...want }, want, undefined).length, 2);
+  assert.equal(incomplete(files, have, want, undefined).length, 2);
+  // Failing closed: a planned file not here to compare, one whose SHA-256 GitHub didn't give, another
+  // size, an upload not finished; and a frozen file on the tag that isn't pinned, though none is here.
+  const { "KuvoCode.dmg": __, ...missing } = want;
+  assert.deepEqual(incomplete(files, have, missing, pins), ["KuvoCode.dmg isn't here to compare with."]);
+  assert.deepEqual(incomplete(files, { ...have, "install.sh": { ...have["install.sh"], sha256: "-" } }, want, pins), ["install.sh's SHA-256 isn't known."]);
+  assert.deepEqual(incomplete(files, { ...have, "install.sh": { ...have["install.sh"], size: 11 } }, want, pins), ["install.sh isn't the file it should be."]);
+  assert.deepEqual(incomplete(files, { ...have, "install.sh": { ...have["install.sh"], state: "starter" } }, want, pins), ["install.sh isn't uploaded whole (starter)."]);
+  const { "boxes.json": ___, ...noFrozen } = want;
+  assert.deepEqual(incomplete(files, { ...have, "boxes.json": { sha256: "e".repeat(64), size: 10, state: "uploaded" } }, noFrozen, pins),
+    ["boxes.json on the tag isn't 0.8.0's pinned one.", "boxes.json isn't here to compare with."]);
   assert.ok(isPinned(Buffer.from("0123456789"), "appcast.xml", { "appcast.xml": { sha256: sha("0123456789"), size: 10 } }));
   assert.ok(!isPinned(Buffer.from("0123456789"), "appcast.xml", { "appcast.xml": { sha256: sha("0123456789"), size: 11 } }));
   assert.ok(!isPinned(Buffer.from("x"), "boxes.json", undefined));
@@ -108,13 +121,21 @@ test("publishing reads the tag's list as gh gives it, and refuses a tag short of
   fs.writeFileSync(gateway, pinned.stdout);
   assert.equal(lanes(["pinned", path.join(out, "boxes.json"), "boxes.json"], { gateway }).status, 0);
   assert.equal(lanes(["pinned", path.join(out, "install.sh"), "boxes.json"], { gateway }).status, 1);
-  const listing = except => names(planned.channel).filter(name => name !== except)
-    .map((name, i) => `${name} ${fs.statSync(path.join(out, name)).size} ${i % 2 ? "-" : sha(fs.readFileSync(path.join(out, name)))} ${100 + i} uploaded`).join("\n");
+  const listing = (except, change = line => line) => names(planned.channel).filter(name => name !== except)
+    .map((name, i) => change(`${name} ${fs.statSync(path.join(out, name)).size} ${sha(fs.readFileSync(path.join(out, name)))} ${100 + i} uploaded`)).join("\n");
   const whole = (input, pins = gateway) => lanes(["whole", path.join(root, "plan.json"), "channel", out], { input, gateway: pins });
   assert.equal(whole(listing()).status, 0, whole(listing()).stderr);
   const short = whole(listing("install.sh"));
   assert.equal(short.status, 1);
   assert.match(short.stderr, /No install\.sh\./);
+  // (Failing closed: a SHA-256 GitHub didn't give, an upload GitHub hasn't finished, another size.)
+  assert.match(whole(listing(undefined, line => line.startsWith("install.sh ") ? line.replace(/ [0-9a-f]{64} /, " - ") : line)).stderr, /install\.sh's SHA-256 isn't known/);
+  assert.match(whole(listing(undefined, line => line.replace(/ uploaded$/, " starter"))).stderr, /isn't uploaded whole \(starter\)/);
+  assert.match(whole(listing(undefined, line => line.startsWith("install.sh ") ? line.replace(/^install\.sh \d+/, "install.sh 1") : line)).stderr, /install\.sh isn't the file it should be/);
+  // (A planned file that isn't here to compare with.)
+  fs.renameSync(path.join(out, "KuvoCode.dmg"), path.join(root, "KuvoCode.dmg"));
+  assert.match(whole(listing("KuvoCode.dmg")).stderr, /KuvoCode\.dmg isn't here to compare with/);
+  fs.renameSync(path.join(root, "KuvoCode.dmg"), path.join(out, "KuvoCode.dmg"));
   // (The frozen feed there is another: the pins say which 0.8.0's is.)
   fs.writeFileSync(path.join(out, "boxes.json"), "another release's feed");
   const other = whole(listing());

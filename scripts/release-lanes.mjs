@@ -105,20 +105,27 @@ export function gatewayPins(file = process.env.RELEASE_GATEWAY || path.join(root
 const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
 
 /**
- * Faults that keep a tag from being published (or a channel from being called whole): each file the
- * plan names for it, there with the bytes it should have. `have` maps a name to its SHA-256 (or to
- * nothing where it isn't there), `want` maps a name to the SHA-256 it must have; a frozen file must
- * also be 0.8.0's pinned one.
+ * Faults that keep a tag from being published (or a channel from being called whole), failing closed:
+ * each file the plan names for it is there, uploaded, with the size and SHA-256 of the one it should be.
+ * `have` maps a name to what the tag holds ({sha256, size, state}, or nothing where it isn't there);
+ * `want` maps a name to the file it must be ({sha256, size}, or nothing where that isn't known, which
+ * is a fault too). A frozen file must be 0.8.0's pinned one, whatever `want` says.
  */
 export function incomplete(files, have, want, pins) {
   const faults = [];
   for (const { name, from } of files) {
+    const there = have[name], wanted = want[name];
     if (from.gateway) {
-      if (!pins) { faults.push(`${STONE}'s ${name} isn't pinned yet (scripts/release-gateway.json): no release after ${STONE} is published without it.`); continue; }
-      if (want[name] !== undefined && want[name] !== pins[from.gateway].sha256) faults.push(`${name} isn't ${STONE}'s pinned one.`);
+      if (!pins?.[from.gateway]) { faults.push(`${STONE}'s ${name} isn't pinned yet (scripts/release-gateway.json): no release after ${STONE} is published without it.`); continue; }
+      const pin = pins[from.gateway];
+      if (wanted && (wanted.sha256 !== pin.sha256 || wanted.size !== pin.size)) faults.push(`${name} isn't ${STONE}'s pinned one.`);
+      if (there && (there.sha256 !== pin.sha256 || there.size !== pin.size)) faults.push(`${name} on the tag isn't ${STONE}'s pinned one.`);
     }
-    if (have[name] === undefined) faults.push(`No ${name}.`);
-    else if (want[name] !== undefined && have[name] !== want[name]) faults.push(`${name} isn't the file it should be.`);
+    if (!wanted) { faults.push(`${name} isn't here to compare with.`); continue; }
+    if (!there) { faults.push(`No ${name}.`); continue; }
+    if (there.state !== "uploaded") faults.push(`${name} isn't uploaded whole (${there.state ?? "no state"}).`);
+    if (!/^[0-9a-f]{64}$/.test(there.sha256 ?? "")) faults.push(`${name}'s SHA-256 isn't known.`);
+    else if (there.sha256 !== wanted.sha256 || there.size !== wanted.size) faults.push(`${name} isn't the file it should be.`);
   }
   return faults;
 }
@@ -149,13 +156,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
       process.exit(isPinned(fs.readFileSync(rest[0]), rest[1], gatewayPins()) ? 0 : 1);
     } else if (what === "whole" && rest.length === 3 && ["own", "channel"].includes(rest[1])) {
       const files = JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]];
-      // (GitHub gives most files' SHA-256; one it doesn't, "-", was checked by downloading it as it went up.)
-      const there = new Map(fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(line => line.split(" ")).map(([name, , sum]) => [name, sum]));
+      // (gh's list: "<name> <size> <sha256> <id> <state>" a line. A SHA-256 GitHub doesn't give is filled in
+      // by downloading the file (scripts/release.sh): "-" here is a fault, never a match.)
+      const there = new Map(fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(line => line.split(" "))
+        .map(([name, size, sum, , state]) => [name, { size: Number(size), sha256: sum, state }]));
       const have = {}, want = {};
       for (const { name } of files) {
         const file = path.join(rest[2], name);
-        if (fs.existsSync(file)) want[name] = sha256(fs.readFileSync(file));
-        if (there.has(name)) have[name] = there.get(name) === "-" ? want[name] : there.get(name);
+        if (fs.existsSync(file)) { const data = fs.readFileSync(file); want[name] = { sha256: sha256(data), size: data.length }; }
+        if (there.has(name)) have[name] = there.get(name);
       }
       const faults = incomplete(files, have, want, gatewayPins());
       for (const fault of faults) console.error(`  ✗ ${fault}`);
