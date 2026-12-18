@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Saving an edit to a waiting message that's still being handed to the agent says to try again after 20 seconds, instead of waiting until the agent answers; the message stays as it was.
 - Browser downloads arrive in a folder of Kuvo's own and move to Downloads once complete, so a large or slow download is kept and named, and one that finished just as Kuvo quit is kept at the next start.
 - A bot edit waiting for its computer keeps its words through a restart and a later refusal, and Escape in that field goes back to the waiting words without sending anything.
 - Unarchive in Archived Sessions works from any of your computers, also when a message is waiting in the conversation.

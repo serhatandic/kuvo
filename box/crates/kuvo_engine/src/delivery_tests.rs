@@ -318,6 +318,70 @@ async fn a_removal_after_the_send_handoff_wait_leaves_the_waiting_message_as_it_
     assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
 }
 
+/// Edited after the wait for a send's answer ran out: the edit says it's busy then (not once
+/// the send is answered), the message waits unchanged, and it goes once, as it was.
+#[tokio::test(start_paused = true)]
+async fn an_edit_after_the_send_handoff_wait_leaves_the_waiting_message_as_it_was() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(HeldSend::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agents.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let queue = format!("kuvo/sessions/{SESSION}/queue");
+    let id = "msg_heldEdit";
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok(), "pause the queue");
+    let prompt = crate::queue::Prompt {
+        id: id.into(),
+        text: "Keep my backup.".into(),
+        delivery: crate::queue::Delivery::Queue,
+        send_now: false,
+        files: Vec::new(),
+        metadata: None,
+    };
+    assert!(engine.queues.keep(SESSION, &prompt, Some("Keep my backup."), None, None).await.unwrap());
+    let sending = tokio::spawn({
+        let dispatcher = dispatcher.clone();
+        let path = format!("{queue}/{id}/now");
+        async move { request(&dispatcher, Method::POST, &path, json!({})).await }
+    });
+    agents.entered.notified().await;
+    assert_eq!(agents.took.load(Ordering::SeqCst), 1);
+    let (_, before) = request(&dispatcher, Method::GET, &queue, json!({})).await;
+    let raw_before = serde_json::to_value(engine.queues.get(SESSION).await.unwrap()).unwrap();
+    let payload_path = home.path().join("run/waiting").join(format!("{id}.json"));
+    let payload = std::fs::read(&payload_path).unwrap();
+
+    let started = tokio::time::Instant::now();
+    let (status, answer) = tokio::time::timeout(Duration::from_secs(21),
+        request(&dispatcher, Method::POST, &format!("{queue}/{id}/edit"), json!({ "words": "Changed.", "revision": 0 })))
+        .await.expect("the edit didn't answer after the wait");
+    let waited = started.elapsed();
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer, json!({ "message": "It's being handed to the agent. Try again in a moment.", "busy": true }));
+    assert!(waited >= Duration::from_secs(20), "the edit didn't wait for the send's answer: {waited:?}");
+    assert!(waited <= Duration::from_secs(21), "the edit waited past the deadline: {waited:?}");
+
+    let (_, after) = request(&dispatcher, Method::GET, &queue, json!({})).await;
+    assert_eq!(after, before, "the queue changed after the timed-out edit");
+    let raw_after = serde_json::to_value(engine.queues.get(SESSION).await.unwrap()).unwrap();
+    assert_eq!(raw_after, raw_before, "the saved queue changed after the timed-out edit");
+    assert_eq!(std::fs::read(&payload_path).unwrap(), payload, "the waiting payload changed");
+    assert!(agents.line.lock().unwrap().is_empty(), "the message reached the agent's line");
+
+    agents.release.notify_one();
+    let sent = tokio::time::timeout(Duration::from_secs(5), sending)
+        .await.expect("the send didn't finish once answered")
+        .unwrap();
+    assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
+    let line = agents.line.lock().unwrap().clone();
+    assert_eq!(line.len(), 1, "{line:?}");
+    assert_eq!(line[0]["payload"]["text"], "Keep my backup.", "it went as it was");
+    assert_eq!(agents.took.load(Ordering::SeqCst), 1, "it went once");
+}
+
 /// A message waiting in the box's paused queue: opening Edit holds it, cancelling restores it
 /// queued unchanged, and saving puts the changed words in its place.
 #[tokio::test]
