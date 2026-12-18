@@ -140,7 +140,8 @@ test("native Windows refuses a signed release without its runtime library", {
 test("a damaged copy is refused, and repair fetches only the running signed release", { timeout: 60000 }, async t => {
   let offered, archive;
   const server = createServer((req, res) => {
-    const bytes = req.url === "/v" + version + "/boxes.json" ? offered :
+    // From 0.8.0 on, a release's own signed record on its tag is boxes-release.json (docs/releases.md).
+    const bytes = req.url === "/v" + version + "/boxes-release.json" ? offered :
       req.url === "/v" + version + "/box.tar.gz" ? archive : undefined;
     if (!bytes) return res.writeHead(404).end();
     res.end(bytes);
