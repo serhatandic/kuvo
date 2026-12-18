@@ -480,7 +480,17 @@ release (running ones update themselves):
 ```sh
 BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs            # --name kuvo-rental by default
 node account/boat-template/build.mjs --print-script                    # only check the feed and print the script
+BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs --feed http://127.0.0.1:8790/boxes.json   # a beta from this Mac's private feed
 ```
+
+`--feed` takes an https address, a file, or a server on this machine's loopback. A feed the
+builder can't reach (`scripts/private-feed.sh`'s is on loopback and the tailnet only) is read
+here: its pack from beside `boxes.json`, checked against the signed SHA-256 and size, then sent
+to the builder through boat's file API (`PUT /sandboxes/{id}/files`, base64, in parts under its
+5 MiB limit); the setup script waits for the parts and checks the SHA-256 and size again. A file
+feed does this with `--upload`; without it the builder downloads the pack from its https address.
+The build key then needs `file.write` too. Nothing in the rental reaches a feed at its first start:
+it installs from the template's release; its keeper only checks for updates later.
 
 It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
 makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
@@ -489,7 +499,8 @@ pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, 
 `nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
 helpers, all enabled; only the rules start. It stops the builder, saves its disk under the name and deletes
 the builder. `BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
-stop and delete and snapshot read and write; it never goes in the template or the service.
+stop and delete and snapshot read and write (and `file.write` for a feed on this machine); it
+never goes in the template or the service.
 
 **Baseline packages** (`BASELINE_PACKAGES` at the top of `build.mjs`; proposed, the owner
 confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus

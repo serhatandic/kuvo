@@ -32,7 +32,12 @@ export class FakeBoat {
   refuseCreate: string | null = null;
   /** How a template build's setup script ends. */
   setupResult: "done" | "failed" = "done";
+  /** A template build's setup script that waits for a file written through the API runs until it's there. */
+  setupWaitsFor: string | null = null;
   private made = 0;
+  private files = new Map<string, Map<string, Buffer>>();
+  /** What was written into a sandbox through the file API, by path. */
+  written(id: string) { if (!this.files.has(id)) this.files.set(id, new Map()); return this.files.get(id)!; }
   private resumeGate: { arrived:()=>void; release:Promise<void> } | null = null;
   private stopGate: { arrived:()=>void; release:Promise<void> } | null = null;
   pauseNextStop() {
@@ -92,7 +97,8 @@ export class FakeBoat {
       const id = `bx_${++this.made}`;
       if (body.setupScript !== undefined) {
         // A template build: an ordinary sandbox whose setup script runs once after it's ready.
-        const machine = { id, state: "ready", ...body, setupStatus: this.setupResult, ...(this.setupResult === "failed" ? { setupError: "exit 1" } : {}) };
+        const waits = this.setupWaitsFor !== null;
+        const machine = { id, state: "ready", ...body, setupStatus: waits ? "running" : this.setupResult, ...(this.setupResult === "failed" && !waits ? { setupError: "exit 1" } : {}) };
         this.machines.set(id, machine);
         return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
       }
@@ -155,6 +161,19 @@ export class FakeBoat {
       this.machines.delete(id!);
       const operation = sample("delete-sandbox.202");
       return reply(202, { ...operation, operation: { ...operation.operation, targetId: id } });
+    }
+    if (method === "PUT" && action === "files") {
+      // boat's file write: JSON, utf8 or base64, at most 5 MiB after decoding, under /home/user or /tmp.
+      if (typeof body?.path !== "string" || !/^\/(tmp|home\/user)\/[^\0]+$/.test(body.path) || body.path.includes("/../")) return fail(400, "invalid_path");
+      if (!["utf8", "base64", undefined].includes(body.encoding)) return fail(400, "invalid_request");
+      const bytes = Buffer.from(String(body.content ?? ""), body.encoding === "base64" ? "base64" : "utf8");
+      if (bytes.length > 5 * 1024 * 1024) return fail(413, "file_too_large");
+      this.written(id!).set(body.path, bytes);
+      if (body.path === this.setupWaitsFor && machine.setupStatus === "running") {
+        machine.setupStatus = this.setupResult;
+        if (this.setupResult === "failed") machine.setupError = "exit 1";
+      }
+      return reply(200, { ok: true, type: "file.written", success: true, path: body.path, encoding: body.encoding ?? "utf8", size: bytes.length });
     }
     if (method === "PATCH" && action === undefined) { machine.ttlSeconds = body.ttlSeconds; return reply(200, { ...sample("update-sandbox.200"), sandbox: shown(machine) }); }
     if (method === "POST" && action === "stop") {
