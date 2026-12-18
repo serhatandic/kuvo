@@ -12,7 +12,6 @@
 use std::{fmt, fs, io};
 
 use kuvo_store::{home::Home, layout};
-use serde::Deserialize;
 
 use crate::{
     fleet,
@@ -158,32 +157,10 @@ fn running(home: &Home, keys: &[String]) -> Running {
                 Running::Other
             }
         }
-        // A folder `bin`, as an installer's media makes it before it's selected: a Rust release of
-        // that version from the box.json beside it; a TypeScript box's never is one.
-        None => {
-            #[derive(Deserialize)]
-            struct Contents {
-                launch: Option<String>,
-                version: String,
-            }
-            let contents = fs::read(home.root().join("box.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Contents>(&bytes).ok());
-            let made = matches!(
-                layout,
-                Some(layout::Layout::Unmarked | layout::Layout::Current)
-            );
-            match contents {
-                Some(contents)
-                    if made
-                        && contents.launch.as_deref() == Some("rust")
-                        && version.as_deref() == Some(contents.version.as_str()) =>
-                {
-                    Running::Rust(contents.version)
-                }
-                _ => Running::Other,
-            }
-        }
+        // A folder `bin`, nothing selected: whatever an unsigned box.json beside it says, nothing
+        // signed says what runs. (A Mac installer's own media, made in place before it's selected,
+        // is taken by the installer as made, not by this: crate::staging::select_install.)
+        None => Running::Other,
     }
 }
 
@@ -313,12 +290,52 @@ mod tests {
         fs::write(home.root().join(layout::FILE), "{\"version\":1}\n").unwrap();
         assert!(behind(admit(&home, &newer, &keys())), "an older folder");
 
-        // An installer's own media, made in place before it's selected: a Rust release past 0.8.0.
+        // A plain `bin` folder whose unsigned box.json says Rust past 0.8.0, nothing selected:
+        // nothing signed says what runs, so it isn't past 0.8.0.
         let (_dir, home) = fresh();
         fs::create_dir_all(home.bin()).unwrap();
         fs::write(home.bin().join("box-version"), "0.8.1\n").unwrap();
         fs::write(home.root().join("box.json"), r#"{"kuvo":"box/1","version":"0.8.1","launch":"rust"}"#).unwrap();
-        admit(&home, &newer, &keys()).expect("media made in place");
+        layout::publish(&home).unwrap();
+        assert_eq!(standing(&home, &keys()), Standing::Behind);
+        assert!(behind(admit(&home, &newer, &keys())), "an unselected, unsigned folder");
+    }
+
+    /// A Windows PC added over SSH starts from the programs in its own `bin`, with its signed record
+    /// beside it: its release is named by that record's pack, as a staged one is, so it counts as
+    /// running 0.8.0 and takes what comes after it (one identity, not its program's own digest).
+    #[test]
+    fn a_first_release_from_a_signed_package_counts_as_running_it() {
+        let (_dir, home) = fresh();
+        let program = format!("kuvo-box{}", std::env::consts::EXE_SUFFIX);
+        fs::create_dir_all(home.bin()).unwrap();
+        let bytes = b"the release's own program";
+        fs::write(home.bin().join(&program), bytes).unwrap();
+        let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let record = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "launch": "rust",
+            "files": {format!("bin/{program}"): digest}});
+        fs::write(home.root().join("box.json"), record.to_string()).unwrap();
+        fs::write(home.root().join(crate::staging::SIGNED), signed(&body(BOX1, "0.8.0", RUST))).unwrap();
+        layout::publish(&home).unwrap();
+        crate::staging::select_first_release_with(home.root(), &[], &keys()).unwrap();
+        let (_, selected) = crate::fleet::installed(&home).unwrap();
+        assert_eq!(selected.unwrap().to_string(), format!("versions/0.8.0-{}/bin", &RUST.repeat(32)[..12]));
+        assert_eq!(standing(&home, &keys()), Standing::Past);
+        admit(&home, &release(BOX2, "0.8.1"), &keys()).expect("past 0.8.0");
+
+        // One whose record isn't signed with a key this computer trusts is named by its program, and
+        // isn't past 0.8.0.
+        let (_dir, home) = fresh();
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join(&program), bytes).unwrap();
+        fs::write(home.root().join("box.json"), record.to_string()).unwrap();
+        fs::write(home.root().join(crate::staging::SIGNED), signed(&body(BOX1, "0.8.0", RUST))).unwrap();
+        layout::publish(&home).unwrap();
+        let stranger = vec![STANDARD.encode(SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes())];
+        crate::staging::select_first_release_with(home.root(), &[], &stranger).unwrap();
+        let (_, selected) = crate::fleet::installed(&home).unwrap();
+        assert_eq!(selected.unwrap().to_string(), format!("versions/0.8.0-{}/bin", &digest[..12]));
+        assert_eq!(standing(&home, &keys()), Standing::Behind);
     }
 
     #[test]

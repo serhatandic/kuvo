@@ -1,6 +1,7 @@
 //! 0.8.0 is the one stepping stone, as the real keeper keeps it: a computer before 0.8.0 reads the
-//! feed every older version reads and never takes a box/2 release from it; one past 0.8.0 reads the
-//! live feed. A scratch home, a stand-in for GitHub's releases, nothing outside the test's folder.
+//! feed every older version reads and never takes a box/2 release from it, and only a signed,
+//! selected release counts as past it. A scratch home, a stand-in for GitHub's releases, nothing
+//! outside the test's folder.
 #![cfg(unix)]
 
 use std::{
@@ -134,9 +135,10 @@ fn a_computer_before_0_8_0_never_takes_a_box2_release_from_its_feed() {
 }
 
 #[test]
-fn a_computer_past_0_8_0_reads_the_live_feed() {
-    // (0.8.0's Rust release as an installer lays it out, its folder moved. A selected release, with
-    // its own keeper taking updates over, is in the unit tests: kuvo_keeper::stone.)
+fn a_copy_nobody_selected_reads_the_frozen_feed_whatever_its_unsigned_record_says() {
+    // (A plain `bin` saying 0.8.0, an unsigned box.json beside it, its folder moved: nothing signed
+    // and selected says it runs 0.8.0. A selected, signed release reading the live feed, with its own
+    // keeper taking updates over, is in the unit tests: kuvo_keeper::stone and kuvo_keeper::updater.)
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("state");
     fs::create_dir_all(home.join("run")).unwrap();
@@ -148,5 +150,5 @@ fn a_computer_past_0_8_0_reads_the_live_feed() {
     let keeper = keeper(dir.path(), &home, &address);
     let asked = paths.recv_timeout(Duration::from_secs(60));
     stop(keeper, &home);
-    assert_eq!(asked.ok().as_deref(), Some("/releases/latest/download/boxes-current.json"));
+    assert_eq!(asked.ok().as_deref(), Some("/releases/latest/download/boxes.json"));
 }
