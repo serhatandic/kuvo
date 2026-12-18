@@ -244,6 +244,14 @@ pub(super) const BUCKETS: [(&str, &str, u32); 4] = [
     ("3p-5h", "Claude and GPT · 5-hour", 300),
     ("3p-weekly", "Claude and GPT · Weekly", 10080),
 ];
+/// How much of a bucket remains: a number as agy sends it, or zero when agy leaves out a
+/// used-up allowance's zero but still names when it resets.
+fn quota_fraction(b: &Value) -> Option<f64> {
+    if let Some(fraction) = b.get("remainingFraction") {
+        return fraction.as_f64();
+    }
+    iso(b.get("resetTime")?).map(|_| 0.0)
+}
 pub(super) fn quota_window(
     id: &str,
     name: &str,
@@ -251,7 +259,7 @@ pub(super) fn quota_window(
     b: &Value,
     at: u64,
 ) -> Option<Window> {
-    let raw = 1.0 - b["remainingFraction"].as_f64()?.clamp(0.0, 1.0);
+    let raw = 1.0 - quota_fraction(b)?.clamp(0.0, 1.0);
     let rounded = (raw * 100.0).round() / 100.0;
     let used = if (raw - rounded).abs() < 1e-12 {
         rounded
@@ -288,7 +296,7 @@ pub(crate) fn antigravity_summary(bodies: &[Value], at: u64) -> Option<Vec<Windo
             .flat_map(|g| g.iter())
             .filter(|g| g["displayName"] != "Gemini 4 Argon")
             .flat_map(|g| g["buckets"].as_array().into_iter().flatten())
-            .find(|b| b["bucketId"] == id && b["remainingFraction"].is_number());
+            .find(|b| b["bucketId"] == id && quota_fraction(b).is_some());
         if let Some(w) = found.and_then(|b| quota_window(id, name, minutes, b, at)) {
             windows.push(w);
         }

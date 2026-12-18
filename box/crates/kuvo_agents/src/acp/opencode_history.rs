@@ -358,6 +358,46 @@ impl OpenCodeHistory {
         }).await?
     }
 
+    /// Visit the conversation's saved rows in bounded batches for retention.
+    pub async fn visit_retention_transcript(
+        &self,
+        id: &str,
+        mut visit: impl FnMut(&[Value]) + Send + 'static,
+    ) -> io::Result<Option<()>> {
+        let Some(database) = self.database_of(id).await? else { return Ok(None); };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let Some(db) = open_for_retention(&database)? else {
+                return Ok(None);
+            };
+            let known = db.query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&id], |_| Ok(()))
+                .optional().map_err(io::Error::other)?;
+            if known.is_none() {
+                return Ok(None);
+            }
+            crate::session_store::visit_retention_rows(
+                &db,
+                "SELECT data FROM session_message WHERE session_id = ?1",
+                [&id],
+                &mut visit,
+            )?;
+            let parts: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part')",
+                [],
+                |row| row.get(0),
+            ).map_err(io::Error::other)?;
+            if parts {
+                crate::session_store::visit_retention_rows(
+                    &db,
+                    "SELECT data FROM session_part WHERE session_id = ?1",
+                    [&id],
+                    &mut visit,
+                )?;
+            }
+            Ok(Some(()))
+        }).await?
+    }
+
     /// Takes `id` into the store, if it's one of OpenCode's and isn't there yet. False when
     /// OpenCode has no such conversation.
     pub async fn take(&self, id: &str) -> io::Result<bool> {

@@ -123,8 +123,9 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
             }
         }
     };
-    // A missed event mustn't hold up the failure notice indefinitely.
-    tokio::time::timeout(Duration::from_secs(5), decision).await.ok()?
+    // Wait for the queue's decision: saving a stop can take longer than a few seconds,
+    // and calling a pause a failure before it is saved tells the starter the wrong thing.
+    decision.await
 }
 
 /// How long a message may wait at a limit and still go by itself when it resets.
@@ -503,9 +504,10 @@ async fn may_go(engine: &Engine, target: super::Target<'_>, session: &str) -> io
 
 impl Engine {
     /// Account and same-account ancestors of a lead, for a start on another computer.
-    /// No credentials or readings are sent.
+    /// No credentials or readings are sent. Waits for a slow record rather than dropping the
+    /// lead's cap; a record that can't be read still says nothing of it.
     pub async fn plan_cap_lead(&self, session: &str) -> Option<Value> {
-        let context = cap_reading(self, session, CAP_READ).await.context?;
+        let context = cap_reading(self, session, None).await.context?;
         Some(serde_json::json!({"account":context.identity?, "conversations":context.conversations}))
     }
 }

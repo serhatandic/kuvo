@@ -116,6 +116,26 @@ mod parity_corpus {
         assert!(windows(vec![wrong]).is_empty());
     }
     #[test]
+    pub(super) fn a_used_up_bucket_without_a_number_is_zero_when_its_reset_is_known() {
+        let bodies = [json!({"groups":[
+            {"buckets":[
+                {"bucketId":"gemini-5h","remainingFraction":0.2,"resetTime":"2026-12-12T10:52:34.000Z"},
+                {"bucketId":"gemini-weekly","window":"weekly","resetTime":"2026-12-15T10:52:22.000Z"},
+                {"bucketId":"3p-weekly","window":"weekly"}
+            ]},
+            {"displayName":"Gemini 4 Argon","buckets":[
+                {"bucketId":"argon-7d","window":"weekly","resetTime":"2026-12-17T10:52:17.000Z"}
+            ]}
+        ]})];
+        let windows = antigravity_summary(&bodies, 0).unwrap();
+        assert_eq!(
+            windows.iter().map(|w| (w.id.as_str(), w.used)).collect::<Vec<_>>(),
+            [("gemini-5h", 0.8), ("gemini-weekly", 1.0), ("argon-weekly", 1.0)]
+        );
+        assert!(windows[1].resets_at.is_some());
+        assert!(windows[2].resets_at.is_some());
+    }
+    #[test]
     pub(super) fn legacy_quota_keeps_worst_and_ignores_hidden_models() {
         let configs = json!([{"label":"Gemini 3 Pro","quotaInfo":{"remainingFraction":0.8}},{"label":"Gemini 3 Flash"},{"label":"Claude","quotaInfo":{"remainingFraction":0.5}},{"label":"Gemini 4 Argon"},{"label":"Hidden","model":"MODEL_CHAT_20706"}]);
         assert_eq!(

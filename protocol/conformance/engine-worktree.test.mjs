@@ -243,11 +243,19 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
   assert.equal(each.json.title, "Delete 2 sessions?");
   assert.deepEqual(Object.keys(each.json.each).sort(), ["ses_goneTree", "ses_live"]);
   assert.deepEqual(each.json.each.ses_live.was.confirm, await confirm("ses_live"));
-  assert.deepEqual(each.json.each.ses_goneTree, {
+  const goneTree = each.json.each.ses_goneTree;
+  assert.match(goneTree.was.queue, /^[0-9a-f]{64}$/);
+  const { queue, ...goneTreeWas } = goneTree.was;
+  assert.deepEqual({ ...goneTree, was: goneTreeWas }, {
     was: { archived: true, updated: 1, running: false, sides: {}, confirm: await confirm("ses_goneTree") }, used: 1, pinned: false,
   });
   assert.equal((await request(record, "POST", "kuvo/sessions/deletes", { sessions: [] }, headers)).status, 400);
   assert.equal((await request(record, "POST", "kuvo/sessions/deletes", { sessions: ["ses_missing", "ses_hiddenRun"] }, headers)).status, 404);
+  // An older client's `was` has no queue state: its delete is accepted when the rest matches.
+  const { queue: _, running: _running, sides: _sides, ...olderWas } = goneTree.was;
+  const removed = await request(record, "DELETE", "kuvo/sessions/ses_goneTree", { was: olderWas }, headers);
+  assert.equal(removed.status, 200, removed.text);
+  assert.ok(!fs.existsSync(path.join(home, "agents/sessions/ses_goneTree/session.json")));
 
   // Another conversation open in the worktree keeps it.
   const extra = await begin({ folder: live, title: "Also here" });

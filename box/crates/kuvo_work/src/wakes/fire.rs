@@ -74,6 +74,15 @@ impl Reach for WakeEngine {
 
 pub use kuvo_store::now_secs as now;
 
+/// How late a wake-up due at `due` (seconds since 1970, as its name keeps it) started now.
+fn late_ms(due: f64, now_ms: i64) -> Option<u64> {
+    let due_ms = (due * 1000.0).round();
+    (due_ms.is_finite() && due_ms >= 0.0).then(|| {
+        let due_ms = due_ms as i64;
+        u64::try_from(now_ms.saturating_sub(due_ms)).unwrap_or(0)
+    })
+}
+
 /// Client changes and rounds use the same owner-marked lock, recoverable as soon as
 /// the previous resident exits, not after a stale clock timeout.
 pub(crate) async fn lock(folder: &Path, name: &str, deadline: Duration) -> io::Result<OwnedLock> {
@@ -440,7 +449,7 @@ impl<R: Reach> Round<'_, R> {
                 continue;
             }
             if !waits {
-                let late = u64::try_from(self.now.saturating_sub(due)).ok().map(|s| s * 1000);
+                let late = late_ms(wake.due, kuvo_store::now_ms());
                 kuvo_telemetry::routines::started(&session, kind, late);
             }
             let next = wake

@@ -89,9 +89,9 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
                 _ => reason(error.map(|e| e.message.as_str())).unwrap_or_else(|| format!("{here} couldn’t clone it")),
             };
             let short = match error.map(|e| e.code) { Some(FailCode::CloneFailed) => "Clone failed", Some(FailCode::ProjectGone) => "Not found", _ => "Copy failed" };
-            line(Tone::Attention, format!("Couldn’t get {name} ready on {here}: {why}. Your messages wait until it’s ready."), short, true, Some(("retry", "Try Again")))
+            line(Tone::Attention, format!("Couldn’t get {name} ready on {here}: {why}."), short, true, Some(("retry", "Try Again")))
         }
-        State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}: your messages wait until it’s ready."), "Stopped", true, Some(("retry", "Try Again"))),
+        State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}."), "Stopped", true, Some(("retry", "Try Again"))),
         // (Ready with nothing changed here, or with its changes brought back already: nothing to say.)
         State::Ready => {
             let changes = changes.copied().filter(|c| (c.files > 0 || c.commits > 0) && !brought_current)?;
@@ -189,7 +189,7 @@ mod tests {
         let said = shown(&failed, None, false, NAMES).unwrap();
         assert!(said.card && said.tone == Tone::Attention);
         assert_eq!(said.action.map(|a| a.id), Some("retry"));
-        assert_eq!(said.words, "Couldn’t get website ready on Mini: Repository not found. Your messages wait until it’s ready.");
+        assert_eq!(said.words, "Couldn’t get website ready on Mini: Repository not found.");
     }
 
     #[test]

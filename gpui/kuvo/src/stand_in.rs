@@ -1412,6 +1412,12 @@ impl StandIn {
         self.state().marketplace.sample(sample);
     }
 
+    /// From now on, skill `id` knows a newer version: its row offers Update, and its details
+    /// carry the changed files and SKILL.md's diff under `available`.
+    pub fn marketplace_skill_update(&self, id: &str) {
+        self.state().marketplace.skill_update(id);
+    }
+
     /// The same ready-made bot the disposable box serves in conformance tests.
     pub fn catalog_bot() -> Value {
         serde_json::from_str(include_str!("../../../box/test/fixtures/marketplace/agent.json")).expect("catalog fixture")
@@ -1534,6 +1540,11 @@ impl StandIn {
     /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
     pub fn marketplace_key_refused(&self, refused: bool) {
         self.state().marketplace.key_refused = refused;
+    }
+
+    /// Add Integration saves the integration and its key, but fails to turn it on here.
+    pub fn marketplace_enable_fails(&self, fails: bool) {
+        self.state().marketplace.enable_fails = fails;
     }
 
     /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).

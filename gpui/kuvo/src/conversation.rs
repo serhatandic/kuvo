@@ -19,7 +19,7 @@ use gpui::{
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
 use crate::settings::sign_in::{SignIn, Closed};
-use kuvo_box::queue::{Item, Queue};
+use kuvo_box::queue::{Item, ItemDelivery, Queue};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
@@ -139,6 +139,9 @@ pub struct ConversationView {
     problem: Option<Problem>,
     /// Its computer isn't answering: what's shown is the last copy this computer's box kept.
     away: Option<kuvo_box::messages::Away>,
+    /// The one timer redrawing the away line when its words next change: replaced or dropped as
+    /// the line changes or goes away.
+    away_tick: Option<Task<()>>,
     /// Its rented computer being woken, as its box says it where the user opened it (#5065).
     wake: Option<kuvo_box::messages::RentalWake>,
     /// The same, as drawn over its composer and its panel's Files, file and terminal tabs.
@@ -333,6 +336,7 @@ impl ConversationView {
             list: ChatListState::new(0, cx),
             problem: None,
             away: None,
+            away_tick: None,
             wake: None,
             waking: crate::waking::new(nearest.clone(), cx),
             project_place: crate::project_place::new(nearest.clone(), live, cx),
@@ -513,10 +517,10 @@ impl ConversationView {
         &self.waking
     }
 
-    /// The quiet line while its computer isn't answering: it's updating, or since when it was seen.
-    /// A rented computer on standby or being woken has none: it isn't away, and its waking is said
-    /// in its box's words instead.
-    fn away_line(&self) -> Option<String> {
+    /// The quiet line while its computer isn't answering: it's updating, or since when it was seen,
+    /// and when its words next change without a new read. A rented computer on standby or being
+    /// woken has none: it isn't away, and its waking is said in its box's words instead.
+    fn away_line(&self, now: f64) -> Option<(String, Option<f64>)> {
         if self.wake.is_some() {
             return None;
         }
@@ -525,21 +529,52 @@ impl ConversationView {
         Some(if away.updating {
             // (When it should be back, as its box reckons from its last switch; past that, said so.)
             match away.back_at {
-                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::relative(back, self.now(), crate::time::Direction::Future).short),
-                Some(_) => format!("{name} is updating · taking longer than last time"),
-                None => format!("{name} is updating"),
+                Some(back) if back > now => {
+                    let time = crate::time::relative(back, now, crate::time::Direction::Future);
+                    (format!("{name} is updating · back in about {}", time.short), time.changes_at.map(|at| at as f64))
+                }
+                Some(_) => (format!("{name} is updating · taking longer than last time"), None),
+                None => (format!("{name} is updating"), None),
             }
         } else {
             match away.last_seen {
-                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short),
-                None => format!("{name} isn’t answering"),
+                Some(seen) => {
+                    let time = crate::time::relative(seen, now, crate::time::Direction::Past);
+                    (format!("{name} isn’t answering · seen {}", time.short), time.changes_at.map(|at| at as f64))
+                }
+                None => (format!("{name} isn’t answering"), None),
             }
         })
+    }
+
+    /// Shows the away line in the composer, and keeps one timer for when its words next change.
+    fn show_away_line(&mut self, cx: &mut Context<Self>) {
+        let now = self.now();
+        let (line, changes_at) = match self.away_line(now) {
+            Some((line, changes_at)) => (Some(line), changes_at),
+            None => (None, None),
+        };
+        self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
+        self.away_tick = changes_at.map(|until| {
+            cx.spawn(async move |this, cx| {
+                let wait = Duration::from_millis((until - now).max(0.).ceil() as u64);
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    if let Some(fixed) = this.now.as_mut() {
+                        *fixed = fixed.max(until);
+                    }
+                    this.show_away_line(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
     }
 
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
         self.bars.update(cx, |bars, _| bars.set_now(now));
+        self.show_away_line(cx);
     }
 
     fn now(&self) -> f64 {
@@ -1123,7 +1158,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
+                from: None, on: "sending".into(), delivery: ItemDelivery::Queue, held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
                 actions: offer.as_ref().map(|offer| offer.actions.clone()), shown_in: offer.as_ref().map(|offer| offer.shown_in.clone()), from_session: None,
             })
             .collect()
@@ -1576,8 +1611,7 @@ impl ConversationView {
                 self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
                 let project = conversation.project.clone();
                 self.project_place.update(cx, |place, cx| place.set(project, cx));
-                let line = self.away_line();
-                self.composer.update(cx, |composer, cx| composer.take_away_line(line, cx));
+                self.show_away_line(cx);
                 // A page that couldn't be read is said until Try Again, or until there's another
                 // way back (another page came), so a run streaming meanwhile doesn't ask again.
                 if self.earlier != conversation.earlier {

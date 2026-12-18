@@ -59,6 +59,84 @@ impl Compaction {
     }
 }
 
+/// Where the small reply record for `operation` lives: one file by operation ID, so a replay
+/// reads one record rather than scanning every deleted item's fence.
+pub(super) fn reply_path(store: &Store, operation: &str) -> PathBuf {
+    store
+        .root
+        .parent()
+        .expect("Work Queue under run")
+        .join("owned-data")
+        .join("edit-deletions")
+        .join(format!("{}.json", key(json!(["toolReply", operation]))))
+}
+
+/// Keep each tool reply under its operation ID as well as in the item's fence, so a retry after
+/// compaction is one file read.
+pub(crate) fn write_tool_replies(
+    store: &Store,
+    id: &str,
+    replies: &Value,
+) -> Result<(), Refusal> {
+    let Some(replies) = replies.as_object() else { return Ok(()) };
+    let run = store.root.parent().expect("Work Queue under run");
+    for (operation, reply) in replies {
+        let record = Fields::from_iter([
+            ("id".into(), id.to_owned().into()),
+            ("operation".into(), operation.clone().into()),
+            ("reply".into(), reply.clone()),
+        ]);
+        let bytes = serde_json::to_vec(&RECEIPT.encode(record)).map_err(internal)?;
+        files::write_atomic_through(&reply_path(store, operation), &bytes, run)
+            .map_err(Error::from)
+            .map_err(storage_refusal)?;
+    }
+    Ok(())
+}
+
+fn unreadable_once(path: &Path, why: &dyn std::fmt::Display) {
+    static LOGGED: std::sync::OnceLock<std::sync::Mutex<HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    let told = LOGGED.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    let mut told = told.lock().unwrap_or_else(|poison| poison.into_inner());
+    if told.insert(path.to_owned()) {
+        eprintln!(
+            "Kuvo Work Queue skipped an unreadable fence file {}: {why}",
+            path.display()
+        );
+    }
+}
+
+/// A tool call's saved result on an item whose deleted row has been compacted.
+pub(crate) fn fenced_reply(
+    store: &Store,
+    operation: &str,
+) -> Result<Option<(Value, String)>, Refusal> {
+    let path = reply_path(store, operation);
+    let record = match RECEIPT.read(&path) {
+        Ok(Some(record)) => record.fields,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            unreadable_once(&path, &error);
+            return Ok(None);
+        }
+    };
+    if record.get("operation").and_then(Value::as_str) != Some(operation) {
+        return Ok(None);
+    }
+    let Some(id) = record.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(reply) = record.get("reply") else {
+        return Ok(None);
+    };
+    if let Err(error) = files::seal_file(&path) {
+        unreadable_once(&path, &error);
+        return Ok(None);
+    }
+    Ok(Some((reply.clone(), id.to_owned())))
+}
+
 impl Writer {
     pub(super) fn fence(&self, family: Fence, id: &str) -> Result<Option<Fields>, Refusal> {
         RECEIPT
@@ -88,6 +166,10 @@ impl Writer {
             if let Some(receipt) = item.saved.get("creationReceipt") {
                 record.insert("creationReceipt".into(), receipt.clone());
             }
+            // A tool result stays replayable after the deleted item's row is compacted away.
+            if let Some(replies) = item.saved.get("toolReplies") {
+                record.insert("toolReplies".into(), replies.clone());
+            }
             // Validate any existing fence before replacing it. Retain the fence even if the mutation is refused.
             self.fence(Fence::Deleted, &item.id)?;
             let bytes = serde_json::to_vec(&RECEIPT.encode(record)).map_err(internal)?;
@@ -95,6 +177,9 @@ impl Writer {
             files::write_atomic_through(&path, &bytes, run)
                 .map_err(Error::from)
                 .map_err(storage_refusal)?;
+            if let Some(replies) = item.saved.get("toolReplies") {
+                write_tool_replies(&self.store, &item.id, replies)?;
+            }
             expired.insert(item.id.clone());
         }
         if !expired.is_empty() {
@@ -246,6 +331,41 @@ mod scenarios {
             items.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
         }
         items
+    }
+
+    #[test]
+    fn a_compacted_deleted_items_tool_reply_is_found_by_its_operation() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
+        let reply = json!({"isError": false, "text": "Added #11 \"Old item\" as Todo."});
+        assert!(write_tool_replies(&store, id, &json!({"expired-add": reply.clone()})).is_ok());
+        assert_eq!(fenced_reply(&store, "expired-add").ok().flatten(), Some((reply, id.to_owned())));
+        assert_eq!(fenced_reply(&store, "another-operation").ok().flatten(), None);
+    }
+
+    #[test]
+    fn a_damaged_fence_file_is_skipped_and_a_damaged_reply_is_no_match() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
+        let reply = json!({"isError": false, "text": "Added #11 \"Old item\" as Todo."});
+        assert!(write_tool_replies(&store, id, &json!({"good-operation": reply.clone()})).is_ok());
+        let root = store.root.parent().unwrap().join("owned-data");
+        for family in ["edit-deletions", "edit-departures"] {
+            let folder = root.join(family);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("!damaged.json"), b"not a fence").unwrap();
+            fs::write(folder.join("zzz-future.json"), br#"{"formatVersion":999}"#).unwrap();
+        }
+        // Other damaged files are never read: the one reply record answers.
+        assert_eq!(fenced_reply(&store, "good-operation").ok().flatten(), Some((reply, id.to_owned())));
+        // A damaged reply record itself is a miss, never an error that blocks the write.
+        let broken = reply_path(&store, "bad-operation");
+        fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        fs::write(&broken, b"not a record").unwrap();
+        assert_eq!(fenced_reply(&store, "bad-operation").ok().flatten(), None);
+        assert_eq!(fenced_reply(&store, "bad-operation").ok().flatten(), None, "called again without failing");
     }
 
     #[test]

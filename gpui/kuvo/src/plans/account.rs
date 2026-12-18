@@ -73,15 +73,11 @@ impl AccountView {
             this.account.update(cx, |account, cx| account.refresh(cx));
             cx.notify();
         };
-        if !live {
-            let done = work(&client);
-            return finish(self, done, cx);
+        let started = crate::live::run(self, live, cx, move || work(&client), finish);
+        started.keep(&mut self.busy);
+        if live {
+            cx.notify();
         }
-        self.busy = Some(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| finish(this, done, cx)).ok();
-        }));
-        cx.notify();
     }
 
     fn sign_in(&mut self, title: &'static str, cx: &mut Context<Self>) {

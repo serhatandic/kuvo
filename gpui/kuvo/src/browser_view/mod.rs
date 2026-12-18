@@ -649,6 +649,11 @@ impl BrowserView {
                 ViewMessage::Prompt(prompt) => self.took_prompt(prompt),
                 ViewMessage::PromptClosed { target_id, id } => self.prompt_closed(&target_id, &id),
                 ViewMessage::PanelTabs(_) => {}
+                ViewMessage::Other { method, params } if method == "Kuvo.error" => {
+                    if let Some(message) = params.get("message").and_then(|message| message.as_str()).filter(|message| !message.trim().is_empty()) {
+                        self.state = BrowserState::Failed(message.to_owned());
+                    }
+                }
                 ViewMessage::Other { method, params } if method == "Kuvo.preview" => self.preview(&params),
                 ViewMessage::Other { method, params } => self.passkeys.receive(&method, &params),
                 ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
@@ -767,6 +772,11 @@ impl BrowserView {
                 return;
             }
             if panel.close_request.is_some() { return; }
+        }
+        // A failure its box already said (Kuvo.error) stays said once the socket closes.
+        if matches!(self.state, BrowserState::Failed(_)) {
+            self.close();
+            return;
         }
         let lost = BrowserState::Disconnected(why.filter(|why| !why.trim().is_empty()));
         let now = cx.background_executor().now();

@@ -222,11 +222,12 @@ pub fn try_shared_file_lock(path: &Path) -> io::Result<File> {
 }
 
 fn open_lock(path: &Path) -> io::Result<File> {
-    File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
+    if cfg!(windows)
+        && matches!(fs::symlink_metadata(path), Ok(info) if info.file_type().is_symlink())
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    platform::no_follow(File::options().create(true).truncate(false).read(true).write(true))
         .open(path)
 }
 

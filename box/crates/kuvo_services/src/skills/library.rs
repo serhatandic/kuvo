@@ -62,6 +62,14 @@ struct GitHubTree { #[serde(default)] tree: Vec<GitHubTreeEntry>, #[serde(defaul
 #[derive(Deserialize)]
 struct GitHubTreeEntry { #[serde(rename = "type")] kind: Option<String>, mode: Option<String>, path: String, #[serde(default)] size: Option<u64> }
 
+struct ResolvedGitHub {
+    repository: String,
+    folder: String,
+    known: SkillRepository,
+    commit: String,
+    r#ref: Option<String>,
+}
+
 pub struct SkillLibrary {
     api: String, raw: String, client: reqwest::Client,
     looked_up: Mutex<HashMap<String, (SkillRepository, Instant)>>,
@@ -78,6 +86,11 @@ impl SkillLibrary {
             api, raw, client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default(),
             looked_up: Mutex::new(HashMap::new()), abouts: Mutex::new(HashMap::new()), about_sem: Arc::new(Semaphore::new(16)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_endpoints(store: &SkillStore, api: String, raw: String) -> Self {
+        Self { api, raw, ..Self::for_store(store) }
     }
 
     pub fn repositories() -> Vec<SkillRepository> {
@@ -169,8 +182,9 @@ impl SkillLibrary {
         about
     }
 
-    // COMPAT(2027-03-11): Retain the older GitHub skill importer limits for callers using them. Goes when no supported peer, client or rollback release uses the earlier protocol.
-    pub async fn github_skill(&self, given: &Value, legacy: bool) -> Result<SkillPackage, SkillFailure> {
+    /// Resolve a skill's source to its repository, folder, ref and commit SHA, without
+    /// downloading any skill files.
+    async fn resolve_github(&self, given: &Value) -> Result<ResolvedGitHub, SkillFailure> {
         let mut repo = given.get("repository").and_then(Value::as_str).map(str::to_owned);
         let mut folder = given.get("path").and_then(Value::as_str).map(str::to_owned).or_else(|| given.get("path").is_none().then(String::new));
         let mut r#ref = given.get("ref").and_then(Value::as_str).map(str::to_owned);
@@ -201,13 +215,24 @@ impl SkillLibrary {
         let resp = self.github(&format!("{}/repos/{}/commits/{}", self.api, known.id, utf8_percent_encode(r#ref.as_deref().unwrap_or(&known.branch), SEG)), true).await?;
         let commit = if resp.status().is_success() { github_json::<Value>(resp, 8 * 1024 * 1024).await?.get("sha").and_then(Value::as_str).filter(|s| is_commit_id(s)).map(str::to_owned) } else { None };
         let Some(commit) = commit else { return Err(SkillFailure::new(404, "GitHub could not resolve that version.")); };
+        Ok(ResolvedGitHub { repository: repo_str, folder: folder_str, known, commit, r#ref })
+    }
+
+    /// The commit a GitHub skill's source resolves to, without downloading its files.
+    pub async fn github_commit(&self, given: &Value) -> Result<String, SkillFailure> {
+        Ok(self.resolve_github(given).await?.commit)
+    }
+
+    // COMPAT(2027-03-11): Retain the older GitHub skill importer limits for callers using them. Goes when no supported peer, client or rollback release uses the earlier protocol.
+    pub async fn github_skill(&self, given: &Value, legacy: bool) -> Result<SkillPackage, SkillFailure> {
+        let ResolvedGitHub { repository: repo_str, folder, known, commit, r#ref } = self.resolve_github(given).await?;
         let pinned = SkillRepository { branch: commit.clone(), ..known };
         let (skills, partial) = self.skills_in(&pinned).await?;
         if partial && !legacy { return Err(SkillFailure::new(422, "GitHub returned an incomplete file list. Give a smaller repository or install from a folder.")); }
         // The skill the folder is, or the nearest one it's inside.
-        let inside = |s: &RepositorySkill| s.path == folder_str || (!folder_str.is_empty() && (s.path.is_empty() || folder_str.starts_with(&format!("{}/", s.path))));
+        let inside = |s: &RepositorySkill| s.path == folder || (!folder.is_empty() && (s.path.is_empty() || folder.starts_with(&format!("{}/", s.path))));
         let Some(entry) = skills.into_iter().filter(inside).max_by_key(|s| s.path.len()) else {
-            return Err(SkillFailure::new(404, if folder_str.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
+            return Err(SkillFailure::new(404, if folder.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
         };
         let folder_str = entry.path.clone();
         let limit = if legacy { 20 * 1024 * 1024 } else { GITHUB_BYTES };

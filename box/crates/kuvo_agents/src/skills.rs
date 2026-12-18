@@ -1119,6 +1119,24 @@ mod antigravity_tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_linked_lock_file_never_creates_a_file_outside_the_profile() {
+        let computer = Computer::new();
+        computer.own("notes", "v1");
+        let outside = computer.profile.parent().unwrap().join("outside-lock");
+        let lock = computer.profile.join("config/skills/.kuvo-skills.lock");
+        std::os::unix::fs::symlink(&outside, &lock).unwrap();
+        let set = SkillSet {
+            global_enabled: discover(computer.home.root()).unwrap(),
+            ..SkillSet::default()
+        };
+        let result = set.antigravity(&computer.home, &computer.profile);
+        assert!(result.is_err(), "a linked lock file must be refused: {result:?}");
+        assert!(!outside.exists(), "delivery created the file the lock linked to");
+        assert!(lock.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[cfg(unix)]
     fn swap_skill_folder(update: bool) {
         let computer = Computer::new();
         let own = computer.own("moving", "v1");
@@ -1191,5 +1209,43 @@ mod antigravity_tests {
         assert!(!computer.native("notes").exists());
         assert_eq!(text(&computer.native("unrelated")), words("unrelated", "the user's"));
         assert_eq!(fs::read(computer.native(".kuvo-code")).unwrap(), record);
+    }
+
+    #[test]
+    fn an_interrupted_update_recovers_its_files_without_claiming_a_users_edit() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "v1");
+        computer.deliver();
+        let copy = computer.native("notes");
+        // The update to v2 wrote SKILL.md, then stopped before replacing the manifest.
+        fs::write(copy.join("SKILL.md"), words("notes", "v2")).unwrap();
+        // Meanwhile the user edited another file of the managed copy.
+        fs::write(copy.join("scripts/helper.txt"), "mine").unwrap();
+        computer.own("notes", "v2");
+        computer.deliver();
+        assert_eq!(text(&copy), words("notes", "v2"));
+        fs::remove_dir_all(&own).unwrap();
+        computer.deliver();
+        assert!(!copy.join("SKILL.md").exists());
+        assert_eq!(fs::read_to_string(copy.join("scripts/helper.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn an_interrupted_manifest_publish_keeps_ownership_and_removes_the_copy() {
+        let computer = Computer::new();
+        let own = computer.own("notes", "v1");
+        computer.deliver();
+        let copy = computer.native("notes");
+        let old_stamp = fs::read_to_string(copy.join(COPY_MARKER)).unwrap();
+        computer.own("notes", "v2");
+        computer.deliver();
+        // A stop between the new manifest and its marker leaves the old marker beside it.
+        fs::write(copy.join(COPY_MARKER), old_stamp).unwrap();
+        computer.deliver();
+        assert!(!computer.native("notes-kuvo-2").exists());
+        assert_eq!(text(&copy), words("notes", "v2"));
+        fs::remove_dir_all(&own).unwrap();
+        computer.deliver();
+        assert!(!copy.exists());
     }
 }

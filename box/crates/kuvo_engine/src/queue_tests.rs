@@ -610,6 +610,57 @@ async fn a_sessions_plan_meter_counts_its_leads_caps_and_names_the_bot() {
     assert!(late.plan_meters("ses_child").await.is_none());
 }
 
+/// A start on another computer waits for the lead's slowly loaded record, and carries its cap
+/// rather than dropping it after the ordinary cap read's deadline.
+#[tokio::test(start_paused = true)]
+async fn a_slow_lead_record_still_carries_its_cap_to_a_remote_start() {
+    struct SlowLeadContext {
+        began: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+    impl AgentSessionSource for SlowLeadContext {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn plan_limit_context<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<crate::PlanLimitContext>> {
+            let began = self.began.lock().unwrap().take();
+            let gate = self.gate.clone();
+            Box::pin(async move {
+                if id != "ses_lead" {
+                    return Ok(None);
+                }
+                if let Some(began) = began {
+                    let _ = began.send(());
+                }
+                gate.acquire().await.unwrap().forget();
+                Ok(Some(crate::PlanLimitContext {
+                    provider: "claude-max".into(),
+                    model: "opus".into(),
+                    ended_at: None,
+                    bot: Some("bot_mira".into()),
+                    started_by: None,
+                    cap_lead: None,
+                }))
+            })
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let plans = Arc::new(Metered::default());
+    let (began_tx, began_rx) = tokio::sync::oneshot::channel();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let source = Arc::new(SlowLeadContext { began: std::sync::Mutex::new(Some(began_tx)), gate: gate.clone() });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(source).with_agent_model_source(plans);
+    let task = tokio::spawn(async move { engine.plan_cap_lead("ses_lead").await });
+    began_rx.await.unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished(), "plan_cap_lead gave up while the record was still loading");
+    gate.add_permits(1);
+    let cap = task.await.unwrap().expect("the lead's cap");
+    assert_eq!(cap, json!({"account":"claude#max","conversations":["ses_lead","bot_mira"]}));
+}
+
 /// `ses_mira`'s saved state never comes; the one she started is read as ever.
 struct LateLead(MirasSessions);
 
@@ -849,6 +900,293 @@ async fn a_delete_given_up_on_leaves_the_queue_open() {
     drop(leaving);
     decided(true);
     keep(&engine, SESSION, "msg_after").await;
+}
+
+/// A slow save of a limit stop still decides the resume, instead of a timeout calling it a failure.
+#[tokio::test(start_paused = true)]
+async fn automatic_resume_waits_for_a_limit_stop_queued_after_five_seconds() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let reset = 2_000_000_000_000u64;
+    let error = json!({
+        "type":"limit","message":"Usage limit reached.",
+        "limit":{"scope":"provider","resetsAt":reset}
+    });
+    let queues = engine.queues.clone();
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        queues
+            .put(SESSION, |state| {
+                state.paused = true;
+                state.limit_stop = Some(super::LimitStop {
+                    message: "Usage limit reached.".into(),
+                    cap: None,
+                    resets_at: Some(reset),
+                    stopped_at: Some(1),
+                    model_scoped: false,
+                    releasing: false,
+                    provider: Some("provider".into()),
+                    model: Some("model".into()),
+                    account: None,
+                    pays: false,
+                    tries: 0,
+                });
+            })
+            .await
+            .unwrap();
+    });
+    let resume = super::limit::automatic_resume(&engine, SESSION, &error).await;
+    writer.await.unwrap();
+    assert!(matches!(resume, Some(crate::LimitResume::Reset(at)) if at == reset));
+}
+
+/// A conversation whose saved header changes when its archive flag is written.
+struct Archivable(std::sync::Mutex<Map<String, Value>>);
+
+impl Archivable {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(
+            json!({
+                "id": SESSION, "title": "Archived", "location": { "directory": "/nowhere" },
+                "time": { "created": 1, "updated": 1 },
+                "metadata": { "kuvo.archived": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ))
+    }
+}
+
+impl AgentSessionSource for Archivable {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async {
+            Ok(vec![crate::AgentSessionRow { header: self.0.lock().unwrap().clone(), running: false }])
+        })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.0.lock().unwrap().clone())) })
+    }
+
+    fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(false);
+            }
+            self.0.lock().unwrap().insert("deleted".into(), json!(true));
+            Ok(true)
+        })
+    }
+
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        patch: crate::AgentSessionPatch,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(None);
+            }
+            let mut header = self.0.lock().unwrap();
+            if let Some(metadata) = patch.metadata {
+                header.insert("metadata".into(), Value::Object(metadata));
+            }
+            Ok(Some(header.clone()))
+        })
+    }
+}
+
+/// A conversation whose stop waits, showing the queue guard is released before it.
+struct StoppingArchive {
+    header: std::sync::Mutex<Map<String, Value>>,
+    stopping: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl StoppingArchive {
+    fn new() -> Self {
+        Self {
+            header: std::sync::Mutex::new(
+                json!({
+                    "id": SESSION, "title": "Open", "location": { "directory": "/nowhere" },
+                    "time": { "created": 1, "updated": 1 },
+                    "metadata": { "kuvo.archived": false }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+            stopping: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl AgentSessionSource for StoppingArchive {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async {
+            Ok(vec![crate::AgentSessionRow { header: self.header.lock().unwrap().clone(), running: false }])
+        })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.header.lock().unwrap().clone())) })
+    }
+
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        patch: crate::AgentSessionPatch,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(None);
+            }
+            let mut header = self.header.lock().unwrap();
+            if let Some(metadata) = patch.metadata {
+                header.insert("metadata".into(), Value::Object(metadata));
+            }
+            Ok(Some(header.clone()))
+        })
+    }
+
+    fn stop_if_waiting<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.stopping.notify_one();
+            self.release.notified().await;
+            Ok(true)
+        })
+    }
+}
+
+/// The queue writer permit is let go once the header is written, not while stopping waits.
+#[tokio::test]
+async fn archiving_releases_the_queue_guard_before_stopping_the_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(StoppingArchive::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        "kuvo/sessions/deletes",
+        json!({"sessions": [SESSION], "each": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let was = said["each"][SESSION]["was"].clone();
+    let path = format!("kuvo/sessions/{SESSION}/archive");
+    let archive = call(
+        &dispatcher,
+        Method::POST,
+        &path,
+        json!({"archived": true, "was": was}),
+    );
+    let queue_edit = async {
+        agents.stopping.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), engine.queues.put(SESSION, |state| state.paused = true))
+            .await
+            .expect("the queue writer was held through stopping")
+            .unwrap();
+        agents.release.notify_one();
+    };
+    let ((status, said), ()) = tokio::join!(archive, queue_edit);
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(agents.header.lock().unwrap()["metadata"]["kuvo.archived"], json!(true));
+}
+
+/// A message entering a paused queue changes an archived conversation's revision for
+/// Unarchive as it does for Delete: a read taken before it is refused, leaving it archived;
+/// a fresh read taken while the message waits unarchives and releases it.
+#[tokio::test]
+async fn unarchiving_with_a_revision_from_before_a_message_enters_the_paused_queue_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Archivable::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let path = format!("kuvo/sessions/{SESSION}/archive");
+    let read = || async {
+        let (status, said) = call(
+            &dispatcher,
+            Method::POST,
+            "kuvo/sessions/deletes",
+            json!({"sessions": [SESSION], "each": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        said["each"][SESSION]["was"].clone()
+    };
+    let before = read().await;
+    keep(&engine, SESSION, "msg_waiting").await;
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        &path,
+        json!({"archived": false, "was": before}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{said}");
+    assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(true));
+    // A fresh read includes the queue state while the message waits, so Unarchive goes through.
+    let waiting = read().await;
+    assert_ne!(waiting["queue"], before["queue"]);
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        &path,
+        json!({"archived": false, "was": waiting}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(false));
+}
+
+/// An older client's `was` has no queue state: its delete is still accepted when the
+/// rest of what it read is unchanged.
+#[tokio::test]
+async fn an_older_client_without_queue_state_can_delete_as_it_read() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Archivable::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let (status, said) = call(
+        &dispatcher,
+        Method::POST,
+        "kuvo/sessions/deletes",
+        json!({"sessions": [SESSION], "each": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let mut old = said["each"][SESSION]["was"].clone();
+    let fields = old.as_object_mut().unwrap();
+    assert!(fields.remove("queue").is_some());
+    fields.remove("running");
+    fields.remove("sides");
+    let (status, said) = call(
+        &dispatcher,
+        Method::DELETE,
+        &format!("kuvo/sessions/{SESSION}"),
+        json!({"was": old}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(agents.0.lock().unwrap().get("deleted"), Some(&json!(true)));
+}
+
+/// Queue followers hear every queue write, for archive snapshots and pages that
+/// carry its state in their revision.
+#[tokio::test]
+async fn queue_changes_tell_followers_when_a_queue_is_written() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let mut changes = engine.queue_changes();
+    changes.borrow_and_update();
+    engine.queues.put(SESSION, |state| state.paused = true).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), changes.changed())
+        .await
+        .expect("the queue change was not told")
+        .unwrap();
 }
 
 #[tokio::test]

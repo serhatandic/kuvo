@@ -22,6 +22,7 @@ use kuvo_box::marketplace::{
     AddAgent, AddIntegration, AgentDetails, AgentOptions, AppDetails, Connected, FormField, Market, MarketAction, MarketArea,
     MarketComputer, MarketForm, MarketItem, MarketQuery, SignIn, SkillDetails, SkillFile, SkillPreview,
 };
+use kuvo_ui::output::{DiffView, parse_patch};
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::small::{FilterChip, Switch};
@@ -153,6 +154,14 @@ struct SkillSheet {
     file: usize,
 }
 
+/// A skill with a newer version: what changes, and Update to install it.
+struct UpdateSheet {
+    id: String,
+    details: Reading<SkillDetails>,
+    /// The changed file whose diff shows.
+    picked: usize,
+}
+
 /// Add Integration: one field for a link or a command, what the box makes of it, its name, where a
 /// command runs, the key four fields for a link that takes one, and the advanced settings folded
 /// away.
@@ -220,6 +229,7 @@ enum Sheet {
     Agent(AgentSheet),
     Preview(PreviewSheet),
     Skill(SkillSheet),
+    Update(UpdateSheet),
 }
 
 /// A row's lines under its name: a link of your own says where it is (in place of words of its
@@ -1136,7 +1146,7 @@ impl MarketplaceView {
         self.run(
             move |client| client.add_integration(&add, false),
             |this, added, window, cx| match added {
-                Ok(added) if added.saved_key.is_some() => {
+                Ok(added) if added.saved_key.is_some() && added.enable_error.is_none() => {
                     if let Some(Sheet::Add(sheet)) = &mut this.sheet {
                         sheet.chosen = added.saved_key;
                         sheet.key.update(cx, |field,cx| field.set_text(String::new(),cx));
@@ -1156,7 +1166,7 @@ impl MarketplaceView {
                 Ok(added) => {
                     this.close_sheet(cx);
                     this.read_now(cx);
-                    if let Some(why) = &added.sign_in_error {
+                    if let Some(why) = added.sign_in_error.as_ref().or(added.enable_error.as_ref()) {
                         this.problem = Some(why.clone());
                     }
                     // (Where each computer signs in on its own: the sheet of its computers, to sign in on
@@ -1639,6 +1649,61 @@ impl MarketplaceView {
         window.focus(&self.sheet_focus, cx);
     }
 
+    /// A skill with a newer version: what changed, shown before Update installs it.
+    fn open_update(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = Some(Sheet::Update(UpdateSheet { id: id.to_owned(), details: Reading::NotYet, picked: 0 }));
+        self.sheet_problem = None;
+        let wanted = id.to_owned();
+        self.run(
+            move |client| client.marketplace_skill(&wanted),
+            |this, read, _, _| {
+                if let Some(Sheet::Update(sheet)) = &mut this.sheet {
+                    sheet.details = match read {
+                        Ok(details) => Reading::Ready(details),
+                        Err(error) => Reading::Failed(kuvo_box::accounts::said(&error)),
+                    };
+                    if let Reading::Ready(details) = &sheet.details
+                        && let Some(available) = &details.available
+                    {
+                        sheet.picked = available.changes.iter().position(|change| change.path.eq_ignore_ascii_case("SKILL.md")).unwrap_or(0);
+                    }
+                }
+            },
+            window,
+            cx,
+        );
+        window.focus(&self.sheet_focus, cx);
+    }
+
+    /// Installs the newer version the update sheet showed: a GitHub skill's staged preview, or
+    /// the catalog's offered version.
+    fn confirm_skill_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Sheet::Update(sheet)) = &self.sheet else { return };
+        let Reading::Ready(details) = &sheet.details else { return };
+        let Some(available) = details.available.clone() else { return };
+        let (id, revision, source) = (sheet.id.clone(), details.revision.clone(), details.item.source.is_some());
+        if source {
+            let Some(preview) = available.preview.clone() else {
+                self.sheet_problem = Some("Preview the skill again first.".into());
+                cx.notify();
+                return;
+            };
+            self.run(
+                move |client| client.install_skill(&preview, revision.as_deref()),
+                |this, done, _, cx| this.after_skill(done, cx),
+                window,
+                cx,
+            );
+        } else {
+            self.run(
+                move |client| client.add_catalog_skill(&id, &available, revision.as_deref()),
+                |this, done, _, cx| this.after_skill(done, cx),
+                window,
+                cx,
+            );
+        }
+    }
+
     /// A skill's preview from a GitHub link or a folder, read by the box, shown before installing.
     fn preview_from(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
         self.sheet = Some(Sheet::Preview(PreviewSheet { preview: Reading::NotYet, file: 0, was: None }));
@@ -2019,16 +2084,27 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let tile = self.tile(section, item, 34., cx);
         let id = item.id.clone();
-        let trailing: AnyElement = if let Some(signed) = item.signed_in.as_ref().filter(|signed| signed.action.is_some() || !signed.dots.is_empty() || signed.short.is_some()) {
+        let update = (section == Section::Skills).then(|| item.actions.iter().find(|action| action.id == "update").cloned()).flatten();
+        let update_button: Option<AnyElement> = update.map(|action| {
+            let skill = item.id.clone();
+            Button::new(SharedString::from(format!("market-update-{id}")), action.title)
+                .size(ButtonSize::Small)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_update(&skill, window, cx);
+                }))
+                .into_any_element()
+        });
+        let regular: Option<AnyElement> = if let Some(signed) = item.signed_in.as_ref().filter(|signed| signed.action.is_some() || !signed.dots.is_empty() || signed.short.is_some()) {
             // (What's missing, as the box says it: a dot per computer and the button naming it.)
-            self.missing_trailing(item, signed, cx)
+            Some(self.missing_trailing(item, signed, cx))
         } else if let Some(status) = &item.status {
             let key = format!("market-status-{id}");
-            div().debug_selector(move || key).child(self.status(status, cx)).into_any_element()
+            Some(div().debug_selector(move || key).child(self.status(status, cx)).into_any_element())
         } else if let Some(on) = item.enabled {
             let (skill, why) = (item.id.clone(), item.switch_why.clone());
             let tip: SharedString = why.clone().unwrap_or_else(|| switch_title.to_owned()).into();
-            div()
+            Some(div()
                 .id(SharedString::from(format!("market-switch-{id}")))
                 .debug_selector({
                     let id = id.clone();
@@ -2043,18 +2119,24 @@ impl MarketplaceView {
                         view.update(cx, |this, cx| this.switch_skill(skill.clone(), on, window, cx)).ok();
                     }
                 }))
-                .into_any_element()
-        } else if let Some(action) = item.actions.first() {
+                .into_any_element())
+        } else if let Some(action) = item.actions.iter().find(|action| action.id != "update") {
             let item = item.clone();
-            Button::new(SharedString::from(format!("market-button-{id}")), action.title.clone())
+            Some(Button::new(SharedString::from(format!("market-button-{id}")), action.title.clone())
                 .size(ButtonSize::Small)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.open_item(section, &item, window, cx);
                 }))
-                .into_any_element()
+                .into_any_element())
         } else {
-            div().into_any_element()
+            None
+        };
+        let trailing: AnyElement = match (update_button, regular) {
+            (Some(update), Some(regular)) => div().flex_none().flex().items_center().gap(space::S2).child(update).child(regular).into_any_element(),
+            (Some(update), None) => update,
+            (None, Some(regular)) => regular,
+            (None, None) => div().into_any_element(),
         };
         // A local integration says its computer, in place of the words it hasn't.
         let address = item.address.clone().filter(|address| !address.is_empty());
@@ -3000,6 +3082,89 @@ impl MarketplaceView {
         Some(self.frame("market-skill-sheet", 600., head, body, buttons, None, cx))
     }
 
+    /// A skill with a newer version: its changed files, the picked file's diff, and Update.
+    fn update_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Sheet::Update(sheet)) = &self.sheet else { return None };
+        let (details, picked) = (match &sheet.details {
+            Reading::Ready(details) => Ok(details.clone()),
+            Reading::Failed(why) => Err(Some(why.clone())),
+            Reading::NotYet => Err(None),
+        }, sheet.picked);
+        let c = cx.theme().colors.clone();
+        let mut body = Vec::new();
+        let mut buttons = vec![self.cancel(cx)];
+        let head = match details {
+            Ok(details) => {
+                let source = details.item.source.as_ref().and_then(|source| source.get("repository")).and_then(|repository| repository.as_str()).map(str::to_owned);
+                let tile = self.tile(Section::Skills, &details.item, 44., cx);
+                let head = self.subject(tile, details.item.title.clone(), details.item.summary.clone(), source);
+                match details.available.clone() {
+                    Some(available) => {
+                        if available.changes.is_empty() {
+                            body.push(kuvo_ui::Empty::new("market-update-empty", "There’s nothing to show for this update.").into_any_element());
+                        } else {
+                            let rows: Vec<AnyElement> = available.changes.iter().enumerate().map(|(ix, change)| {
+                                let on = ix == picked;
+                                let row_bg = on.then(|| c.surface.blend(c.selected));
+                                let icon_color = row_bg.map_or(c.text_faint, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text_faint, bg, kuvo_ui::theme::APCA_FAINT));
+                                let text_color = if on { c.text } else { c.text_muted };
+                                let mut name = div().flex().items_center().gap(space::S1).child(Icon::new(IconName::File).size(IconSize::XSmall).color(icon_color)).child(kuvo_ui::PathLine::new(change.path.clone()).color(text_color)).into_any_element();
+                                let path = change.path.clone();
+                                let status = match change.status.as_str() { "added" => " (new)", "deleted" => " (deleted)", _ => "" };
+                                if !status.is_empty() {
+                                    name = div().flex().items_center().gap(space::S1).child(name).child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(status)).into_any_element();
+                                }
+                                div()
+                                    .id(("market-update-file", ix))
+                                    .debug_selector(move || format!("market-update-file-{}", path))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S1)
+                                    .px(space::S1_5)
+                                    .h(px(24.))
+                                    .rounded(radius::SMALL)
+                                    .when(on, |row| row.bg(c.selected))
+                                    .hover(|style| style.bg(c.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Sheet::Update(sheet)) = &mut this.sheet {
+                                            sheet.picked = ix;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(name)
+                                    .into_any_element()
+                            }).collect();
+                            body.push(div().debug_selector(|| "market-update-files".into()).flex().flex_col().gap(space::S1).children(rows).into_any_element());
+                            if let Some(change) = available.changes.get(picked) {
+                                if !change.patch.is_empty() {
+                                    let view = DiffView::new(SharedString::from("market-update-diff-lines"), Rc::new(parse_patch(&change.patch)))
+                                        .title(change.path.clone())
+                                        .counts(change.additions as usize, change.deletions as usize);
+                                    body.push(div().debug_selector(|| "market-update-diff".into()).child(view).into_any_element());
+                                } else {
+                                    body.push(div().debug_selector(|| "market-update-binary".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child("This file isn’t text, so there’s nothing to show as a diff.").into_any_element());
+                                }
+                            }
+                        }
+                        buttons.push(Button::new("market-update-confirm", "Update").primary().loading(self.working).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.confirm_skill_update(window, cx))).into_any_element());
+                    }
+                    None => body.push(kuvo_ui::Empty::new("market-update-none", "This skill is up to date.").into_any_element()),
+                }
+                head
+            }
+            Err(Some(why)) => {
+                body.push(kuvo_ui::CouldntLoad::new("market-update-failed", why).into_any_element());
+                SheetHead::Title(String::new())
+            }
+            Err(None) => {
+                body.push(self.waiting("Reading the skill…", cx));
+                SheetHead::Title(String::new())
+            }
+        };
+        Some(self.frame("market-update-sheet", 600., head, body, buttons, None, cx))
+    }
+
     /// Asks first, over the sheet, in the box's words.
     fn ask_first(&mut self, action: MarketAction, window: &mut Window, cx: &mut Context<Self>) {
         self.confirming = Some(action);
@@ -3046,6 +3211,7 @@ impl MarketplaceView {
             Some(Sheet::Agent(_)) => self.agent_sheet(cx),
             Some(Sheet::Preview(_)) => self.preview_sheet(cx),
             Some(Sheet::Skill(_)) => self.skill_sheet(cx),
+            Some(Sheet::Update(_)) => self.update_sheet(cx),
             None => None,
         }?;
         Some(crate::settings::page::sheet(card, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_sheet(cx)), cx))

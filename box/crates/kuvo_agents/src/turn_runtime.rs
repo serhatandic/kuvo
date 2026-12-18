@@ -543,6 +543,9 @@ async fn run<F, Fut>(
                     status: None,
                     limit: None,
                 });
+                if let Some(facts) = &mut moments.facts {
+                    facts.retries_exhausted();
+                }
                 end = end.with_outcome(Outcome::Failed(error));
             }
         }

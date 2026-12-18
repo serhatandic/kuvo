@@ -91,9 +91,41 @@ pub(crate) fn publishing(path: &Path, bytes: &[u8]) -> Option<Change> {
     (payload(path) && may_reference(bytes)).then(begin)
 }
 
-fn may_reference(bytes: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(bytes);
-    text.contains("attachments") || text.contains("Attachments") || text.contains("%2Fses_")
+fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|part| part.eq_ignore_ascii_case(needle))
+}
+
+pub fn may_reference(bytes: &[u8]) -> bool {
+    if contains_ci(bytes, b"attachments")
+        || bytes.windows("%2Fses_".len()).any(|part| part == b"%2Fses_")
+    {
+        return true;
+    }
+    let hex = |b: u8| -> Option<u8> {
+        Some(match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        })
+    };
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            )
+        {
+            decoded.push((high << 4) | low);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    contains_ci(&decoded, b"attachments")
 }
 
 /// Read one saved payload at a time. An unreadable store stops reclamation.

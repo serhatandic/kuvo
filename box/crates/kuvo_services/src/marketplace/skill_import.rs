@@ -4,13 +4,34 @@
 
 use super::*;
 use crate::marketplace::skill_sources::plain_store_root;
-use crate::skills::store::{SkillPackage, local_skill, pack_file};
+use crate::skills::store::{SkillFailureReason, SkillPackage, local_skill, pack_file};
 use kuvo_agents::accounts::{Account, Accounts, AgentKind};
 use kuvo_os::platform::{Environment, Platform, env_value, which};
 use kuvo_store::home::Home;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportState {
+    Ready,
+    Linked,
+    TooLarge,
+    ContainsLink,
+    Unreadable,
+}
+
+impl ImportState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Linked => "linked",
+            Self::TooLarge => "tooLarge",
+            Self::ContainsLink => "containsLink",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct SourceSkill {
@@ -19,6 +40,7 @@ pub(crate) struct SourceSkill {
     pub description: String,
     pub synced: bool,
     pub folder: PathBuf,
+    pub state: ImportState,
 }
 
 #[derive(Debug, Clone)]
@@ -28,7 +50,7 @@ pub(crate) struct SourceAgent {
 }
 
 fn host_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| kuvo_store::skills::real_directory(&meta))
+    std::fs::symlink_metadata(path).is_ok_and(|meta| kuvo_os::files::plain_directory(path, &meta))
 }
 
 fn program_on_path(name: &str, env: &Environment, account_home: &Path, extra: &[&str]) -> bool {
@@ -145,31 +167,78 @@ fn shown_folder(account_home: &Path, folder: &Path) -> String {
     }
 }
 
-fn read_failure(account_home: &Path, folder: &Path, error: &std::io::Error) -> (u16, String) {
-    let where_ = shown_folder(account_home, folder);
-    (403, format!("Kuvo couldn’t read the skills folder at {where_}. Check its permissions. ({error})"))
+#[cfg(test)]
+thread_local! {
+    static FAIL_ENTRY_TYPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn entry_file_type(entry: &std::fs::DirEntry) -> std::io::Result<std::fs::FileType> {
+    #[cfg(test)]
+    {
+        let name = entry.file_name();
+        let failing = FAIL_ENTRY_TYPE.with(|slot| slot.borrow().as_deref().is_some_and(|wanted| name.to_str() == Some(wanted)));
+        if failing {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "entry type failed"));
+        }
+    }
+    entry.file_type()
 }
 
 fn is_real_skill_dir(folder: &Path) -> bool {
-    let dir = std::fs::symlink_metadata(folder).is_ok_and(|meta| kuvo_store::skills::real_directory(&meta));
-    let readme = std::fs::symlink_metadata(folder.join("SKILL.md")).is_ok_and(|meta| kuvo_store::skills::real_file(&meta));
+    let dir = std::fs::symlink_metadata(folder).is_ok_and(|meta| kuvo_os::files::plain_directory(folder, &meta));
+    let readme_path = folder.join("SKILL.md");
+    let readme = std::fs::symlink_metadata(&readme_path).is_ok_and(|meta| kuvo_os::files::plain_file(&readme_path, &meta));
     dir && readme
+}
+
+fn insert_blocked(
+    root: &Path,
+    folder: &Path,
+    id: String,
+    name: String,
+    state: ImportState,
+    seen: &mut BTreeMap<String, SourceSkill>,
+) {
+    if id.is_empty() || seen.contains_key(&id) {
+        return;
+    }
+    let relative = folder.strip_prefix(root).unwrap_or(folder);
+    let synced = relative.components().any(|part| part.as_os_str() == "synced");
+    seen.insert(
+        id.clone(),
+        SourceSkill {
+            id,
+            name,
+            description: String::new(),
+            synced,
+            folder: folder.to_owned(),
+            state,
+        },
+    );
 }
 
 fn walk_skills(
     root: &Path,
     folder: &Path,
     depth: usize,
-    account_home: &Path,
     seen: &mut BTreeMap<String, SourceSkill>,
     names: &mut HashSet<String>,
 ) -> Result<(), (u16, String)> {
     if is_real_skill_dir(folder) {
+        let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let pkg = match local_skill(folder) {
             Ok(pkg) => pkg,
-            Err(_) => return Ok(()),
+            Err(error) => {
+                let Some(reason) = error.reason else { return Ok(()) };
+                let state = match reason {
+                    SkillFailureReason::TooLarge => ImportState::TooLarge,
+                    SkillFailureReason::ContainsLink => ImportState::ContainsLink,
+                    SkillFailureReason::Unreadable => ImportState::Unreadable,
+                };
+                insert_blocked(root, folder, base.clone(), base, state, seen);
+                return Ok(());
+            }
         };
-        let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let id = if base.is_empty() { pkg.name.clone() } else { base };
         if seen.contains_key(&id) || !names.insert(pkg.name.clone()) {
             return Ok(());
@@ -187,6 +256,7 @@ fn walk_skills(
                 description: about.description.unwrap_or_default(),
                 synced,
                 folder: folder.to_owned(),
+                state: ImportState::Ready,
             },
         );
         return Ok(());
@@ -194,27 +264,41 @@ fn walk_skills(
     if depth >= 4 {
         return Ok(());
     }
-    let mut entries: Vec<_> = std::fs::read_dir(folder)
-        .map_err(|error| read_failure(account_home, folder, &error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| read_failure(account_home, folder, &error))?;
+    let entries = match std::fs::read_dir(folder).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(_) => {
+            let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            insert_blocked(root, folder, base.clone(), base, ImportState::Unreadable, seen);
+            return Ok(());
+        }
+    };
+    let mut entries = entries;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+        let Some(name) = name.to_str().map(str::to_owned) else { continue };
         if name.starts_with('.') {
             continue;
         }
-        let kind = entry.file_type().map_err(|error| read_failure(account_home, folder, &error))?;
-        // entry.file_type() doesn't follow links: linked folders are never entered.
+        let child = entry.path();
+        let kind = match entry_file_type(&entry) {
+            Ok(kind) => kind,
+            Err(_) => {
+                insert_blocked(root, &child, name.clone(), name, ImportState::Unreadable, seen);
+                continue;
+            }
+        };
+        // entry.file_type() doesn't follow links: linked folders are listed but never entered.
+        if kind.is_symlink() || (kind.is_dir() && !host_dir(&child)) {
+            if std::fs::metadata(&child).is_ok_and(|meta| meta.is_dir()) {
+                insert_blocked(root, &child, name.clone(), name, ImportState::Linked, seen);
+            }
+            continue;
+        }
         if !kind.is_dir() {
             continue;
         }
-        let child = entry.path();
-        if !host_dir(&child) {
-            continue;
-        }
-        walk_skills(root, &child, depth + 1, account_home, seen, names)?;
+        walk_skills(root, &child, depth + 1, seen, names)?;
     }
     Ok(())
 }
@@ -228,30 +312,51 @@ fn collect_root(
     let meta = match std::fs::symlink_metadata(root) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(read_failure(account_home, root, &error)),
+        Err(_) => {
+            let label = shown_folder(account_home, root);
+            insert_blocked(root, root, label.clone(), label, ImportState::Unreadable, seen);
+            return Ok(());
+        }
     };
-    if !kuvo_store::skills::real_directory(&meta) {
+    if !kuvo_os::files::plain_directory(root, &meta) {
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            let label = shown_folder(account_home, root);
+            insert_blocked(root, root, label.clone(), label, ImportState::Linked, seen);
+        }
         return Ok(());
     }
-    let mut entries: Vec<_> = std::fs::read_dir(root)
-        .map_err(|error| read_failure(account_home, root, &error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| read_failure(account_home, root, &error))?;
+    let mut entries: Vec<_> = match std::fs::read_dir(root).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(_) => {
+            let label = shown_folder(account_home, root);
+            insert_blocked(root, root, label.clone(), label, ImportState::Unreadable, seen);
+            return Ok(());
+        }
+    };
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if name.starts_with('.') {
             continue;
         }
-        let kind = entry.file_type().map_err(|error| read_failure(account_home, root, &error))?;
+        let child = entry.path();
+        let kind = match entry_file_type(&entry) {
+            Ok(kind) => kind,
+            Err(_) => {
+                insert_blocked(root, &child, name.clone(), name, ImportState::Unreadable, seen);
+                continue;
+            }
+        };
+        if kind.is_symlink() || (kind.is_dir() && !host_dir(&child)) {
+            if std::fs::metadata(&child).is_ok_and(|meta| meta.is_dir()) {
+                insert_blocked(root, &child, name.clone(), name, ImportState::Linked, seen);
+            }
+            continue;
+        }
         if !kind.is_dir() {
             continue;
         }
-        let child = entry.path();
-        if !host_dir(&child) {
-            continue;
-        }
-        walk_skills(root, &child, 0, account_home, seen, names)?;
+        walk_skills(root, &child, 0, seen, names)?;
     }
     Ok(())
 }
@@ -423,8 +528,12 @@ impl MarketplaceService {
             .into_iter()
             .map(|agent| {
                 let id = agent.kind.name();
-                let skills: Vec<Value> = agent
+                let title = agent.kind.display_name();
+                let (skills, blocked): (Vec<_>, Vec<_>) = agent
                     .skills
+                    .into_iter()
+                    .partition(|skill| skill.state == ImportState::Ready);
+                let skills: Vec<Value> = skills
                     .into_iter()
                     .map(|skill| {
                         let clash = existing.contains(&skill.name);
@@ -441,7 +550,11 @@ impl MarketplaceService {
                         value
                     })
                     .collect();
-                json!({ "id": id, "title": agent.kind.display_name(), "skills": skills })
+                let blocked: Vec<Value> = blocked
+                    .into_iter()
+                    .map(|skill| json!({ "name": skill.name, "state": skill.state.as_str() }))
+                    .collect();
+                json!({ "id": id, "title": title, "skills": skills, "blocked": blocked })
             })
             .collect();
         (200, json!({ "agents": agents }))
@@ -479,6 +592,7 @@ impl MarketplaceService {
             let skills: HashMap<String, SourceSkill> = agent
                 .skills
                 .into_iter()
+                .filter(|skill| skill.state == ImportState::Ready)
                 .map(|skill| (skill.id.clone(), skill))
                 .collect();
             sources.insert(agent.kind.name(), (agent.kind, skills));
@@ -561,8 +675,10 @@ impl MarketplaceService {
 
         let mut copied = Vec::new();
         let mut failed: Vec<Value> = Vec::new();
+        let mut not_tried: Vec<Value> = Vec::new();
         let mut problems: Vec<Value> = Vec::new();
-        for (kind, source, target, files) in planned {
+        let mut planned = planned.into_iter();
+        while let Some((kind, source, target, files)) = planned.next() {
             let skill = InstalledSkill {
                 name: target.clone(),
                 files,
@@ -585,6 +701,13 @@ impl MarketplaceService {
                     "name": target,
                     "reason": reason,
                 }));
+                for (kind, _source, target, _files) in planned.by_ref() {
+                    not_tried.push(json!({
+                        "agent": kind.name(),
+                        "source": kind.display_name(),
+                        "name": target,
+                    }));
+                }
                 break;
             }
             if let Some(list) = out.get("problems").and_then(Value::as_array) {
@@ -604,6 +727,7 @@ impl MarketplaceService {
                 "copied": copied,
                 "skipped": skipped,
                 "failed": failed,
+                "notTried": not_tried,
                 "problems": problems,
             }),
         )
@@ -639,6 +763,18 @@ mod tests {
 
     fn clean_env() -> Environment {
         Environment::new()
+    }
+
+    fn with_failing_entry_type<T>(name: &str, run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FAIL_ENTRY_TYPE.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        FAIL_ENTRY_TYPE.with(|slot| *slot.borrow_mut() = Some(name.to_owned()));
+        let _reset = Reset;
+        run()
     }
 
     fn service(root: &Path) -> Arc<MarketplaceService> {
@@ -719,8 +855,147 @@ mod tests {
         write_skill(&skills.join("real-skill"), "real-skill", "Real", &[]);
 
         let agents = scan_local(&home, &account, None, &[AgentKind::Claude], &clean_env()).unwrap();
-        let names: Vec<_> = agents[0].skills.iter().map(|skill| skill.name.as_str()).collect();
-        assert_eq!(names, ["real-skill"]);
+        let listed: Vec<_> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
+        assert_eq!(
+            listed,
+            [
+                ("escaping-skill", ImportState::ContainsLink),
+                ("linked-skill", ImportState::Linked),
+                ("real-skill", ImportState::Ready),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_lists_a_linked_skills_folder_and_too_large_skills_as_cannot_import() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let outside = tmp.path().join("outside-skills");
+        write_skill(&outside.join("outside-skill"), "outside-skill", "Outside", &[]);
+        std::fs::create_dir_all(account.join(".claude")).unwrap();
+        symlink(&outside, account.join(".claude/skills")).unwrap();
+
+        let cursor = account.join(".cursor/skills");
+        let many = cursor.join("many-files");
+        write_skill(&many, "many-files", "Many", &[]);
+        for index in 0..100 {
+            std::fs::write(many.join(format!("file-{index}.txt")), b"x").unwrap();
+        }
+        let big = vec![b'x'; 64 * 1024];
+        write_skill(&cursor.join("big-file"), "big-file", "Big", &[("notes.txt", &big)]);
+        write_skill(&cursor.join("real-skill"), "real-skill", "Real", &[]);
+
+        let agents = scan_local(&home, &account, None, &[AgentKind::Claude, AgentKind::Cursor], &clean_env()).unwrap();
+        assert_eq!(agents[0].skills.len(), 1);
+        assert_eq!(agents[0].skills[0].name, "~/.claude/skills");
+        assert_eq!(agents[0].skills[0].state, ImportState::Linked);
+        let states: BTreeMap<_, _> = agents[1].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
+        assert_eq!(states.get("many-files"), Some(&ImportState::TooLarge));
+        assert_eq!(states.get("big-file"), Some(&ImportState::TooLarge));
+        assert_eq!(states.get("real-skill"), Some(&ImportState::Ready));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scan_puts_cannot_import_skills_in_blocked_not_skills() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let outside = tmp.path().join("outside");
+        write_skill(&outside.join("linked-notes"), "linked-notes", "Linked", &[]);
+        let root = tmp.path().join("home/.cursor/skills");
+        write_skill(&root.join("real-notes"), "real-notes", "Real", &[]);
+        symlink(outside.join("linked-notes"), root.join("linked-notes")).unwrap();
+        let (status, scanned) = scan(&svc).await;
+        assert_eq!(status, 200, "{scanned}");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        assert_eq!(
+            cursor["skills"].as_array().unwrap().iter().map(|skill| skill["id"].as_str()).collect::<Vec<_>>(),
+            [Some("real-notes")]
+        );
+        assert!(cursor["skills"][0].get("state").is_none());
+        assert_eq!(cursor["blocked"], json!([{ "name": "linked-notes", "state": "linked" }]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_skips_an_unreadable_folder_and_lists_it_as_cannot_import() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let skills = account.join(".cursor/skills");
+        write_skill(&skills.join("real-skill"), "real-skill", "Real", &[]);
+        let locked = skills.join("locked-folder");
+        write_skill(&locked, "locked-folder", "Locked", &[]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents = result.expect("one unreadable folder must not fail the whole scan");
+        let states: BTreeMap<_, _> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
+        assert_eq!(states.get("real-skill"), Some(&ImportState::Ready));
+        assert_eq!(states.get("locked-folder"), Some(&ImportState::Unreadable));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_lists_an_unreadable_skills_root_and_continues() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        write_skill(&account.join(".claude/skills/claude-skill"), "claude-skill", "Claude", &[]);
+        let locked = account.join(".cursor/skills");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = scan_local(&home, &account, None, &[AgentKind::Claude, AgentKind::Cursor], &clean_env());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents = result.expect("an unreadable root must not fail the scan");
+        assert_eq!(agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect::<Vec<_>>(), [("claude-skill", ImportState::Ready)]);
+        assert_eq!(agents[1].skills.len(), 1);
+        assert_eq!(agents[1].skills[0].name, "~/.cursor/skills");
+        assert_eq!(agents[1].skills[0].state, ImportState::Unreadable);
+    }
+
+    #[test]
+    fn scan_lists_an_entry_whose_type_cannot_be_read_as_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let skills = account.join(".cursor/skills");
+        write_skill(&skills.join("real-skill"), "real-skill", "Real", &[]);
+        std::fs::create_dir_all(skills.join("top-mystery")).unwrap();
+        std::fs::create_dir_all(skills.join("group/nested-mystery")).unwrap();
+        let top = with_failing_entry_type("top-mystery", || scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env())).unwrap();
+        assert_eq!(
+            top[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect::<Vec<_>>(),
+            [("real-skill", ImportState::Ready), ("top-mystery", ImportState::Unreadable)]
+        );
+        let nested = with_failing_entry_type("nested-mystery", || scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env())).unwrap();
+        assert_eq!(
+            nested[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect::<Vec<_>>(),
+            [("nested-mystery", ImportState::Unreadable), ("real-skill", ImportState::Ready)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_lists_a_skill_folder_it_cannot_open_as_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("box");
+        let account = tmp.path().join("home");
+        let locked = account.join(".cursor/skills/locked-skill");
+        write_skill(&locked, "locked-skill", "Locked", &[]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let result = scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agents = result.expect("a skill folder that can't be opened must not fail the scan");
+        let states: BTreeMap<_, _> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
+        assert_eq!(states.get("locked-skill"), Some(&ImportState::Unreadable));
     }
 
     #[cfg(unix)]
@@ -780,6 +1055,29 @@ mod tests {
         assert_eq!(std::fs::metadata(source.join("SKILL.md")).unwrap().modified().unwrap(), source_mtime);
         let state = svc.installations.read().unwrap();
         assert!(state.skills.iter().any(|skill| skill.name == "notes" && skill.origin == "folder"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_skill_with_a_hard_linked_file_imports_fine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let shared = tmp.path().join("shared.txt");
+        std::fs::write(&shared, b"shared bytes").unwrap();
+        let source = tmp.path().join("home/.cursor/skills/hardlinked-notes");
+        write_skill(&source, "hardlinked-notes", "Notes", &[]);
+        std::fs::hard_link(&shared, source.join("shared.txt")).unwrap();
+        let (status, scan) = scan(&svc).await;
+        assert_eq!(status, 200, "{scan}");
+        let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        assert_eq!(cursor["skills"][0]["id"], "hardlinked-notes");
+        let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "hardlinked-notes" }] })).await;
+        assert_eq!(status, 200, "{out}");
+        assert_eq!(out["copied"][0]["name"], "hardlinked-notes");
+        assert_eq!(
+            std::fs::read(tmp.path().join("box/config/opencode/skills/hardlinked-notes/shared.txt")).unwrap(),
+            b"shared bytes"
+        );
     }
 
     #[tokio::test]
@@ -960,8 +1258,10 @@ mod tests {
         let long = "A".repeat(1800);
         let alpha_source = tmp.path().join("home/.cursor/skills/alpha");
         let beta_source = tmp.path().join("home/.cursor/skills/beta");
+        let gamma_source = tmp.path().join("home/.cursor/skills/gamma");
         write_skill(&alpha_source, "alpha", &long, &[]);
         write_skill(&beta_source, "beta", &long, &[]);
+        write_skill(&gamma_source, "gamma", &long, &[]);
         let alpha_pkg = local_skill(&alpha_source).unwrap();
         let beta_pkg = local_skill(&beta_source).unwrap();
         let alpha = InstalledSkill { name: "alpha".into(), files: alpha_pkg.files, origin: "folder".into(), source: None, version: None };
@@ -1017,7 +1317,11 @@ mod tests {
 
         let (status, out) = apply(
             &svc,
-            json!({ "picks": [{ "agent": "cursor", "skill": "alpha" }, { "agent": "cursor", "skill": "beta" }] }),
+            json!({ "picks": [
+                { "agent": "cursor", "skill": "alpha" },
+                { "agent": "cursor", "skill": "beta" },
+                { "agent": "cursor", "skill": "gamma" },
+            ] }),
         )
         .await;
         assert_eq!(status, 200, "{out}");
@@ -1027,12 +1331,15 @@ mod tests {
         assert_eq!(out["failed"][0]["source"], "Cursor");
         assert_eq!(out["failed"][0]["name"], "beta");
         assert!(out["failed"][0]["reason"].as_str().is_some_and(|reason| !reason.is_empty()));
+        assert_eq!(out["notTried"], json!([{ "agent": "cursor", "source": "Cursor", "name": "gamma" }]));
         assert_eq!(out["skipped"], json!([]));
         let saved = svc.installations.read().unwrap();
         assert!(saved.skills.iter().any(|skill| skill.name == "alpha"));
         assert!(!saved.skills.iter().any(|skill| skill.name == "beta"));
+        assert!(!saved.skills.iter().any(|skill| skill.name == "gamma"));
         assert!(tmp.path().join("box/config/opencode/skills/alpha/SKILL.md").is_file());
         assert!(!tmp.path().join("box/config/opencode/skills/beta").exists());
+        assert!(!tmp.path().join("box/config/opencode/skills/gamma").exists());
         drop(saved);
         assert!(encoded(&svc.installations.read().unwrap()) <= max);
     }

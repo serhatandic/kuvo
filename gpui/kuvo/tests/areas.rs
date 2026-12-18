@@ -685,7 +685,12 @@ fn with_no_account_an_empty_ring_goes_to_sign_in(cx: &mut TestAppContext) {
         workspace.area_view(Area::Settings).unwrap().read(cx).settings().unwrap().clone()
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while settings.read_with(cx, |view, _| view.tabs_on_their_way()) {
+    loop {
+        let waiting = settings.read_with(cx, |view, _| view.tabs_on_their_way());
+        cx.run_until_parked();
+        if !waiting && !settings.read_with(cx, |view, _| view.tabs_on_their_way()) {
+            break;
+        }
         assert!(std::time::Instant::now() < deadline, "the Accounts tab never answered");
         std::thread::yield_now();
     }

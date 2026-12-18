@@ -74,27 +74,7 @@ impl<T> Load<T> {
     }
 }
 
-/// Runs `work` (a request to the box) off the window's thread in the app, or at once (tests and
-/// shots, against the stand-in, so nothing waits on a clock), and hands what it gave to `then`.
-pub(crate) fn run<V: 'static, T: Send + 'static>(
-    view: &mut V,
-    live: bool,
-    cx: &mut Context<V>,
-    work: impl FnOnce() -> T + Send + 'static,
-    then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
-) {
-    if live {
-        let task = cx.background_executor().spawn(async move { work() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| then(this, result, cx)).ok();
-        })
-        .detach();
-    } else {
-        let result = work();
-        then(view, result, cx);
-    }
-}
+pub(crate) use crate::live::run;
 
 /// Where the conversation sends you in the panel, from its Outputs.
 #[derive(Clone, Debug, PartialEq)]
@@ -421,6 +401,11 @@ impl SidePanel {
 
     fn current(&self) -> Option<&Conversation> {
         self.conversations.get(&self.key)
+    }
+
+    /// The box of the computer the conversation in view runs on (this window's without one).
+    fn computer(&self) -> &BoxClient {
+        self.current().and_then(|conversation| conversation.client.as_ref()).unwrap_or(&self.client)
     }
 
     /// The conversation in view's tabs.
@@ -1368,8 +1353,9 @@ impl SidePanel {
 
     fn tab_body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = conversation.strip.active();
+        let computer = self.computer();
         match (&tab.kind, conversation.views.get(&tab.id)) {
-            (Kind::New, _) => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
+            (Kind::New, _) => new_tab::render(self, computer, conversation.place.as_ref(), window, cx),
             (Kind::Files, _) => match (&conversation.place, &conversation.files) {
                 (Some(_), Some(files)) => files.clone().into_any_element(),
                 _ => no_folder(),
@@ -1383,7 +1369,7 @@ impl SidePanel {
             (Kind::Changes | Kind::Branches, _) if conversation.place.is_none() => no_folder(),
             (_, Some(View::Changes(view))) => view.clone().into_any_element(),
             (_, Some(View::Branches(view))) => view.clone().into_any_element(),
-            _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
+            _ => new_tab::render(self, computer, conversation.place.as_ref(), window, cx),
         }
     }
 }
@@ -1425,10 +1411,9 @@ impl Render for SidePanel {
             window.focus(&self.search.focus_handle(cx), cx);
         }
         let c = cx.theme().colors.clone();
-        let conversation = self.conversations.remove(&self.key).expect("made above");
-        let strip = self.strip_bar(&conversation, cx);
-        let body = self.body(&conversation, window, cx);
-        self.conversations.insert(self.key.clone(), conversation);
+        let conversation = self.conversations.get(&self.key).expect("made above");
+        let strip = self.strip_bar(conversation, cx);
+        let body = self.body(conversation, window, cx);
         div()
             .id("side-panel")
             .debug_selector(|| "side-panel".into())

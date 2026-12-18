@@ -227,6 +227,7 @@ async fn help_reports_actual_installed_apps_without_connection_details() {
     assert!(apps.iter().any(|app| app["name"] == "Docs MCP" && app["connection"] == "ready"));
     assert!(apps.iter().any(|app| app["name"] == "GitHub" && app["connection"] == "sign-in"));
     assert!(apps.iter().all(|app| app.as_object().unwrap().len() == 2));
+    assert_eq!(reply["setup"]["addedAppsMayBeMissing"], false);
     skills.stop();
     mp.stop().await;
 }
@@ -542,9 +543,13 @@ async fn one_field_integration_check_add_and_remove() {
         let (status, reserved) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
             "input":own, "check":true
         }))).await;
-        assert_eq!(status, 200);
-        assert_eq!(reserved["kind"], "local");
-        assert_eq!(reserved["nameTaken"], true, "{own}");
+        assert_eq!(status, 400, "{own}: {reserved}");
+        assert_eq!(reserved["message"], "Choose another name.", "{own}");
+        let (status, reserved) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+            "input":own
+        }))).await;
+        assert_eq!(status, 400, "{own}: {reserved}");
+        assert_eq!(reserved["message"], "Choose another name.", "{own}");
     }
     let settings = ConfigPaths::for_home(&tmp.path().join("box"), false);
     assert!(matches!(settings.read_settings(), SettingsRead::Ok(m) if m.get("mcp").is_none()));

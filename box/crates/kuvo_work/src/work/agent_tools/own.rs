@@ -234,6 +234,11 @@ impl Work {
         // Native Windows also runs the other verbs here.
         // Goes when all supported peers, clients and rollback releases use the replacement.
         // Schedule here too so the saved due time travels with the command receipt.
+        let feature = match &native {
+            Verb::Add { .. } => Some(kuvo_telemetry::catalog::Feature::WakeUpScheduled),
+            Verb::Watch { .. } => Some(kuvo_telemetry::catalog::Feature::WatchScheduled),
+            _ => None,
+        };
         let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. } | Verb::Add { .. });
         let run: Pin<Box<dyn Future<Output = Said> + Send>> = if directly {
             let (bot, owner) = (bot.map(|bot| bot.folder), owner.to_owned());
@@ -287,7 +292,12 @@ impl Work {
                 if tells {
                     wakes.changed();
                 }
-                ran_words(ran, &program)
+                let result = ran_words(ran, &program);
+                // The shell script makes watches itself, without the box's recording.
+                if !result.refused && !directly && let Some(feature) = feature {
+                    kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(feature) });
+                }
+                result
             })
         };
         // One that changes something runs once for its operation, however often it's sent.

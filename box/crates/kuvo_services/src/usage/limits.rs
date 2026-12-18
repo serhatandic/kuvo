@@ -684,7 +684,7 @@ impl Service {
             &older
         })
         .unwrap_or_default();
-        Self {
+        let service = Self {
             home,
             file,
             state: Arc::new(Mutex::new(saved)),
@@ -715,7 +715,19 @@ impl Service {
             turn_refresh: tokio::sync::broadcast::channel(128).0,
             peer_passive_refresh: tokio::sync::watch::channel(0).0,
             antigravity: antigravity_plan_limits(),
+        };
+        // An accepted cap change (from Settings here or another computer) wakes the engine's
+        // queue watcher promptly instead of waiting for its next periodic look.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let watch = service.clone();
+            let mut settings = watch.settings.subscribe();
+            runtime.spawn(async move {
+                while settings.changed().await.is_ok() {
+                    watch.changes.send_modify(|n| *n = n.wrapping_add(1));
+                }
+            });
         }
+        service
     }
     /// Whether this resident reads and shows a service.
     pub fn reads(&self, service: &Provider) -> bool {

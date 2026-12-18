@@ -164,13 +164,13 @@ impl Writer {
                         if !asking.is_empty() {
                             row["needsYouAutomatically"] = json!(asking);
                         }
-                        if row["status"] != item.status && row.get("automaticProgress").is_some() {
-                            row["automaticProgress"]["lastMove"] = json!({
-                                "at":now,"session":actor["session"],"from":item.status,"to":row["status"]
-                            });
-                        }
                     }
                     None => {}
+                }
+                if row["status"] != item.status && row.get("automaticProgress").is_some() {
+                    row["automaticProgress"]["lastMove"] = json!({
+                        "at":now,"session":actor["session"],"from":item.status,"to":row["status"]
+                    });
                 }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
@@ -537,7 +537,7 @@ impl Writer {
             compaction.numbered(&all);
         }
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let added = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let published = writer.files.publish(&writer.store, &mut row, &staged, true, now)?;
             let item = Item::read(&owner, &row).expect("new Work Queue item");
@@ -560,8 +560,12 @@ impl Writer {
             published.commit();
             document.save(&writer.store).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
-            Ok((answer, item.id))
-        }).await.map_err(internal)?
+            Ok::<_, Refusal>((answer, item.id))
+        }).await.map_err(internal)??;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+            feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
+        });
+        Ok(added)
     }
 }
 

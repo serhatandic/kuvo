@@ -2587,6 +2587,33 @@ async fn the_limits_feed_tells_of_a_changed_cap_and_of_no_other_setting() {
     }
 }
 
+/// A cap saved (or accepted from the setup after another computer changed it) wakes the limits
+/// watch the engine's queue holds, so a held conversation rechecks promptly.
+#[tokio::test]
+async fn an_accepted_cap_change_wakes_the_queue_limits_watch() {
+    use std::time::Duration;
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let mut routes = Registry::new();
+    settings::register(&mut routes, prefs, None);
+    let routes = routes.build(kuvo_server::LineTiming::default());
+    let mut changed = service.subscribe();
+    changed.borrow_and_update();
+    let soon = Duration::from_secs(5);
+    save_settings(&routes, json!({"pauseCaps":{"default":{"weekly":80}}})).await;
+    tokio::time::timeout(soon, changed.changed()).await.expect("the cap change woke the watch").unwrap();
+    changed.borrow_and_update();
+    // Another setting doesn't wake the cap watch.
+    save_settings(&routes, json!({(kuvo_setup::auto_archive::DAYS): 30})).await;
+    assert!(tokio::time::timeout(Duration::from_millis(300), changed.changed()).await.is_err());
+    // A tighter cap wakes it again.
+    save_settings(&routes, json!({"pauseCaps":{"default":{"weekly":65}}})).await;
+    tokio::time::timeout(soon, changed.changed()).await.expect("the changed cap woke the watch").unwrap();
+}
+
 /// Another computer's: the bot there that started a conversation here, whose cap is the strictest,
 /// and its newer reading of the same account. What holds the next turn and what the card shows are
 /// one cap and one reading, also once the reset passed unread, and after a reading with room.
