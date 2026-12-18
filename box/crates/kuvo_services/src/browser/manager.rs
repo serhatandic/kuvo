@@ -135,7 +135,6 @@ struct Tabs {
     frames: HashMap<String, String>,
     notes: HashMap<String, Vec<String>>,
     downloads: HashMap<String, Download>,
-    partials: HashMap<String, downloads::Partial>,
     download_notes: HashMap<String, Vec<String>>,
 }
 impl Tabs {
@@ -1610,25 +1609,14 @@ impl Living {
                 if let Some(guid) = event.params["guid"].as_str() {
                     let mut tabs = self.tabs.lock().await;
                     if event.params["state"] == "inProgress" {
-                        if tabs.downloads.contains_key(guid)
-                            && let Some(partial) = downloads::Partial::observe(
-                                &self.home,
-                                guid,
-                                tabs.partials.get_mut(guid),
-                                event.params["receivedBytes"].as_f64(),
-                            )
-                        {
-                            tabs.partials.insert(guid.into(), partial);
-                        }
                         return;
                     }
                     // A canceled progress event does not prove Chrome has abandoned
                     // a closed partial. Only Chrome can safely discard its temporary file.
-                    let partial = tabs.partials.remove(guid);
                     if let Some(Download { name, session }) = tabs.downloads.remove(guid) {
                         let file = (event.params["state"] == "completed")
                             .then(|| finish_download(
-                                &self.home, guid, &name, partial,
+                                &self.home, guid, &name,
                                 event.params["receivedBytes"].as_f64(),
                             ))
                             .flatten();
@@ -2055,18 +2043,18 @@ fn finish_download(
     home: &Path,
     guid: &str,
     name: &str,
-    partial: Option<downloads::Partial>,
     received: Option<f64>,
 ) -> Option<PathBuf> {
     let name = Path::new(name)
-        .file_name()?
-        .to_str()?
-        .trim_start_matches('.');
-    let name = if name.is_empty() { "download" } else { name };
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.trim_start_matches('.'))
+        .filter(|name| !name.is_empty())
+        .unwrap_or("download");
     let folder = downloads::folder(home).ok()?;
     let staging = downloads::staging(home).ok()?;
     let source = staging.join(guid);
-    let completion = downloads::Partial::completed(&staging, guid, partial, received)?;
+    let completion = downloads::completed(&staging, guid, received)?;
     files::seal_file(&source).ok()?;
     let target = match downloads::place_named(&source, &folder, name) {
         Ok(Some(target)) => target,

@@ -30,9 +30,9 @@ pub fn folder(home: &Path) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// Chrome downloads into a staging folder Kuvo owns and empties at each launch.
-/// Only a completed download is moved into `downloads`, so a file already there
-/// can never be taken for a download.
+/// Chrome downloads into a staging folder only Kuvo and Chrome write in. Only a
+/// completed download is moved into `downloads`, so a file the person keeps
+/// there can never be taken for a download.
 pub fn staging(home: &Path) -> io::Result<PathBuf> {
     let browser = home.join("browser");
     check_folder(&browser)?;
@@ -41,53 +41,52 @@ pub fn staging(home: &Path) -> io::Result<PathBuf> {
     Ok(staging)
 }
 
-/// Prepare the completed-downloads folder and return the emptied staging folder
-/// Chrome is told to download into.
+/// Prepare both folders before Chrome starts and return the staging folder it
+/// downloads into. A finished download is never removed here: one Chrome
+/// completed while the last run was ending is moved into `downloads`, and one
+/// that can't be moved stays where it is. Only unfinished partials are cleared.
 pub fn prepare(home: &Path) -> io::Result<PathBuf> {
     let downloads = folder(home)?;
     let staging = staging(home)?;
     kuvo_store::files::create_private_dirs(&downloads)?;
     kuvo_store::files::create_private_dirs(&staging)?;
-    // Chrome renames a completed download to its GUID before the box moves it
-    // into `downloads`. Rescue those before clearing partials and leftovers.
-    let mut kept = BTreeSet::new();
     for entry in fs::read_dir(&staging)? {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                eprintln!("Couldn't read the browser's download folder: {error}");
+                break;
+            }
+        };
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if !valid_guid(&name) || open_payload_in(&staging, &name).is_err() {
-            continue;
-        }
-        let source = staging.join(&name);
-        if let Err(error) = kuvo_store::files::seal_file(&source) {
-            eprintln!("Couldn't seal a completed browser download from the last run: {error}");
-            kept.insert(name);
-            continue;
-        }
-        match place_named(&source, &downloads, &name) {
-            Ok(Some(target)) => {
-                if let Err(error) = kuvo_store::files::sync_parent(&target) {
-                    eprintln!("Couldn't verify a recovered browser download: {error}");
-                }
-            }
-            Ok(None) => {
-                kept.insert(name);
-            }
-            Err(error) => {
+        if valid_guid(&name) {
+            if let Err(error) = rescue(home, &staging, &downloads, &name) {
                 eprintln!("Couldn't keep a completed browser download from the last run: {error}");
-                kept.insert(name);
             }
+        } else if name.ends_with(".crdownload")
+            && let Err(error) = kuvo_os::files::remove_tree(&entry.path())
+        {
+            eprintln!("Couldn't clear an unfinished browser download: {error}");
         }
-    }
-    for entry in fs::read_dir(&staging)? {
-        let entry = entry?;
-        if entry.file_name().to_str().is_some_and(|name| kept.contains(name)) {
-            continue;
-        }
-        kuvo_os::files::remove_tree(&entry.path())?;
     }
     Ok(staging)
+}
+
+/// Chrome names a download by its GUID only once it's complete. Its original
+/// name was in the run that ended, so it keeps the GUID.
+fn rescue(home: &Path, staging: &Path, downloads: &Path, name: &str) -> io::Result<()> {
+    let file = open_payload_in(staging, name)?;
+    let source = staging.join(name);
+    kuvo_store::files::seal_file(&source)?;
+    let target = place_named(&source, downloads, name)?.ok_or(io::ErrorKind::AlreadyExists)?;
+    kuvo_store::files::sync_parent(&target)?;
+    let stamp = opened_file_stamp(&file)?;
+    if stamp.created_ns.is_some() {
+        record(home, &target, &stamp)?;
+    }
+    Ok(())
 }
 
 /// Move `source` into `folder` under `name`, adding ` 2`, ` 3`… beside existing files.
@@ -269,15 +268,6 @@ fn remove(home: &Path, name: &str, stamp: &FileStamp) -> io::Result<bool> {
     remove_idle_file(home, &Path::new("browser/downloads").join(name), stamp)
 }
 
-/// Pin the first payload seen during progress. Chrome can briefly reserve
-/// GUID.crdownload with an empty file before moving its payload over it.
-pub struct Partial {
-    stamp: FileStamp,
-    reservation: Option<fs::File>,
-    /// A progress event claimed bytes while the empty reservation was still empty.
-    claimed_empty: bool,
-}
-
 fn valid_guid(guid: &str) -> bool {
     guid.len() == 36
         && guid.bytes().enumerate().all(|(i, c)| {
@@ -289,6 +279,7 @@ fn valid_guid(guid: &str) -> bool {
         })
 }
 
+/// Chrome's completed download, still in the staging folder under its GUID.
 pub struct Completion {
     file: fs::File,
     verified: Option<FileStamp>,
@@ -308,108 +299,21 @@ impl Completion {
     }
 }
 
-impl Partial {
-    fn matches(&self, stamp: &FileStamp) -> bool {
-        self.stamp.device == stamp.device
-            && self.stamp.file == stamp.file
-            && self.stamp.created_ns == stamp.created_ns
+/// The staging folder holds only Chrome's downloads, so the file under the
+/// GUID at its completion is that download, however Chrome wrote it there.
+pub fn completed(staging: &Path, guid: &str, received: Option<f64>) -> Option<Completion> {
+    if !valid_guid(guid) {
+        return None;
     }
-
-    /// Chrome can replace its empty reservation with the payload in the instant
-    /// before the completion event, with no later progress event to observe it.
-    fn handed_off(&self, stamp: &FileStamp, received: Option<f64>) -> Option<bool> {
-        let reservation = self.reservation.as_ref()?;
-        Some(
-            !self.claimed_empty
-                && stamp.size > 0
-                && received == Some(stamp.size as f64)
-                && reservation.metadata().ok()?.len() == 0,
-        )
-    }
-
-    pub fn observe(
-        home: &Path,
-        guid: &str,
-        previous: Option<&mut Self>,
-        received: Option<f64>,
-    ) -> Option<Self> {
-        if previous.as_ref().is_some_and(|first| first.reservation.is_none()) || !valid_guid(guid) {
-            return None;
-        }
-        let folder = staging(home).ok()?;
-        let (file, temporary) = match open_payload_in(&folder, &format!("{guid}.crdownload")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                (open_payload_in(&folder, guid).ok()?, false)
-            }
-            Err(_) => return None,
-            result => (result.ok()?, true),
-        };
-        let stamp = opened_file_stamp(&file).ok()?;
-        if let Some(first) = previous {
-            if first.matches(&stamp) {
-                if stamp.size == 0 {
-                    if received.is_some_and(|bytes| bytes > 0.) {
-                        first.claimed_empty = true;
-                    }
-                    return None;
-                }
-            } else {
-                // Consume the one possible handoff even on rejection. An
-                // empty replacement cannot earn a receipt by growing later.
-                let empty = first.reservation.take()?;
-                // Chrome replaces its empty reservation with the payload.
-                // The staging folder belongs to Kuvo, so its creation order
-                // says nothing; the payload must have all the bytes reported.
-                if first.claimed_empty
-                    || stamp.size == 0
-                    || received != Some(stamp.size as f64)
-                    || empty.metadata().ok()?.len() != 0
-                {
-                    return None;
-                }
-            }
-            return Some(Self { stamp, reservation: None, claimed_empty: false });
-        }
-        // If the final name already exists beside the empty partial, it
-        // cannot be the result of Chrome moving this download into place.
-        let reservation = (temporary
-            && stamp.size == 0
-            && fs::symlink_metadata(folder.join(guid))
-                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
-        .then_some(file);
-        Some(Self { stamp, reservation, claimed_empty: false })
-    }
-
-    pub fn completed(
-        folder: &Path,
-        guid: &str,
-        partial: Option<Self>,
-        received: Option<f64>,
-    ) -> Option<Completion> {
-        if !valid_guid(guid) {
-            return None;
-        }
-        let file = open_payload_in(folder, guid).ok()?;
-        let stamp = opened_file_stamp(&file).ok()?;
-        let created = file.metadata().ok()?.created().ok();
-        let observed = match &partial {
-            Some(first) if first.matches(&stamp) => true,
-            Some(first) => first.handed_off(&stamp, received)?,
-            // A completed event can arrive with no inProgress before it: Chrome
-            // wrote in the staging folder, which holds only its downloads.
-            None => true,
-        };
-        if !observed {
-            return None;
-        }
-        // Missing birth time or byte count leaves a usable download with no
-        // authority for Storage to remove it.
-        let verified = observed && created.is_some() && received == Some(stamp.size as f64);
-        Some(Completion {
-            file,
-            verified: verified.then_some(stamp),
-        })
-    }
+    let file = open_payload_in(staging, guid).ok()?;
+    let stamp = opened_file_stamp(&file).ok()?;
+    // Missing birth time or byte count leaves a usable download with no
+    // authority for Storage to remove it.
+    let verified = stamp.created_ns.is_some() && received == Some(stamp.size as f64);
+    Some(Completion {
+        file,
+        verified: verified.then_some(stamp),
+    })
 }
 
 #[cfg(test)]
@@ -418,84 +322,74 @@ mod tests {
 
     const GUID: &str = "12345678-1234-4123-8123-12345678900a";
 
-    fn scratch() -> (tempfile::TempDir, PathBuf) {
+    fn home() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join("browser/in-progress");
-        fs::create_dir_all(&folder).unwrap();
-        (home, folder)
-    }
-
-    fn payload(folder: &Path) -> FileStamp {
-        let path = folder.join(format!("{GUID}.crdownload"));
-        fs::write(&path, b"data").unwrap();
-        let file = open_payload_in(folder, &format!("{GUID}.crdownload")).unwrap();
-        opened_file_stamp(&file).unwrap()
-    }
-
-    fn reservation(folder: &Path, name: &str) -> fs::File {
-        let path = folder.join(name);
-        fs::write(&path, []).unwrap();
-        open_payload_in(folder, name).unwrap()
-    }
-
-    fn partial(folder: &Path, stamp: &FileStamp, reservation_name: &str, created_ns: Option<i128>) -> Partial {
-        Partial {
-            stamp: FileStamp {
-                device: stamp.device,
-                file: stamp.file.wrapping_add(1),
-                created_ns,
-                modified_ns: stamp.modified_ns,
-                changed_ns: stamp.changed_ns,
-                size: 0,
-            },
-            reservation: Some(reservation(folder, reservation_name)),
-            claimed_empty: false,
-        }
-    }
-
-    #[test]
-    fn a_handoff_accepts_equal_creation_times() {
-        let (home, folder) = scratch();
-        let stamp = payload(&folder);
-        let first = partial(&folder, &stamp, "reservation-a", stamp.created_ns);
-        assert_eq!(first.handed_off(&stamp, Some(4.0)), Some(true));
-        let mut observed = partial(&folder, &stamp, "reservation-b", stamp.created_ns);
-        let next = Partial::observe(home.path(), GUID, Some(&mut observed), Some(4.0))
-            .expect("an equal creation time is accepted");
-        assert!(next.matches(&stamp));
-    }
-
-    #[test]
-    fn a_handoff_accepts_missing_birth_time() {
-        let (home, folder) = scratch();
-        let stamp = payload(&folder);
-        let first = partial(&folder, &stamp, "reservation-a", None);
-        assert_eq!(first.handed_off(&stamp, Some(4.0)), Some(true));
-        let mut observed = partial(&folder, &stamp, "reservation-b", None);
-        let next = Partial::observe(home.path(), GUID, Some(&mut observed), Some(4.0))
-            .expect("a missing birth time is accepted");
-        assert!(next.matches(&stamp));
-    }
-
-    #[test]
-    fn prepare_rescues_completed_downloads_and_clears_leftovers() {
-        let home = tempfile::tempdir().unwrap();
-        let browser = home.path().join("browser");
-        let staging = browser.join("in-progress");
-        let downloads = browser.join("downloads");
+        let staging = home.path().join("browser/in-progress");
+        let downloads = home.path().join("browser/downloads");
         fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(home.path().join("run")).unwrap();
+        (home, staging, downloads)
+    }
+
+    #[test]
+    fn a_completed_download_is_verified_by_its_byte_count_alone() {
+        let (_home, staging, _) = home();
+        fs::write(staging.join(GUID), b"data").unwrap();
+        let completion = completed(&staging, GUID, Some(4.0)).unwrap();
+        assert_eq!(completion.verified.is_some(), completion.file.metadata().unwrap().created().is_ok());
+        // A byte count that doesn't match keeps the file but gives Storage no
+        // authority to remove it.
+        assert!(completed(&staging, GUID, Some(3.0)).unwrap().verified.is_none());
+        assert!(completed(&staging, GUID, None).unwrap().verified.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_under_the_guid_is_never_taken_for_a_download() {
+        let (home, staging, _) = home();
+        let outside = home.path().join("outside");
+        fs::write(&outside, b"mine").unwrap();
+        std::os::unix::fs::symlink(&outside, staging.join(GUID)).unwrap();
+        assert!(completed(&staging, GUID, Some(4.0)).is_none());
+    }
+
+    #[test]
+    fn prepare_keeps_every_finished_download_and_clears_only_partials() {
+        let (home, staging, downloads) = home();
         fs::write(staging.join(GUID), "finished").unwrap();
         fs::write(staging.join(format!("{GUID}.crdownload")), "partial").unwrap();
-        fs::write(staging.join("leftover"), "temp").unwrap();
+        fs::write(staging.join("Unconfirmed 1.crdownload"), "partial").unwrap();
+        fs::write(staging.join("unknown"), "kept").unwrap();
         prepare(home.path()).unwrap();
         assert_eq!(fs::read_to_string(downloads.join(GUID)).unwrap(), "finished");
         assert!(!staging.join(GUID).exists());
         assert!(!staging.join(format!("{GUID}.crdownload")).exists());
-        assert!(!staging.join("leftover").exists());
-        // A second completed file under the same GUID gets a distinct name.
+        assert!(!staging.join("Unconfirmed 1.crdownload").exists());
+        assert_eq!(fs::read_to_string(staging.join("unknown")).unwrap(), "kept");
+        // A second completed file under the same GUID gets a distinct name,
+        // and the first is untouched.
         fs::write(staging.join(GUID), "second").unwrap();
         prepare(home.path()).unwrap();
         assert_eq!(fs::read_to_string(downloads.join(GUID)).unwrap(), "finished");
         assert_eq!(fs::read_to_string(downloads.join(format!("{GUID} 2"))).unwrap(), "second");
+        // Both rescued downloads can be cleaned up from Storage when the
+        // platform records birth times.
+        let inventory = Inventory::read(home.path()).unwrap();
+        if fs::metadata(downloads.join(GUID)).unwrap().created().is_ok() {
+            assert_eq!(inventory.summary().count, 2);
+            assert_eq!(inventory.summary().other, None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_leaves_a_finished_download_it_cannot_move() {
+        let (home, staging, _) = home();
+        let outside = home.path().join("outside");
+        fs::write(&outside, b"mine").unwrap();
+        std::os::unix::fs::symlink(&outside, staging.join(GUID)).unwrap();
+        prepare(home.path()).unwrap();
+        assert!(fs::symlink_metadata(staging.join(GUID)).unwrap().is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"mine");
     }
 }
