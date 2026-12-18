@@ -399,15 +399,12 @@ impl ComputersView {
                 }
             }
         };
-        if !self.live {
-            let done = work();
-            return then(self, done, cx);
+        let live = self.live;
+        let started = crate::live::run(self, live, cx, work, then);
+        started.keep(&mut self.sheet_busy);
+        if live {
+            cx.notify();
         }
-        self.sheet_busy = Some(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work() }).await;
-            this.update(cx, |this, cx| then(this, done, cx)).ok();
-        }));
-        cx.notify();
     }
 
     /// The sheet open, over a dimmed page.

@@ -890,21 +890,21 @@ impl QueueView {
     /// hands what it came to to `then`. A newer one under the same name replaces an older.
     fn run<T: Send + 'static>(&mut self, name: impl Into<String>, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut QueueView, T, &mut Context<QueueView>) + 'static, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        if !self.live {
-            let done = work(&client);
-            then(self, done, cx);
-            self.rebuild(cx);
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| {
+        let name = name.into();
+        let live = self.live;
+        let started = crate::live::run(
+            self,
+            live,
+            cx,
+            move || work(&client),
+            move |this, done, cx| {
                 then(this, done, cx);
                 this.rebuild(cx);
-            })
-            .ok();
-        });
-        self.tasks.insert(name.into(), task);
+            },
+        );
+        if let Some(task) = started.into_task() {
+            self.tasks.insert(name, task);
+        }
     }
 
     // MARK: What's shown

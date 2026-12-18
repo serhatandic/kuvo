@@ -74,27 +74,7 @@ impl<T> Load<T> {
     }
 }
 
-/// Runs `work` (a request to the box) off the window's thread in the app, or at once (tests and
-/// shots, against the stand-in, so nothing waits on a clock), and hands what it gave to `then`.
-pub(crate) fn run<V: 'static, T: Send + 'static>(
-    view: &mut V,
-    live: bool,
-    cx: &mut Context<V>,
-    work: impl FnOnce() -> T + Send + 'static,
-    then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
-) {
-    if live {
-        let task = cx.background_executor().spawn(async move { work() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| then(this, result, cx)).ok();
-        })
-        .detach();
-    } else {
-        let result = work();
-        then(view, result, cx);
-    }
-}
+pub(crate) use crate::live::run;
 
 /// Where the conversation sends you in the panel, from its Outputs.
 #[derive(Clone, Debug, PartialEq)]

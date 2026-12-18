@@ -42,6 +42,7 @@ pub mod model_picker;
 pub mod moves;
 mod landing;
 pub mod launch;
+mod live;
 pub mod library;
 pub mod marketplace;
 mod new_folder;
