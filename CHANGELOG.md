@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Routine wake-ups on every coding agent, not only Claude Code and Codex, are first checked by that agent's cheapest model, so a bot wakes in full only when the news really needs it.
 - The Library's list, the Work Queue's rows and lanes, and the Files tree now share the other lists' row spacing, hairlines, hover and focus ring.
 - Marketplace's check with the main computer no longer keeps a processor busy on a computer sharing a setup.
 - A linked Work Queue item that a turn put in progress returns to Needs you while the conversation has an open question, even if the agent finished its turn before you answered.
