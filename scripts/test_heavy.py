@@ -247,11 +247,7 @@ class HeavyTests(unittest.TestCase):
             holder.let_go()
         for job in (release, first, last):
             self.assertEqual(job.wait(timeout=15), 0)
-            # A waiter given the slot drops its claim's identity file outside the queue guard;
-            # a concurrent look can check that file exists just before it is removed, and `cat`
-            # says so. It is a race in the helper's queue, not a second announcement.
-            self.assertRegex(job.stderr.read(),
-                             r"^(?:cat: identity-claim-[12]: No such file or directory\n)*$")
+            self.assertEqual(job.stderr.read(), "")
         self.assertEqual(order.read_text().splitlines(), ["release", "first", "last"])
         queue = Path(self.queue("rust-box"))
         self.assertEqual(list(queue.glob("[01]-*")) + list(queue.glob("*claim-*")) +
