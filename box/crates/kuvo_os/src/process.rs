@@ -362,12 +362,10 @@ pub fn tcp_listeners() -> io::Result<Vec<(u32, u16)>> {
 pub struct ProcessInfo {
     pub pid: u32,
     pub ppid: u32,
-    /// Processor time used so far by the process and the reaped children it waited for.
-    pub cpu_ms: u64,
+    /// Processor time the process has used so far; none where the system wouldn't say.
+    pub cpu_ms: Option<u64>,
     /// When the process started (Unix milliseconds), where the system says.
     pub started_ms: Option<u64>,
-    /// Its arguments joined by spaces, as the system keeps them.
-    pub command: String,
     /// Its exact start identity, for telling a reused PID from the process seen.
     pub identity: ProcessIdentity,
 }

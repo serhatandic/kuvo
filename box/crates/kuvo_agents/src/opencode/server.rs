@@ -1526,8 +1526,10 @@ fn same_file(found: &Path, expected: &Path) -> bool {
     }
 }
 
-/// The process ID the shared server reports for one shell command, when its server is running.
-pub async fn shell_pid(home: &Path, shell: &str) -> Option<u32> {
+/// The process of one running shell, as the shared server running it says (`api/shell/{id}`,
+/// asked in the conversation's folder, where its server keeps the shell), and when it started.
+/// None while its server isn't running, doesn't say, or the shell has ended.
+pub async fn shell_process(home: &Path, directory: &Path, shell: &str) -> Option<(u32, Option<u64>)> {
     let bytes = fs::read(home.join("run/agents/opencode/server.json")).ok()?;
     let record: Record = serde_json::from_slice(&bytes).ok()?;
     let client = reqwest::Client::builder()
@@ -1537,6 +1539,7 @@ pub async fn shell_pid(home: &Path, shell: &str) -> Option<u32> {
     let response = client
         .get(record.url(&format!("api/shell/{}", encode(shell))))
         .basic_auth("opencode", Some(&record.password))
+        .header("x-opencode-directory", encode(&directory.to_string_lossy()))
         .send()
         .await
         .ok()?;
@@ -1544,9 +1547,16 @@ pub async fn shell_pid(home: &Path, shell: &str) -> Option<u32> {
         return None;
     }
     let answer: Value = response.json().await.ok()?;
-    answer["data"]["pid"]
-        .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok())
+    shell_process_of(&answer["data"])
+}
+
+/// A running shell's process and start, from its server's account of it.
+fn shell_process_of(info: &Value) -> Option<(u32, Option<u64>)> {
+    if info["status"].as_str() != Some("running") {
+        return None;
+    }
+    let pid = info["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0)?;
+    Some((pid, info["time"]["started"].as_u64()))
 }
 
 /// A folder as its header takes it (each part percent-encoded).
@@ -1568,6 +1578,52 @@ pub fn encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shell's process is asked of its server in the conversation's folder (where the server
+    /// keeps the shell), and only a running shell's is taken.
+    #[tokio::test]
+    async fn a_shells_process_is_asked_in_its_conversations_folder() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let home = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let folder = home.path().join("run/agents/opencode");
+        fs::create_dir_all(&folder).unwrap();
+        let record = serde_json::json!({
+            "pid": 1, "port": port, "password": "pw", "version": "test", "startIdentity": "1:1"
+        });
+        fs::write(folder.join("server.json"), record.to_string()).unwrap();
+        let answers = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for status in ["running", "exited"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 8192];
+                let read = stream.read(&mut request).await.unwrap();
+                asked.push(String::from_utf8_lossy(&request[..read]).to_lowercase());
+                let body = serde_json::json!({"data": {
+                    "id": "sh_1", "status": status, "pid": 4242, "time": {"started": 1_700_000_000_123u64}
+                }})
+                .to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+            asked
+        });
+        let directory = Path::new("/work/my app");
+        let found = shell_process(home.path(), directory, "sh_1").await;
+        assert_eq!(found, Some((4242, Some(1_700_000_000_123))));
+        assert_eq!(shell_process(home.path(), directory, "sh_1").await, None, "an ended shell has no process");
+        let asked = answers.await.unwrap();
+        assert!(asked[0].starts_with("get /api/shell/sh_1 "), "{}", asked[0]);
+        assert!(
+            asked[0].contains(&format!("x-opencode-directory: {}", encode("/work/my app")).to_lowercase()),
+            "{}",
+            asked[0]
+        );
+    }
 
     #[test]
     fn a_frame_of_its_feed_is_its_type_and_data() {

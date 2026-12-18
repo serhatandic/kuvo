@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::{
-    background::{Background, CommandSource, Printed, WorkOrder, now},
+    background::{Background, CommandProcess, CommandSource, Printed, WorkOrder, now},
     session::{ToolOutput, ToolState, TurnEvent},
 };
 
@@ -28,15 +28,18 @@ pub(crate) struct Foreground {
     background: Background,
     stop: StopTurn,
     home: PathBuf,
-    /// Each command running, by its step: its listing, what it has printed, and where its agent
-    /// says its process is.
-    commands: HashMap<String, (String, Arc<Plain<Printed>>, Arc<Plain<RootHint>>)>,
+    /// Each command running, by its step: its listing, what it has printed, and what its agent
+    /// says of its process.
+    commands: HashMap<String, (String, Arc<Plain<Printed>>, Arc<Plain<Origin>>)>,
 }
 
+/// What its agent said of a command's process: OpenCode names the shell running it as it starts
+/// (`shellID`), and its server says that shell's process. Other agents say nothing of it.
 #[derive(Clone, Default)]
-struct RootHint {
-    pid: Option<u32>,
+struct Origin {
     shell: Option<String>,
+    /// The shell's process as its server said it, kept once known.
+    process: Option<(u32, Option<u64>)>,
 }
 
 impl Foreground {
@@ -62,8 +65,8 @@ impl Foreground {
                 metadata,
             } => match state {
                 ToolState::Running { input } => {
-                    self.list(id, name, input, metadata);
-                    self.note_root(id, metadata);
+                    self.list(id, name, input);
+                    self.note_origin(id, metadata);
                     if let Some(output) = metadata.get("output").and_then(Value::as_str) {
                         self.printed(id, output);
                     }
@@ -85,7 +88,7 @@ impl Foreground {
     }
 
     // (One sent to the background returns at once: it's its agent's to list.)
-    fn list(&mut self, id: &str, name: &str, input: &Value, metadata: &Map<String, Value>) {
+    fn list(&mut self, id: &str, name: &str, input: &Value) {
         let command = input["command"].as_str().filter(|command| !command.trim().is_empty());
         let Some(command) = command.filter(|_| {
             name == "shell" && input["background"] != true && !self.commands.contains_key(id)
@@ -93,12 +96,13 @@ impl Foreground {
             return;
         };
         let printed = Arc::new(Plain::new(Printed::default()));
-        let root = Arc::new(Plain::new(root_hint(metadata)));
+        let origin = Arc::new(Plain::new(Origin::default()));
         let source = Arc::new(Waited {
             printed: printed.clone(),
-            root: root.clone(),
+            origin: origin.clone(),
             stop: self.stop.clone(),
             home: self.home.clone(),
+            directory: PathBuf::from(&self.cwd),
         });
         let shell = self.background.add(
             &self.session,
@@ -109,24 +113,22 @@ impl Foreground {
             WorkOrder::next(),
             true,
         );
-        self.commands.insert(id.to_owned(), (shell, printed, root));
+        self.commands.insert(id.to_owned(), (shell, printed, origin));
     }
 
-    /// Its agent may name its process later (its shell's PID, or the shell to ask about).
-    fn note_root(&self, id: &str, metadata: &Map<String, Value>) {
-        let Some((_, _, root)) = self.commands.get(id) else {
+    /// Its agent may name the shell running it in a later report of the same step.
+    fn note_origin(&self, id: &str, metadata: &Map<String, Value>) {
+        let Some((_, _, origin)) = self.commands.get(id) else {
             return;
         };
-        let hint = root_hint(metadata);
-        if hint.pid.is_none() && hint.shell.is_none() {
+        let Some(shell) = metadata.get("shellID").and_then(Value::as_str).filter(|id| !id.is_empty())
+        else {
             return;
-        }
-        let mut root = lock(root);
-        if hint.pid.is_some() {
-            root.pid = hint.pid;
-        }
-        if hint.shell.is_some() {
-            root.shell = hint.shell;
+        };
+        let mut origin = lock(origin);
+        if origin.shell.as_deref() != Some(shell) {
+            origin.shell = Some(shell.to_owned());
+            origin.process = None;
         }
     }
 
@@ -178,26 +180,14 @@ impl Foreground {
     }
 }
 
-fn root_hint(metadata: &Map<String, Value>) -> RootHint {
-    RootHint {
-        pid: metadata
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|pid| u32::try_from(pid).ok()),
-        shell: metadata
-            .get("shellID")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned),
-    }
-}
-
 /// A command its turn waits on: read from what its agent said it printed, stopped with its turn.
 struct Waited {
     printed: Arc<Plain<Printed>>,
-    root: Arc<Plain<RootHint>>,
+    origin: Arc<Plain<Origin>>,
     stop: StopTurn,
     home: PathBuf,
+    /// Its conversation's folder, which its server finds the shell in.
+    directory: PathBuf,
 }
 
 impl CommandSource for Waited {
@@ -211,17 +201,34 @@ impl CommandSource for Waited {
         (self.stop)()
     }
 
-    fn root_pid(&self) -> BoxFuture<'_, Option<u32>> {
-        let hint = lock(&self.root).clone();
-        let home = self.home.clone();
+    fn process(&self) -> BoxFuture<'_, CommandProcess> {
+        let origin = lock(&self.origin).clone();
         Box::pin(async move {
-            if let Some(pid) = hint.pid {
-                return Some(pid);
+            let Some(shell) = origin.shell else {
+                return CommandProcess::default();
+            };
+            // (OpenCode follows what its shells print: no new output means none.)
+            let mut process = CommandProcess { follows_output: true, ..Default::default() };
+            let found = match origin.process {
+                Some(found) => Some(found),
+                None => {
+                    let found =
+                        crate::opencode::server::shell_process(&self.home, &self.directory, &shell)
+                            .await;
+                    if let Some(found) = found {
+                        let mut kept = lock(&self.origin);
+                        if kept.shell.as_deref() == Some(shell.as_str()) {
+                            kept.process = Some(found);
+                        }
+                    }
+                    found
+                }
+            };
+            if let Some((pid, started)) = found {
+                process.pid = Some(pid);
+                process.started = started;
             }
-            if let Some(shell) = hint.shell {
-                return crate::opencode::server::shell_pid(&home, &shell).await;
-            }
-            None
+            process
         })
     }
 }

@@ -825,14 +825,13 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())
                         .map(|filetime| (filetime / 10_000).saturating_sub(11_644_473_600_000));
-                    let cpu_ms = process_cpu_ms(handle).unwrap_or(0);
-                    let command = super::own_arguments(pid).unwrap_or_default().join(" ");
+                    // (Unknown, not none, when the system won't say.)
+                    let cpu_ms = process_cpu_ms(handle).ok();
                     rows.push(super::ProcessInfo {
                         pid,
                         ppid,
                         cpu_ms,
                         started_ms,
-                        command,
                         identity,
                     });
                 }

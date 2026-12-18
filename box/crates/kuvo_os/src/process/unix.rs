@@ -987,22 +987,11 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
         let Some(utime) = number(11) else { continue };
         let Some(stime) = number(12) else { continue };
         let Some(start) = number(19) else { continue };
-        let command = std::fs::read(format!("/proc/{pid}/cmdline"))
-            .map(|bytes| {
-                let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
-                bytes
-                    .split(|byte| *byte == 0)
-                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
         rows.push(super::ProcessInfo {
             pid,
             ppid,
-            cpu_ms: (utime + stime).saturating_mul(1000) / ticks,
+            cpu_ms: Some((utime + stime).saturating_mul(1000) / ticks),
             started_ms: Some(boot_ms.saturating_add(start.saturating_mul(1000) / ticks)),
-            command,
             identity: ProcessIdentity {
                 pid,
                 start_identity: format!("{boot_id}:{start}"),
@@ -1012,7 +1001,7 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
     Ok(rows)
 }
 
-/// macOS's process table of this account: each live process, with its CPU and arguments.
+/// macOS's process table of this account: each live process, with its parent, start and CPU.
 #[cfg(target_os = "macos")]
 pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
     // (Darwin's proc_listpids type for every process ID; libc omits this constant.)
@@ -1052,16 +1041,8 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
         if bsd.pbi_status == libc::SZOMB || bsd.pbi_uid != own {
             continue;
         }
-        let cpu_ms = task_cpu_ms(pid, timebase).unwrap_or(0);
-        let command = arguments(pid)
-            .map(|arguments| {
-                arguments
-                    .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
+        // (Unknown, not none, when the system won't say.)
+        let cpu_ms = task_cpu_ms(pid, timebase).ok();
         rows.push(super::ProcessInfo {
             pid,
             ppid: bsd.pbi_ppid,
@@ -1071,7 +1052,6 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
                     .saturating_mul(1000)
                     .saturating_add(u64::from(bsd.pbi_start_tvusec) / 1000),
             ),
-            command,
             identity: ProcessIdentity {
                 pid,
                 start_identity: format!("{}:{:06}", bsd.pbi_start_tvsec, bsd.pbi_start_tvusec),

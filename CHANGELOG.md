@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Kuvo notices a stuck session or subagent whose command stopped printing or ran far too long, or whose agent produced nothing with no command running, marks its row as stuck, and wakes whoever oversees it once with the command, output and CPU; the new `stop_command` tool stops only that command so the session can carry on. A long build that keeps printing is not flagged.
+- Kuvo notices a stuck session or subagent whose command stopped printing or ran far too long, or whose agent produced nothing with no command running, marks its row as stuck, and wakes whoever oversees it once with the command, output and CPU; the new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A long build that keeps printing is not flagged, and time the computer slept doesn't count.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
 - Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.

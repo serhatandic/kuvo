@@ -3,6 +3,12 @@
 //! time. Samples stay local while a turn runs; only when a stall begins (or grows a lot) does
 //! Kuvo wake the session's overseer (its starter, or the bot it reports to), or tell the user if
 //! the user started it, with the facts and a way to stop just that command.
+//!
+//! A command's processes are only ever taken from its agent's own record: the process its agent
+//! names for it (OpenCode's shell), or the one process started since it by an agent process that
+//! runs this conversation alone (Claude Code, Cursor). Where neither says for sure (an app-server
+//! shared by several conversations), the stall is still reported but its CPU is unknown and
+//! `stop_command` refuses rather than risk another conversation's command.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -12,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_agents::background::{Background, Printed};
+use kuvo_agents::background::{Background, Command, CommandProcess, Printed};
 use kuvo_engine::{BoxMessage, Engine, WakeEngine};
 use kuvo_os::process::{self, ProcessIdentity, ProcessInfo};
 use kuvo_store::now_ms_u64;
@@ -37,15 +43,24 @@ pub const CPU_LOW_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const MIN_SAMPLE_GAP: Duration = Duration::from_secs(10);
 /// Tell the overseer again only once the stall's age has grown by this factor.
 pub const REPEAT_GROWTH: u64 = 4;
-/// Remember a notified stall's key this long after it was last seen, so a stall that clears and
-/// returns for the same output and command isn't announced again.
+/// A command its agent still lists this long after Kuvo stopped its processes is stuck again.
+pub const STOP_SETTLE: Duration = Duration::from_secs(90);
+/// Wall time passing this much faster than the computer's awake time means it slept: that time
+/// counts toward no stall.
+pub const SLEPT_AT_LEAST: Duration = Duration::from_secs(20);
+/// Remember a told stall this long after it was last seen, so one that clears and returns (the
+/// same command, or the same session going quiet again) isn't announced again.
 const NOTIFIED_STALL_KEEP: Duration = Duration::from_secs(60 * 60);
-/// How far before a command's start its process may appear in the table (clock/sampling slack).
-const STARTED_SLACK_MS: u64 = 500;
+/// How far before a command's start (as Kuvo heard of it) its process may have started.
+const STARTED_SLACK_MS: u64 = 5_000;
+/// How far a named process's start may be from when its agent says it started.
+const SAID_START_SLACK_MS: u64 = 2_000;
 /// How much of the command's output the wake note carries.
 const OUTPUT_TAIL_CHARS: usize = 1_200;
 /// How long the stop tool waits between asking a command's tree to stop and killing it.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long the stop tool waits for the stopped processes to be gone.
+const STOP_CONFIRM: Duration = Duration::from_secs(3);
 
 /// What a stall is, in the box's words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -99,62 +114,207 @@ impl ProcessProbe for OsProcesses {
     }
 }
 
-#[derive(Clone)]
-struct StallState {
-    key: String,
-    reason: StallReason,
-    since: u64,
-    at: u64,
-    command_id: Option<String>,
-    command: Option<String>,
-    output: String,
-    output_total: u64,
-    cpu_ms: Option<u64>,
-    cpu_percent: Option<f64>,
-    /// The stall's age when last told; none until told.
-    notified_age: Option<u64>,
-    /// How many times it was told, and the occurrence for the next note.
-    rounds: u32,
+/// Which processes are a command's, as far as its agent's own record says.
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    /// These processes, and what they start, are the command's and no other conversation's.
+    Sure(Vec<u32>),
+    /// Its processes can't be told apart for sure; why, in words that follow "because".
+    Unsure(&'static str),
 }
 
-impl StallState {
-    fn new(
-        key: String,
-        reason: StallReason,
-        since: u64,
-        at: u64,
-        command_id: Option<String>,
-        command: Option<String>,
-        output: String,
-        output_total: u64,
-        cpu_ms: Option<u64>,
-        cpu_percent: Option<f64>,
-    ) -> Self {
-        Self {
-            key,
-            reason,
-            since,
-            at,
-            command_id,
-            command,
-            output,
-            output_total,
-            cpu_ms,
-            cpu_percent,
-            notified_age: None,
-            rounds: 0,
+/// An agent process from its holder's record.
+struct Holder {
+    /// The conversation it runs, when it runs exactly one.
+    alone_for: Option<String>,
+    agent: u32,
+    started: Option<u64>,
+}
+
+/// One snapshot of the computer's processes, indexed.
+struct Table {
+    rows: Vec<ProcessInfo>,
+    by_pid: HashMap<u32, usize>,
+    children: HashMap<u32, Vec<u32>>,
+}
+
+impl Table {
+    fn new(rows: Vec<ProcessInfo>) -> Self {
+        let by_pid = rows.iter().enumerate().map(|(at, row)| (row.pid, at)).collect();
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for row in &rows {
+            if row.ppid != row.pid {
+                children.entry(row.ppid).or_default().push(row.pid);
+            }
         }
+        Self { rows, by_pid, children }
     }
 
-    fn view(&self) -> StallView {
-        StallView {
-            reason: self.reason,
-            since: self.since,
-            at: self.at,
-            command: self.command.clone(),
-            command_id: self.command_id.clone(),
-            words: self.reason.words().to_owned(),
+    fn get(&self, pid: u32) -> Option<&ProcessInfo> {
+        self.by_pid.get(&pid).map(|at| &self.rows[*at])
+    }
+
+    /// `roots` and every live descendant, by identity.
+    fn tree(&self, roots: &[u32]) -> Vec<ProcessIdentity> {
+        let mut seen = HashSet::new();
+        let mut queue = roots.to_vec();
+        let mut found = Vec::new();
+        while let Some(pid) = queue.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            let Some(row) = self.get(pid) else { continue };
+            found.push(row.identity.clone());
+            if let Some(kids) = self.children.get(&pid) {
+                queue.extend(kids.iter().copied());
+            }
         }
+        found.sort_by_key(|identity| identity.pid);
+        found
+    }
+
+    /// The CPU the tree has used; unknown if any process of it wouldn't say.
+    fn cpu_of(&self, tree: &[ProcessIdentity]) -> Option<u64> {
+        let mut total = 0u64;
+        for identity in tree {
+            let row = self.get(identity.pid).filter(|row| row.identity == *identity)?;
+            total = total.saturating_add(row.cpu_ms?);
+        }
+        Some(total)
+    }
+
+    fn has(&self, identity: &ProcessIdentity) -> bool {
+        self.get(identity.pid).is_some_and(|row| row.identity == *identity)
+    }
+}
+
+/// The agent processes holders keep, from `run/agents/hold/*.json`.
+fn holders(home: &Path) -> Vec<Holder> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(home.join("run/agents/hold")) else {
+        return found;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        if record["exited"].is_object() {
+            continue;
+        }
+        let Some(agent) = record["child"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
+            continue;
+        };
+        found.push(Holder {
+            alone_for: alone_for(&record["meta"]),
+            agent,
+            started: record["started"].as_u64(),
+        });
+    }
+    found
+}
+
+/// The one conversation a holder's agent runs, when its record names exactly one: its own
+/// `session`, with every turn and conversation it notes being that one. A shared app-server's
+/// record names several (or none), and its processes can't be told apart by conversation.
+fn alone_for(meta: &Value) -> Option<String> {
+    let session = meta["session"].as_str().filter(|id| !id.is_empty())?;
+    for key in ["turns", "sessions"] {
+        match &meta[key] {
+            Value::Null => {}
+            Value::Object(notes) => {
+                if notes.values().any(|note| note["session"].as_str() != Some(session)) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    match &meta["backgroundSessions"] {
+        Value::Null => {}
+        Value::Object(sessions) => {
+            if sessions.keys().any(|key| key != session) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(session.to_owned())
+}
+
+/// Which processes are `command`'s. `others` are the other commands listed now.
+fn attribute(
+    command: &Command,
+    said: &CommandProcess,
+    others: &[Command],
+    holders: &[Holder],
+    table: &Table,
+) -> Origin {
+    let earliest = command.started.saturating_sub(STARTED_SLACK_MS);
+    // Its agent names its process: that one, if it's still the process it named.
+    if let Some(pid) = said.pid {
+        let Some(row) = table.get(pid) else {
+            return Origin::Unsure("its process has ended");
+        };
+        let Some(started) = row.started_ms else {
+            return Origin::Unsure("the system doesn't say when its process started");
+        };
+        let same = match said.started {
+            Some(at) => started.abs_diff(at) <= SAID_START_SLACK_MS,
+            None => started >= earliest,
+        };
+        return if same {
+            Origin::Sure(vec![pid])
+        } else {
+            Origin::Unsure("the process its agent named has been replaced")
+        };
+    }
+    // Otherwise only an agent process running this conversation alone, whose one new child is it.
+    let own: Vec<&Holder> = holders
+        .iter()
+        .filter(|holder| holder.alone_for.as_deref() == Some(command.session.as_str()))
+        .collect();
+    let [holder] = own.as_slice() else {
+        return Origin::Unsure(if own.is_empty() {
+            "its agent doesn't name the command's process, and no agent process runs this conversation alone"
+        } else {
+            "more than one agent process runs this conversation"
+        });
+    };
+    let Some(agent) = table.get(holder.agent).filter(|row| {
+        row.started_ms
+            .zip(holder.started)
+            .is_none_or(|(started, held)| started + STARTED_SLACK_MS >= held)
+    }) else {
+        return Origin::Unsure("its agent's process isn't running");
+    };
+    if others.iter().any(|other| {
+        other.running
+            && other.session == command.session
+            && other.id != command.id
+            && other.started >= earliest
+    }) {
+        return Origin::Unsure("another command started alongside it");
+    }
+    let candidates: Vec<u32> = table
+        .children
+        .get(&agent.pid)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|pid| {
+            table
+                .get(*pid)
+                .and_then(|row| row.started_ms)
+                .is_some_and(|started| started >= earliest)
+        })
+        .collect();
+    match candidates.as_slice() {
+        [one] => Origin::Sure(vec![*one]),
+        [] => Origin::Unsure("its process isn't running"),
+        _ => Origin::Unsure("its agent started more than one process since"),
     }
 }
 
@@ -168,67 +328,159 @@ struct CpuSample {
 struct CommandState {
     session: String,
     started: u64,
+    /// Time the computer slept since Kuvo first saw it, which counts toward no stall.
+    slept: u64,
     last_output_at: u64,
     last_output: String,
     last_output_total: u64,
-    /// Whether any output content has ever been observed for this command.
+    /// Whether any output was seen for it, so its agent tells what it prints.
     seen_output: bool,
+    follows_output: bool,
+    origin: Origin,
     cpu_ms: Option<u64>,
     cpu_percent: Option<f64>,
     /// Whether CPU was low across the last window, judged from several samples.
     low_cpu: bool,
     samples: VecDeque<CpuSample>,
     last_sample_at: Option<u64>,
-    tree: Vec<ProcessIdentity>,
-    stopped: bool,
+    /// When Kuvo stopped its processes, and for which stall.
+    stopped: Option<(u64, Option<StallReason>)>,
     stall: Option<StallState>,
 }
 
 impl CommandState {
-    fn new(command: &kuvo_agents::background::Command, output: Option<&Printed>, now: u64) -> Self {
+    fn new(command: &Command, output: Option<&Printed>, now: u64) -> Self {
         let (text, total) = output
             .map(|printed| (printed.output.clone(), printed.total))
             .unwrap_or_default();
         let seen = total > 0 || !text.is_empty();
-        let last_output_at = if seen { now } else { command.started };
         Self {
             session: command.session.clone(),
             started: command.started,
-            last_output_at,
+            slept: 0,
+            last_output_at: if seen { now } else { command.started },
             last_output: text,
             last_output_total: total,
             seen_output: seen,
+            follows_output: false,
+            origin: Origin::Unsure("it hasn't been looked at yet"),
             cpu_ms: None,
             cpu_percent: None,
             low_cpu: false,
             samples: VecDeque::new(),
             last_sample_at: None,
-            tree: Vec::new(),
-            stopped: false,
+            stopped: None,
             stall: None,
         }
     }
 
     fn observe_output(&mut self, printed: &Printed, now: u64) {
-        let seen = printed.total > 0 || !printed.output.is_empty();
-        if seen {
+        if printed.total == self.last_output_total && printed.output == self.last_output {
+            return;
+        }
+        if printed.total > 0 || !printed.output.is_empty() {
             self.seen_output = true;
+            self.last_output_at = now;
         }
-        if printed.total != self.last_output_total || printed.output != self.last_output {
-            if seen {
-                self.last_output_at = now;
-            }
-            self.last_output = printed.output.clone();
-            self.last_output_total = printed.total;
-        }
+        self.last_output = printed.output.clone();
+        self.last_output_total = printed.total;
     }
 
-    fn output_tail(&self) -> String {
-        tail_chars(&self.last_output, OUTPUT_TAIL_CHARS)
+    fn age(&self, now: u64) -> u64 {
+        now.saturating_sub(self.started).saturating_sub(self.slept)
     }
 
-    fn stall_key(&self, command_id: &str, since: u64) -> String {
-        format!("command:{command_id}:{}:{since}", self.started)
+    /// Its agent tells what it prints, so a stretch with nothing new means nothing was printed.
+    fn output_known(&self) -> bool {
+        self.follows_output || self.seen_output
+    }
+
+    fn sample(&mut self, table: &Table, now: u64) {
+        let tree = match &self.origin {
+            Origin::Sure(roots) => table.tree(roots),
+            Origin::Unsure(_) => Vec::new(),
+        };
+        self.last_sample_at = Some(now);
+        let cpu_ms = if tree.is_empty() { None } else { table.cpu_of(&tree) };
+        let Some(cpu_ms) = cpu_ms else {
+            self.cpu_ms = None;
+            self.cpu_percent = None;
+            self.low_cpu = false;
+            self.samples.clear();
+            return;
+        };
+        // (A tree that changed, a process starting or ending, is activity: its window starts over.)
+        if self.samples.back().is_some_and(|last| last.tree != tree) {
+            self.samples.clear();
+        }
+        self.cpu_percent = self.samples.back().and_then(|last| percent(last, now, cpu_ms));
+        self.samples.push_back(CpuSample { at: now, cpu_ms, tree });
+        let window_start = now.saturating_sub(CPU_LOW_WINDOW.as_millis() as u64);
+        while self.samples.len() > 2 && self.samples[1].at <= window_start {
+            self.samples.pop_front();
+        }
+        self.cpu_ms = Some(cpu_ms);
+        self.low_cpu = low_cpu_over_window(&self.samples, now);
+    }
+
+    fn slept(&mut self, slept: u64) {
+        self.slept = self.slept.saturating_add(slept);
+        self.last_output_at = self.last_output_at.saturating_add(slept);
+        if let Some((at, _)) = &mut self.stopped {
+            *at = at.saturating_add(slept);
+        }
+        // (CPU while asleep says nothing of the command.)
+        self.samples.clear();
+        self.low_cpu = false;
+        self.cpu_percent = None;
+        self.stall = None;
+    }
+}
+
+fn percent(before: &CpuSample, now: u64, cpu_ms: u64) -> Option<f64> {
+    (now > before.at && cpu_ms >= before.cpu_ms)
+        .then(|| (cpu_ms - before.cpu_ms) as f64 / (now - before.at) as f64 * 100.0)
+}
+
+/// Whether every interval covering the last `CPU_LOW_WINDOW` stayed almost idle. Unknown or changed
+/// trees, and too little history, are not low.
+fn low_cpu_over_window(samples: &VecDeque<CpuSample>, now: u64) -> bool {
+    let window_start = now.saturating_sub(CPU_LOW_WINDOW.as_millis() as u64);
+    let Some(start) = samples.iter().rposition(|sample| sample.at <= window_start) else {
+        return false;
+    };
+    let covering: Vec<&CpuSample> = samples.iter().skip(start).collect();
+    covering.len() >= 2
+        && covering.windows(2).all(|pair| {
+            pair[0].tree == pair[1].tree
+                && percent(pair[0], pair[1].at, pair[1].cpu_ms)
+                    .is_some_and(|percent| percent <= ALMOST_NO_CPU_PERCENT)
+        })
+}
+
+#[derive(Clone)]
+struct StallState {
+    /// What its notices are remembered by: the command, or the session going quiet.
+    key: String,
+    reason: StallReason,
+    since: u64,
+    at: u64,
+    command_id: Option<String>,
+    command: Option<String>,
+    /// Kuvo stopped its processes and its agent still lists it.
+    after_stop: bool,
+}
+
+impl StallState {
+    fn view(&self) -> StallView {
+        StallView {
+            reason: self.reason,
+            since: self.since,
+            at: self.at,
+            command: self.command.clone(),
+            command_id: self.command_id.clone(),
+            words: self.reason.words().to_owned(),
+        }
     }
 }
 
@@ -251,7 +503,8 @@ impl SessionActivity {
 }
 
 #[derive(Clone)]
-struct NotifiedStall {
+struct Told {
+    /// The stall's age when last told.
     age: u64,
     rounds: u32,
     seen_at: u64,
@@ -262,8 +515,58 @@ struct Tracker {
     commands: HashMap<String, CommandState>,
     sessions: HashMap<String, SessionState>,
     activity: HashMap<String, SessionActivity>,
-    notified: HashMap<String, NotifiedStall>,
+    told: HashMap<String, Told>,
     written: Option<String>,
+    /// The last check's wall and awake clocks, to tell when the computer slept between.
+    clock: Option<(u64, i64)>,
+    /// The last check's time: what a stop is timed by, as the checks are.
+    checked_at: Option<u64>,
+}
+
+impl Tracker {
+    fn slept(&mut self, slept: u64) {
+        for command in self.commands.values_mut() {
+            command.slept(slept);
+        }
+        for session in self.sessions.values_mut() {
+            session.last_activity = session.last_activity.saturating_add(slept);
+            session.stall = None;
+        }
+        for activity in self.activity.values_mut() {
+            activity.at = activity.at.saturating_add(slept);
+        }
+    }
+
+    /// Each session's stall: its earliest stuck command's, or its own silence.
+    fn stalls(&self) -> BTreeMap<String, StallState> {
+        let mut stalls = BTreeMap::new();
+        for (session, state) in &self.sessions {
+            let command = self
+                .commands
+                .values()
+                .filter(|command| command.session == *session)
+                .filter_map(|command| command.stall.as_ref())
+                .min_by_key(|stall| (stall.at, stall.since));
+            if let Some(stall) = command.or(state.stall.as_ref()) {
+                stalls.insert(session.clone(), stall.clone());
+            }
+        }
+        stalls
+    }
+
+    /// The visible stalls as written, when they changed.
+    fn visible_change(&mut self) -> Option<String> {
+        let visible: BTreeMap<String, StallView> =
+            self.stalls().into_iter().map(|(session, stall)| (session, stall.view())).collect();
+        let mut text = serde_json::to_string(&visible).unwrap_or_else(|_| "{}".to_owned());
+        text.push('\n');
+        if self.written.as_deref() == Some(text.as_str()) {
+            None
+        } else {
+            self.written = Some(text.clone());
+            Some(text)
+        }
+    }
 }
 
 struct Inner {
@@ -276,32 +579,24 @@ struct Inner {
     state: Mutex<Tracker>,
 }
 
-impl Inner {
-    fn notify_path(&self) -> &Path {
-        &self.path
-    }
-}
-
 /// Locally checks running sessions for stalls, publishes them, and wakes those who oversee them.
 #[derive(Clone)]
 pub struct Stalls {
     inner: Arc<Inner>,
 }
 
-struct PendingNotice {
+/// A notice due: the facts as they were sampled.
+struct Due {
     session: String,
-    title: String,
-    reason: StallReason,
-    since: u64,
-    command_id: Option<String>,
-    command: Option<String>,
+    stall: StallState,
+    age_ms: u64,
+    round: u32,
     output: String,
     output_total: u64,
     cpu_ms: Option<u64>,
     cpu_percent: Option<f64>,
-    key: String,
-    round: u32,
-    age_ms: u64,
+    /// Why Kuvo can't stop just this command, when it can't.
+    unstoppable: Option<&'static str>,
 }
 
 impl Stalls {
@@ -342,11 +637,16 @@ impl Stalls {
         self.inner.background.get().cloned()
     }
 
+    fn tracker(&self) -> std::sync::MutexGuard<'_, Tracker> {
+        self.inner.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     /// Starts the local sampling loop: no timer runs while no session has a turn.
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
         let stalls = self.clone();
         tokio::spawn(async move {
-            stalls.clear_visible();
+            stalls.write(Some("{}\n".to_owned()));
+            stalls.tracker().written = Some("{}\n".to_owned());
             let mut running = stalls
                 .inner
                 .engine
@@ -355,25 +655,24 @@ impl Stalls {
             let mut background = stalls.background().map(|background| background.changes());
             let mut events = stalls.inner.engine.agent_events();
             let mut next_sample: Option<tokio::time::Instant> = None;
+            let check = |stalls: Stalls| async move {
+                stalls.check(now_ms_u64(), process::awake_millis().ok()).await;
+            };
             loop {
                 let active = !stalls.inner.engine.running_sessions().is_empty();
-                if active && next_sample.is_none() {
-                    next_sample = Some(tokio::time::Instant::now() + SAMPLE_EVERY);
-                    stalls.check_at(now_ms_u64()).await;
-                } else if !active && next_sample.is_some() {
-                    next_sample = None;
-                    stalls.check_at(now_ms_u64()).await;
+                if active != next_sample.is_some() {
+                    next_sample = active.then(|| tokio::time::Instant::now() + SAMPLE_EVERY);
+                    check(stalls.clone()).await;
                 }
-                let mut sample_now = false;
-                tokio::select! {
+                let sample_now = tokio::select! {
                     changed = async {
                         match &mut running {
                             Some(changed) => changed.changed().await,
                             None => std::future::pending().await,
                         }
                     } => {
-                        sample_now = true;
                         if changed.is_err() { running = None; }
+                        true
                     }
                     changed = async {
                         match &mut background {
@@ -381,89 +680,46 @@ impl Stalls {
                             None => std::future::pending().await,
                         }
                     } => {
-                        sample_now = true;
                         if changed.is_err() { background = None; }
+                        true
                     }
                     event = async {
                         match &mut events {
                             Some(events) => events.recv().await,
                             None => std::future::pending().await,
                         }
-                    } => match event {
-                        Ok(event) => {
-                            stalls.note_agent_event(&event.session, event.kind, &event.data, now_ms_u64())
+                    } => {
+                        match event {
+                            Ok(event) => stalls.note_agent_event(
+                                &event.session, event.kind, &event.data, now_ms_u64(),
+                            ),
+                            Err(kuvo_engine::NotHeard::Missed) => stalls.clear_activity(now_ms_u64()),
+                            Err(kuvo_engine::NotHeard::Closed) => events = None,
                         }
-                        Err(kuvo_engine::NotHeard::Missed) => stalls.clear_activity(now_ms_u64()),
-                        Err(kuvo_engine::NotHeard::Closed) => events = None,
-                    },
+                        false
+                    }
                     () = async {
                         match next_sample {
                             Some(at) => tokio::time::sleep_until(at).await,
                             None => std::future::pending().await,
                         }
-                    } => {
-                        sample_now = true;
-                    }
-                }
-                let now_active = !stalls.inner.engine.running_sessions().is_empty();
+                    } => true,
+                };
                 if sample_now {
-                    if now_active {
-                        stalls.check_at(now_ms_u64()).await;
-                        next_sample = Some(tokio::time::Instant::now() + SAMPLE_EVERY);
-                    } else {
-                        next_sample = None;
-                        stalls.check_at(now_ms_u64()).await;
-                    }
+                    let active = !stalls.inner.engine.running_sessions().is_empty();
+                    next_sample = active.then(|| tokio::time::Instant::now() + SAMPLE_EVERY);
+                    check(stalls.clone()).await;
                 }
             }
         })
     }
 
-    fn publish_visible(&self) {
-        let (text, write) = {
-            let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-            let mut visible = BTreeMap::new();
-            for session in tracker.sessions.keys() {
-                let command_stall = tracker
-                    .commands
-                    .values()
-                    .filter(|command| command.session == *session)
-                    .filter_map(|command| command.stall.as_ref())
-                    .min_by_key(|stall| stall.at)
-                    .map(StallState::view);
-                let silent = tracker
-                    .sessions
-                    .get(session)
-                    .and_then(|state| state.stall.as_ref())
-                    .map(StallState::view);
-                if let Some(view) = command_stall.or(silent) {
-                    visible.insert(session.clone(), view);
-                }
-            }
-            let text = visible_text(&visible);
-            if tracker.written.as_deref() == Some(text.as_str()) {
-                (text, false)
-            } else {
-                tracker.written = Some(text.clone());
-                (text, true)
-            }
-        };
-        if write {
-            if let Some(parent) = self.inner.notify_path().parent() {
-                let _ = kuvo_store::files::create_private_dirs(parent);
-            }
-            let _ = kuvo_store::files::write_atomic(self.inner.notify_path(), text.as_bytes());
-        }
-    }
-
-    fn clear_visible(&self) {
-        let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-        tracker.written = Some("{}".to_owned());
-        drop(tracker);
-        if let Some(parent) = self.inner.notify_path().parent() {
+    fn write(&self, text: Option<String>) {
+        let Some(text) = text else { return };
+        if let Some(parent) = self.inner.path.parent() {
             let _ = kuvo_store::files::create_private_dirs(parent);
         }
-        let _ = kuvo_store::files::write_atomic(self.inner.notify_path(), b"{}\n");
+        let _ = kuvo_store::files::write_atomic(&self.inner.path, text.as_bytes());
     }
 
     /// Called for each agent event (in tests and by the resident's follower).
@@ -473,29 +729,24 @@ impl Stalls {
 
     /// As [`Stalls::note_event`], with the event's data (a tool call's id, for one).
     pub fn note_agent_event(&self, session: &str, kind: &str, data: &Value, now: u64) {
+        let mut tracker = self.tracker();
         if !produces_work(kind) {
             if matches!(
                 kind,
                 "session.execution.succeeded"
                     | "session.execution.failed"
                     | "session.execution.interrupted"
-            ) {
-                let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-                if let Some(activity) = tracker.activity.get_mut(session) {
-                    activity.open_tools.clear();
-                    activity.anonymous_tools = 0;
-                }
+            ) && let Some(activity) = tracker.activity.get_mut(session)
+            {
+                activity.open_tools.clear();
+                activity.anonymous_tools = 0;
             }
             return;
         }
-        let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
         let activity = tracker
             .activity
             .entry(session.to_owned())
-            .or_insert_with(|| SessionActivity {
-                at: now,
-                ..Default::default()
-            });
+            .or_insert_with(|| SessionActivity { at: now, ..Default::default() });
         match kind {
             "session.tool.called" => match tool_call_id(data) {
                 Some(id) => {
@@ -512,16 +763,16 @@ impl Stalls {
             _ => {}
         }
         activity.at = activity.at.max(now);
-        if let Some(state) = tracker.sessions.get_mut(session) {
-            if now >= state.last_activity {
-                state.last_activity = now;
-                state.stall = None;
-            }
+        if let Some(state) = tracker.sessions.get_mut(session)
+            && now >= state.last_activity
+        {
+            state.last_activity = now;
+            state.stall = None;
         }
     }
 
     fn clear_activity(&self, now: u64) {
-        let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut tracker = self.tracker();
         for activity in tracker.activity.values_mut() {
             activity.at = now;
             activity.open_tools.clear();
@@ -533,32 +784,51 @@ impl Stalls {
         }
     }
 
-    /// One sample now (`now` is Unix milliseconds): update local state, publish visible stalls and
-    /// deliver any notice that is due.
+    /// One sample now (`now` is Unix milliseconds), with no sleep to account for: update local
+    /// state, publish visible stalls and deliver any notice that is due.
     pub async fn check_at(&self, now: u64) {
+        self.check(now, None).await;
+    }
+
+    /// One sample at wall time `now` and the computer's awake clock `awake` (milliseconds; none
+    /// if unknown): wall time that passed while it slept counts toward no stall.
+    pub async fn check(&self, now: u64, awake: Option<i64>) {
         let Some(background) = self.background() else {
             return;
         };
-        let commands: Vec<kuvo_agents::background::Command> = background
-            .commands()
-            .into_iter()
+        let listed = background.commands();
+        let commands: Vec<Command> = listed
+            .iter()
             .filter(|command| command.running && command.foreground)
+            .cloned()
             .collect();
         let mut outputs = HashMap::new();
-        let mut roots = HashMap::new();
+        let mut said = HashMap::new();
         for command in &commands {
             if let Some(printed) = background.printed(&command.id).await {
                 outputs.insert(command.id.clone(), printed);
             }
-            if let Some(root) = background.root_pid(&command.id).await {
-                roots.insert(command.id.clone(), root);
+            if let Some(process) = background.process(&command.id).await {
+                said.insert(command.id.clone(), process);
             }
         }
-        let probe = self.inner.probe.clone();
-        let table = tokio::task::spawn_blocking(move || probe.table().unwrap_or_default())
-            .await
-            .unwrap_or_default();
-        let engine = self.inner.engine.clone();
+        // (The process table is read only when a command is due a sample.)
+        let gap = MIN_SAMPLE_GAP.as_millis() as u64;
+        let sampling = {
+            let tracker = self.tracker();
+            commands.iter().any(|command| {
+                tracker.commands.get(&command.id).is_none_or(|state| {
+                    state.last_sample_at.is_none_or(|last| now >= last.saturating_add(gap))
+                })
+            })
+        };
+        let table = if sampling {
+            Some(self.table().await)
+        } else {
+            None
+        };
+        let holders = if sampling { holders(&self.inner.home) } else { Vec::new() };
+        let engine = &self.inner.engine;
         let running = engine.running_sessions();
         let mut asking = HashSet::new();
         let work = engine.work_engine();
@@ -570,116 +840,80 @@ impl Stalls {
             }
         }
         let busy_work = background.work(false);
-        let current: HashSet<String> = commands.iter().map(|command| command.id.clone()).collect();
-        let mut pending = Vec::new();
-        let mut visible = BTreeMap::new();
-        let write;
-        {
-            let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-            tracker
-                .sessions
-                .retain(|session, _| running.contains(session));
+        let (due, written) = {
+            let mut guard = self.tracker();
+            let tracker = &mut *guard;
+            if let Some(awake) = awake {
+                if let Some((wall_before, awake_before)) = tracker.clock {
+                    let wall = now.saturating_sub(wall_before);
+                    let awake_passed = u64::try_from(awake.saturating_sub(awake_before)).unwrap_or(0);
+                    let slept = wall.saturating_sub(awake_passed);
+                    if slept >= SLEPT_AT_LEAST.as_millis() as u64 {
+                        tracker.slept(slept);
+                    }
+                }
+                tracker.clock = Some((now, awake));
+            }
+            tracker.checked_at = Some(now);
+            tracker.sessions.retain(|session, _| running.contains(session));
             tracker.commands.retain(|id, state| {
-                current.contains(id)
-                    && running.contains(&state.session)
-                    && commands.iter().any(|command| {
-                        &command.id == id && command.session == state.session
-                    })
+                running.contains(&state.session)
+                    && commands.iter().any(|command| &command.id == id && command.session == state.session)
             });
             tracker.activity.retain(|_, activity| {
                 activity.has_open_tool() || now.saturating_sub(activity.at) < 86_400_000
             });
-            tracker.notified.retain(|_, remembered| {
-                now.saturating_sub(remembered.seen_at) < NOTIFIED_STALL_KEEP.as_millis() as u64
-            });
-            let notified_snapshot = tracker.notified.clone();
+            let keep = NOTIFIED_STALL_KEEP.as_millis() as u64;
+            tracker.told.retain(|_, told| now.saturating_sub(told.seen_at) < keep);
             for command in &commands {
-                let root = roots.get(&command.id).copied();
-                let entry = tracker
+                let state = tracker
                     .commands
                     .entry(command.id.clone())
                     .or_insert_with(|| CommandState::new(command, outputs.get(&command.id), now));
                 if let Some(printed) = outputs.get(&command.id) {
-                    entry.observe_output(printed, now);
+                    state.observe_output(printed, now);
                 }
-                let due_sample = entry.last_sample_at.is_none_or(|last| {
-                    now >= last.saturating_add(MIN_SAMPLE_GAP.as_millis() as u64)
-                });
-                if due_sample {
-                    let tree = locate_tree(
-                        &self.inner.home,
-                        &command.session,
-                        command.started,
-                        root,
-                        &entry.tree,
-                        &table,
-                    );
-                    update_cpu(entry, tree, &table, now);
-                }
-                let age = now.saturating_sub(command.started);
-                let silent = now.saturating_sub(entry.last_output_at);
-                let condition = if entry.stopped {
-                    None
-                } else if entry.seen_output
-                    && silent >= NO_OUTPUT_STALL.as_millis() as u64
-                    && entry.low_cpu
+                let said = said.get(&command.id).cloned().unwrap_or_default();
+                state.follows_output |= said.follows_output;
+                let due_sample =
+                    state.last_sample_at.is_none_or(|last| now >= last.saturating_add(gap));
+                if let Some(table) = &table
+                    && due_sample
                 {
-                    Some((StallReason::NoOutput, entry.last_output_at))
-                } else if age >= LONG_COMMAND.as_millis() as u64 {
-                    Some((StallReason::LongRunning, command.started))
-                } else {
-                    None
-                };
-                match condition {
-                    Some((reason, since)) => {
-                        let tail = entry.output_tail();
-                        let total = entry.last_output_total;
-                        let (cpu, percent) = (entry.cpu_ms, entry.cpu_percent);
-                        if entry.stall.is_none() {
-                            let key = entry.stall_key(&command.id, since);
-                            let remembered = notified_snapshot.get(&key).cloned();
-                            let mut stall = StallState::new(
-                                key,
-                                reason,
-                                since,
-                                now,
-                                Some(command.id.clone()),
-                                Some(command.command.clone()),
-                                tail,
-                                total,
-                                cpu,
-                                percent,
-                            );
-                            if let Some(remembered) = remembered {
-                                stall.notified_age = Some(remembered.age);
-                                stall.rounds = remembered.rounds;
-                            }
-                            entry.stall = Some(stall);
-                        } else if let Some(stall) = &mut entry.stall {
-                            stall.reason = reason;
-                            stall.output = tail;
-                            stall.output_total = total;
-                            stall.cpu_ms = cpu;
-                            stall.cpu_percent = percent;
-                        }
-                    }
-                    None => entry.stall = None,
+                    state.origin = attribute(command, &said, &listed, &holders, table);
+                    state.sample(table, now);
                 }
+                let condition = command_stall(state, now);
+                state.stall = condition.map(|(reason, since, after_stop)| {
+                    let at = state
+                        .stall
+                        .as_ref()
+                        .filter(|stall| stall.after_stop == after_stop)
+                        .map_or(now, |stall| stall.at);
+                    StallState {
+                        key: if after_stop {
+                            format!("command:{}:after-stop", command.id)
+                        } else {
+                            format!("command:{}", command.id)
+                        },
+                        reason,
+                        since,
+                        at,
+                        command_id: Some(command.id.clone()),
+                        command: Some(command.command.clone()),
+                        after_stop,
+                    }
+                });
             }
             for session in running.iter() {
-                let session_activity = tracker.activity.get(session).map(|activity| activity.at);
-                let open_tool = tracker
-                    .activity
-                    .get(session)
-                    .is_some_and(SessionActivity::has_open_tool);
-                let state = tracker
-                    .sessions
-                    .entry(session.clone())
-                    .or_insert_with(|| SessionState {
-                        last_activity: session_activity.unwrap_or(now),
-                        stall: None,
-                    });
-                if let Some(at) = session_activity {
+                let activity = tracker.activity.get(session);
+                let activity_at = activity.map(|activity| activity.at);
+                let open_tool = activity.is_some_and(SessionActivity::has_open_tool);
+                let state = tracker.sessions.entry(session.clone()).or_insert_with(|| SessionState {
+                    last_activity: activity_at.unwrap_or(now),
+                    stall: None,
+                });
+                if let Some(at) = activity_at {
                     state.last_activity = state.last_activity.max(at);
                 }
                 let has_command = commands.iter().any(|command| &command.session == session);
@@ -689,149 +923,85 @@ impl Stalls {
                         || !work.processes.is_empty()
                         || !work.commands.is_empty()
                 });
-                if has_command || asking.contains(session) || open_tool || has_work {
+                let quiet = now.saturating_sub(state.last_activity);
+                if has_command
+                    || asking.contains(session)
+                    || open_tool
+                    || has_work
+                    || quiet < SILENT_TURN.as_millis() as u64
+                {
                     state.stall = None;
                     continue;
                 }
-                let silent = now.saturating_sub(state.last_activity);
-                if silent >= SILENT_TURN.as_millis() as u64 {
-                    let since = state.last_activity;
-                    if state.stall.as_ref().is_none_or(|stall| stall.since != since) {
-                        let key = format!("silent:{session}:{since}");
-                        let remembered = notified_snapshot.get(&key).cloned();
-                        let mut stall = StallState::new(
-                            key,
-                            StallReason::Silent,
-                            since,
-                            now,
-                            None,
-                            None,
-                            String::new(),
-                            0,
-                            None,
-                            None,
-                        );
-                        if let Some(remembered) = remembered {
-                            stall.notified_age = Some(remembered.age);
-                            stall.rounds = remembered.rounds;
-                        }
-                        state.stall = Some(stall);
-                    }
-                } else {
-                    state.stall = None;
-                }
-            }
-            let mut stalls: BTreeMap<String, StallState> = BTreeMap::new();
-            for (session, state) in &tracker.sessions {
-                let command_stall = tracker
-                    .commands
-                    .values()
-                    .filter(|command| command.session == *session)
-                    .filter_map(|command| command.stall.as_ref().map(|stall| (command, stall)))
-                    .min_by_key(|(_, stall)| stall.at)
-                    .map(|(_, stall)| stall.clone());
-                if let Some(stall) = command_stall.or_else(|| state.stall.clone()) {
-                    stalls.insert(session.clone(), stall);
-                }
-            }
-            for (session, stall) in &stalls {
-                if let Some(remembered) = tracker.notified.get_mut(&stall.key) {
-                    remembered.seen_at = now;
-                }
-                visible.insert(session.clone(), stall.view());
-                let age = now.saturating_sub(stall.since);
-                let due = match stall.notified_age {
-                    None => true,
-                    Some(last) => age >= last.saturating_mul(REPEAT_GROWTH),
-                };
-                if due {
-                    pending.push(PendingNotice {
-                        session: session.clone(),
-                        title: "New Session".to_owned(),
-                        reason: stall.reason,
-                        since: stall.since,
-                        command_id: stall.command_id.clone(),
-                        command: stall.command.clone(),
-                        output: if stall.reason == StallReason::Silent {
-                            String::new()
-                        } else {
-                            stall.output.clone()
-                        },
-                        output_total: stall.output_total,
-                        cpu_ms: stall.cpu_ms,
-                        cpu_percent: stall.cpu_percent,
-                        key: stall.key.clone(),
-                        round: stall.rounds,
-                        age_ms: age,
+                let since = state.last_activity;
+                if state.stall.as_ref().is_none_or(|stall| stall.since != since) {
+                    state.stall = Some(StallState {
+                        key: format!("silent:{session}"),
+                        reason: StallReason::Silent,
+                        since,
+                        at: now,
+                        command_id: None,
+                        command: None,
+                        after_stop: false,
                     });
                 }
             }
-            write = if tracker.written.as_deref() == Some(visible_text(&visible).as_str()) {
-                None
-            } else {
-                let text = visible_text(&visible);
-                tracker.written = Some(text.clone());
-                Some(text)
-            };
-        }
-        if let Some(text) = write {
-            if let Some(parent) = self.inner.notify_path().parent() {
-                let _ = kuvo_store::files::create_private_dirs(parent);
+            let mut due = Vec::new();
+            for (session, stall) in tracker.stalls() {
+                let age = now.saturating_sub(stall.since);
+                let told = tracker.told.get_mut(&stall.key);
+                let round = told.as_ref().map_or(0, |told| told.rounds);
+                let is_due = match told {
+                    None => true,
+                    Some(told) => {
+                        told.seen_at = now;
+                        age >= told.age.saturating_mul(REPEAT_GROWTH)
+                    }
+                };
+                if !is_due {
+                    continue;
+                }
+                let command = stall.command_id.as_ref().and_then(|id| tracker.commands.get(id));
+                due.push(Due {
+                    session,
+                    age_ms: age,
+                    round,
+                    output: command.map(|state| tail_chars(&state.last_output, OUTPUT_TAIL_CHARS)).unwrap_or_default(),
+                    output_total: command.map_or(0, |state| state.last_output_total),
+                    cpu_ms: command.and_then(|state| state.cpu_ms),
+                    cpu_percent: command.and_then(|state| state.cpu_percent),
+                    unstoppable: command.and_then(|state| match state.origin {
+                        Origin::Sure(_) if !stall.after_stop => None,
+                        Origin::Sure(_) => Some("its process has already been stopped"),
+                        Origin::Unsure(why) => Some(why),
+                    }),
+                    stall,
+                });
             }
-            let _ = kuvo_store::files::write_atomic(self.inner.notify_path(), text.as_bytes());
-        }
-        for mut notice in pending {
-            if let Some(title) = self.title_of(&notice.session).await {
-                notice.title = title;
-            }
+            (due, tracker.visible_change())
+        };
+        self.write(written);
+        for notice in due {
             if self.deliver(&notice).await {
-                self.mark_notified(&notice, now);
+                let mut tracker = self.tracker();
+                let rounds = notice.round.saturating_add(1);
+                tracker.told.insert(
+                    notice.stall.key.clone(),
+                    Told { age: notice.age_ms.max(1), rounds, seen_at: now },
+                );
             }
         }
     }
 
-    async fn title_of(&self, session: &str) -> Option<String> {
-        let data = self.inner.engine.work_engine().session_data(session).await.ok()?;
-        Some(
-            data["title"]
-                .as_str()
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or("New Session")
-                .to_owned(),
-        )
+    async fn table(&self) -> Table {
+        let probe = self.inner.probe.clone();
+        let rows = tokio::task::spawn_blocking(move || probe.table().unwrap_or_default())
+            .await
+            .unwrap_or_default();
+        Table::new(rows)
     }
 
-    fn mark_notified(&self, notice: &PendingNotice, now: u64) {
-        let age = now.saturating_sub(notice.since);
-        let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-        let mut rounds = notice.round.saturating_add(1);
-        if let Some(command_id) = &notice.command_id
-            && let Some(command) = tracker.commands.get_mut(command_id)
-            && let Some(stall) = command.stall.as_mut()
-            && stall.key == notice.key
-        {
-            stall.notified_age = Some(age);
-            stall.rounds = stall.rounds.saturating_add(1);
-            rounds = stall.rounds;
-        } else if let Some(state) = tracker.sessions.get_mut(&notice.session)
-            && let Some(stall) = state.stall.as_mut()
-            && stall.key == notice.key
-        {
-            stall.notified_age = Some(age);
-            stall.rounds = stall.rounds.saturating_add(1);
-            rounds = stall.rounds;
-        }
-        tracker.notified.insert(
-            notice.key.clone(),
-            NotifiedStall {
-                age,
-                rounds,
-                seen_at: now,
-            },
-        );
-    }
-
-    async fn deliver(&self, notice: &PendingNotice) -> bool {
+    async fn deliver(&self, notice: &Due) -> bool {
         let Some(data) = self
             .inner
             .engine
@@ -846,56 +1016,60 @@ impl Stalls {
             .as_str()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or("New Session");
-        let text = note_text(notice, title);
-        let summary = match notice.reason {
-            StallReason::NoOutput | StallReason::LongRunning => {
-                format!("Stuck command in {title}")
-            }
-            StallReason::Silent => format!("{title} is stuck with no activity"),
-        };
-        if let Some(starter) = overseer(&self.inner.home, &data).await
+        let reason = notice.stall.reason;
+        if let Some(starter) = overseer(&self.inner.home, &data)
             && let Some(wake) = self.inner.engine.agents_wake_engine()
-            && wakes_starter(&wake, &self.inner.engine, &starter).await
+            && wakes(&wake, &starter).await
         {
-            let occurrence = format!("stall:{}:{}", notice.key, notice.round);
+            let summary = match reason {
+                StallReason::NoOutput | StallReason::LongRunning => format!("Stuck command in {title}"),
+                StallReason::Silent => format!("{title} is stuck with no activity"),
+            };
+            let occurrence = format!("stall:{}:{}", notice.stall.key, notice.round);
+            let text = note_text(notice, title);
             if wake.deliver(&starter, &occurrence, &text, Some(&summary)).await.is_ok() {
                 return true;
             }
         }
-        let reason = match notice.reason {
-            StallReason::NoOutput => "No new output and little CPU",
-            StallReason::LongRunning => "Running far too long",
-            StallReason::Silent => "No tokens or tool calls",
+        let minutes = minutes(notice.age_ms);
+        let subtitle = match (reason, notice.stall.after_stop) {
+            (_, true) => "Still waiting on a stopped command",
+            (StallReason::NoOutput, _) => "No new output and little CPU",
+            (StallReason::LongRunning, _) => "Running far too long",
+            (StallReason::Silent, _) => "No tokens or tool calls",
         };
-        let age_minutes = ((notice.age_ms + 59_999) / 60_000).max(1);
-        let body = match (notice.reason, notice.command.as_deref()) {
-            (StallReason::Silent, _) => format!(
-                "Its agent has produced nothing for {age_minutes} min with no command running."
+        let body = match (reason, notice.stall.command.as_deref()) {
+            (StallReason::Silent, _) => {
+                format!("Its agent has produced nothing for {minutes} min with no command running.")
+            }
+            (_, Some(command)) if notice.stall.after_stop => format!(
+                "Kuvo stopped its command {minutes} min ago, but its agent still waits on it: {}",
+                first_line(command)
             ),
             (StallReason::LongRunning, Some(command)) => format!(
-                "Command for {age_minutes} min (CPU {}): {}. It may be legitimate, for example a long build.",
-                cpu_words(notice.cpu_ms, notice.cpu_percent),
+                "Command for {minutes} min (CPU {}): {}. It may be legitimate, for example a long build.",
+                cpu_words(notice.cpu_ms, notice.cpu_percent, notice.unstoppable),
                 first_line(command)
             ),
             (_, Some(command)) => format!(
-                "Command for {age_minutes} min (CPU {}): {}",
-                cpu_words(notice.cpu_ms, notice.cpu_percent),
+                "No new output for {minutes} min (CPU {}): {}. It may be a legitimate wait.",
+                cpu_words(notice.cpu_ms, notice.cpu_percent, notice.unstoppable),
                 first_line(command)
             ),
-            _ => format!("Stuck for {age_minutes} min."),
+            _ => format!("Stuck for {minutes} min."),
         };
         let mut extra = Map::new();
         extra.insert("session".into(), json!(notice.session));
-        extra.insert("reason".into(), json!(notice.reason));
-        if let Some(command) = &notice.command {
+        extra.insert("reason".into(), json!(reason));
+        if let Some(command) = &notice.stall.command {
             extra.insert("command".into(), json!(command));
         }
-        if let Some(id) = &notice.command_id {
+        if let Some(id) = &notice.stall.command_id {
             extra.insert("commandId".into(), json!(id));
         }
         self.inner.notices.tell(Notice {
             title: format!("{title} is stuck"),
-            subtitle: Some(reason.to_owned()),
+            subtitle: Some(subtitle.to_owned()),
             body: Some(body),
             category: "blocked".to_owned(),
             thread: Some(notice.session.clone()),
@@ -905,7 +1079,8 @@ impl Stalls {
 
     /// Stops only the stuck command of `session` (its process tree), not the session, and tells
     /// its agent inside the turn to carry on. `selector` is a command id or command text; none
-    /// picks the stalled command or the only running foreground command.
+    /// picks the stalled command or the only running foreground command. Refuses when Kuvo can't
+    /// tell the command's processes from another conversation's for sure.
     pub async fn stop_command(
         &self,
         session: &str,
@@ -915,38 +1090,27 @@ impl Stalls {
         let Some(background) = self.background() else {
             return Err("Kuvo can’t see this session’s commands now.".into());
         };
+        let listed = background.commands();
         let command = {
-            let tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-            let mut choices: Vec<kuvo_agents::background::Command> = background
-                .commands()
-                .into_iter()
+            let tracker = self.tracker();
+            let mut choices: Vec<&Command> = listed
+                .iter()
                 .filter(|command| command.running && command.foreground && command.session == session)
                 .collect();
-            if let Some(selector) = selector.map(str::trim).filter(|text| !text.is_empty()) {
-                choices.retain(|command| {
-                    command.id == selector || command.command.trim() == selector
-                });
-            } else if let Some(stalled) = choices
-                .iter()
-                .find(|command| {
-                    tracker
-                        .commands
-                        .get(&command.id)
-                        .is_some_and(|state| state.stall.is_some())
-                })
-                .cloned()
-            {
+            let selector = selector.map(str::trim).filter(|text| !text.is_empty());
+            if let Some(selector) = selector {
+                choices.retain(|command| command.id == selector || command.command.trim() == selector);
+            } else if let Some(stalled) = choices.iter().copied().find(|command| {
+                tracker.commands.get(&command.id).is_some_and(|state| state.stall.is_some())
+            }) {
                 choices = vec![stalled];
             }
             match choices.as_slice() {
-                [] => {
-                    return Err(if selector.is_some() {
-                        format!("There’s no running command like that in “{title}”.")
-                    } else {
-                        format!("There’s no running command in “{title}”.")
-                    });
+                [] if selector.is_some() => {
+                    return Err(format!("There’s no running command like that in “{title}”."));
                 }
-                [one] => one.clone(),
+                [] => return Err(format!("There’s no running command in “{title}”.")),
+                [one] => (*one).clone(),
                 many => {
                     let ids = many
                         .iter()
@@ -959,70 +1123,67 @@ impl Stalls {
                 }
             }
         };
-        let known = {
-            let tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-            tracker
-                .commands
-                .get(&command.id)
-                .map(|state| state.tree.clone())
-                .unwrap_or_default()
+        let said = background.process(&command.id).await.unwrap_or_default();
+        let table = self.table().await;
+        let holders = holders(&self.inner.home);
+        let roots = match attribute(&command, &said, &listed, &holders, &table) {
+            Origin::Sure(roots) => roots,
+            Origin::Unsure(why) => {
+                return Err(format!(
+                    "Kuvo can’t stop just this command in “{title}”, because {why}, so it can’t be sure which processes are this session’s. Nothing was stopped. stop_session ends the whole session."
+                ));
+            }
         };
-        let root = background.root_pid(&command.id).await;
-        let probe = self.inner.probe.clone();
-        let table = {
-            let probe = probe.clone();
-            tokio::task::spawn_blocking(move || probe.table().unwrap_or_default())
-                .await
-                .unwrap_or_default()
-        };
-        let tree = locate_tree(
-            &self.inner.home,
-            session,
-            command.started,
-            root,
-            &known,
-            &table,
-        );
+        let tree = table.tree(&roots);
+        let root_identities: Vec<ProcessIdentity> = roots
+            .iter()
+            .filter_map(|pid| table.get(*pid).map(|row| row.identity.clone()))
+            .collect();
         if tree.is_empty() {
             return Err(format!(
                 "Couldn’t find the command’s process in “{title}”. It may have ended already."
             ));
         }
-        let identities = tree;
-        let stopped = {
-            let identities = identities.clone();
-            tokio::task::spawn_blocking(move || probe.stop(&identities, STOP_GRACE))
-                .await
-                .map_err(|error| format!("Kuvo couldn’t stop the command in “{title}”: {error}"))?
-        };
+        let probe = self.inner.probe.clone();
+        let stopping = tree.clone();
+        let stopped = tokio::task::spawn_blocking(move || probe.stop(&stopping, STOP_GRACE))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
         if let Err(error) = stopped {
-            return Err(format!(
-                "Kuvo couldn’t stop the command in “{title}”: {error}"
-            ));
+            return Err(format!("Kuvo couldn’t stop the command in “{title}”: {error}"));
         }
-        let started = command.started;
-        let elapsed = now_ms_u64().saturating_sub(started);
-        let minutes = ((elapsed + 59_999) / 60_000).max(1);
-        let reason = {
-            let mut tracker = self.inner.state.lock().unwrap_or_else(|error| error.into_inner());
-            let reason = tracker
-                .commands
-                .get_mut(&command.id)
-                .map(|state| {
-                    state.stopped = true;
-                    let reason = state.stall.as_ref().map(|stall| stall.reason);
-                    state.stall = None;
-                    reason
-                })
-                .flatten();
-            if let Some(state) = tracker.sessions.get_mut(session) {
-                if state.stall.is_some() {
-                    state.stall = None;
-                }
+        // (Said stopped only once its processes are gone.)
+        let deadline = tokio::time::Instant::now() + STOP_CONFIRM;
+        loop {
+            let table = self.table().await;
+            if !root_identities.iter().any(|identity| table.has(identity)) {
+                break;
             }
-            reason
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "Kuvo asked the command in “{title}” to stop, but it’s still running."
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (reason, now) = {
+            let mut tracker = self.tracker();
+            let now = tracker.checked_at.unwrap_or_else(now_ms_u64);
+            let reason = tracker.commands.get_mut(&command.id).and_then(|state| {
+                let reason = state.stall.take().map(|stall| stall.reason);
+                state.stopped = Some((now, reason));
+                reason
+            });
+            if let Some(state) = tracker.sessions.get_mut(session) {
+                state.stall = None;
+            }
+            let written = tracker.visible_change();
+            drop(tracker);
+            self.write(written);
+            (reason, now)
         };
-        self.publish_visible();
+        let minutes = minutes(now.saturating_sub(command.started));
         if let Some(wake) = self.inner.engine.agents_wake_engine() {
             let text = match reason {
                 Some(StallReason::NoOutput) => format!(
@@ -1031,13 +1192,9 @@ impl Stalls {
                 Some(StallReason::LongRunning) => format!(
                     "Kuvo stopped the command after it ran for {minutes} minutes. Carry on with the task."
                 ),
-                _ => format!(
-                    "Kuvo stopped the command after {minutes} minutes. Carry on with the task."
-                ),
+                _ => format!("Kuvo stopped the command after {minutes} minutes. Carry on with the task."),
             };
-            let id = wake
-                .message_id()
-                .unwrap_or_else(|_| format!("msg_stop_{}", command.id));
+            let id = wake.message_id().unwrap_or_else(|_| format!("msg_stop_{}", command.id));
             let metadata = Some(json!({
                 "kuvo": { "note": { "from": "Kuvo", "line": "Stopped a stuck command" } }
             }));
@@ -1062,10 +1219,21 @@ impl Stalls {
     }
 }
 
-fn visible_text(visible: &BTreeMap<String, StallView>) -> String {
-    let mut text = serde_json::to_string(visible).unwrap_or_else(|_| "{}".to_owned());
-    text.push('\n');
-    text
+/// Whether a command is stuck now: its reason, since when, and whether Kuvo stopped it already.
+fn command_stall(state: &CommandState, now: u64) -> Option<(StallReason, u64, bool)> {
+    if let Some((stopped_at, reason)) = state.stopped {
+        // (Its agent should let go of it soon after its processes went; if it doesn't, it's stuck.)
+        return (now >= stopped_at.saturating_add(STOP_SETTLE.as_millis() as u64))
+            .then(|| (reason.unwrap_or(StallReason::NoOutput), stopped_at, true));
+    }
+    let quiet = now.saturating_sub(state.last_output_at);
+    if state.output_known() && quiet >= NO_OUTPUT_STALL.as_millis() as u64 && state.low_cpu {
+        Some((StallReason::NoOutput, state.last_output_at, false))
+    } else if state.age(now) >= LONG_COMMAND.as_millis() as u64 {
+        Some((StallReason::LongRunning, state.started.saturating_add(state.slept), false))
+    } else {
+        None
+    }
 }
 
 fn tool_call_id(data: &Value) -> Option<String> {
@@ -1103,21 +1271,28 @@ fn produces_work(kind: &str) -> bool {
     )
 }
 
+fn minutes(ms: u64) -> u64 {
+    ms.div_ceil(60_000).max(1)
+}
+
 fn tail_chars(text: &str, most: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= most {
+    let count = text.chars().count();
+    if count <= most {
         return text.to_owned();
     }
-    chars[chars.len() - most..].iter().collect()
+    text.chars().skip(count - most).collect()
 }
 
 fn first_line(command: &str) -> &str {
     command.lines().find(|line| !line.trim().is_empty()).map(str::trim).unwrap_or(command.trim())
 }
 
-fn cpu_words(cpu_ms: Option<u64>, percent: Option<f64>) -> String {
+fn cpu_words(cpu_ms: Option<u64>, percent: Option<f64>, unsure: Option<&str>) -> String {
     let Some(cpu_ms) = cpu_ms else {
-        return "unknown (the command’s process tree wasn’t found)".to_owned();
+        return match unsure {
+            Some(why) => format!("unknown, because {why}"),
+            None => "unknown, as the system doesn’t say".to_owned(),
+        };
     };
     let total = if cpu_ms >= 60_000 {
         format!("{:.1} min across its process tree", cpu_ms as f64 / 60_000.0)
@@ -1130,328 +1305,198 @@ fn cpu_words(cpu_ms: Option<u64>, percent: Option<f64>) -> String {
     }
 }
 
-fn note_text(notice: &PendingNotice, title: &str) -> String {
-    let age_minutes = ((notice.age_ms + 59_999) / 60_000).max(1);
-    match notice.reason {
-        StallReason::Silent => format!(
-            "Session “{title}” (address {}) is stuck: its agent has produced no tokens or tool calls for {age_minutes} min, with no command running. Check it with list_sessions or read_conversation. If it is hung, stop_session ends the session.",
-            notice.session
-        ),
-        StallReason::NoOutput | StallReason::LongRunning => {
-            let command = notice.command.as_deref().unwrap_or("");
-            let id = notice.command_id.as_deref().unwrap_or("");
-            let how = match notice.reason {
-                StallReason::NoOutput => format!(
-                    "its command has produced no new output for {age_minutes} min and its process tree has used little CPU over the last {} min.",
-                    CPU_LOW_WINDOW.as_secs() / 60
-                ),
-                _ => format!(
-                    "its command has been running for {age_minutes} min, far past ordinary length, even if still busy. This may be legitimate, for example a long build, so check what it is doing before stopping it."
-                ),
-            };
-            let output = if notice.output.trim().is_empty() {
-                "(no output yet)".to_owned()
-            } else {
-                notice.output.clone()
-            };
-            format!(
-                "Session “{title}” (address {session}) is stuck: {how}\nCommand: {command}\nCommand id: {id}\nOutput so far ({total} bytes):\n{output}\nCPU so far: {cpu}.\nTo stop just this command and let the session continue, call stop_command with session \"{session}\" and command \"{id}\". stop_session stays for ending the session.",
-                session = notice.session,
-                total = notice.output_total,
-                cpu = cpu_words(notice.cpu_ms, notice.cpu_percent),
-            )
-        }
+fn note_text(notice: &Due, title: &str) -> String {
+    let minutes = minutes(notice.age_ms);
+    let session = &notice.session;
+    if notice.stall.reason == StallReason::Silent {
+        return format!(
+            "Session “{title}” (address {session}) is stuck: its agent has produced no tokens or tool calls for {minutes} min, with no command running. Check it with list_sessions or read_conversation. If it is hung, stop_session ends the session."
+        );
     }
+    let command = notice.stall.command.as_deref().unwrap_or("");
+    let id = notice.stall.command_id.as_deref().unwrap_or("");
+    if notice.stall.after_stop {
+        return format!(
+            "Session “{title}” (address {session}) is still stuck: Kuvo stopped its command's processes {minutes} min ago, but its agent still waits on the command.\nCommand: {command}\nCommand id: {id}\nCheck it with read_conversation; stop_session ends the session."
+        );
+    }
+    let how = match notice.stall.reason {
+        StallReason::NoOutput => format!(
+            "its command has produced no new output for {minutes} min and its process tree has used little CPU over the last {} min. It may be a legitimate wait, for example on a slow download or a lock, so check what it waits on before stopping it.",
+            CPU_LOW_WINDOW.as_secs() / 60
+        ),
+        _ => format!(
+            "its command has been running for {minutes} min, far past ordinary length, even if still busy. This may be legitimate, for example a long build, so check what it is doing before stopping it."
+        ),
+    };
+    let output = if notice.output.trim().is_empty() {
+        "(no output yet)".to_owned()
+    } else {
+        notice.output.clone()
+    };
+    let cpu = cpu_words(notice.cpu_ms, notice.cpu_percent, notice.unstoppable);
+    let act = match notice.unstoppable {
+        None => format!(
+            "To stop just this command and let the session continue, call stop_command with session \"{session}\" and command \"{id}\". stop_session stays for ending the session."
+        ),
+        Some(why) => format!(
+            "Kuvo can't stop just this command, because {why}. stop_session ends the session if it must be stopped."
+        ),
+    };
+    format!(
+        "Session “{title}” (address {session}) is stuck: {how}\nCommand: {command}\nCommand id: {id}\nOutput so far ({total} bytes):\n{output}\nCPU so far: {cpu}.\n{act}",
+        total = notice.output_total,
+    )
 }
 
-async fn wakes_starter(wake: &WakeEngine, _engine: &Engine, starter: &str) -> bool {
+async fn wakes(wake: &WakeEngine, starter: &str) -> bool {
     wake.session(starter).await.ok().flatten().is_some()
 }
 
 /// Who to wake about `session`: the session or bot that started it, its parent for a subagent,
 /// or the bot it reports to; none for a session the user started (then the user is told).
-async fn overseer(home: &Path, data: &Value) -> Option<String> {
-    let local = |id: &str| {
-        let id = id.to_owned();
-        async move {
-            // Checked by the caller through `wake.session` before delivery.
-            Some(id)
-        }
-    };
-    if let Some(starter) = data["metadata"]["kuvo"]["startedBy"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-    {
-        return local(starter).await;
-    }
-    if let Some(parent) = data["parentID"].as_str().filter(|id| !id.is_empty()) {
-        return local(parent).await;
-    }
-    if let Some(bot) = data["metadata"]["kuvo"]["by"]["bot"].as_str().filter(|id| !id.is_empty()) {
-        let session = std::fs::read_to_string(home.join("bots").join(bot).join("session")).ok();
-        if let Some(session) = session.map(|text| text.trim().to_owned()).filter(|id| !id.is_empty()) {
-            return Some(session);
-        }
-    }
-    None
+fn overseer(home: &Path, data: &Value) -> Option<String> {
+    let named = |value: &Value| value.as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+    named(&data["metadata"]["kuvo"]["startedBy"])
+        .or_else(|| named(&data["parentID"]))
+        .or_else(|| {
+            let bot = named(&data["metadata"]["kuvo"]["by"]["bot"])?;
+            let session = std::fs::read_to_string(home.join("bots").join(bot).join("session")).ok()?;
+            Some(session.trim().to_owned()).filter(|id| !id.is_empty())
+        })
 }
 
-fn cpu_of(tree: &[ProcessIdentity], table: &[ProcessInfo]) -> u64 {
-    table
-        .iter()
-        .filter(|row| tree.iter().any(|known| known.pid == row.pid && known == &row.identity))
-        .map(|row| row.cpu_ms)
-        .sum()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn update_cpu(entry: &mut CommandState, tree: Vec<ProcessIdentity>, table: &[ProcessInfo], now: u64) {
-    let previous = entry.samples.back().cloned();
-    if tree.is_empty() {
-        entry.tree.clear();
-        entry.cpu_ms = None;
-        entry.cpu_percent = None;
-        entry.low_cpu = false;
-        entry.samples.clear();
-        entry.last_sample_at = Some(now);
-        return;
-    }
-    let cpu_ms = cpu_of(&tree, table);
-    let same_tree = previous.as_ref().is_some_and(|sample| sample.tree == tree);
-    if previous.is_some() && !same_tree {
-        entry.samples.clear();
-    }
-    entry.cpu_percent = match &previous {
-        Some(previous) if same_tree && now > previous.at && cpu_ms >= previous.cpu_ms => Some(
-            ((cpu_ms - previous.cpu_ms) as f64 / (now - previous.at) as f64) * 100.0,
-        ),
-        _ => None,
-    };
-    entry.samples.push_back(CpuSample {
-        at: now,
-        cpu_ms,
-        tree: tree.clone(),
-    });
-    let window = CPU_LOW_WINDOW.as_millis() as u64;
-    while entry.samples.len() > 2 {
-        let second = &entry.samples[1];
-        if second.at <= now.saturating_sub(window) {
-            entry.samples.pop_front();
-        } else {
-            break;
+    fn row(pid: u32, ppid: u32, started_ms: u64, cpu_ms: Option<u64>) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            ppid,
+            cpu_ms,
+            started_ms: Some(started_ms),
+            identity: ProcessIdentity { pid, start_identity: format!("{started_ms}:{pid}") },
         }
     }
-    entry.tree = tree;
-    entry.cpu_ms = Some(cpu_ms);
-    entry.last_sample_at = Some(now);
-    entry.low_cpu = low_cpu_over_window(&entry.samples, now, ALMOST_NO_CPU_PERCENT);
-}
 
-/// Whether every interval covering the last `CPU_LOW_WINDOW` stayed under `threshold` (percent of
-/// one core). Unknown or changed trees, and too little history, are not low.
-fn low_cpu_over_window(samples: &VecDeque<CpuSample>, now: u64, threshold: f64) -> bool {
-    let window_start = now.saturating_sub(CPU_LOW_WINDOW.as_millis() as u64);
-    let Some(start) = samples.iter().rposition(|sample| sample.at <= window_start) else {
-        return false;
-    };
-    let covering: Vec<&CpuSample> = samples.iter().skip(start).collect();
-    if covering.len() < 2 {
-        return false;
-    }
-    for pair in covering.windows(2) {
-        let (before, after) = (pair[0], pair[1]);
-        if before.tree != after.tree || after.at <= before.at || after.cpu_ms < before.cpu_ms {
-            return false;
-        }
-        let percent = (after.cpu_ms - before.cpu_ms) as f64
-            / (after.at - before.at) as f64
-            * 100.0;
-        if percent > threshold {
-            return false;
+    fn command(id: &str, session: &str, started: u64) -> Command {
+        Command {
+            id: id.into(),
+            running: true,
+            command: "find ~".into(),
+            cwd: "/work".into(),
+            exit: None,
+            session: session.into(),
+            started,
+            order: kuvo_agents::background::WorkOrder::next(),
+            foreground: true,
         }
     }
-    true
-}
 
-/// The processes of `command` as they are now. `known` are the identities seen before; while
-/// they remain live, their current descendants are included. Otherwise the tree starts from the
-/// command's own reported shell process, or from descendants of this session's own agent process
-/// (or pty daemon) that started at or after the command; it is never found by command text.
-fn locate_tree(
-    home: &Path,
-    session: &str,
-    started: u64,
-    shell_pid: Option<u32>,
-    known: &[ProcessIdentity],
-    table: &[ProcessInfo],
-) -> Vec<ProcessIdentity> {
-    let by_pid: HashMap<u32, &ProcessInfo> = table.iter().map(|row| (row.pid, row)).collect();
-    let children: HashMap<u32, Vec<u32>> = {
-        let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
-        for row in table {
-            map.entry(row.ppid).or_default().push(row.pid);
-        }
-        map
-    };
-    if !known.is_empty() {
-        let roots: Vec<u32> = table
-            .iter()
-            .filter(|row| known.contains(&row.identity))
-            .map(|row| row.pid)
-            .collect();
-        if roots.is_empty() {
-            return Vec::new();
-        }
-        return expand_identities(&roots, &by_pid, &children);
+    fn holder(meta: Value, agent: u32) -> Holder {
+        Holder { alone_for: alone_for(&meta), agent, started: Some(0) }
     }
-    if let Some(pid) = shell_pid {
-        if !by_pid.contains_key(&pid) {
-            return Vec::new();
-        }
-        return expand_identities(&[pid], &by_pid, &children);
-    }
-    let threshold = started.saturating_sub(STARTED_SLACK_MS);
-    let holders: HashSet<u32> = agent_root_pids(home, session)
-        .into_iter()
-        .filter(|pid| by_pid.contains_key(pid))
-        .collect();
-    let base: HashSet<u32> = if holders.is_empty() {
-        table
-            .iter()
-            .filter(|row| is_pty_daemon(row))
-            .map(|row| row.pid)
-            .collect()
-    } else {
-        holders
-    };
-    if base.is_empty() {
-        return Vec::new();
-    }
-    let mut roots = Vec::new();
-    for row in table {
-        if base.contains(&row.pid) {
-            continue;
-        }
-        if row.started_ms.is_none_or(|at| at < threshold) {
-            continue;
-        }
-        if descends_from(row.pid, &base, &by_pid) {
-            roots.push(row.pid);
-        }
-    }
-    if roots.is_empty() {
-        return Vec::new();
-    }
-    expand_identities(&roots, &by_pid, &children)
-}
 
-fn expand_identities(
-    roots: &[u32],
-    by_pid: &HashMap<u32, &ProcessInfo>,
-    children: &HashMap<u32, Vec<u32>>,
-) -> Vec<ProcessIdentity> {
-    let mut pids = Vec::new();
-    let mut queue: Vec<u32> = roots.to_vec();
-    let mut seen = HashSet::new();
-    while let Some(pid) = queue.pop() {
-        if !seen.insert(pid) {
-            continue;
-        }
-        pids.push(pid);
-        if let Some(kids) = children.get(&pid) {
-            queue.extend(kids.iter().copied());
-        }
-    }
-    pids.sort_unstable();
-    pids.into_iter()
-        .filter_map(|pid| by_pid.get(&pid).map(|row| row.identity.clone()))
-        .collect()
-}
+    const T0: u64 = 1_700_000_000_000;
 
-fn descends_from(
-    pid: u32,
-    base: &HashSet<u32>,
-    by_pid: &HashMap<u32, &ProcessInfo>,
-) -> bool {
-    let Some(row) = by_pid.get(&pid) else {
-        return false;
-    };
-    let mut parent = row.ppid;
-    for _ in 0..256 {
-        if base.contains(&parent) {
-            return true;
-        }
-        if parent == 0 || parent == pid {
-            return false;
-        }
-        let Some(parent_row) = by_pid.get(&parent) else {
-            return false;
-        };
-        if parent_row.ppid == parent {
-            return false;
-        }
-        parent = parent_row.ppid;
+    #[test]
+    fn a_process_its_agent_names_is_taken_only_while_it_is_the_one_named() {
+        let table = Table::new(vec![row(500, 1, T0 - 60_000, Some(9)), row(600, 500, T0 + 100, Some(0))]);
+        let ours = command("c1", "ses_a", T0);
+        let said = CommandProcess { pid: Some(600), started: Some(T0 + 90), follows_output: true };
+        assert_eq!(attribute(&ours, &said, &[], &[], &table), Origin::Sure(vec![600]));
+        let replaced = CommandProcess { pid: Some(600), started: Some(T0 - 30_000), follows_output: true };
+        assert!(matches!(attribute(&ours, &replaced, &[], &[], &table), Origin::Unsure(_)));
+        let gone = CommandProcess { pid: Some(601), started: None, follows_output: true };
+        assert!(matches!(attribute(&ours, &gone, &[], &[], &table), Origin::Unsure(_)));
+        // With no start said, a process older than the command is never it.
+        let old = Table::new(vec![row(600, 500, T0 - 60_000, Some(0))]);
+        let unsaid = CommandProcess { pid: Some(600), ..Default::default() };
+        assert!(matches!(attribute(&ours, &unsaid, &[], &[], &old), Origin::Unsure(_)));
     }
-    false
-}
 
-fn is_pty_daemon(row: &ProcessInfo) -> bool {
-    let mut words = row.command.split_whitespace();
-    let Some(program) = words.next() else {
-        return false;
-    };
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let name = name.strip_suffix(".exe").unwrap_or(name);
-    name.ends_with("-pty") && words.any(|word| word == "daemon")
-}
-
-/// The agent processes running `session`, from its holder records (never a shared server).
-fn agent_root_pids(home: &Path, session: &str) -> Vec<u32> {
-    let mut roots = Vec::new();
-    let holders = home.join("run/agents/hold");
-    if let Ok(entries) = std::fs::read_dir(holders) {
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else { continue };
-            if record["exited"].is_object() {
-                continue;
-            }
-            let meta = &record["meta"];
-            let mut matches = meta["session"].as_str() == Some(session);
-            if !matches
-                && let Some(sessions) = meta["sessions"].as_object()
-            {
-                matches = sessions
-                    .values()
-                    .any(|note| note["session"].as_str() == Some(session));
-            }
-            if !matches
-                && let Some(sessions) = meta["turns"].as_object()
-            {
-                matches = sessions
-                    .values()
-                    .any(|note| note["session"].as_str() == Some(session));
-            }
-            if !matches
-                && let Some(sessions) = meta["backgroundSessions"].as_object()
-            {
-                matches = sessions.contains_key(session);
-            }
-            if matches {
-                let pid = record["child"]
-                    .as_u64()
-                    .or_else(|| record["pid"].as_u64())
-                    .and_then(|pid| u32::try_from(pid).ok());
-                if let Some(pid) = pid {
-                    roots.push(pid);
-                }
-            }
-        }
+    #[test]
+    fn an_agent_process_of_its_own_gives_its_one_new_child() {
+        let table = Table::new(vec![
+            row(900, 1, T0 - 60_000, Some(0)),
+            row(901, 900, T0 - 50_000, Some(0)), // a tool server it started long before
+            row(902, 900, T0 + 300, Some(0)),
+            row(903, 902, T0 + 310, Some(0)),
+        ]);
+        let holders = [holder(json!({"session": "ses_a", "turns": {"main": {"session": "ses_a"}}}), 900)];
+        let ours = command("c1", "ses_a", T0);
+        assert_eq!(
+            attribute(&ours, &CommandProcess::default(), &[], &holders, &table),
+            Origin::Sure(vec![902])
+        );
+        assert_eq!(table.tree(&[902]).iter().map(|id| id.pid).collect::<Vec<_>>(), vec![902, 903]);
+        // Another command of the same session started alongside: not sure which is which.
+        let other = command("c2", "ses_a", T0 + 200);
+        assert!(matches!(
+            attribute(&ours, &CommandProcess::default(), &[ours.clone(), other], &holders, &table),
+            Origin::Unsure(_)
+        ));
+        // Two new children: not sure either.
+        let two = Table::new(vec![
+            row(900, 1, T0 - 60_000, Some(0)),
+            row(902, 900, T0 + 300, Some(0)),
+            row(904, 900, T0 + 400, Some(0)),
+        ]);
+        assert!(matches!(
+            attribute(&ours, &CommandProcess::default(), &[], &holders, &two),
+            Origin::Unsure(_)
+        ));
     }
-    roots.sort_unstable();
-    roots.dedup();
-    roots
+
+    /// A shared app-server's holder (Codex-shaped: its turns name two conversations) gives
+    /// neither conversation a process, even its new children.
+    #[test]
+    fn a_shared_holder_naming_two_sessions_gives_neither_a_process() {
+        let table = Table::new(vec![
+            row(700, 1, T0 - 60_000, Some(0)),
+            row(701, 700, T0 + 300, Some(0)),
+        ]);
+        let codex = json!({
+            "provider": "codex@x", "fence": "", "fenced": false,
+            "turns": { "thr_a": {"session": "ses_a", "turn": "t1"}, "thr_b": {"session": "ses_b", "turn": "t2"} }
+        });
+        let holders = [holder(codex.clone(), 700)];
+        for session in ["ses_a", "ses_b"] {
+            let ours = command("c1", session, T0);
+            assert!(matches!(
+                attribute(&ours, &CommandProcess::default(), &[], &holders, &table),
+                Origin::Unsure(_)
+            ));
+        }
+        // Even one naming its own session beside another's.
+        let mixed = json!({"session": "ses_a", "turns": {"x": {"session": "ses_a"}, "y": {"session": "ses_b"}}});
+        assert_eq!(alone_for(&mixed), None);
+        let background = json!({"session": "ses_a", "backgroundSessions": {"ses_b": {}}});
+        assert_eq!(alone_for(&background), None);
+        let acp = json!({"kind": "grok", "turns": {}, "sessions": {}});
+        assert_eq!(alone_for(&acp), None);
+        assert_eq!(alone_for(&json!({"session": "ses_a", "turns": {}})), Some("ses_a".into()));
+    }
+
+    #[test]
+    fn cpu_a_process_wont_say_is_unknown_not_none() {
+        let table = Table::new(vec![row(10, 1, T0, Some(5)), row(11, 10, T0, None)]);
+        assert_eq!(table.cpu_of(&table.tree(&[10])), None);
+        assert_eq!(table.cpu_of(&table.tree(&[11])), None);
+        let known = Table::new(vec![row(10, 1, T0, Some(5)), row(11, 10, T0, Some(7))]);
+        assert_eq!(known.cpu_of(&known.tree(&[10])), Some(12));
+    }
+
+    #[test]
+    fn low_cpu_needs_the_whole_window_with_one_tree() {
+        let tree = vec![ProcessIdentity { pid: 1, start_identity: "a".into() }];
+        let at = |minutes: u64, cpu_ms: u64| CpuSample { at: T0 + minutes * 60_000, cpu_ms, tree: tree.clone() };
+        let calm: VecDeque<_> = [at(0, 0), at(3, 100), at(6, 200)].into();
+        assert!(low_cpu_over_window(&calm, T0 + 6 * 60_000));
+        let short: VecDeque<_> = [at(3, 0), at(6, 10)].into();
+        assert!(!low_cpu_over_window(&short, T0 + 6 * 60_000), "less than a window known");
+        let busy: VecDeque<_> = [at(0, 0), at(3, 100), at(4, 30_000), at(6, 30_100)].into();
+        assert!(!low_cpu_over_window(&busy, T0 + 6 * 60_000), "a busy minute inside the window");
+    }
 }

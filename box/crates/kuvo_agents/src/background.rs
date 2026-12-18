@@ -76,10 +76,22 @@ pub trait CommandSource: Send + Sync {
     fn pushes_output(&self) -> bool {
         false
     }
-    /// The command's own process ID, when its agent reports one (a shell's PID, say).
-    fn root_pid(&self) -> BoxFuture<'_, Option<u32>> {
-        Box::pin(async { None })
+    /// What its agent's own record says of the command's process (nothing, for most).
+    fn process(&self) -> BoxFuture<'_, CommandProcess> {
+        Box::pin(async { CommandProcess::default() })
     }
+}
+
+/// What a command's agent says of its process, from its own record of the step: never guessed
+/// from what's running.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandProcess {
+    /// The command's own first process, as its agent names it (the shell OpenCode runs it in).
+    pub pid: Option<u32>,
+    /// When that process started (Unix ms), as its agent says.
+    pub started: Option<u64>,
+    /// Its agent tells what the command prints while it runs, so no new output means none.
+    pub follows_output: bool,
 }
 
 /// A subagent or task at work, since when (ms).
@@ -354,10 +366,10 @@ impl Background {
         Some(source.output().await)
     }
 
-    /// The command's own process ID, when its agent reports one.
-    pub async fn root_pid(&self, id: &str) -> Option<u32> {
+    /// What its agent says of the command's process.
+    pub async fn process(&self, id: &str) -> Option<CommandProcess> {
         let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
-        source.root_pid().await
+        Some(source.process().await)
     }
 
     /// What it printed from byte `cursor` on, `limit` bytes at most. Only its end is known: what's
