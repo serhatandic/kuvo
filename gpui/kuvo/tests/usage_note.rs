@@ -126,7 +126,7 @@ fn app_started_times_the_workspace_and_first_sessions_draw_once(cx: &mut TestApp
     cx.simulate_resize(size(px(1210.), px(800.)));
     cx.run_until_parked();
     assert_eq!(events(&stand_in), vec![json!({
-        "name": "app_started", "properties": { "window_ms": 41, "first_list_ms": 114 }
+        "name": "app_started", "properties": { "window_ms": 41, "first_list_ms": 114, "opened_area": "home" }
     })]);
 }
 
@@ -140,7 +140,7 @@ fn app_started_is_sent_without_sessions_and_never_waits_for_its_list(cx: &mut Te
     cx.run_until_parked();
     assert!(!shown(cx, "area-sidebar"));
     assert_eq!(events(&stand_in), vec![json!({
-        "name": "app_started", "properties": { "window_ms": 0 }
+        "name": "app_started", "properties": { "window_ms": 0, "opened_area": "home" }
     })], "the launch is recorded on the first usable frame, without waiting for Sessions");
     home.update_in(cx, |home, _, cx| home.read_at_once(cx));
     cx.run_until_parked();
@@ -183,8 +183,11 @@ fn a_notification_clicked_goes_through_the_box_with_its_kind_as_the_box_said_it(
     // One from before a restart (or a box that doesn't say): its kind left out, never guessed.
     notifier.update(cx, |notifier, cx| notifier.clicked("ntc_9||ses_other", cx));
     cx.run_until_parked();
+    let got = events(&stand_in);
+    assert_eq!(got.len(), 3);
+    assert!(got.contains(&json!({ "name": "notification_sent", "properties": { "kind": "turn_done", "result": "shown", "permission": "unavailable", "foreground": false } })), "{got:?}");
     assert_eq!(
-        events(&stand_in),
+        got.iter().filter(|event| event["name"] == "notification_acted").cloned().collect::<Vec<_>>(),
         vec![json!({ "name": "notification_acted", "properties": { "kind": "turn_done" } }), json!({ "name": "notification_acted", "properties": {} })],
     );
 }

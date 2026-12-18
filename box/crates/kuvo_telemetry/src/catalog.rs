@@ -4,8 +4,8 @@
 use serde_json::{Map, Value};
 
 use crate::values::{
-    Commit, Count, Domain, Frames, Kind, List, Mb, Minutes, Model, Ms, Percent, Prop, Tokens, Usd,
-    Version, Weeks, words,
+    Commit, Count, Domain, Frames, Kind, List, Mb, Minutes, Model, Ms, Percent, Prop, Seconds,
+    Tokens, Usd, Version, Weeks, words,
 };
 
 /// The version of this list for each surface; it goes up when an event's meaning changes.
@@ -98,13 +98,36 @@ words! {
     Outcome { Succeeded = "succeeded", Failed = "failed" }
     UpdateStage {
         Prepared = "prepared", Switched = "switched", HealthFailed = "health_failed",
-        RolledBack = "rolled_back",
+        RolledBack = "rolled_back", Failed = "failed",
+    }
+    /// Why an update failed, by a fixed code.
+    UpdateCode {
+        Network = "network", Signature = "signature", DiskFull = "disk_full", Stage = "stage",
+        HealthCheck = "health_check", StartFailed = "start_failed", Other = "other",
+    }
+    AppArea {
+        Sessions = "sessions", Home = "home", Settings = "settings", Library = "library",
+        Marketplace = "marketplace", Other = "other",
+    }
+    StallArea {
+        Server = "server", Agents = "agents", Work = "work", Setup = "setup", Browser = "browser",
+        Update = "update", Other = "other",
+    }
+    CrashPhase {
+        Startup = "startup", Turn = "turn", Idle = "idle", Update = "update", Other = "other",
+    }
+    DisconnectReason {
+        Network = "network", Sleep = "sleep", Quit = "quit", Update = "update",
+        Kicked = "kicked", Other = "other",
     }
     NotificationKind {
         TurnDone = "turn_done", NeedsYou = "needs_you", Ask = "ask", Limit = "limit", Bot = "bot",
         Other = "other",
     }
     NotificationResult { Shown = "shown", Failed = "failed" }
+    NotificationPermission {
+        Allowed = "allowed", Denied = "denied", Unavailable = "unavailable", Unknown = "unknown",
+    }
     /// Kuvo's own settings, by name, once you've changed them.
     Setting {
         AgentsUpdate = "agents_update_themselves", Compaction = "compaction", Browser = "browser",
@@ -190,19 +213,19 @@ events! {
         start_ms: Ms, home_ms: Ms, engine_ms: Ms, link_ms: Ms, agents_ms: Ms, server_ms: Ms,
     }
     Box SystemUncleanExit "system_unclean_exit"
-        "When Kuvo starts and finds its last run ended without stopping cleanly." {
-        previous_version: Version,
+        "When Kuvo starts and finds its last run ended without stopping cleanly, with how long that run had been up." {
+        previous_version: Version, previous_uptime_s: Seconds,
     }
     Box SystemCrashed "system_crashed"
-        "After Kuvo stopped on an internal error, sent when it next can. Never the error's text." {
-        commit: Commit,
+        "After Kuvo stopped on an internal error, sent when it next can: what it was doing and how long it had run. Never the error's text." {
+        commit: Commit, phase: CrashPhase, uptime_s: Seconds,
     }
     Box SystemOperationFailed "system_operation_failed" "When one of Kuvo's own actions fails." {
         operation: Operation, code: Code,
     }
     Box SystemStalled "system_stalled"
         "When Kuvo was unresponsive for 2 seconds or more, with where it was in its own code." {
-        duration_ms: Ms, frames: Frames,
+        duration_ms: Ms, frames: Frames, area: StallArea,
     }
     Box DailySummary "daily_summary" "Once a day: memory and processor use, pauses and counts." {
         memory_mb_median: Mb, memory_mb_max: Mb, cpu_percent_mean: Percent,
@@ -285,23 +308,29 @@ events! {
         "The first time each run another of your computers is heard, and how long after Kuvo started." {
         connect_ms: Ms,
     }
+    Box ComputerDisconnected "computer_disconnected"
+        "When this computer's link to the relay drops, with how long it had been connected and a fixed reason." {
+        reason: DisconnectReason, connected_s: Seconds,
+    }
     Box UpdateStep "update_step" "Each step of an update on a computer." {
-        step: UpdateStage, from_version: Version, to_version: Version,
+        step: UpdateStage, code: UpdateCode, from_version: Version, to_version: Version,
     }
     Box SetupCurrent "setup_current"
         "Sent by the main computer when all your computers run a new version, with how long since the first did." {
         spread_ms: Ms, computers: Count,
-    }
-    Box NotificationSent "notification_sent" "When Kuvo records a notification to hand to its clients, or fails to keep it." {
-        kind: NotificationKind, result: NotificationResult,
     }
     Box AnalyticsPreferenceChanged "analytics_preference_changed"
         "When the analytics switch changes; turning it off sends this last, then nothing." {
         enabled: bool,
     }
     Desktop AppStarted "app_started"
-        "When the app opens, time from launch to a usable window and, when the Sessions list is shown then, to the first list drawn." {
-        window_ms: Ms, first_list_ms: Ms,
+        "When the app opens, time from launch to a usable window and, when the Sessions list is shown then, to the first list drawn, with the area that opened first." {
+        window_ms: Ms, first_list_ms: Ms, opened_area: AppArea,
+    }
+    Desktop NotificationSent "notification_sent"
+        "When the app hands a notification to the system or the system refuses to show it, never its words." {
+        kind: NotificationKind, result: NotificationResult, permission: NotificationPermission,
+        foreground: bool,
     }
     Desktop UpdateNowShown "update_now_shown" "When the app shows Update Now." {}
     Desktop NotificationActed "notification_acted" "When you click a notification." {
