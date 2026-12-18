@@ -106,6 +106,9 @@ struct Running {
     cancel: Arc<AtomicBool>,
     /// Set once a refresh may be writing the project itself: cancel then lets it finish.
     writing: Arc<AtomicBool>,
+    /// Asked to run again while a stopped run was still finishing its write: it runs once that
+    /// one has ended, never beside it.
+    again: bool,
 }
 
 /// Why a placement can't be asked for.
@@ -488,14 +491,18 @@ impl Placements {
 
     /// Stops `id` where it is.
     pub fn cancel(&self, id: &str) -> Option<Placement> {
-        let running = self.running.lock().ok().and_then(|mut running| running.remove(id));
-        let was_running = running.is_some();
-        if let Some(running) = &running {
-            running.cancel.store(true, Ordering::SeqCst);
-            if !running.writing.load(Ordering::SeqCst) {
-                running.abort.abort();
-            }
-        }
+        let (was_running, writing) = self.running.lock().ok().map_or((false, false), |mut running| {
+            let Some(task) = running.get(id) else { return (false, false) };
+            task.cancel.store(true, Ordering::SeqCst);
+            if task.writing.load(Ordering::SeqCst) { return (true, true); }
+            task.abort.abort();
+            running.remove(id);
+            (true, false)
+        });
+        // (One writing the project is told to stop and left to finish: it stays under way, still
+        // holding its sessions' messages, and listed as running, so a Try Again meanwhile waits
+        // for it instead of starting beside it. It says Cancelled once the write has ended.)
+        if writing { return self.get(id); }
         let placement = self.update(id, |p| if p.state != State::Ready { p.state = State::Cancelled; p.progress = None; p.pulling = None; })?;
         // (A running task removes its staging once it has actually ended; one that wasn't running
         // has nothing that might still write there.)
@@ -513,8 +520,21 @@ impl Placements {
     }
 
     fn run(&self, id: &str) {
+        self.start(id, |placements, id, cancel| async move { placements.work(&id, cancel).await });
+    }
+
+    /// Runs `body` for `id`, unless a run of it is under way. One that was stopped but is still
+    /// finishing a write runs again once it has ended.
+    fn start<F, Fut>(&self, id: &str, body: F)
+    where
+        F: FnOnce(Placements, String, Arc<AtomicBool>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         let Ok(mut running) = self.running.lock() else { return };
-        if running.get(id).is_some_and(|task| !task.abort.is_finished()) { return; }
+        if let Some(task) = running.get_mut(id).filter(|task| !task.abort.is_finished()) {
+            if task.cancel.load(Ordering::SeqCst) { task.again = true; }
+            return;
+        }
         let (placements, id_owned) = (self.clone(), id.to_owned());
         let cancel = Arc::new(AtomicBool::new(false));
         let writing = Arc::new(AtomicBool::new(false));
@@ -522,14 +542,17 @@ impl Placements {
         let cleanup = TaskCleanup { placements: placements.clone(), id: id_owned.clone(), cancel: task_cancel.clone() };
         let task = tokio::spawn(async move {
             let _cleanup = cleanup;
-            placements.work(&id_owned, task_cancel.clone()).await;
-            if let Ok(mut running) = placements.running.lock()
-                && running.get(&id_owned).is_some_and(|task| Arc::ptr_eq(&task.cancel, &task_cancel))
-            {
-                running.remove(&id_owned);
+            body(placements.clone(), id_owned.clone(), task_cancel.clone()).await;
+            let again = placements.running.lock().ok().is_some_and(|mut running| {
+                running.get(&id_owned).is_some_and(|task| Arc::ptr_eq(&task.cancel, &task_cancel))
+                    && running.remove(&id_owned).is_some_and(|task| task.again)
+            });
+            if again {
+                placements.update(&id_owned, |p| if !p.state.busy() { p.state = State::Checking; p.error = None; p.waiting = None; });
+                placements.run(&id_owned);
             }
         });
-        running.insert(id.to_owned(), Running { abort: task.abort_handle(), cancel, writing });
+        running.insert(id.to_owned(), Running { abort: task.abort_handle(), cancel, writing, again: false });
     }
 
     /// Where a new project called `name` goes here: in the projects folder (your home's Projects
@@ -1849,7 +1872,7 @@ mod tests {
         };
         started_rx.await.unwrap();
         here.running.lock().unwrap().insert("plc_race".into(), Running {
-            abort: task.abort_handle(), cancel: cancel.clone(), writing: Arc::new(AtomicBool::new(false)),
+            abort: task.abort_handle(), cancel: cancel.clone(), writing: Arc::new(AtomicBool::new(false)), again: false,
         });
         let cancelled = here.cancel("plc_race").unwrap();
         assert_eq!(cancelled.state, State::Cancelled);
@@ -1880,7 +1903,7 @@ mod tests {
         let task = tokio::spawn(std::future::pending::<()>());
         let new_cancel = Arc::new(AtomicBool::new(false));
         here.running.lock().unwrap().insert("plc_replaced".into(), Running {
-            abort: task.abort_handle(), cancel: new_cancel, writing: Arc::new(AtomicBool::new(false)),
+            abort: task.abort_handle(), cancel: new_cancel, writing: Arc::new(AtomicBool::new(false)), again: false,
         });
         drop(TaskCleanup { placements: here.clone(), id: "plc_replaced".into(), cancel: Arc::new(AtomicBool::new(true)) });
         assert!(staging.exists(), "the old run's cleanup leaves the replaced run's staging alone");
@@ -2131,25 +2154,33 @@ mod tests {
         assert_eq!(here.get("plc_copy_staged").unwrap().state, State::Copying);
     }
 
-    #[tokio::test]
-    async fn cancelling_a_refresh_during_apply_finishes_it_and_saves_cancelled() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join("box")).unwrap();
-        let source = home.path().join("source");
+    /// A project placed once at `<home>/placed` (as placement `id`), and a refresh of it pulled
+    /// into staging, ready to apply: the source then has a new commit and two unsaved changes.
+    struct Refresh {
+        folder: PathBuf,
+        staging: PathBuf,
+        part: PathBuf,
+        placed: Placed,
+        new_head: Option<String>,
+    }
+
+    async fn refresh_pulled(home: &Path, id: &str) -> Refresh {
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let source = home.join("source");
         local_repo(&source);
         let directory = source.to_string_lossy().into_owned();
         let projects = json!({"version": 1, "projects": [{"directory": &directory, "name": "app"}]});
-        std::fs::write(home.path().join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let first = pack::build(home.path(), &directory, "x", &pack::Ask::default()).await.unwrap();
-        let staging = home.path().join(".kuvo-placing-plc_refresh");
-        let folder = home.path().join("placed");
+        std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
+        let first = pack::build(home, &directory, "x", &pack::Ask::default()).await.unwrap();
+        let staging = home.join(format!(".kuvo-placing-{id}"));
+        let folder = home.join("placed");
         let first_applied = pack::apply(
-            &pack::pack_path(home.path(), &first.id), &staging, &folder, None, None,
+            &pack::pack_path(home, &first.id), &staging, &folder, None, None,
             Arc::new(AtomicBool::new(false)), None,
         ).await.unwrap().unwrap();
         let placed = Placed { head: first_applied.head.clone(), files: first_applied.files.clone() };
 
-        let settings = home.path().join("git-settings");
+        let settings = home.join("git-settings");
         std::fs::write(&settings, "").unwrap();
         let git = |args: &[&str]| {
             let ok = std::process::Command::new("git")
@@ -2170,18 +2201,25 @@ mod tests {
         std::fs::write(source.join("README.md"), "third\n").unwrap();
         std::fs::write(source.join("extra.txt"), "extra\n").unwrap();
         let ask = pack::Ask { have: placed.head.clone(), files: placed.files.clone() };
-        let refresh = pack::build(home.path(), &directory, "x", &ask).await.unwrap();
+        let refresh = pack::build(home, &directory, "x", &ask).await.unwrap();
         let part = staging.join(format!("{}.part", refresh.id));
         std::fs::create_dir_all(&staging).unwrap();
-        std::fs::copy(pack::pack_path(home.path(), &refresh.id), &part).unwrap();
+        std::fs::copy(pack::pack_path(home, &refresh.id), &part).unwrap();
 
         let placement = json!({
-            "id": "plc_refresh", "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
-            "directory": folder, "state": "copying", "how": "copy",
+            "id": id, "from": encode(&[7u8; 32]), "source": "/Users/someone/app", "name": "app",
+            "directory": folder, "state": "copying", "how": "copy", "sessions": ["ses_held"],
             "placed": serde_json::to_value(&placed).unwrap(),
         });
         let kept = json!({"formatVersion": 1, "placements": [placement]});
-        std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
+        std::fs::write(file(home), serde_json::to_vec(&kept).unwrap()).unwrap();
+        Refresh { folder, staging, part, placed, new_head }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_refresh_during_apply_finishes_it_and_saves_cancelled() {
+        let home = tempfile::tempdir().unwrap();
+        let Refresh { folder, staging, part, placed, new_head } = refresh_pulled(home.path(), "plc_refresh").await;
         let here = placements(home.path());
         let placement = here.get("plc_refresh").unwrap();
         let (mut reached, release) = pack::hold_apply_at(&folder);
@@ -2202,13 +2240,15 @@ mod tests {
         };
         ready_rx.await.unwrap();
         here.running.lock().unwrap().insert("plc_refresh".into(), Running {
-            abort: task.abort_handle(), cancel: cancel.clone(), writing: writing.clone(),
+            abort: task.abort_handle(), cancel: cancel.clone(), writing: writing.clone(), again: false,
         });
         go.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(10), reached.recv()).await.unwrap().unwrap();
         assert!(writing.load(Ordering::SeqCst), "apply marked the refresh as writing the project");
-        let cancelled = here.cancel("plc_refresh").unwrap();
-        assert_eq!(cancelled.state, State::Cancelled);
+        let stopping = here.cancel("plc_refresh").unwrap();
+        assert_eq!(stopping.state, State::Copying, "still under way while it finishes writing");
+        use kuvo_engine::ProjectPlaces as _;
+        assert!(here.holds("ses_held"), "and its sessions' messages still wait, so no agent works in it meanwhile");
         assert!(!task.is_finished(), "cancelling a refresh past the keep loop lets it finish");
         release.send(()).unwrap();
         task.await.unwrap();
@@ -2224,6 +2264,57 @@ mod tests {
         assert!(!staging.exists());
         here.retry("plc_refresh").unwrap();
         assert_eq!(settled(&here, "plc_refresh").await.state, State::Ready);
+    }
+
+    /// Stop while a refresh writes the project, then Try Again before it's done: the retry waits
+    /// for that write to end and then runs once, never a second run beside it.
+    #[tokio::test]
+    async fn try_again_while_a_stopped_refresh_still_writes_waits_for_it() {
+        let home = tempfile::tempdir().unwrap();
+        let Refresh { folder, staging, part, placed, new_head } = refresh_pulled(home.path(), "plc_again").await;
+        let here = placements(home.path());
+        let placement = here.get("plc_again").unwrap();
+        let (mut reached, release) = pack::hold_apply_at(&folder);
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = runs.clone();
+        here.start("plc_again", move |placements, id, cancel| async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            placements.copy_pulled(&placement, false, false, &folder, &staging, &part, Some(&placed), cancel).await;
+            let _ = id;
+        });
+        tokio::time::timeout(Duration::from_secs(10), reached.recv()).await.unwrap().unwrap();
+        let first_run = here.running.lock().unwrap().get("plc_again").map(|task| task.cancel.clone()).unwrap();
+
+        assert_eq!(here.cancel("plc_again").unwrap().state, State::Copying, "still under way while it writes");
+        assert_eq!(here.retry("plc_again").unwrap().state, State::Copying);
+        use kuvo_engine::ProjectPlaces as _;
+        assert!(here.holds("ses_held"), "its sessions' messages wait for the write");
+        {
+            let running = here.running.lock().unwrap();
+            let task = running.get("plc_again").expect("the stopped run is still listed while it writes");
+            assert!(Arc::ptr_eq(&task.cancel, &first_run), "no second run started beside it");
+            assert!(task.again, "the retry waits for it");
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        let mut changed = here.changed();
+        release.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let now = here.get("plc_again").unwrap();
+                let idle = here.running.lock().unwrap().get("plc_again").is_none_or(|task| task.abort.is_finished());
+                if now.state == State::Ready && idle { return now; }
+                changed.changed().await.unwrap();
+            }
+        }).await.unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the retry ran as an ordinary run, after the stopped one");
+        let ended_placed = ended.placed.as_ref().expect("the refresh result is kept");
+        assert_eq!(ended_placed.head, new_head);
+        let folder = home.path().join("placed");
+        assert_eq!(std::fs::read_to_string(folder.join("README.md")).unwrap(), "third\n");
+        assert_eq!(std::fs::read_to_string(folder.join("extra.txt")).unwrap(), "extra\n");
+        assert!(!pack::own_changes(&folder, ended_placed).await, "the folder is whole and matches what's recorded");
+        assert_ne!(ended.behind_reason.as_deref(), Some("has_own_changes"));
     }
 
     #[tokio::test]

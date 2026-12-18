@@ -16,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If an integration's key is saved but turning it on for this computer fails, the key field clears and the failure is shown beside the added integration.
 - When a question card can't be saved, the agent is told and its turn continues instead of hanging.
 - A project placement that failed or was stopped no longer keeps messages sent to its session waiting.
+- A project put on this computer from another is made beside its folder and moved in only while the folder is still empty, so a failed or stopped try never removes files written there; stopping an update that is already writing the project lets it finish first, and Try Again then runs once after it.
 - A Work Queue change that waited for the main but can never be sent is refused once with its recovery copy and a notice.
 - A refused Work Queue change's notice says where its original text is kept on this computer.
 - A new setup opens on Chief, your main bot: its greeting comes first, with a getting-started checklist under it that ticks itself as you go and shows a step under way while it happens. Each step is one click away, × puts the list away for good, and it softens to "Ready to go" once you can work. Before any coding agent is signed in, Chief offers sign-in buttons where the message box goes, then a few starters. Chief is pinned first in Bots as Main, ⇧⌘C opens it from anywhere, and a Chief made on a new computer is given the computer's usual model the first time it works.

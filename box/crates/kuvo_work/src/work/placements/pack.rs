@@ -449,14 +449,12 @@ fn put_file(from: &Path, to: &Path, exec: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
-/// working files. `staging` is this placement's own folder to unpack in. None where `folder`
-/// changed here since it was placed (while the pack came, say): it's left as it is.
 #[cfg(test)]
-type ApplyHold = (PathBuf, tokio::sync::mpsc::UnboundedSender<()>, tokio::sync::oneshot::Receiver<()>);
+type ApplyHold = (tokio::sync::mpsc::UnboundedSender<()>, tokio::sync::oneshot::Receiver<()>);
 
+/// (By folder: tests running side by side each hold their own.)
 #[cfg(test)]
-static APPLY_HOLD: std::sync::Mutex<Option<ApplyHold>> = std::sync::Mutex::new(None);
+static APPLY_HOLD: std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// Test-only: pauses the next `apply` for `folder` right after commits are checked out.
 #[cfg(test)]
@@ -464,11 +462,16 @@ pub(super) fn hold_apply_at(folder: &Path) -> (tokio::sync::mpsc::UnboundedRecei
     let (reached, reached_rx) = tokio::sync::mpsc::unbounded_channel();
     let (release, release_rx) = tokio::sync::oneshot::channel();
     if let Ok(mut slot) = APPLY_HOLD.lock() {
-        *slot = Some((folder.to_owned(), reached, release_rx));
+        slot.insert(folder.to_owned(), (reached, release_rx));
     }
     (reached_rx, release)
 }
 
+/// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
+/// working files. `staging` is this placement's own folder to unpack in. None where `folder`
+/// changed here since it was placed (while the pack came, say): it's left as it is.
+/// `cancel` stops it before the project itself is written; from then on `writing` is set and it
+/// goes on to the end.
 pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
@@ -538,13 +541,7 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     }
     #[cfg(test)]
     {
-        let hold = match APPLY_HOLD.lock() {
-            Ok(mut slot) => match slot.take() {
-                Some((at, reached, release)) if at == folder => Some((reached, release)),
-                other => { *slot = other; None }
-            },
-            Err(_) => None,
-        };
+        let hold = APPLY_HOLD.lock().ok().and_then(|mut slot| slot.remove(folder));
         if let Some((reached, release)) = hold {
             let _ = reached.send(());
             let _ = release.await;
