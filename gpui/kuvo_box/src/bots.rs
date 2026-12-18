@@ -179,6 +179,94 @@ pub struct BotsSaid {
     /// The box couldn't say what it holds just now (it leaves `held` and `refused` out while it
     /// can't check its seals): a client keeps what it last heard ([`BotsSaid::keeping`]).
     pub held_unsaid: bool,
+    /// The setup's main bot, Chief, where the box names one (`bots.primary`).
+    pub primary: Option<Primary>,
+}
+
+/// The setup's main bot, Chief (`primaryBot`), and what to draw around its conversation.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Primary {
+    /// Its id, among `bots` or `elsewhere`.
+    pub bot: String,
+    /// Its getting-started part is over (`primaryOnboardingDone`); none: the box didn't say.
+    pub onboarding_done: Option<bool>,
+    pub guide: Guide,
+}
+
+/// What the box says to draw around Chief's conversation (`primaryGuide`). None of it from a box
+/// from before: then nothing more is drawn.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Guide {
+    /// Chief's computer has no coding agent signed in: this, in its composer's place.
+    #[serde(default, rename = "signIn", deserialize_with = "lenient")]
+    pub sign_in: Option<GuideSignIn>,
+    /// What a new user might ask it first, while getting started.
+    #[serde(default, deserialize_with = "each_readable")]
+    pub starters: Vec<String>,
+    /// The getting-started checklist, until it's put away.
+    #[serde(default, deserialize_with = "lenient")]
+    pub checklist: Option<Checklist>,
+}
+
+/// The sign-in in Chief's composer's place: its words, the agents offered, and the way to the rest.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GuideSignIn {
+    pub words: String,
+    #[serde(default, deserialize_with = "each_readable")]
+    pub agents: Vec<GuideAgent>,
+    #[serde(default)]
+    pub more: Option<String>,
+    /// The computer Chief lives on, by its key, where that isn't the box asked: its Accounts.
+    #[serde(default)]
+    pub computer: Option<String>,
+}
+
+/// A coding agent to sign in to, by its Settings › Accounts row.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GuideAgent {
+    pub account: String,
+    pub name: String,
+}
+
+/// The getting-started checklist: its title, and its steps.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Checklist {
+    #[serde(default)]
+    pub title: String,
+    /// The steps the setup needs are done (the rest stay).
+    #[serde(default)]
+    pub ready: bool,
+    /// Every step is done.
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default, deserialize_with = "each_readable")]
+    pub items: Vec<ChecklistItem>,
+}
+
+/// One step: where it stands, whether the setup can do without it, and where it's done.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ChecklistItem {
+    pub id: String,
+    pub title: String,
+    /// `toDo`, `underWay` or `done` (one a newer box says: to do).
+    #[serde(default)]
+    pub state: StepState,
+    #[serde(default)]
+    pub optional: bool,
+    /// Where it's done: `accounts`, `session`, `computer` or `bot` (one a newer box names: nowhere).
+    #[serde(default)]
+    pub opens: String,
+}
+
+/// Where a checklist step stands (one a newer box names: to do).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepState {
+    UnderWay,
+    Done,
+    #[default]
+    #[serde(other)]
+    ToDo,
 }
 
 /// A line of `kuvo/bots/events` reads as the list does.
@@ -201,6 +289,10 @@ impl BotsSaid {
             self.held = before.held.clone();
             self.refused = before.refused.clone();
             self.elsewhere = before.elsewhere.clone();
+            // (A Chief on another computer is named only with the bots there.)
+            if self.primary.is_none() {
+                self.primary = before.primary.clone();
+            }
         }
         self
     }
@@ -526,7 +618,23 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
 
 /// What a `kuvo/bots` answer says. `held` and `refused` left out: not known now, not none.
 fn said(answer: &Value) -> BotsSaid {
-    BotsSaid { pending_computers: read_all(answer.get("pendingComputers")), bots: read_all(answer.get("bots")), elsewhere: read_all(answer.get("elsewhere")), held: read_all(answer.get("held")), refused: read_all(answer.get("refused")), held_unsaid: answer.get("held").is_none() }
+    BotsSaid { pending_computers: read_all(answer.get("pendingComputers")), bots: read_all(answer.get("bots")), elsewhere: read_all(answer.get("elsewhere")), held: read_all(answer.get("held")), refused: read_all(answer.get("refused")), held_unsaid: answer.get("held").is_none(), primary: primary(answer) }
+}
+
+/// Chief, as `kuvo/bots` names it.
+fn primary(answer: &Value) -> Option<Primary> {
+    let bot = answer.get("primaryBot")?.as_str()?.to_owned();
+    Some(Primary {
+        bot,
+        onboarding_done: answer.get("primaryOnboardingDone").and_then(Value::as_bool),
+        guide: answer.get("primaryGuide").and_then(|guide| serde_json::from_value(guide.clone()).ok()).unwrap_or_default(),
+    })
+}
+
+/// A list, each of it that can be read (one a newer box says differently left out).
+fn each_readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> std::result::Result<Vec<T>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(read_all(value.as_ref()))
 }
 
 fn read_all<T: serde::de::DeserializeOwned>(values: Option<&Value>) -> Vec<T> {
@@ -578,6 +686,13 @@ impl BoxClient {
             }
             outcome => outcome,
         }
+    }
+
+    /// Chief's getting-started checklist put away for good (`bots.primary.dismiss`). Asked of a
+    /// box Chief doesn't live on, it's held for its computer.
+    pub fn dismiss_onboarding(&self, bot: &str) -> Result<Outcome> {
+        let request = Request { method: "PATCH".into(), path: format!("kuvo/bots/{}", crate::paths::segment(bot)), headers: Vec::new(), body: Some(json!({ "onboardingDismissed": true })) };
+        self.bot_outcome(request)
     }
 
     /// Deletes a bot, as Delete Bot… does. Asked of a box it doesn't live on, it's held too.
@@ -643,6 +758,35 @@ impl BoxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PROTOCOL.md, "Chief": its guide as the box says it; a box from before says none, and one
+    /// part a client can't read leaves the rest.
+    #[test]
+    fn chief_and_its_guide_read_as_the_box_says_them() {
+        let said = said(&json!({
+            "bots": [], "primaryBot": "bot_chief", "primaryOnboardingDone": false,
+            "primaryGuide": {
+                "signIn": { "words": "Sign in to a coding agent to start talking to Chief", "agents": [{ "account": "claude-code", "name": "Claude Code" }, { "name": "no account" }], "more": "More agents…" },
+                "starters": ["What can Kuvo do?"],
+                "checklist": { "title": "Get started with Kuvo", "items": [
+                    { "id": "agentSignedIn", "title": "Connect a coding agent", "state": "done", "optional": false, "opens": "accounts" },
+                    { "id": "firstSessionRun", "title": "Run your first session", "state": "underWay", "optional": false, "opens": "session" },
+                    { "id": "computerAdded", "title": "Add another computer", "state": "later", "optional": true, "opens": "computer" }
+                ] }
+            }
+        }));
+        let primary = said.primary.expect("Chief");
+        assert_eq!((primary.bot.as_str(), primary.onboarding_done), ("bot_chief", Some(false)));
+        let sign_in = primary.guide.sign_in.expect("its sign-in");
+        assert_eq!(sign_in.agents, vec![GuideAgent { account: "claude-code".into(), name: "Claude Code".into() }]);
+        let checklist = primary.guide.checklist.expect("its checklist");
+        let states: Vec<_> = checklist.items.iter().map(|item| item.state).collect();
+        assert_eq!(states, [StepState::Done, StepState::UnderWay, StepState::ToDo], "a state a newer box says reads as to do");
+        assert!(!checklist.ready && !checklist.complete);
+        let older = super::said(&json!({ "bots": [], "primaryBot": "bot_chief" })).primary.expect("Chief");
+        assert_eq!((older.onboarding_done, older.guide), (None, Guide::default()));
+        assert!(super::said(&json!({ "bots": [] })).primary.is_none());
+    }
 
     #[test]
     fn whats_held_and_refused_reads_as_the_box_says_it() {

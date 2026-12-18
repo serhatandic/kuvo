@@ -239,6 +239,7 @@ pub async fn run(
         bridge,
         &served,
         resident_agents.is_some(),
+        true,
     )
     .await?;
     stamp("peers started");
@@ -593,7 +594,10 @@ pub async fn run(
         },
     )
     .await?;
+    // (Sign-ins under way, as Chief's getting-started checklist shows them.)
+    let signing_in = kuvo_work::accounts::SigningIn::default();
     kuvo_work::accounts::SignIn::new(&home.join("run"), &work_queue)
+        .with_signing_in(signing_in.clone())
         .with_engine(engine.clone())
         .with_limits(limits.clone())
         .with_name({
@@ -864,6 +868,7 @@ pub async fn run(
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
     );
     bots.set_vault(vault.clone());
+    bots.set_signing_in(signing_in);
     bots.register(&mut routes, Some(resident_marketplace.service.clone()));
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
@@ -1299,6 +1304,7 @@ pub async fn run(
     help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
     let info_updates = peers.reader();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;
+    let archive_queue_changes = engine.queue_changes();
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let mut info = info.clone();
@@ -1412,10 +1418,12 @@ pub async fn run(
         let dispatcher = dispatcher.clone();
         let mut sessions = sessions.clone();
         let mut setup = setup.handle();
+        let mut queue_changes = archive_queue_changes;
         let mut moves = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         moves.set_targets(Vec::new(), vec![(home.join("run/moves"), false)]);
         async move {
             let mut previous = None;
+            let mut previous_queue = *queue_changes.borrow();
             let mut published_to = Vec::new();
             let mut peer_changes = peers.reader();
             let mut zone = None;
@@ -1426,6 +1434,7 @@ pub async fn run(
                 if !first {
                     tokio::select! {
                         changed = sessions.changed() => if !changed { break },
+                        changed = queue_changes.changed() => if changed.is_err() { break },
                         changed = peer_changes.changed() => if changed.is_err() { break },
                         changed = setup.changed() => if !changed { break },
                         _ = moves.changed() => forced = true,
@@ -1451,10 +1460,12 @@ pub async fn run(
                     continue;
                 }
                 let revised = sessions.archive_revision();
+                let next_queue = *queue_changes.borrow();
                 let next_zone = setup.time_zone();
                 let next_held = view.local.ownership.held.clone();
                 if !forced
                     && revised == previous
+                    && next_queue == previous_queue
                     && members == published_to
                     && zone == next_zone
                     && held.as_ref() == Some(&next_held)
@@ -1469,6 +1480,7 @@ pub async fn run(
                         continue;
                     }
                     previous = revised;
+                    previous_queue = next_queue;
                     published_to = members;
                     zone = next_zone;
                     held = Some(next_held);

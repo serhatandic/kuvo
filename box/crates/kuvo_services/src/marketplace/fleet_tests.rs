@@ -1565,6 +1565,17 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
     let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client, Some(member.handle())).await;
+    // Only the computer that owns the shared library checks skills for updates.
+    assert!(a.owns_skill_library() && !b.owns_skill_library());
+    b.check_skill_updates().await;
+    assert!(b.skill_updates.lock().unwrap().is_empty());
+    let skill = InstalledSkill {
+        name: "pr-checklist".into(), files: vec![crate::skills::store::pack_file("SKILL.md", b"# a")],
+        source: None, origin: "github".into(), version: None,
+    };
+    b.skill_updates.lock().unwrap().insert("pr-checklist".into(), AvailableUpdate { version: "2.0.0".into(), skill: skill.clone() });
+    assert!(b.source_update(&skill).is_none(), "a member shows no update found by an owner");
+    assert!(b.skill_updates.lock().unwrap().is_empty(), "and forgets it");
     let body = json!({"title":"Example","url":"https://example.test/mcp","auth":"open"});
     assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
     assert!(b.installations.read().unwrap().apps.is_empty(), "the member is deliberately behind");
@@ -2818,6 +2829,67 @@ async fn restore_notes_keeps_the_other_computers_edits_in_recently_deleted() {
 }
 
 #[tokio::test]
+async fn deleting_a_restored_shared_skill_again_keeps_another_computers_conflict_in_recently_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, client, None).await;
+    let skill = install_notes(&studio).await;
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let folder = desk.skills.skills_dir.join(&skill.name);
+    std::fs::write(folder.join("desk.txt"), "desk").unwrap();
+    let edits = tree(&folder);
+    let first = remove_notes(&studio, &skill).await;
+    assert!(delivered(&studio, &desk).await.is_empty());
+    let conflict = desk.skills.skill_trash_entries()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(restore_notes(&studio, &first).await, 200);
+    for _ in 0..2 {
+        assert!(delivered(&studio, &desk).await.is_empty());
+        assert_deleted(&desk, &conflict).await;
+        assert_eq!(tree(&desk.skills.trash_dir.join(&conflict)), edits);
+        assert_eq!(restore_notes(&desk, &conflict).await, 409);
+    }
+    let path = "kuvo/marketplace/skills/kept-notes";
+    let (_, page) = ask_at(&studio, http::Method::GET, path, None).await;
+    let (status, answer) = ask_at(&studio, http::Method::DELETE, path, Some(json!({"was": page["revision"]}))).await;
+    assert_eq!(status, 200, "{answer}");
+    for _ in 0..2 {
+        assert!(delivered(&studio, &desk).await.is_empty());
+        assert_deleted(&desk, &conflict).await;
+        assert_eq!(tree(&desk.skills.trash_dir.join(&conflict)), edits);
+        assert_eq!(restore_notes(&desk, &conflict).await, 409);
+    }
+    let mut previous_revision = page["revision"].clone();
+    for _ in 0..2 {
+        let id = studio.skills.skill_trash_entries().into_iter().find(|entry| entry["folder"] == "kept-notes")
+            .and_then(|entry| entry["id"].as_str().map(str::to_owned)).expect("in Recently Deleted");
+        assert_eq!(restore_notes(&studio, &id).await, 200);
+        let (status, fresh) = ask_at(&studio, http::Method::GET, path, None).await;
+        assert_eq!(status, 200, "{fresh}");
+        assert_ne!(fresh["revision"], previous_revision, "the restore key changed with the new removal");
+        for _ in 0..2 {
+            assert!(delivered(&studio, &desk).await.is_empty());
+            assert_deleted(&desk, &conflict).await;
+            assert_eq!(tree(&desk.skills.trash_dir.join(&conflict)), edits);
+            assert_eq!(restore_notes(&desk, &conflict).await, 409);
+        }
+        let (status, answer) = ask_at(&studio, http::Method::DELETE, path, Some(json!({"was": fresh["revision"]}))).await;
+        assert_eq!(status, 200, "{answer}");
+        for _ in 0..2 {
+            assert!(delivered(&studio, &desk).await.is_empty());
+            assert_deleted(&desk, &conflict).await;
+            assert_eq!(tree(&desk.skills.trash_dir.join(&conflict)), edits);
+            assert_eq!(restore_notes(&desk, &conflict).await, 409);
+        }
+        previous_revision = fresh["revision"].clone();
+    }
+    a.stop().await;
+    b.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn restore_notes_without_a_library_entry_keeps_the_only_marked_copy() {
     let root = tempfile::tempdir().unwrap();
     let network = network(false);
@@ -3709,6 +3781,39 @@ async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_i
     assert_eq!(status, 200);
     assert!(shown["values"]["value"] == key);
     b_relay.stop().await;
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_header_enable_failure_returns_the_saved_key_and_keeps_the_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let secret = "fixture-enable-failure-key";
+    provider.issued.lock().unwrap().push(secret.into());
+    // Clearing the local removal marker fails when its folder cannot be traversed.
+    let dir = root.path().join("Studio/box/marketplace");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("removed-here-v1"), b"not a directory").unwrap();
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": secret},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(!added.to_string().contains(secret));
+    assert_eq!((added["id"].as_str(), added["kind"].as_str()), (Some("stats"), Some("web")));
+    assert!(added["enableError"].as_str().is_some_and(|s| !s.is_empty()), "{added}");
+    let saved = &added["savedKey"];
+    let id = saved["id"].as_str().unwrap();
+    let app = a.require_app("stats").unwrap();
+    assert_eq!(app.vault_header.as_ref().unwrap().item, id);
+    let (status, list) = ask_at(&a, http::Method::GET, "kuvo/vault", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "the key was saved once");
+    assert_eq!(list["items"][0]["id"], id);
     a_relay.stop().await;
     server.abort();
 }

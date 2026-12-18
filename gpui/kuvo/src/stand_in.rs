@@ -1412,6 +1412,12 @@ impl StandIn {
         self.state().marketplace.sample(sample);
     }
 
+    /// From now on, skill `id` knows a newer version: its row offers Update, and its details
+    /// carry the changed files and SKILL.md's diff under `available`.
+    pub fn marketplace_skill_update(&self, id: &str) {
+        self.state().marketplace.skill_update(id);
+    }
+
     /// The same ready-made bot the disposable box serves in conformance tests.
     pub fn catalog_bot() -> Value {
         serde_json::from_str(include_str!("../../../box/test/fixtures/marketplace/agent.json")).expect("catalog fixture")
@@ -1534,6 +1540,11 @@ impl StandIn {
     /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
     pub fn marketplace_key_refused(&self, refused: bool) {
         self.state().marketplace.key_refused = refused;
+    }
+
+    /// Add Integration saves the integration and its key, but fails to turn it on here.
+    pub fn marketplace_enable_fails(&self, fails: bool) {
+        self.state().marketplace.enable_fails = fails;
     }
 
     /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
@@ -1700,6 +1711,29 @@ impl StandIn {
     /// `kuvo/bots` while it can't check its seals).
     pub fn bots_held_sayable(&self, sayable: bool) {
         self.state().bots.unsealed = !sayable;
+    }
+
+    /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
+    /// (`signed_in`) or without a coding agent signed in.
+    pub fn with_chief(&self, signed_in: bool) {
+        let mut state = self.state();
+        let now = state.made.unwrap_or_else(now_ms);
+        state.bots.add_chief(now, signed_in);
+        state.sync_bots();
+    }
+
+    /// Chief as the box keeps it, changed (a sign-in, a step done); those following hear it.
+    pub fn set_chief(&self, change: impl FnOnce(&mut bots::Primary)) {
+        let mut state = self.state();
+        if let Some(primary) = state.bots.primary.as_mut() {
+            change(primary);
+        }
+        state.sync_bots();
+    }
+
+    /// Chief as the box keeps it now.
+    pub fn chief(&self) -> Option<bots::Primary> {
+        self.state().bots.primary.clone()
     }
 
     /// Whether a bot can be made or changed (`503` while not, as with its engine stopped).

@@ -80,6 +80,26 @@ test("a deletion interrupted after moving the folder still removes the bot conve
   await until(()=>!fs.existsSync(intent),"The completed deletion was not retired.",20000);
 });
 
+test("a damaged deletion record keeps a pending bot off the list and deletes nothing",opts,async t=>{
+  const {here,id,session,folder}=await bot(t,"delete-damaged");
+  const before=here.start();
+  const record=await before.ready();
+  // Interrupt cleanup after the deletion was committed, before moving anything.
+  write(path.join(here.home,"bots","deleted.json"),"{");
+  const deleted=await request(record,"DELETE",`kuvo/bots/${id}`,undefined,headers);
+  assert.equal(deleted.status,503,deleted.text);
+  const intent=path.join(here.home,"run","bots-deleting",id+".json");
+  assert.equal(readJSON(intent).id,id);
+  await before.stop();
+  write(intent,"{");
+  const back=await here.start().ready();
+  const list=await request(back,"GET","kuvo/bots",undefined,headers);
+  assert.equal(list.status,200,list.text);
+  assert.ok(!list.json.bots.some(bot=>bot.id===id),JSON.stringify(list.json.bots));
+  assert.ok(fs.existsSync(path.join(folder,"MEMORY.md")),"The damaged record deleted the bot folder");
+  assert.equal(fs.existsSync(path.join(here.home,"trash")),false);
+});
+
 test("an unreadable personality library leaves a custom bot's instructions and description intact",opts,async t=>{
   const {here,id,session,folder}=await bot(t,"unreadable-personality",{personality:"custom.careful"});
   fs.mkdirSync(path.join(path.dirname(here.home),".kuvo-code-adding"));

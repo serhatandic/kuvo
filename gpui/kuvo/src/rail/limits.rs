@@ -58,14 +58,9 @@ impl Rings {
             }
             cx.notify();
         };
-        if self.live {
-            self.controls.task = Some(cx.spawn(async move |this, cx| {
-                let reply = cx.background_executor().spawn(async move { request() }).await;
-                this.update(cx, |this, cx| finish(this, reply, cx)).ok();
-            }));
-        } else {
-            finish(self, request(), cx);
-        }
+        let live = self.live;
+        let started = crate::live::run(self, live, cx, request, finish);
+        started.keep(&mut self.controls.task);
     }
 
     fn adjust_cap(&mut self, event: Change, id: &str, account: &str, minutes: u32, cx: &mut Context<Self>) {

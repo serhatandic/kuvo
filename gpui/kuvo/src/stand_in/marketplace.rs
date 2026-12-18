@@ -72,6 +72,8 @@ pub struct Market {
     pub add_words: Option<[String; 4]>,
     /// Add Integration refuses a pasted key under both usual headers, until a header name is given.
     pub key_refused: bool,
+    /// Add Integration saves the integration but cannot turn it on for this computer.
+    pub enable_fails: bool,
     /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
@@ -81,6 +83,8 @@ pub struct Market {
     fleet: Option<fleet::Fleet>,
     /// Skills held in their editor (a box with `marketplace.skills.editor`).
     editor: editor::Editor,
+    /// Installed skills with a newer version known, by id: what its details carry as `available`.
+    pub updates: HashMap<String, Value>,
     /// Import from other agents: whether the scan fails, or finds nothing.
     pub import_fails: bool,
     pub import_empty: bool,
@@ -109,10 +113,12 @@ impl Default for Market {
             filtered_words: None,
             add_words: None,
             key_refused: false,
+            enable_fails: false,
             list_state: None,
             catalog_check: CatalogCheck::default(),
             fleet: None,
             editor: editor::Editor::default(),
+            updates: HashMap::new(),
             import_fails: false,
             import_empty: false,
             import_fail_on: None,
@@ -218,6 +224,60 @@ impl Market {
         self.locals.push(json!({ "computer": "mini-key", "server": "postgres", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
     }
 
+    /// Skill `id` knows a newer version: a modified SKILL.md and a new supporting file, with the
+    /// changes, SKILL.md's diff, and for a GitHub skill the staged preview to install it.
+    pub(super) fn skill_update(&mut self, id: &str) {
+        let Some(skill) = self.skills.iter().find(|skill| skill["id"] == json!(id)).cloned() else { return };
+        let old_files = skill["files"].as_array().cloned().unwrap_or_default();
+        let mut new_files = Vec::new();
+        let (mut old_md, mut new_md) = (String::new(), String::new());
+        for f in &old_files {
+            let path = f["path"].as_str().unwrap_or_default().to_owned();
+            if path == "SKILL.md" {
+                let text = f["data"].as_str().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()).and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default();
+                old_md = text.clone();
+                new_md = format!("{text}\nAn extra step for the new version.\n");
+                new_files.push(file("SKILL.md", &new_md));
+            } else {
+                new_files.push(f.clone());
+            }
+        }
+        let added_path = "examples/new-step.md";
+        let added_text = "A new supporting file.\n";
+        new_files.push(file(added_path, added_text));
+        let old_lines: Vec<&str> = old_md.lines().collect();
+        let new_lines: Vec<&str> = new_md.lines().collect();
+        let mut patch = format!("--- a/SKILL.md\n+++ b/SKILL.md\n@@ -1,{} +1,{} @@\n", old_lines.len(), new_lines.len());
+        for line in &old_lines { patch.push(' '); patch.push_str(line); patch.push('\n'); }
+        patch.push_str("+An extra step for the new version.\n");
+        let changes = json!([
+            { "path": "SKILL.md", "status": "modified", "patch": patch, "additions": 1, "deletions": 0 },
+            { "path": added_path, "status": "added", "patch": format!("--- a/{added_path}\n+++ b/{added_path}\n@@ -0,0 +1,1 @@\n+A new supporting file.\n"), "additions": 1, "deletions": 0 },
+        ]);
+        let mut available = json!({
+            "version": "2.0.0",
+            "revision": format!("rev-update-{id}"),
+            "files": new_files.clone(),
+            "changes": changes,
+        });
+        if let Some(source) = skill.get("source").cloned() {
+            let preview = format!("preview-update-{id}");
+            let mut new_source = source.clone();
+            if let Some(obj) = new_source.as_object_mut() {
+                obj.insert("commit".into(), json!("9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"));
+            }
+            self.previews.insert(preview.clone(), json!({
+                "skill": {
+                    "id": id, "name": skill["title"], "description": skill["summary"],
+                    "origin": "github", "source": new_source,
+                },
+                "files": new_files,
+            }));
+            available["preview"] = json!(preview);
+        }
+        self.updates.insert(id.to_owned(), available);
+    }
+
     fn computer_name(&self, key: &str, here: &str) -> Option<String> {
         if key == "here-key" {
             return Some(here.to_owned());
@@ -294,6 +354,10 @@ impl Market {
             }
             self.apps.push((app, vault));
             let mut answer = json!({ "id": id, "kind": "web", "problems": [] });
+            if self.enable_fails && vault {
+                answer["savedKey"] = json!({"id": format!("v_{id}"), "name": title, "changed": 1, "shared": false});
+                answer["enableError"] = json!("The integration was added, but couldn’t be turned on here. Try again.");
+            }
             // (Asked to sign in everywhere: the checklist and Sign In on All do it, not this answer.)
             let leads = body["signInAll"] != json!(true);
             if leads && host.contains("broken") {
@@ -501,6 +565,9 @@ impl Market {
                 skill["installed"] = json!(installed.contains(&id));
                 if installed.contains(&id) {
                     skill["enabled"] = json!(!self.disabled.contains(&id));
+                    if self.updates.contains_key(&id) {
+                        skill["actions"] = json!([{ "id": "update", "title": "Update" }]);
+                    }
                 } else {
                     skill["actions"] = json!([{ "id": "add", "title": "Install" }]);
                 }
@@ -516,6 +583,9 @@ impl Market {
             shown.as_object_mut().map(|skill| (skill.remove("onlyHere"), skill.remove("ownHere")));
             shown["installed"] = json!(true);
             shown["enabled"] = json!(!self.disabled.contains(skill["id"].as_str().unwrap_or_default()));
+            if self.updates.contains_key(skill["id"].as_str().unwrap_or_default()) {
+                shown["actions"] = json!([{ "id": "update", "title": "Update" }]);
+            }
             skills.push(shown);
         }
         let area = |id: &str, title: &str, line: &str, items: Vec<Value>, actions: Value| -> Value {
@@ -707,7 +777,9 @@ impl Market {
         shown.as_object_mut().map(|skill| (skill.remove("onlyHere"), skill.remove("ownHere")));
         shown["installed"] = json!(mine.is_some());
         shown["revision"] = json!(format!("rev-{id}"));
-        if let Some(listed) = &listed {
+        if let Some(available) = self.updates.get(id) {
+            shown["available"] = available.clone();
+        } else if mine.is_none() && let Some(listed) = &listed {
             shown["available"] = json!({ "version": listed["version"], "revision": format!("rev-{id}") });
         }
         shown["actions"] = match &mine {
@@ -797,7 +869,8 @@ impl Market {
                             value
                         })
                         .collect();
-                    json!({ "id": source.service, "title": source.title, "skills": skills })
+                    let blocked: Vec<Value> = source.blocked.iter().map(|blocked| json!({ "name": blocked.name, "state": blocked.state })).collect();
+                    json!({ "id": source.service, "title": source.title, "skills": skills, "blocked": blocked })
                 })
                 .collect()
         };
@@ -811,8 +884,9 @@ impl Market {
         let mut copied = Vec::new();
         let mut skipped = Vec::new();
         let mut failed = Vec::new();
+        let mut not_tried = Vec::new();
         let mut taken: HashSet<String> = self.skills.iter().filter_map(|skill| skill["id"].as_str().map(str::to_owned)).collect();
-        for pick in picks {
+        for (index, pick) in picks.iter().enumerate() {
             let (agent, skill_id) = (pick["agent"].as_str().unwrap_or_default(), pick["skill"].as_str().unwrap_or_default());
             let choice = pick["choice"].as_str();
             let Some(source) = import::SOURCES.iter().find(|source| source.service == agent) else {
@@ -840,6 +914,24 @@ impl Market {
             }
             if self.import_fail_on.as_deref() == Some(skill.name) {
                 failed.push(json!({ "agent": source.service, "source": source.title, "name": target, "reason": "The skill couldn’t be copied." }));
+                for later in &picks[index + 1..] {
+                    let (agent, skill_id) = (later["agent"].as_str().unwrap_or_default(), later["skill"].as_str().unwrap_or_default());
+                    let Some(source) = import::SOURCES.iter().find(|source| source.service == agent) else { continue };
+                    let Some(skill) = source.skills.iter().find(|skill| skill.name == skill_id) else { continue };
+                    let choice = later["choice"].as_str();
+                    if choice == Some("skip") {
+                        skipped.push(json!({ "agent": source.service, "source": source.title, "name": skill.name }));
+                        continue;
+                    }
+                    let exists = self.skills.iter().any(|each| each["id"] == skill.name);
+                    let clash = skill.alternative.is_some() || exists;
+                    let name = match (clash, choice) {
+                        (true, Some("keepBoth")) => skill.alternative.map(str::to_owned).unwrap_or_else(|| format!("{}-{}", skill.name, source.service)),
+                        (false, Some("keepBoth")) => format!("{}-{}", skill.name, source.service),
+                        _ => skill.name.to_owned(),
+                    };
+                    not_tried.push(json!({ "agent": source.service, "source": source.title, "name": name }));
+                }
                 break;
             }
             let text = skill_md(&target, &format!("Imported from {}.", source.title), "Instructions from the original.");
@@ -849,7 +941,7 @@ impl Market {
             }));
             copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "from": skill.name }));
         }
-        (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "problems": [] }))
+        (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "notTried": not_tried, "problems": [] }))
     }
 
     /// Its answer to `method route` (a status, a type and the bytes), or none where it isn't the
@@ -1069,6 +1161,7 @@ impl Market {
                     kept["source"] = source.clone();
                 }
                 self.skills.push(kept);
+                if let Some(id) = id.as_str() { self.updates.remove(id); }
                 json_answer(200, json!({ "id": id, "problems": [] }))
             }
             ("POST", ["skills", "create"]) => {
@@ -1118,6 +1211,13 @@ impl Market {
                 json_answer(200, json!({ "enabled": on }))
             }
             ("POST", ["skills", id, "add"]) => {
+                if let Some(update) = self.updates.remove(*id) {
+                    if let Some(skill) = self.skills.iter_mut().find(|each| each["id"] == json!(id)) {
+                        skill["files"] = update["files"].clone();
+                        skill["version"] = update["version"].clone();
+                    }
+                    return json_answer(200, json!({ "installed": true, "problems": [] }));
+                }
                 let skill = self.catalog_skill(id)?;
                 if body["version"] != skill["version"] {
                     return json_answer(409, json!({ "message": "Review the current version before installing it." }));

@@ -15,7 +15,7 @@ use kuvo_box::find::{FILES_FIND, Found};
 use kuvo_box::folders::{FileText, Folder, Unreadable};
 use kuvo_ui::code_block::CodeBlock;
 use kuvo_ui::text_field::TextFieldEvent;
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{APCA_FAINT, ensure_minimum_contrast, radius, space}};
+use kuvo_ui::{ActiveTheme, ColumnRowHeight, Icon, IconName, IconSize, StyledType, TextField, TypeSize, column_row_of, selectable_column_row_of, theme::{APCA_FAINT, ensure_minimum_contrast, space}};
 
 use super::{Load, Place, run};
 
@@ -315,31 +315,27 @@ impl FilesView {
 
     fn line(id: String) -> gpui::Stateful<gpui::Div> {
         let selector = id.clone();
-        div()
+        column_row_of(ColumnRowHeight::Dense)
+            .w_full()
             .id(SharedString::from(id))
             .debug_selector(move || selector)
-            .flex()
-            .w_full()
-            .items_center()
-            .gap(space::S1_5)
-            .h(px(26.))
-            .pr(space::S2)
-            .rounded(radius::NAV)
     }
 
     fn row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let pill = cx.theme().colors.element;
+        let selected_bg = cx.theme().colors.selected;
         let indent = |depth: usize| space::S2 + px(14. * depth as f32);
         match row {
             Row::Folder { path, name, depth, open } => {
                 let toggled = path.clone();
                 let selected = self.selected.as_ref() == Some(path);
-                Self::line(format!("tree-{path}"))
+                let selector = format!("tree-{path}");
+                selectable_column_row_of(SharedString::from(selector.clone()), ColumnRowHeight::Dense, selected, cx)
+                    .debug_selector(move || selector)
+                    .w_full()
                     .pl(indent(*depth))
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(pill).medium())
-                    .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
+                    .pr(space::S2)
+                    .when(selected, |d| d.medium())
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx)))
                     .child(kuvo_ui::Disclosure::new(*open))
                     .child(div().min_w_0().truncate().child(name.clone()))
@@ -349,16 +345,18 @@ impl FilesView {
                 let opened = path.clone();
                 let selected = self.selected.as_ref() == Some(path);
                 let icon_color = if selected {
-                    ensure_minimum_contrast(c.text_faint, c.surface.blend(pill), APCA_FAINT)
+                    ensure_minimum_contrast(c.text_faint, c.surface.blend(selected_bg), APCA_FAINT)
                 } else {
                     c.text_faint
                 };
                 let icon = if crate::image_viewer::is_image_path(name) { IconName::Image } else { IconName::File };
-                Self::line(format!("tree-{path}"))
+                let selector = format!("tree-{path}");
+                selectable_column_row_of(SharedString::from(selector.clone()), ColumnRowHeight::Dense, selected, cx)
+                    .debug_selector(move || selector)
+                    .w_full()
                     .pl(indent(*depth) + px(18.))
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(pill).medium())
-                    .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
+                    .pr(space::S2)
+                    .when(selected, |d| d.medium())
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
                     .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
                     .child(div().min_w_0().truncate().child(name.clone()))
@@ -366,7 +364,7 @@ impl FilesView {
             }
             Row::Note { folder, depth, read } => {
                 // (In the files' place, at the tree's own row height and indent.)
-                let place = |piece: AnyElement| div().w_full().h(px(26.)).pl(indent(*depth) + px(18.)).pr(space::S1).child(piece).into_any_element();
+                let place = |piece: AnyElement| column_row_of(ColumnRowHeight::Dense).w_full().pl(indent(*depth) + px(18.)).pr(space::S1).child(piece).into_any_element();
                 match read {
                     Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), "Reading…").compact()).into_any_element(),
                     Read::Listed(_) => place(kuvo_ui::Empty::new(SharedString::from(format!("note-{folder}")), "Empty").in_row().into_any_element()),
@@ -407,7 +405,7 @@ impl FilesView {
     /// What the box found for the filter: each file with the folder it's in, best first.
     fn found_list(&self, query: &str, found: &Load<Found>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let pill = cx.theme().colors.element;
+        let selected_bg = cx.theme().colors.selected;
         match found {
             Load::Loading => div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element(),
             Load::Failed(why) => div().p(space::S1).child(kuvo_ui::CouldntLoad::new("files-find-failed", format!("Couldn’t search: {why}")).on_retry(cx.listener(|this, _, _, cx| this.find(cx))).dense()).into_any_element(),
@@ -424,18 +422,19 @@ impl FilesView {
                     let opened = file.path.clone();
                     let selected = self.selected.as_ref() == Some(&file.path);
                     let faint_color = if selected {
-                        ensure_minimum_contrast(c.text_faint, c.surface.blend(pill), APCA_FAINT)
+                        ensure_minimum_contrast(c.text_faint, c.surface.blend(selected_bg), APCA_FAINT)
                     } else {
                         c.text_faint
                     };
                     let hover_faint = ensure_minimum_contrast(c.text_faint, c.surface.blend(c.hover), APCA_FAINT);
                     let row_group: SharedString = format!("found-row-{}", file.path).into();
-                    Self::line(format!("found-{}", file.path))
+                    let selector = format!("found-{}", file.path);
+                    selectable_column_row_of(SharedString::from(selector.clone()), ColumnRowHeight::Dense, selected, cx)
                         .group(row_group.clone())
+                        .debug_selector(move || selector)
+                        .w_full()
                         .pl(space::S2)
-                        .cursor_pointer()
-                        .when(selected, |d| d.bg(pill))
-                        .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
+                        .pr(space::S2)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
                         .child(Icon::new(IconName::File).size(IconSize::XSmall).color(faint_color))
                         .child(div().flex_none().max_w(px(160.)).truncate().child(file.name.clone()))

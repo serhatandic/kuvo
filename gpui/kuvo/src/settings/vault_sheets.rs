@@ -156,20 +156,18 @@ impl VaultSheet {
 
     /// What its steps run: in the background, or at once in tests and shots.
     fn spawn<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
-        if !self.live {
-            let done = work();
-            then(self, done, cx);
-            cx.notify();
-            return;
-        }
-        self.work = Some(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work() }).await;
-            this.update(cx, |this, cx| {
+        let live = self.live;
+        let started = crate::live::run(
+            self,
+            live,
+            cx,
+            work,
+            move |this, done, cx| {
                 then(this, done, cx);
                 cx.notify();
-            })
-            .ok();
-        }));
+            },
+        );
+        started.keep(&mut self.work);
         cx.notify();
     }
 

@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    // (A computer's tab is read whole on a thread of its own: let real threads in from the start.)
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);

@@ -92,6 +92,26 @@ pub struct WaitsForYou {
 mod offers;
 pub use offers::{Action, ByState, Offered, SendingOffer};
 
+/// How a waiting message is to go to the agent, as the box names it on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemDelivery {
+    Steer,
+    Queue,
+    /// A name this client doesn't know: kept as the box sent it, and shown as waiting.
+    Unknown(String),
+}
+
+impl<'de> Deserialize<'de> for ItemDelivery {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let delivery = String::deserialize(deserializer)?;
+        Ok(match delivery.as_str() {
+            "steer" => ItemDelivery::Steer,
+            "queue" => ItemDelivery::Queue,
+            _ => ItemDelivery::Unknown(delivery),
+        })
+    }
+}
+
 /// One message waiting: your words (without what the box adds for the agent), its files' names, who
 /// it's from (none for yours), where it waits, and whether Stop held it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -102,7 +122,7 @@ pub struct Item {
     pub files: Vec<String>,
     pub from: Option<String>,
     pub on: String,
-    pub delivery: String,
+    pub delivery: ItemDelivery,
     pub held: bool,
     /// How many times it was edited in its place (`queue.edit`): a save names the one it changes.
     #[serde(default)]
@@ -139,7 +159,7 @@ impl Item {
 
     /// Waiting for the run to end (not for the agent's next step).
     pub fn is_queued(&self) -> bool {
-        self.delivery != "steer"
+        !matches!(self.delivery, ItemDelivery::Steer)
     }
 
     /// Waiting on the box itself (it came while the queue was paused), not in the engine.
@@ -440,7 +460,29 @@ impl DeliveryBox {
 
 #[cfg(test)]
 mod tests {
-    use super::NotEdited;
+    use super::{Item, ItemDelivery, NotEdited};
+
+    // Delivery names are read as kinds: "steer" isn't queued, "queue" is, and an unknown one waits
+    // as queued (as the old string check did).
+    #[test]
+    fn a_waiting_message_reads_its_delivery_kind() {
+        let item = |delivery: &str| {
+            serde_json::from_value::<Item>(serde_json::json!({
+                "id": "msg_1", "words": "Hello", "files": [], "from": null,
+                "on": "engine", "delivery": delivery, "held": false,
+            }))
+            .expect("a waiting message")
+        };
+        let steer = item("steer");
+        assert_eq!(steer.delivery, ItemDelivery::Steer);
+        assert!(!steer.is_queued());
+        let queue = item("queue");
+        assert_eq!(queue.delivery, ItemDelivery::Queue);
+        assert!(queue.is_queued());
+        let unknown = item("later");
+        assert_eq!(unknown.delivery, ItemDelivery::Unknown("later".into()));
+        assert!(unknown.is_queued());
+    }
 
     // Busy, the box says why in its own words (waiting for the computer the message went to), and
     // those are what's shown; a box that gives none is shown as before.

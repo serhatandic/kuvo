@@ -164,13 +164,13 @@ impl Writer {
                         if !asking.is_empty() {
                             row["needsYouAutomatically"] = json!(asking);
                         }
-                        if row["status"] != item.status && row.get("automaticProgress").is_some() {
-                            row["automaticProgress"]["lastMove"] = json!({
-                                "at":now,"session":actor["session"],"from":item.status,"to":row["status"]
-                            });
-                        }
                     }
                     None => {}
+                }
+                if row["status"] != item.status && row.get("automaticProgress").is_some() {
+                    row["automaticProgress"]["lastMove"] = json!({
+                        "at":now,"session":actor["session"],"from":item.status,"to":row["status"]
+                    });
                 }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {

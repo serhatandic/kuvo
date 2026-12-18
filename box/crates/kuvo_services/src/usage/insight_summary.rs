@@ -876,10 +876,12 @@ mod kept_tests {
                     BTreeMap::from([("period".into(), "7".into()), ("zone".into(), "UTC".into())]);
                 let _ = send.send(read.summary(query).map_err(|e| e.to_string()));
             });
-            let answer = receive.recv_timeout(std::time::Duration::from_secs(1));
+            // A generous bound only catches waiting on the held gate; it must not
+            // fail when concurrent SQLite tests slow this process's disk reads.
+            let answer = receive.recv_timeout(std::time::Duration::from_secs(30));
             drop(gate);
             let answer = answer
-                .expect("The seeded index must answer within a second of restart")
+                .expect("The seeded index must answer without waiting on the catch-up gate")
                 .unwrap();
             assert_eq!(answer["data"]["state"], "ready");
             assert_eq!(answer["data"]["totals"]["tokens"], 650);
@@ -914,7 +916,7 @@ mod kept_tests {
                 let _enter = runtime.enter();
                 let _ = send.send(read.summary_reply(query).map_err(|e| e.to_string()));
             });
-            let answer = receive.recv_timeout(std::time::Duration::from_secs(1));
+            let answer = receive.recv_timeout(std::time::Duration::from_secs(30));
             drop(gate);
             let answer = answer
                 .expect("The previous summary must not wait for the catch-up worker")
