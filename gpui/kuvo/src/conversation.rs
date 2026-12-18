@@ -151,8 +151,9 @@ pub struct ConversationView {
     /// Your rented computers, by key, as your computers' list says them: one whose plan ended
     /// says so over its conversations.
     rentals: Vec<(String, kuvo_box::plans::Rental)>,
-    /// Opens Plans (Resubscribe, on a rented computer whose plan ended).
-    show_plans: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Resubscribe, on a rented computer whose plan ended: brings back that sandbox, by its id, as
+    /// its own page's Resubscribe does.
+    resubscribe: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     /// The box's Try Again under way (its coding agents started again).
     taking_action: bool,
     earlier_failed: Option<String>,
@@ -341,7 +342,7 @@ impl ConversationView {
             waking: crate::waking::new(nearest.clone(), cx),
             project_place: crate::project_place::new(nearest.clone(), live, cx),
             rentals: Vec::new(),
-            show_plans: None,
+            resubscribe: None,
             taking_action: false,
             earlier_failed: None,
             asked_earlier: Rc::default(),
@@ -497,8 +498,8 @@ impl ConversationView {
         }
     }
 
-    pub fn set_show_plans(&mut self, show: Rc<dyn Fn(&mut Window, &mut App)>) {
-        self.show_plans = Some(show);
+    pub fn set_resubscribe(&mut self, resubscribe: Rc<dyn Fn(&str, &mut Window, &mut App)>) {
+        self.resubscribe = Some(resubscribe);
     }
 
     /// The rented computer it's on, where that one's plan ended: its banner.
@@ -2902,7 +2903,7 @@ impl ConversationView {
         let export = banner.export_label.clone().filter(|_| self.nearest.here() || !self.live).filter(|_| rental.export.as_ref().is_none_or(|export| export.state == "saved"));
         let (client, id, name) = (self.nearest.clone(), rental.id.clone(), banner.file_name.clone());
         let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone());
-        let resubscribe = banner.resubscribe_label.clone().zip(self.show_plans.clone());
+        let resubscribe = banner.resubscribe_label.clone().zip(self.resubscribe.clone());
         // Its notice, standing on its own over the conversation's column.
         let actions = div()
             .flex()
@@ -2913,8 +2914,9 @@ impl ConversationView {
                     crate::computers::rental::export(client.clone(), id.clone(), name.clone(), false, cx);
                 }))
             }))
-            .children(resubscribe.map(|(label, show)| {
-                div().debug_selector(|| "conversation-sandbox-resubscribe".into()).flex_none().child(Button::new("conversation-sandbox-resubscribe", label).size(ButtonSize::Small).on_click(move |_, window, cx| show(window, cx)))
+            .children(resubscribe.map(|(label, resubscribe)| {
+                let sandbox = rental.id.clone();
+                div().debug_selector(|| "conversation-sandbox-resubscribe".into()).flex_none().child(Button::new("conversation-sandbox-resubscribe", label).size(ButtonSize::Small).on_click(move |_, window, cx| resubscribe(&sandbox, window, cx)))
             }));
         let notice = kuvo_ui::Notice::inline("conversation-sandbox-ended", Tone::Warning, banner.title.clone()).detail_opt(words).callout().trailing(actions);
         Some(div().flex_none().w_full().flex().justify_center().px(space::S8).pt(space::S3).child(div().w_full().max_w(px(entries::COLUMN)).child(notice)).into_any_element())

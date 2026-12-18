@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Resubscribe on the banner over a conversation with an ended sandbox now brings back that sandbox, as its page's Resubscribe does, instead of only opening Plans.
+- A bot's request for a Vault item no longer shows a value it may use that it wrote with other spacing (a tab or line break in place of a space), once the request is on one line in its card, the bell or a notification.
 - A work licence paid from a checkout you opened before buying a sandbox that includes one now stops renewing too, instead of charging you for both.
 - Adding an integration with an API key copied as “Bearer …” now works when you also give its header name.
 - Kuvo notices a session whose command has printed nothing for ten minutes while using almost no CPU (half an hour where its agent shows a command's output only at the end), or whose agent has produced nothing with no command running, and wakes whoever oversees it once with the command, output and CPU. A quiet command's row says how long it has been quiet; an agent producing nothing is marked stuck. The new `stop_command` tool stops only that command so the session can carry on, and refuses where the command's processes can't be told apart from another session's. A command that keeps printing or using CPU is never flagged however long it runs, a working subagent or long thinking isn't taken for silence, and time the computer slept doesn't count.

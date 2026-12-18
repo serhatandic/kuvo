@@ -604,9 +604,17 @@ impl Workspace {
     }
 
     /// A place of your computers', in Settings: Plans (`plans`, `plans:<subscription>`), Add a
-    /// Computer (`add`), or a computer's Overview (`this`, `computer:<key>`).
+    /// Computer (`add`), or a computer's Overview (`this`, `computer:<key>`); or Plans paying to
+    /// bring an ended sandbox back (`resubscribe:<sandbox>`).
     pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.area_view(Area::Settings).cloned() {
+            if let Some(sandbox) = key.strip_prefix("resubscribe:") {
+                if let Some(page) = view.read(cx).computers_page().cloned() {
+                    page.update(cx, |page, cx| page.resubscribe(sandbox.to_owned(), cx));
+                }
+                self.show_area(Area::Settings, window, cx);
+                return;
+            }
             // (Remove Kuvo or a sandbox's Cancel, asked from a computer's Advanced tab: its page,
             // what was asked open on it.)
             let asked = key.strip_prefix("remove:").map(|computer| (computer, false)).or_else(|| key.strip_prefix("cancel-sandbox:").map(|computer| (computer, true)));
