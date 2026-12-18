@@ -1572,10 +1572,14 @@ struct State {
     /// The last wait given out to a parked set.
     parked_waits: u64,
     /// Commands a command passed on (a subagent's message, for the conversation that started
-    /// it), handled next by the actor's loop (`Service::pass_on`). Never from inside the command
-    /// that passed them on: in a debug build each command's frames take most of a megabyte of
-    /// stack, and two at once overflowed the 2 MiB of an async worker, ending the box.
+    /// it; what waited for a turn that failed to start, and what follows it), handled as soon as
+    /// that command is done, before anything after it (`Service::pass_on`): in the order they
+    /// would have gone from inside it. Never from inside it: in a debug build each command's
+    /// frames take most of a megabyte of stack, and two at once overflowed the 2 MiB of an async
+    /// worker, ending the box.
     passed_on: VecDeque<Command>,
+    /// A command is under way (`Service::run_command`): none may start inside it.
+    running: bool,
 }
 
 impl State {
@@ -1614,6 +1618,7 @@ impl Service {
             parked: BTreeMap::new(),
             parked_waits: 0,
             passed_on: VecDeque::new(),
+            running: false,
         };
         for entry in self.agents.roster().all() {
             if let Ok(sessions) = entry.agent.open_sessions().await {
@@ -1696,11 +1701,22 @@ impl Service {
         }
     }
 
-    /// What commands passed on (`State::passed_on`), in order, each as if it came next.
+    /// What commands passed on (`State::passed_on`), in order. What each passes on in turn goes
+    /// before the rest, as it would have from inside it.
     async fn pass_on(&self, state: &mut State) {
         while let Some(command) = state.passed_on.pop_front() {
+            let rest = std::mem::take(&mut state.passed_on);
             self.handle(state, command).await;
+            state.passed_on.extend(rest);
         }
+    }
+
+    /// `command` (`Service::handle`), then what it passes on: done with all of it before what
+    /// comes next here. (After what was passed on before it, as that would have gone first.)
+    async fn handle_now(&self, state: &mut State, command: Command) {
+        self.pass_on(state).await;
+        self.handle(state, command).await;
+        self.pass_on(state).await;
     }
 
     /// `command` now; or, for a conversation another writer holds, once it's free, after what
@@ -1709,12 +1725,17 @@ impl Service {
     /// stops its turn at once even so (`Service::stop_now`).
     /// (Looked at just before: a lock taken in between is waited for, as before.)
     async fn handle(&self, state: &mut State, command: Command) {
+        // (Those that run other commands go from here, never inside one: `State::passed_on`.)
+        let command = match command {
+            Command::Free { session, wait, taken } => return self.unpark(state, &session, wait, taken).await,
+            Command::HandOver { held, reply } => return self.hand_over_now(state, held, reply).await,
+            command => command,
+        };
         let Some((session, needs)) = command.conversation() else {
             return self.run_command(state, command).await;
         };
         let session = session.to_owned();
-        let waiting = state.parked.contains_key(&session);
-        if !waiting && (needs == Needs::Turn || !self.store.busy(&session).await) {
+        if self.goes_now(state, &session, needs).await {
             return self.run_command(state, command).await;
         }
         match command {
@@ -1723,6 +1744,12 @@ impl Service {
             }
             command => self.park(state, &session, command),
         }
+    }
+
+    /// Whether a command for `session` that `needs` it goes now (`Service::handle`): nothing waits
+    /// for it ahead, and no other writer holds it, unless only its turn is needed.
+    async fn goes_now(&self, state: &State, session: &str, needs: Needs) -> bool {
+        !state.parked.contains_key(session) && (needs == Needs::Turn || !self.store.busy(session).await)
     }
 
     /// `command` kept for after what waits for `session`; waited for off the actor, the first.
@@ -1788,13 +1815,17 @@ impl Service {
     /// aside: what it starts for the conversation goes now, as it would have, or waits ahead of
     /// those (for a `Command::Free` of its own). Whether the next can go now.
     async fn unpark_one(&self, state: &mut State, session: &str) -> bool {
+        // (What was passed on before, first, as it would have gone.)
+        self.pass_on(state).await;
         let Some(mut rest) = state.parked.remove(session) else {
             return false;
         };
         let Some(command) = rest.commands.pop_front() else {
             return false;
         };
+        // (With what it passes on, as if from inside it.)
         self.run_command(state, command).await;
+        self.pass_on(state).await;
         if let Some(started) = state.parked.get_mut(session) {
             started.commands.extend(rest.commands);
             return false;
@@ -1903,9 +1934,20 @@ impl Service {
             || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))
     }
 
+    /// `command`, now: one at a time, none inside another (`State::passed_on`).
     async fn run_command(&self, state: &mut State, command: Command) {
+        debug_assert!(!state.running, "A command started inside another: pass it on (State::passed_on).");
+        state.running = true;
+        self.execute(state, command).await;
+        state.running = false;
+    }
+
+    async fn execute(&self, state: &mut State, command: Command) {
         match command {
-            Command::Free { session, wait, taken } => self.unpark(state, &session, wait, taken).await,
+            // (Never here: `Service::handle` runs them, outside any command.)
+            command @ (Command::Free { .. } | Command::HandOver { .. }) => {
+                state.passed_on.push_back(command);
+            }
             Command::Stopped { session } => {
                 // (As the Stop would have left it here: nothing goes by itself after it.)
                 let conversation = state.conversation(&session);
@@ -1917,11 +1959,7 @@ impl Service {
                 }
             }
             // (Unless access came back meanwhile.)
-            Command::Revoked { session } => {
-                if kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid) {
-                    self.revoke_line(&session).await;
-                }
-            }
+            Command::Revoked { session } => self.revoked(&session).await,
             Command::Wake { session } => self.wake(state, &session).await,
             Command::BetweenTurns { session, waiting } => {
                 if waiting.upgrade().is_some() {
@@ -2022,8 +2060,13 @@ impl Service {
                 ids.extend(self.store.background().child_ids());
                 ids.extend(self.store.background().commands().into_iter().filter(|job| job.running).map(|job| job.session));
                 for session in &ids {
-                    // (Its turn stops now even if its line waits: access has ended.)
-                    Box::pin(self.handle(state, Command::Revoked { session: session.clone() })).await;
+                    // (Its turn stops now even if its line waits: access has ended. Its line as
+                    // `Command::Revoked` would, here rather than inside this command.)
+                    if self.goes_now(state, session, Needs::Free).await {
+                        self.revoked(session).await;
+                    } else {
+                        self.park(state, session, Command::Revoked { session: session.clone() });
+                    }
                     if let line::Stopping::Turn(turn) = self.interrupt(state, session, false).await {
                         tokio::spawn(async move { let _ = turn.interrupt().await; });
                     }
@@ -2401,21 +2444,30 @@ impl Service {
                 retry,
                 remaining,
             } => self.reconciled(state, &session, retry, remaining).await,
-            Command::HandOver { held, reply } => {
-                // (What waits for a busy conversation, and what follows an end still waiting, go
-                // first, as they would have at once.)
-                self.unpark_all(state).await;
-                for session in state.after_ends.keys().cloned().collect::<Vec<_>>() {
-                    self.follow_end(state, &session).await;
-                }
-                if state.files.is_empty() {
-                    let _ = reply.send(Ok(self.hand_over(state, &held).await));
-                } else {
-                    // An Undo or Redo already changing files finishes before replacement.
-                    state.closing = true;
-                    state.handover_waiting.push((held, reply));
-                }
-            }
+        }
+    }
+
+    /// `Command::Revoked`: `session`'s line given up, unless access came back meanwhile.
+    async fn revoked(&self, session: &str) {
+        if kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid) {
+            self.revoke_line(session).await;
+        }
+    }
+
+    /// `Command::HandOver`, from `Service::handle`: what it runs first isn't inside a command.
+    async fn hand_over_now(&self, state: &mut State, held: BTreeSet<String>, reply: Reply<Handover>) {
+        // (What waits for a busy conversation, and what follows an end still waiting, go
+        // first, as they would have at once.)
+        self.unpark_all(state).await;
+        for session in state.after_ends.keys().cloned().collect::<Vec<_>>() {
+            self.follow_end(state, &session).await;
+        }
+        if state.files.is_empty() {
+            let _ = reply.send(Ok(self.hand_over(state, &held).await));
+        } else {
+            // An Undo or Redo already changing files finishes before replacement.
+            state.closing = true;
+            state.handover_waiting.push((held, reply));
         }
     }
 
@@ -2548,12 +2600,12 @@ impl Service {
         }
         if !state.conversation(session).retired {
             self.settle_relays(state, session, None).await;
-            for command in std::mem::take(&mut state.conversation(session).waiting_files) {
-                Box::pin(self.handle(state, command)).await;
-            }
+            // (Passed on: this can be inside `Command::StartFailed`. Next, in this order.)
+            let waiting = std::mem::take(&mut state.conversation(session).waiting_files);
+            state.passed_on.extend(waiting);
             // (After those, if they wait for a busy conversation.)
             let session = session.to_owned();
-            Box::pin(self.handle(state, Command::GoOn { session, idle: true })).await;
+            state.passed_on.push_back(Command::GoOn { session, idle: true });
         }
     }
 
@@ -2596,7 +2648,7 @@ impl Service {
                         session: session.clone(),
                         input,
                     });
-                    Box::pin(self.handle(state, Command::Wake { session: session.clone() })).await;
+                    Box::pin(self.handle_now(state, Command::Wake { session: session.clone() })).await;
                 } else if self.store.edit_pending(&session) {
                     // A failed rollback isn't safe to continue from.
                     state.conversation(&session).retired = true;
@@ -2628,7 +2680,7 @@ impl Service {
         }
         let _ = reply.send(result);
         for command in waiting {
-            Box::pin(self.handle(state, command)).await;
+            Box::pin(self.handle_now(state, command)).await;
         }
         if state.files.is_empty() && !state.handover_waiting.is_empty() {
             self.unpark_all(state).await;
@@ -2735,7 +2787,7 @@ impl Service {
             state.summarize_after.insert(session.to_owned());
         }
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
-            self.handle(state, command).await;
+            self.handle_now(state, command).await;
         }
         self.after_end(state, session, succeeded || interrupted_followup).await;
     }

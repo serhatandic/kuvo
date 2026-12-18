@@ -399,8 +399,8 @@ impl Service {
                 let id = input.id.clone();
                 match self.enqueue(state, &session, *input, handoff).await {
                     // (For a subagent: in the line of the conversation that started it, in its
-                    // place among that one's commands, now or once it's free. Handled next by
-                    // the actor's loop, not from here: see `State::passed_on`.)
+                    // place among that one's commands, now or once it's free. Handled as soon
+                    // as this request is done, not from inside it: see `State::passed_on`.)
                     Ok(Some(PassOn::Parent { parent, input })) => {
                         let request = Request::Prompt { session: parent, input: Box::new(input), handoff: None, reply };
                         state.passed_on.push_back(Command::Line(request));
