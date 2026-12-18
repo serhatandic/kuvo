@@ -144,6 +144,10 @@ test("native packs sign together with a separately signed stored bridge", t => {
   fs.writeFileSync(mac, "");
   fs.truncateSync(mac, 1_000_000_001);
   refused([mac], /larger than a computer takes/);
+  // A computer still on beta.65 skips an app over 300 MB, whatever release it updates to.
+  fs.truncateSync(mac, 300_000_001);
+  refused([mac], /over the 300 MB computers on 0.8.0-beta.65 take/);
+  fs.rmSync(mac);
   fs.copyFileSync(all[0], path.join(other, `app-9.0.0-${apps[0].target}.tar.gz`));
   refused([path.join(other, `app-9.0.0-${apps[0].target}.tar.gz`)], /isn't an app of 9.0.0-beta.1/);
   refused(all.slice(1), /No app for x86_64-unknown-linux-musl/);

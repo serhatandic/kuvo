@@ -90,14 +90,18 @@ if (process.argv[2] === "--apps") {
     // Match AppPack in box/crates/kuvo_keeper/src/manifest.rs.
     const size = fs.statSync(pack).size;
     if (!size || size > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
-    // COMPAT(2027-03-11): beta.65 skips app updates over 300 MB. Keep headroom for this first upgrade.
+    // COMPAT(2027-03-11): beta.65 skips app updates over 300 MB (1 GB unpacked), and a computer on it
+    // can skip beta.66, so every release keeps under those until none is left. Keep headroom for
+    // the first Mac upgrade.
     const firstMacUpgrade = body.version === "0.8.0-beta.66" && target.includes("apple");
     if (firstMacUpgrade && size > 250_000_000) {
       throw new Error(`${name} exceeds the 250 MB Mac update budget for beta.66.`);
     }
+    if (size > 300_000_000) throw new Error(`${name} is over the 300 MB computers on 0.8.0-beta.65 take.`);
     const data = fs.readFileSync(pack);
     const unpacked = target.includes("apple") ? bundleIn(name, data) : appIn(name, target, gunzipSync(data));
-    if (!unpacked || unpacked > (firstMacUpgrade ? 1_000_000_000 : 3_000_000_000)) throw new Error(`${name} is larger than a computer takes.`);
+    if (!unpacked || unpacked > 3_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    if (unpacked > 1_000_000_000) throw new Error(`${name} unpacks to over the 1 GB computers on 0.8.0-beta.65 take.`);
     commits.add(fs.readFileSync(`${pack}.built-from`, "utf8").trim());
     apps[target] = { url: new URL(name, folder).href, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length, unpacked };
   }

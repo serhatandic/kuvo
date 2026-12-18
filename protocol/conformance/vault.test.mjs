@@ -20,9 +20,20 @@ const vault = "kuvo/vault";
 const header = { "x-kuvo-from": "app" };
 const value = () => randomBytes(24).toString("base64url");
 
+/** Every file under `folder`. A folder that goes while it's walked (an agent's temporary one) is
+ *  passed over; `folder` itself must be there. */
+function filesUnder(folder, top = true) {
+  let entries;
+  try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch (error) {
+    if (!top && (error.code === "ENOENT" || error.code === "ENOTDIR")) return [];
+    throw error;
+  }
+  return entries.flatMap(entry => entry.isDirectory() ? filesUnder(path.join(folder, entry.name), false) : entry.isFile() ? [entry] : []);
+}
+
 function checkNoPlaintext(home, forbidden) {
-  for (const file of fs.readdirSync(home, { recursive: true, withFileTypes: true })) {
-    if (!file.isFile()) continue;
+  for (const file of filesUnder(home)) {
     let bytes;
     try { bytes = fs.readFileSync(path.join(file.parentPath, file.name)); }
     catch (error) {
@@ -38,6 +49,26 @@ function checkNoPlaintext(home, forbidden) {
     assert.ok(forbidden.every(secret => !bytes.includes(secret)), "fixture plaintext was written into a file");
   }
 }
+
+test("the plaintext scan passes over a folder that goes while it's walked, and still reads what stays", () => {
+  const root = scratch();
+  const gone = path.join(root, "agents/.tmp-1/repos");
+  write(path.join(gone, "a"), "temporary");
+  write(path.join(root, "box/kept"), "kept");
+  const read = fs.readdirSync;
+  fs.readdirSync = function (folder, options) {
+    const listed = options?.recursive ? null : read.call(fs, folder, options);
+    if (folder === root) {
+      fs.rmSync(path.join(root, "agents/.tmp-1"), { recursive: true });
+      // Node's own recursive walk can't be paused between folders: fail it as it fails when one goes.
+      if (options?.recursive) throw Object.assign(new Error(`ENOENT: no such file or directory, scandir '${gone}'`), { code: "ENOENT", syscall: "scandir", path: gone });
+    }
+    return listed ?? read.call(fs, folder, options);
+  };
+  try { checkNoPlaintext(root, ["secret"]); }
+  finally { fs.readdirSync = read; }
+  assert.throws(() => checkNoPlaintext(root, ["kept"]), /fixture plaintext was written into a file/);
+});
 
 async function create(box, secret) {
   const signed = generateKeyPairSync("ed25519");

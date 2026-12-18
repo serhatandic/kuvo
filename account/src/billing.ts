@@ -318,8 +318,10 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
     if (reactivated) deps.db.run("UPDATE subscriptions SET licence_reactivated = 1 WHERE id = ?", sub.id);
     if (product.kind === "licence" && (reactivated || !isRunning || sub.status === "scheduled_cancel")) {
       deps.db.run("DELETE FROM pending_licence_cancellations WHERE subscription_id = ?", sub.id);
-    } else if (product.kind === "sandbox" || known) {
-      // Commit the request with the payment. A repeated webhook won't run the effects again.
+    } else {
+      // Commit the request with the payment. A repeated webhook won't run the effects again. A
+      // licence's own first event counts too: a checkout opened before a plan was bought can be
+      // paid after it.
       const licences = deps.db.all<{ id: string; period_end: number | null }>(
         `SELECT id, period_end FROM subscriptions WHERE account_id = ? AND kind = 'licence' AND grant_id IS NULL
          AND licence_reactivated = 0 AND status IN ('active', 'trialing', 'past_due')`,

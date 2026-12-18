@@ -173,11 +173,9 @@ impl MarketplaceService {
         } else {
             let name = opt(key, "name").unwrap_or(&app.title).trim();
             let raw = str_at(key, "value").trim();
-            let value = if bearer {
-                raw.strip_prefix("Bearer ").unwrap_or(raw).trim()
-            } else {
-                raw
-            };
+            // A key copied as "Bearer <key>" is the key, whatever header it goes in (a key has no
+            // spaces).
+            let value = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
             if name.is_empty()
                 || value.is_empty()
                 || name.contains(value)

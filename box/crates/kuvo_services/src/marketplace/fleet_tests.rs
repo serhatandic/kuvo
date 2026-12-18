@@ -3748,6 +3748,31 @@ async fn marketplace_vault_key_custom_header_and_extra_headers_are_used_for_call
 }
 
 #[tokio::test]
+async fn marketplace_vault_key_pasted_with_bearer_goes_bare_in_a_custom_header() {
+    let root = tempfile::tempdir().unwrap();
+    let (provider, client, server) = provider().await;
+    *provider.accept.lock().unwrap() = AcceptedKey::Custom { header: "X-Custom-Key".into(), bearer: false };
+    let (a, _, a_relay) = computer(root.path(), "Studio", network(false), client, None).await;
+    let secret = "fixture-pasted-with-bearer";
+    provider.issued.lock().unwrap().push(secret.into());
+    let form = json!({
+        "input": format!("{}/mcp", provider.origin),
+        "name": "Stats",
+        "apiKey": {"name": "Stats read only", "value": format!("Bearer {secret}"), "header": "X-Custom-Key", "bearer": false},
+    });
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+    assert_eq!(status, 200, "{added}");
+    let header = a.require_app("stats").unwrap().vault_header.unwrap();
+    assert_eq!((header.header.as_str(), header.bearer), ("X-Custom-Key", false));
+    let seen = provider.seen.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|request| request.header("x-custom-key") == Some(secret)));
+    drop(seen);
+    a_relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn marketplace_vault_header_retry_reuses_the_saved_key_and_removal_keeps_it() {
     let root = tempfile::tempdir().unwrap();
     let (main, member, network) = paired_setups(root.path()).await;
