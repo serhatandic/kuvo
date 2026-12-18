@@ -1019,44 +1019,50 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
   }
 });
 
-test("Steer sends a waiting message into the running turn and starts a saved draft when selected", { timeout: 45000 }, async t => {
+test("Steer on a held queue sends only that message into the running turn and starts a saved draft when selected", { timeout: 45000 }, async t => {
   const session = "ses_steerHeld";
   const { here } = await onAgents(t, "steer-held-queue", [session], { start: false });
   here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
-  here.agents.script("msg_two", [said("Heard msg_two")]);
   const record = await here.start().ready();
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
   assert.equal((await request(record, "POST", base + "/send", { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
   await until(() => firstTold(here.agents.prompts()[0], "Keep busy"), "Its turn never started.", 20000);
-  assert.equal((await request(record, "POST", base + "/send", { id: "msg_two", words: "msg_two", delivery: "queue" }, desktop)).status, 200);
+  for (const id of ["msg_one", "msg_two"]) {
+    assert.equal((await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop)).status, 200);
+  }
+  // Hold the queue without stopping the running turn. Steer while it runs sends that one message
+  // into the turn (its agent takes steers mid-turn) and leaves the rest held.
+  assert.equal((await request(record, "POST", queue + "/hold", undefined, desktop)).json.paused, true);
   const steer = id => request(record, "POST", `${queue}/${id}/steer`, undefined, desktop);
   const steered = await steer("msg_two");
   assert.equal(steered.status, 200, steered.text);
-  // Steer while it runs sends that message into the running turn.
   await until(() => here.agents.sent("_x.ai/interject").some(message =>
     message.params.interjectionId === "msg_two" && message.params.text.includes("msg_two")),
     () => "The steered message didn't reach the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
-  assert.deepEqual(steered.json, { paused: false, held: [] });
-  await until(async () => (await queueItems(record, session))?.length === 0, "The steered message should leave the queue.");
+  assert.equal(steered.json.paused, true, steered.text);
+  await until(async () => (await queueItems(record, session))?.map(row => row.id).join() === "msg_one",
+    "Only the steered message should leave the held queue.");
   here.agents.go("busy-done");
   await until(async () => (await here.agents.rows(record, session)).some(row => row.type === "idle"),
     "The busy turn never ended.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
-  // A draft saved while stopped waits until selected, then starts the next turn.
-  assert.equal((await request(record, "POST", base + "/stop", undefined, desktop)).status, 200);
+  // A draft saved while held waits until selected, then goes. Once the queue has resumed, what it
+  // held goes too, once.
   here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
   const saved = await request(record, "POST", queue + "/add", { id: "msg_saved", text: "Take this next." }, desktop);
   assert.equal(saved.json.waits, true);
+  assertPrompts(here.agents.prompts(), ["Keep busy"]);
   const advance = await steer("msg_saved");
   assert.equal(advance.status, 200, advance.text);
   assert.deepEqual(advance.json, { paused: false, held: [] });
   await until(() => here.agents.prompts().includes("Take this next."), "The saved draft never reached the agent.", 20000);
   here.agents.go("saved-done");
-  await until(async () => (await here.agents.rows(record, session)).filter(row => row.type === "idle").length >= 2,
-    "The draft turn never ended.", 20000);
+  await until(() => here.agents.prompts().includes("msg_one"), "The held message never went once resumed.", 20000);
   assert.deepEqual(here.agents.sent("_x.ai/interject").map(message => message.params.interjectionId), ["msg_two"]);
-  assertPrompts(here.agents.prompts(), ["Keep busy", "Take this next."]);
+  const prompts = here.agents.prompts();
+  assert.ok(firstTold(prompts[0], "Keep busy"), JSON.stringify(prompts));
+  assert.deepEqual(prompts.slice(1).sort(), ["Take this next.", "msg_one"].sort());
 });
 
 test("the composer saves a queued prompt while stopped and Send Now interrupts for its accepted prompt", { timeout: 45000 }, async t => {
