@@ -3101,9 +3101,11 @@ async fn scan_agents(engine: &Engine) {
             }
             continue;
         }
+        // A resume committed just before the earlier resident stopped has its inbox messages
+        // still waiting in the conversation's line, possibly with nothing in the box's own list.
         if state.paused
             || state.limit_stop.is_some()
-            || !state.in_turn()
+            || (!state.in_turn() && state.resumed.is_none())
             || !state.inbox_moved.is_empty()
             || !matches!(engine.agent_session(&session).await, Ok(Some(_)))
         {

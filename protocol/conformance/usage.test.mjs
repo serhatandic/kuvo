@@ -585,7 +585,11 @@ test('Claude Code 2.1.348 usage with null meters is read, and an unreadable answ
   write(path.join(config,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'usage-fixture',organizationUuid:'fixture-org'}}));
   write(path.join(config,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-plan',expiresAt:Date.now()+3600000}}));
   const recorded=JSON.parse(fs.readFileSync(new URL('../../box/crates/kuvo_agents/tests/fixtures/claude-usage-2.1.348.jsonl',import.meta.url),'utf8').trim());
-  write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify(recorded.response.response));
+  // (The recorded answer's windows reset at fixed dates; keep them current so only the reading counts.)
+  const usage=recorded.response.response,soon=new Date(Date.now()+7200000).toISOString();
+  usage.rate_limits.five_hour.resets_at=soon;
+  for(const meter of usage.rate_limits.model_scoped??[])if(meter?.resets_at)meter.resets_at=new Date(Date.now()+5*86400000).toISOString();
+  write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify(usage));
   const listener=await claude.start(),base='kuvo/agents/api/kuvo/limits';
   const refresh=async()=>{
     const answer=await request(listener,'POST',base+'/refresh',{});

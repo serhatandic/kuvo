@@ -298,7 +298,9 @@ test("an app that hangs as it opens is ended and goes back, and an agent's turn 
   const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
   write(path.join(pc.env.HOME, "claude-script.json"), JSON.stringify({ "ask me": [
     canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
-    { reply: "q1", allow: [{ type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" }, result(["$UUID"])] },
+    // (A question never holds the agent: told the answer comes as a message, it carries on in its
+    // turn, and takes the answer there.)
+    { reply: "q1", deny: [{ wait: "user" }, { type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" }, result(["$UUID", "$UUID2"])] },
   ] }));
   assert.equal((await request(box, "POST", route + "/prompt", { id: "msg_app_back", text: "ask me" }, headers)).status, 200);
   const forms = async () => (await request(box, "GET", route + "/form", undefined, headers)).json?.data ?? [];
@@ -319,6 +321,7 @@ test("an app that hangs as it opens is ended and goes back, and an agent's turn 
   pc.say(old);
   assert.equal((await request(box, "POST", `${route}/form/${encodeURIComponent(question.id)}/reply`, { answer: { q0: "Tea" } }, { ...headers, "x-kuvo-from": "app" })).status, 200);
   const rows = await until(async () => { const all = await transcript(box, route); return all.at(-1)?.outcome === "succeeded" && all; }, () => `the turn should finish\n${pc.log()}`, 20000);
+  assert.ok(rows.some(row => row.type === "user" && row.text?.includes("Tea or coffee?\nTea")), JSON.stringify(rows.filter(row => row.type === "user")));
   assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
 });
 

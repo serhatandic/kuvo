@@ -252,6 +252,14 @@ impl BotEngine {
         crate::models::starting_here(&self.engine, lease.as_ref(), directory).await
     }
 
+    /// The model a new conversation starts on here, by the box's rule, using only what the box
+    /// knows: never asks a coding agent to list its models, so making the welcome bot as the box
+    /// starts never launches one.
+    pub async fn starting_model_known(&self, directory: &str) -> Option<Option<Value>> {
+        let lease = self.engine.opencode(Demand::Passive).await;
+        crate::models::starting_here_without_asking(&self.engine, lease.as_ref(), directory).await
+    }
+
     /// The conversation's rules and notes changed in its turn, as `change` makes them from the
     /// conversation as it is then (nothing for no change). Refused where it isn't there.
     pub async fn rewrite(
