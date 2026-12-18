@@ -62,14 +62,13 @@ pub(super) fn make_view(
     welcomed: bool,
 ) -> Result<View, Error> {
     let setup = link.setup().ok().filter(|_| own.is_some());
-    let primary_bot_adoption = setup
-        .filter(|setup| setup.role == Role::Primary && !setup.aside)
-        .and_then(|setup| {
-            let adoption = link.extra.get("primaryBotAdoption")?;
-            (adoption["setup"].as_str() == Some(&setup.position.id))
-                .then(|| Some((adoption["id"].as_str()?.to_owned(), setup.position.id.clone())))
-                .flatten()
-        });
+    // (Made by the computer that decided it, also once the main has moved on: the decision names
+    // it, and no other computer would.)
+    let primary_bot_adoption = setup.and_then(|setup| {
+        let adoption = link.extra.get("primaryBotAdoption")?;
+        let id = adoption["id"].as_str().filter(|id| kuvo_peers::directory::is_primary_bot(id))?;
+        (adoption["setup"].as_str() == Some(&setup.position.id)).then(|| (id.to_owned(), setup.position.id.clone()))
+    });
     let mut view = json!({
         "setup": null, "epoch": null, "primary": null,
         "you": { "key": own.map(|own| &own.public), "role": null },

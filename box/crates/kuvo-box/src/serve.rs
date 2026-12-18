@@ -124,13 +124,7 @@ pub async fn run(
     let authenticated_helper = prepared.has_mac_identity();
     let bootstrap = Devices::load(home, name, kind).await?;
     let primary_bot_origin = prepared.primary_bot_origin();
-    let primary_bot_adoption = prepared.primary_bot_adoption();
     let accepted_roster = prepared.peer_roster();
-    // Chief is ensured on the setup's main computer alone: never a guest, set-aside setup or
-    // sandbox, and never one per computer when a person has several.
-    let primary_bot_main = accepted_roster.as_ref().is_some_and(|roster| roster.main.is_some() && roster.main == roster.here)
-        && !prepared.is_set_aside()
-        && !account_plans::is_rental(home);
     let managed = accepted_roster.is_some() || prepared.is_set_aside();
     let roster = accepted_roster.unwrap_or(bootstrap.roster);
     let custody = prepared.custody();
@@ -998,26 +992,30 @@ pub async fn run(
     bots.finish_joined_primaries().await;
     stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
-    if primary_bot_main {
-        if let Some((id, setup_id)) = primary_bot_origin {
-            // Once a complete guide exists, seal its receipt before allowing moves or deletion.
-            bots.ensure_primary(&id, &setup_id, false).await?;
-        } else if let Some((id, setup_id)) = primary_bot_adoption {
-            bots.ensure_primary(&id, &setup_id, true).await?;
-        }
+    if let Some((id, setup_id)) = primary_bot_origin {
+        // Once a complete guide exists, seal its receipt before allowing moves or deletion.
+        bots.ensure_primary(&id, &setup_id, false).await?;
+    } else if let Some((id, setup_id)) = setup.handle().primary_bot_adoption() {
+        bots.ensure_primary(&id, &setup_id, true).await?;
     }
-    let primary_bot_watch = {
+    // An existing setup's one Chief, once the setup decides it (`kuvo_setup` primary_bot): made
+    // here by the computer that decided it, as soon as it does, and retried at each start until
+    // its receipt.
+    let primary_bot_made = {
         let bots = bots.clone();
         let mut setup = setup.handle();
         tokio::spawn(async move {
-            loop {
-                if let Some((id, setup_id)) = setup.primary_bot_adoption()
-                    && let Err(error) = bots.ensure_primary(&id, &setup_id, true).await
-                {
-                    eprintln!("Kuvo could not make its welcome bot: {error}");
+            let mut made = None;
+            while setup.changed().await {
+                let wanted = setup.primary_bot_adoption();
+                if wanted.is_none() || wanted == made {
+                    continue;
                 }
-                if setup.changed().await.is_err() {
-                    break;
+                if let Some((id, setup_id)) = &wanted {
+                    match bots.ensure_primary(id, setup_id, true).await {
+                        Ok(()) => made = wanted,
+                        Err(error) => eprintln!("Kuvo could not make Chief: {error}"),
+                    }
                 }
             }
         })
@@ -1635,6 +1633,7 @@ pub async fn run(
     if let Some(task) = rental_lease { task.abort(); }
     firing.stop().await;
     bots_settled.abort();
+    primary_bot_made.abort();
     primary_checklist.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);

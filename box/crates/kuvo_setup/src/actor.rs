@@ -167,12 +167,9 @@ impl SetupHandle {
         self
     }
 
+    /// The Chief this computer decided for an existing setup and is to make: its id and setup.
     pub fn primary_bot_adoption(&self) -> Option<(String, String)> {
         self.views.borrow().primary_bot_adoption.clone()
-    }
-
-    pub async fn changed(&mut self) -> Result<(), tokio::sync::watch::error::RecvError> {
-        self.views.changed().await
     }
 
     pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
@@ -777,6 +774,9 @@ struct Owner {
     /// Recent, authenticated reports of our signed documents held by each member.
     member_documents: HashMap<[u8; 32], replication::HeldDocuments>,
     activity: activity::Sender,
+    /// The setup reports' revision this computer last sent its Chief report against: one the
+    /// main refused as out of date is sent again only once that copy has changed.
+    primary_report_base: Option<String>,
 }
 
 impl Owner {
@@ -863,6 +863,8 @@ impl Owner {
                 .shared
                 .get(&SharedKind::SetupTimeZone)
                 .map(|entry| &entry.value);
+        let reports_changed = self.link.shared.get(&SharedKind::SetupPrimaryBotReports).map(|entry| entry.sequence)
+            != next.shared.get(&SharedKind::SetupPrimaryBotReports).map(|entry| entry.sequence);
         let subagents_changed = position_changed || self.link.value(SharedKind::SetupSubagents) != next.value(SharedKind::SetupSubagents);
         let needs_subagents_mirror = subagents_changed || self.subagents_dirty;
         let instructions_changed = self.link.value(SharedKind::SetupInstructions) != next.value(SharedKind::SetupInstructions);
@@ -937,7 +939,9 @@ impl Owner {
             self.rosters
                 .send_replace(peer_roster(&self.link, self.identity.as_ref()).map(Arc::new));
         }
-        if position_changed || membership_changed {
+        // (Chief: a new main or computer decides or reports again; a member whose report was
+        // refused as out of date sends it again on the newer copy.)
+        if position_changed || membership_changed || reports_changed {
             self.next = Some(Instant::now());
             self.next_edits = Some(Instant::now());
         }

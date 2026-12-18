@@ -102,12 +102,21 @@ impl Owner {
         }
         self.offer_subagent_import().await?;
         if !self.lease_needed() {
-            self.primary_bot_work().await?;
+            self.primary_bot_tick().await;
             if !self.subagents_dirty { self.next = None; }
             return Ok(());
         }
-        self.observe_lease().await?;
-        self.primary_bot_work().await
+        // (Before the lease, which can take a while to hear back: a member's report goes as soon
+        // as its copy of the reports allows.)
+        self.primary_bot_tick().await;
+        self.observe_lease().await
+    }
+
+    /// (Chief's report and decision never hold up the lease: a failure is retried next tick.)
+    async fn primary_bot_tick(&mut self) {
+        if let Err(error) = self.primary_bot_work().await {
+            eprintln!("checking the setup's Chief: {error}");
+        }
     }
 
     pub(super) async fn tick_for_add(&mut self) -> Result<(), Error> {

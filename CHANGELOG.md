@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- A new setup opens on Chief, your main bot: its greeting comes first, with a getting-started checklist under it that ticks itself as you go and shows a step under way while it happens. Each step is one click away, × puts the list away for good, and it softens to "Ready to go" once you can work. Before any coding agent is signed in, Chief offers sign-in buttons where the message box goes, then a few starters. Chief is pinned first in Bots as Main, ⇧⌘C opens it from anywhere, and a Chief made on a new computer is given the computer's usual model the first time it works. A setup that finishes its first run after an update gets Chief once, ready past getting started.
+- A setup you already had gets Chief once when its computers update, ready past getting started: it comes once every computer has updated, lives on your main computer (one without the app too), and never comes back after you delete it, also once another computer becomes the main.
 - Import lists skills it can’t bring in with the reason, instead of leaving them out.
 - When copying one skill fails during Import, the skills after it are listed as not tried.
 - Skills from a GitHub link and Kuvo's list are checked once a day for newer versions, and Marketplace shows Update on the skill's row with the changed files and SKILL.md's diff before you install it.

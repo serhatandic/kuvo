@@ -29,12 +29,17 @@ impl Target {
                 | SharedKind::SetupTimeZone
                 | SharedKind::SetupPersonalities
                 | SharedKind::QueueLabels
-                | SharedKind::SetupPrimaryBot
                 | SharedKind::SetupPrimaryBotReports
         ) {
             return Err(Error::Invalid("setup preference"));
         }
         Ok(())
+    }
+
+    /// Kinds only a computer itself writes (what it found on its own disk), never a person
+    /// through an app or a paired device.
+    pub fn computer_only(self) -> bool {
+        self.kind == SharedKind::SetupPrimaryBotReports
     }
 }
 
@@ -501,7 +506,6 @@ fn normalize(
             .ok()
             .map(|choice| json!(choice.zone)),
         SetupUsageDisplay => checked_usage(key, value),
-        SetupPrimaryBot if key == "value" => crate::actor::primary_bot::checked_decision(value),
         SetupPrimaryBotReports if fields.contains_key(key) => {
             crate::actor::primary_bot::checked_report(value)
         }
@@ -555,12 +559,6 @@ fn project(files: &Files, link: &Link, kind: SharedKind) -> Result<Map<String, V
         }
         SetupUsageNotices => {
             fields = value.as_object().cloned().unwrap_or_default();
-        }
-        SetupPrimaryBot => {
-            fields.insert(
-                "value".into(),
-                if value.is_null() { Value::Null } else { value.clone() },
-            );
         }
         SetupPrimaryBotReports => {
             for peer in link.member_list()?.boxes {
@@ -648,17 +646,7 @@ fn new_value(
             fields.extend(changed.clone());
             Ok(json!(fields))
         }
-        SetupPrimaryBot => {
-            let Some(value) = changed.get("value") else {
-                return Ok(link.value(kind).cloned().unwrap_or(Value::Null));
-            };
-            let checked = crate::actor::primary_bot::checked_decision(value)
-                .ok_or(Error::Invalid("setup primary bot"))?;
-            if checked["setup"].as_str() != Some(&link.setup()?.position.id) {
-                return Err(Error::Invalid("setup primary bot"));
-            }
-            Ok(checked)
-        }
+        // (A computer since removed keeps its report: what it had of Chief still counts.)
         SetupPrimaryBotReports => {
             let mut fields = link
                 .value(kind)
@@ -808,7 +796,9 @@ pub(crate) fn apply(
             ),
         ));
     }
-    if !envelope.can_edit(link) {
+    if !envelope.can_edit(link)
+        || (edit.reference.computer_only() && envelope.submitter != Submitter::Computer)
+    {
         return Ok((
             None,
             interrupted(

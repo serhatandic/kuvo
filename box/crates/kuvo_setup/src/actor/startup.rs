@@ -103,17 +103,6 @@ impl PreparedSetup {
             .then(|| Some((origin["id"].as_str()?.to_owned(), setup.position.id.clone()))).flatten()
     }
 
-    /// This computer holds the local intent to ensure Chief on update (retried until its
-    /// receipt): the setup-wide decision is the signed shared entry.
-    pub fn primary_bot_adoption(&self) -> Option<(String, String)> {
-        let setup = self.link.setup.as_ref()?;
-        let adoption = self.link.extra.get("primaryBotAdoption")?;
-        if adoption["setup"].as_str() != Some(&setup.position.id) || adoption["settled"].as_bool() == Some(true) {
-            return None;
-        }
-        Some((adoption["id"].as_str()?.to_owned(), setup.position.id.clone()))
-    }
-
     pub fn peer_roster(&self) -> Option<Roster> {
         peer_roster(&self.link, self.identity.as_ref())
     }
@@ -217,6 +206,7 @@ impl PreparedSetup {
             next_digest: Instant::now(),
             member_documents: HashMap::new(),
             activity: activity.clone(),
+            primary_report_base: None,
         };
         actor.write_card()?;
         Ok((actor, activity_task))
