@@ -43,6 +43,14 @@ define_class!(
             NSSet::from_retained_slice(&names)
         }
 
+        /// The feed it reads: the live one this bundle names (`KuvoCurrentFeedURL`) only once Kuvo on this
+        /// Mac says it runs 0.8.0 or later, confirmed and moved; else none, and Sparkle reads `SUFeedURL`,
+        /// 0.8.0's for good (kuvo_installed_app::mac::live_feed). Asked at each check.
+        #[unsafe(method_id(feedURLStringForUpdater:))]
+        fn feed_url(&self, _updater: &AnyObject) -> Option<Retained<NSString>> {
+            live_feed().map(|url| NSString::from_str(&url))
+        }
+
         #[unsafe(method(updater:didFindValidUpdate:))]
         fn found(&self, _updater: &AnyObject, item: &AnyObject) {
             say(&format!("{} is available", shown_version(item)));
@@ -97,6 +105,14 @@ impl Delegate {
     fn tell(&self) {
         self.ivars().tell.try_send(()).ok();
     }
+}
+
+/// The live feed, where Kuvo's updater on this Mac says it's past 0.8.0 (the box decides).
+fn live_feed() -> Option<String> {
+    let main = NSBundle::mainBundle();
+    let live = main.objectForInfoDictionaryKey(&NSString::from_str("KuvoCurrentFeedURL")).and_then(|feed| feed.downcast::<NSString>().ok()).map(|feed| feed.to_string());
+    let says = crate::reopen::mac_app().and_then(|(app, _)| app.says());
+    kuvo_installed_app::mac::live_feed(says.as_ref(), live.as_deref()).map(str::to_owned)
 }
 
 /// What the app says of its updates, for a log (stderr: Console for an app, a file for a test).
