@@ -19,6 +19,8 @@ const streams = new Set();
 const pendingSteers = new Map();
 // Subagent sessions whose read it answers only after this many milliseconds.
 const slowChildren = new Map();
+// Sessions whose interrupt it acts on only after this many milliseconds, and only if still asked.
+const slowInterrupts = new Map();
 // Runs it began by itself that wait for an answer, by the permission they asked for.
 const asking = new Map();
 let streamReady;
@@ -101,6 +103,13 @@ const server = http.createServer(async (req, res) => {
     heard({kind: "take-back", id: message});
     return reply(204);
   }
+  if (op === "interrupt" && slowInterrupts.has(id)) {
+    // (Whoever asked went away meanwhile: it never reached OpenCode.)
+    let gone = false;
+    res.on("close", () => { gone = !res.writableFinished; });
+    await new Promise(resolve => setTimeout(resolve, slowInterrupts.get(id)));
+    if (gone) { heard({kind: "interrupt-dropped", session: id}); return; }
+  }
   if (op === "interrupt") {
     heard({kind: "interrupt", wasActive: Boolean(sessions.get(id).active)});
     for (const [ask, run] of asking) if (run.id === id) asking.delete(ask);
@@ -152,6 +161,10 @@ const server = http.createServer(async (req, res) => {
     publish("session.tool.called", {...data, id: "call_slow", name: "subagent",
       input: {sessionID: body.child, description: "A slow subagent", prompt: "Look around."}});
     publish("session.tool.progress", {...data, id: "call_slow", metadata: {sessionID: body.child}});
+    return reply(200, {});
+  }
+  if (op === "fixture-slow-interrupt") {
+    slowInterrupts.set(id, body.delay);
     return reply(200, {});
   }
   if (op === "fixture-end") {

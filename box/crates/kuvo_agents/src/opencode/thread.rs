@@ -1076,14 +1076,18 @@ impl ActiveTurn for Live {
 /// with: stopped there, if the server still runs.
 pub(super) async fn stop_left(server: &Server, under: &Under) {
     if let Some(used) = server.use_running().await {
-        let _ = used
-            .call(
-                Method::POST,
-                &format!("api/session/{}/interrupt", under.native),
-                None,
-                Some(Path::new(&under.directory)),
-            )
-            .await;
+        // (Its subagents first, as a turn stopped here: `Listener::stop_root`.)
+        let natives = under.children.iter().map(|child| &child.native).chain([&under.native]);
+        for native in natives {
+            let _ = used
+                .call(
+                    Method::POST,
+                    &format!("api/session/{native}/interrupt"),
+                    None,
+                    Some(Path::new(&under.directory)),
+                )
+                .await;
+        }
     }
 }
 
@@ -1994,7 +1998,6 @@ impl Listener {
         if let Some(commands) = &self.commands {
             commands.turn_ended(self.stopping || matches!(outcome, Outcome::Interrupted));
         }
-        self.carried.ended(&self.session);
         let ended = match &outcome {
             Outcome::Succeeded => Ended::Succeeded,
             Outcome::Failed(error) => Ended::Failed(error.clone()),
@@ -2021,6 +2024,9 @@ impl Listener {
                 missed: vec![],
             })))
             .await;
+        // (Only now that its end is written: a box making way meanwhile leaves it for the next,
+        // which tells its end from OpenCode's rows if this one goes before writing it.)
+        self.carried.finished(&self.session, &self.first);
         if ran {
             self.after.await;
         }
@@ -2994,6 +3000,94 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(heard.lock().unwrap().iter().all(|line| !line.contains("frm_handover")), "handover leaves the form for the next resident");
         http.abort();
+    }
+
+    // A box making way as a turn ends leaves that turn for the next box until its end is written
+    // here: gone first, the next box would never tell its end if this one went before writing it.
+    // The conversation's next turn, begun as it ends, stays left too.
+    #[tokio::test]
+    async fn a_turn_ending_is_left_for_the_next_box_until_its_end_is_written() {
+        use std::sync::Mutex as Plain;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let under = |first: &str| Under {
+            session: "ses_run".into(),
+            turn: format!("turn_{first}"),
+            native: "ses_run".into(),
+            directory: home.to_string_lossy().into_owned(),
+            first: first.into(),
+            sent: vec![first.into()],
+            compact: false,
+            children: vec![],
+        };
+        let carried = Arc::new(Carried::load(home));
+        carried.begun(&under("msg_1"));
+        struct Writing {
+            carried: Arc<Carried>,
+            /// The turns left as its end was written.
+            left: Plain<Option<Vec<String>>>,
+            next: Under,
+        }
+        impl AskSink for Writing {
+            fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
+            fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
+            fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
+            fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
+        }
+        impl TurnSink for Writing {
+            fn event(&self, envelope: EventEnvelope) -> AdapterCall<'_, ()> {
+                Box::pin(async move {
+                    if matches!(envelope.event, TurnEvent::Finished(_)) {
+                        let left = self.carried.all().into_iter().filter_map(|note| note.turn).collect();
+                        *self.left.lock().unwrap() = Some(left);
+                        self.carried.begun(&self.next);
+                    }
+                    Ok(())
+                })
+            }
+            fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+        }
+        let sink = Arc::new(Writing { carried: carried.clone(), left: Plain::new(None), next: under("msg_2") });
+        let server = Server::new(
+            home,
+            super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
+        );
+        let used = Use::test_http(server, 0);
+        let (control, _controls) = mpsc::unbounded_channel();
+        let turn = Arc::new(Live { caller: used.caller(), native: "ses_run".into(), directory: home.to_owned(), control, own: None });
+        let reader = Listener {
+            session: "ses_run".into(),
+            carried: carried.clone(),
+            _used: used,
+            after: Box::pin(async {}),
+            sink: sink.clone(),
+            native: "ses_run".into(),
+            model: ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None },
+            projection: Projection::default(),
+            children: HashMap::new(),
+            pending_children: HashMap::new(),
+            delivered: HashSet::new(),
+            sent: HashSet::new(),
+            submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
+            pending_success: false,
+            first: "msg_1".into(),
+            compact: false,
+            asks: tokio::task::JoinSet::new(),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: None,
+            turn: turn.clone(),
+        };
+        reader.finish(Outcome::Succeeded).await;
+        assert_eq!(sink.left.lock().unwrap().clone(), Some(vec!["turn_msg_1".to_owned()]), "left until its end is written");
+        let left = carried.all().into_iter().filter_map(|note| note.turn).collect::<Vec<_>>();
+        assert_eq!(left, vec!["turn_msg_2".to_owned()], "the next turn stays left");
     }
 
     #[test]

@@ -11,7 +11,10 @@ use std::{
     fs, io,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as Plain, Weak},
+    sync::{
+        Arc, Mutex as Plain, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -266,6 +269,10 @@ struct Inner {
     client: reqwest::Client,
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
+    /// Its turns under way are left for the next box (their notes saved): it may go on for it.
+    turns_left: AtomicBool,
+    /// Stopped with the box for good: no box follows to take it up.
+    ended: AtomicBool,
 }
 
 struct NativeOwnership {
@@ -594,6 +601,8 @@ impl Server {
             client,
             state: Mutex::new(State::default()),
             events,
+            turns_left: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         }))
     }
 
@@ -778,6 +787,32 @@ impl Server {
             running.process.keep_running();
         }
         state.running = None;
+    }
+
+    /// Its turns under way are left for the next box: it may go on for that one ([`Self::make_way`]).
+    pub fn turns_left(&self) {
+        self.0.turns_left.store(true, Ordering::SeqCst);
+    }
+
+    /// Stopped with the box for good (turned off, paused…): nothing is left for a next box.
+    pub async fn end(&self) {
+        self.0.ended.store(true, Ordering::SeqCst);
+        self.stop().await;
+    }
+
+    pub fn ended(&self) -> bool {
+        self.0.ended.load(Ordering::SeqCst)
+    }
+
+    /// The box making way didn't finish its agents' part in time: the server goes on for the next
+    /// box only if its turns were left for that one, and is stopped otherwise, never leaving turns
+    /// running that no box follows.
+    pub async fn make_way(&self) {
+        if self.0.turns_left.load(Ordering::SeqCst) && !self.ended() {
+            self.hand_over().await;
+        } else {
+            self.stop().await;
+        }
     }
 
     /// Stopped now, whoever uses it (the box stops, or OpenCode's sign-in changed under it).

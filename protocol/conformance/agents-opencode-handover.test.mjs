@@ -2,7 +2,8 @@
 // making way leaves the server running for the next one even when it can't finish making way in
 // time (a turn slow to pause) or can't leave its turns' notes. A turn that can be taken up finishes
 // on the next box and is shown once; one that can't be ends where it can be seen, never left
-// running unseen.
+// running unseen: stopped on the server, or the server with it when even that can't be done in
+// time. Turned off instead, nothing is left for a next box, and the next start shows it ended.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,9 +18,11 @@ import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-for (const mode of ["slow", "unsaved"]) test({
+for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
   slow: "an OpenCode turn whose pause outlasts the box's wait to make way finishes on the next box, on the same server",
   unsaved: "an OpenCode turn whose note can't be left for the next box ends as interrupted, not running unseen",
+  stuck: "an OpenCode turn neither left for the next box nor stopped in time goes with its server, not running unseen",
+  quit: "an OpenCode turn under way as the box is turned off shows as ended at the next start, not working forever",
 }[mode], { skip, timeout: 120000 }, async () => {
   const binary = boxBinary();
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
@@ -74,20 +77,47 @@ for (const mode of ["slow", "unsaved"]) test({
         });
         assert.equal(done.status, 200);
       };
-      if (mode === "slow") {
+      const notes = path.join(home, "run/agents/opencode/turns.json");
+      if (mode === "slow" || mode === "quit") {
         // Its thread waits on OpenCode for a subagent's session well past the box's two seconds
-        // to make way, so it can't pause in time.
+        // to make way, so it can't pause in time (nor hear its server stop).
         await fixtureRoute("slow-child", { child: "ses_slowchild", delay: 8000 });
         await waits(first, () => heard("child-read").length > 0, "The box never read the subagent's session.");
       } else {
         // Where its turns' note goes, something it can't write over.
-        fs.mkdirSync(path.join(home, "run/agents/opencode/turns.json"), { recursive: true });
+        fs.mkdirSync(notes, { recursive: true });
+        // (And OpenCode slow to stop the turn, past the box's wait to make way.)
+        if (mode === "stuck") await fixtureRoute("slow-interrupt", { delay: 6000 });
+      }
+      if (mode === "quit") {
+        await control(["off"]);
+        await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null,
+          () => "The keeper did not stop: " + keeper.log().slice(-4000), 30000, 200);
+        await until(() => !alive(first.pid), "The box didn't stop.", 30000, 200);
+        assert.ok(!alive(server.pid), "OpenCode's server went on with no box to follow it.");
+        assert.ok(!fs.existsSync(notes), `Its turn was left for a next box that doesn't come.\n${keeper.log().slice(-6000)}`);
+        // Turned on again.
+        fs.rmSync(path.join(home, "run/off"), { force: true });
+        keeper = boxCommand(binary, home, env, relay, ["keep"]);
+        const again = await keptListener(home, keeper, first.pid);
+        residents.push(again.pid);
+        const all = await waits(again, async () => {
+          const all = await rows(again);
+          return all.some(row => row.type === "idle") && !(await working(again)) && all;
+        }, "The turn never ended after the box started again.", 45000);
+        assert.deepEqual(all.filter(row => row.type === "idle").map(row => row.outcome), ["interrupted"], await said(again));
+        return;
       }
       await control(["select", next]);
       const second = await keptListener(home, keeper, first.pid);
       residents.push(second.pid);
-      assert.ok(alive(server.pid), `OpenCode's server was stopped as the box made way.\n${keeper.log().slice(-6000)}`);
-      assert.equal(readJSON(path.join(home, "run/agents/opencode/server.json")).pid, server.pid, "The next box runs another server.");
+      if (mode === "stuck") {
+        // Its turn couldn't be stopped on it in time: the server went with the box.
+        await until(() => !alive(server.pid), `OpenCode's server went on running a turn no box follows.\n${JSON.stringify(heard())}\n${keeper.log().slice(-6000)}`, 15000, 200);
+      } else {
+        assert.ok(alive(server.pid), `OpenCode's server was stopped as the box made way.\n${keeper.log().slice(-6000)}`);
+        assert.equal(readJSON(path.join(home, "run/agents/opencode/server.json")).pid, server.pid, "The next box runs another server.");
+      }
       const ended = at => waits(at, async () => {
         const all = await rows(at);
         return all.some(row => row.type === "idle") && !(await working(at)) && all;
@@ -102,10 +132,11 @@ for (const mode of ["slow", "unsaved"]) test({
         assert.equal(text.split("Finished after the switch.").length - 1, 1, `Shown once.\n${await said(second)}`);
         assert.equal(heard("prompt").filter(row => row.id === message).length, 1, "Its message was sent again.");
       } else {
-        // Nothing can take it up: it ends, said as interrupted, and OpenCode stops it too.
+        // Nothing can take it up: it ends, said as interrupted, and OpenCode stops it too (or
+        // stopped, it doesn't run it any more).
         const all = await ended(second);
         assert.deepEqual(all.filter(row => row.type === "idle").map(row => row.outcome), ["interrupted"], await said(second));
-        await waits(second, () => heard("interrupt").length > 0, "OpenCode was left running the turn.");
+        if (mode === "unsaved") await waits(second, () => heard("interrupt").length > 0, "OpenCode was left running the turn.");
       }
     } finally {
       await control(["off"]);

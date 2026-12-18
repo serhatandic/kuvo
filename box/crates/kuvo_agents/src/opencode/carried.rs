@@ -16,6 +16,8 @@ use crate::hold::TurnNote;
 pub(super) struct Carried {
     file: PathBuf,
     turns: Mutex<BTreeMap<String, TurnNote>>,
+    /// What this resident last left in `file`, if anything.
+    left: Mutex<Option<Vec<u8>>>,
 }
 
 /// What a turn under way needs to go on in the next resident.
@@ -49,10 +51,11 @@ impl Carried {
             .into_iter()
             .map(|note| (note.session.clone(), note))
             .collect();
-        let _ = std::fs::remove_file(&file);
+        let _ = kuvo_store::files::remove_file_synced(&file);
         Self {
             file,
             turns: Mutex::new(turns),
+            left: Mutex::new(None),
         }
     }
 
@@ -117,17 +120,48 @@ impl Carried {
         self.turns().remove(session);
     }
 
-    /// Left for the next resident (none left by an earlier call, of turns that ended since).
+    /// The turn that began with the message `first` ended here, its end told: nothing to carry,
+    /// unless the next turn in `session` began meanwhile.
+    pub fn finished(&self, session: &str, first: &str) {
+        let mut turns = self.turns();
+        if turns
+            .get(session)
+            .and_then(|note| note.state.as_ref())
+            .is_some_and(|state| state["first"] == first)
+        {
+            turns.remove(session);
+        }
+    }
+
+    /// Left for the next resident (none left by an earlier call, of turns that ended since). The
+    /// same notes as last time aren't written again.
     pub fn keep(&self) -> std::io::Result<()> {
         let turns = self.all();
+        let mut left = self.left.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if turns.is_empty() {
-            let _ = std::fs::remove_file(&self.file);
+            kuvo_store::files::remove_file_synced(&self.file)?;
+            *left = None;
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&turns)?;
+        if left.as_ref() == Some(&bytes) {
             return Ok(());
         }
         if let Some(folder) = self.file.parent() {
             kuvo_store::files::private_folder(folder)?;
         }
-        kuvo_store::files::write_atomic(&self.file, &serde_json::to_vec(&turns)?)
+        kuvo_store::files::write_atomic(&self.file, &bytes)?;
+        *left = Some(bytes);
+        Ok(())
+    }
+
+    /// No resident follows this one: nothing is left for one.
+    pub fn forget(&self) {
+        let mut left = self.left.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(error) = kuvo_store::files::remove_file_synced(&self.file) {
+            eprintln!("Kuvo could not remove OpenCode's turns left for an update: {error}");
+        }
+        *left = None;
     }
 }
 
