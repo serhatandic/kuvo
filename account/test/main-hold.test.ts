@@ -127,6 +127,19 @@ it("a live main keeps being main through the Mac's calls, and is held when its p
   assert.equal(r.state().phase, "deleted");
 });
 
+it("in the gap before its renewal is read back it's still live: the Mac's calls leave it main", async () => {
+  const r = await rental("renewing@example.com");
+  await r.beat(true);
+  const periodEnd = db().get<{ period_end: number }>("SELECT period_end FROM subscriptions WHERE id = ?", r.subscriptionId)!.period_end;
+  clock.at = periodEnd + MINUTE;
+  await minuteJob();
+  // (The gap: its period is over, Creem hasn't said it renewed, and nothing has ended it.)
+  assert.equal(db().get<{ state: string }>("SELECT state FROM sandboxes WHERE id = ?", r.sandboxId)!.state, "live");
+  assert.notEqual(db().get<{ ended_at: number | null }>("SELECT ended_at FROM rentals WHERE sandbox_id = ?", r.sandboxId)!.ended_at, null);
+  assert.equal((await r.accountCall(MAC)).status, 200);
+  assert.equal(r.state().is_main, 1);
+});
+
 it("main moved to the Mac during the export window: erased on time at the window's end, with no hold and no mail", async () => {
   const r = await rental("moved@example.com");
   await r.beat(true);
