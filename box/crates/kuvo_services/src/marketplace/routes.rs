@@ -123,6 +123,11 @@ struct PreviewEntry { skill: InstalledSkill, expires: Instant }
 /// A newer version of a skill, as the daily check or the catalog found it.
 #[derive(Clone)]
 struct AvailableUpdate { version: String, skill: InstalledSkill }
+/// One notice for the new skill updates a daily check found, with the skills they belong to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkillUpdatesNotice { pub title: String, pub body: String, pub names: Vec<String> }
+/// Tells the box's notice history about new skill updates; true once it kept the notice.
+pub type SkillUpdatesTeller = Arc<dyn Fn(SkillUpdatesNotice) -> bool + Send + Sync>;
 struct SkillsHere { can_switch: bool, denied: HashSet<String>, deleted: Vec<Value>, places: Vec<String> }
 
 pub struct MarketplaceService {
@@ -141,6 +146,8 @@ pub struct MarketplaceService {
     previews: Mutex<HashMap<String, PreviewEntry>>,
     /// Newer versions found by the once-a-day check of skills from GitHub, by skill name.
     skill_updates: Mutex<HashMap<String, AvailableUpdate>>,
+    /// Where the daily check tells about new skill updates, once the box is wired.
+    skill_updates_teller: std::sync::OnceLock<SkillUpdatesTeller>,
     pub editor: Arc<skill_editor::Editor>,
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
@@ -164,9 +171,14 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(),
         }
+    }
+
+    /// Where the daily skill check tells about updates it hasn't told before.
+    pub fn give_skill_updates_teller(&self, tell: SkillUpdatesTeller) {
+        let _ = self.skill_updates_teller.set(tell);
     }
 
     /// Native coding agents' command processes, in addition to the OpenCode server statuses.
@@ -263,20 +275,37 @@ impl MarketplaceService {
         }
     }
 
-    /// What the daily check leaves in a small file of its own under `run/`: `{"checked": <unix s>}`.
+    /// What the daily check leaves in a small file of its own under `run/`: `{"checked": <unix s>,
+    /// "told": {<skill>: <version>}}`.
     fn skill_check_file(&self) -> PathBuf { self.home.join("run/skill-updates.json") }
 
-    pub(super) fn last_skill_check(&self) -> Option<i64> {
+    fn read_skill_check(&self) -> Option<Value> {
         let bytes = kuvo_store::files::read(&self.skill_check_file()).ok()??;
-        let value: Value = serde_json::from_slice(&bytes).ok()?;
-        value.get("checked")?.as_i64().filter(|at| *at > 0)
+        serde_json::from_slice(&bytes).ok()
     }
 
-    pub(super) fn record_skill_check(&self, at: i64) {
+    pub(super) fn last_skill_check(&self) -> Option<i64> {
+        self.read_skill_check()?.get("checked")?.as_i64().filter(|at| *at > 0)
+    }
+
+    /// The versions already told the bell about, by skill name.
+    fn told_skill_updates(&self) -> HashMap<String, String> {
+        self.read_skill_check()
+            .and_then(|value| value.get("told").cloned())
+            .and_then(|told| serde_json::from_value(told).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_skill_check(&self, at: i64, told: &HashMap<String, String>) {
         let run = self.home.join("run");
         let _ = kuvo_store::files::create_private_dirs(&run);
-        let bytes = serde_json::to_vec(&json!({ "checked": at })).unwrap_or_default();
+        let bytes = serde_json::to_vec(&json!({ "checked": at, "told": told })).unwrap_or_default();
         let _ = kuvo_store::files::write_atomic(&self.skill_check_file(), &bytes);
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_skill_check(&self, at: i64) {
+        self.write_skill_check(at, &self.told_skill_updates());
     }
 
     /// A computer that stopped owning the list must not show what its checks found.
@@ -369,10 +398,32 @@ impl MarketplaceService {
                 Err(_) => remember(&mut next),
             }
         }
-        if let Ok(mut updates) = self.skill_updates.lock() {
-            *updates = next;
+        if !self.owns_skill_library() {
+            self.forget_skill_updates();
+            return false;
         }
-        self.record_skill_check(kuvo_store::now_secs());
+        let told_before = self.told_skill_updates();
+        let mut new_names = Vec::new();
+        for skill in &state.skills {
+            let Some(update) = next.get(&skill.name) else { continue };
+            if told_before.get(&skill.name) != Some(&update.version) {
+                new_names.push(skill.name.clone());
+            }
+        }
+        if let Ok(mut updates) = self.skill_updates.lock() {
+            *updates = next.clone();
+        }
+        // (A notice never held back the updates shown in Marketplace; one that couldn't be told
+        // is tried again by the next check.)
+        let told = new_names.is_empty()
+            || self.skill_updates_teller.get().is_some_and(|tell| tell(skill_updates_notice(&new_names)));
+        let mut told_now = HashMap::new();
+        for (name, update) in &next {
+            if (told && new_names.contains(name)) || told_before.get(name) == Some(&update.version) {
+                told_now.insert(name.clone(), update.version.clone());
+            }
+        }
+        self.write_skill_check(kuvo_store::now_secs(), &told_now);
         true
     }
 
@@ -1542,6 +1593,17 @@ fn unconfirmed_areas(answer: &mut Value, list: &list_state::ListState) {
             action["enabled"] = json!(false);
         }
     }
+}
+
+/// One notice for a check's new skill updates: how many, and their names.
+fn skill_updates_notice(names: &[String]) -> SkillUpdatesNotice {
+    let title = if names.len() == 1 { "Update for 1 skill".to_owned() } else { format!("Updates for {} skills", names.len()) };
+    let body = match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    SkillUpdatesNotice { title, body, names: names.to_vec() }
 }
 
 /// Bots, where what's known of their catalog can be said. With nothing to list while it's being

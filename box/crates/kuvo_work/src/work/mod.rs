@@ -130,6 +130,12 @@ impl Work {
         }
     }
 
+    /// The same notice history other parts of the box (the daily skill check) tell into.
+    pub fn with_notices(mut self, notices: crate::notices::Notices) -> Self {
+        self.notices = notices;
+        self
+    }
+
     pub fn with_limits(mut self, limits: kuvo_services::usage::limits::Service) -> Self {
         self.limits = Some(limits);
         self

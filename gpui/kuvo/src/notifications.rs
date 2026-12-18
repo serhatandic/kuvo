@@ -66,7 +66,8 @@ pub struct Open {
     pub session: Option<String>,
     /// A Work Queue item, by its id (`item=`): items are every computer's, so none is named.
     pub item: Option<String>,
-    /// A named page on that computer, e.g. `"bot-import"` for Bring Your Bots Over.
+    /// A named page on that computer, e.g. `"bot-import"` for Bring Your Bots Over or
+    /// `"marketplace-skills"` for Marketplace › Skills.
     pub open: Option<String>,
 }
 
@@ -77,6 +78,7 @@ pub(crate) enum Destination<'a> {
     Item(&'a str),
     Usage { row: &'a str, computer: &'a str, account: &'a str },
     Import,
+    MarketplaceSkills,
 }
 
 impl Open {
@@ -88,6 +90,9 @@ impl Open {
         let target = self.open.as_deref().unwrap_or_default();
         if target == "bot-import" {
             return Some(Import);
+        }
+        if target == "marketplace-skills" {
+            return Some(MarketplaceSkills);
         }
         match target.split_once(':') {
             Some(("group", id)) if !id.is_empty() => Some(Group(id)),
@@ -322,7 +327,7 @@ struct Said {
 fn hidden(cx: &App) -> Vec<&'static str> {
     use kuvo_box::notices::NoticeKind;
     let settings = yours::now(cx).notifications;
-    [(NoticeKind::NeedsYou, "needsYou"), (NoticeKind::Finished, "finished"), (NoticeKind::Bots, "bots")]
+    [(NoticeKind::NeedsYou, "needsYou"), (NoticeKind::Finished, "finished"), (NoticeKind::Bots, "bots"), (NoticeKind::SkillUpdates, "skillUpdates")]
         .into_iter()
         .filter(|(kind, _)| settings.show(*kind) == yours::Show::Never)
         .map(|(_, name)| name)

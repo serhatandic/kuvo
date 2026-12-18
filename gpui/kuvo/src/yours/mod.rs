@@ -196,7 +196,7 @@ impl Show {
         use kuvo_box::notices::NoticeKind;
         match kind {
             NoticeKind::Finished | NoticeKind::Bots => &[Show::Everywhere, Show::Never],
-            NoticeKind::NeedsYou | NoticeKind::Usage => &Show::ALL,
+            NoticeKind::NeedsYou | NoticeKind::Usage | NoticeKind::SkillUpdates => &Show::ALL,
         }
     }
 
@@ -227,6 +227,9 @@ pub struct Notifications {
     /// Where a bot's report or a group chat's news shows.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
     pub bots: Option<Show>,
+    /// Where newer versions of your skills found by the daily check show.
+    #[serde(rename = "skillUpdates", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub skill_updates: Option<Show>,
     /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Notifications while Kuvo is in front too (none: not set, as with an older app, whose
     /// "always" for a kind meant so: [`Notifications::in_front`]).
@@ -239,7 +242,7 @@ pub struct Notifications {
 
 impl Default for Notifications {
     fn default() -> Notifications {
-        Notifications { sessions: true, finished: None, needs_you: None, bots: None, in_front: None, sound: true, dock: true }
+        Notifications { sessions: true, finished: None, needs_you: None, bots: None, skill_updates: None, in_front: None, sound: true, dock: true }
     }
 }
 
@@ -252,6 +255,7 @@ impl Notifications {
             NoticeKind::Finished => self.finished,
             NoticeKind::NeedsYou => self.needs_you,
             NoticeKind::Bots => self.bots,
+            NoticeKind::SkillUpdates => self.skill_updates,
         };
         let show = set.unwrap_or(if self.sessions { Show::Everywhere } else { Show::Never });
         // A conversation's news is never the bell's, so "In Kuvo only" was no notification: kept
@@ -500,6 +504,7 @@ impl Change {
                     NoticeKind::Finished => &mut notifications.finished,
                     NoticeKind::NeedsYou => &mut notifications.needs_you,
                     NoticeKind::Bots => &mut notifications.bots,
+                    NoticeKind::SkillUpdates => &mut notifications.skill_updates,
                 };
                 *choice = Some(show);
                 // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.

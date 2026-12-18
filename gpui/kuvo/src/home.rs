@@ -552,6 +552,7 @@ impl Home {
                     let computer = (!open.computer.is_empty() && self.boxes.nearest_key().as_deref() != Some(open.computer.as_str())).then(|| open.computer.clone());
                     workspace.import_bots(computer, None, cx);
                 }
+                Some(Destination::MarketplaceSkills) => workspace.show_marketplace(crate::marketplace::Section::Skills, window, cx),
                 None => {}
             });
         }
