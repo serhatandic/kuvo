@@ -213,6 +213,111 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     assert!(unopened["message"].is_string() && unopened["note"].is_null(), "{unopened}");
 }
 
+/// A conversation's line that takes each prompt only once the test lets its answer go.
+#[derive(Default)]
+struct HeldSend {
+    line: Mutex<Vec<Value>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    took: AtomicUsize,
+}
+
+impl AgentSessionSource for HeldSend {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            Ok((id == SESSION).then(|| {
+                json!({ "id": id, "model": { "providerID": "stand", "id": "one" } })
+                    .as_object()
+                    .cloned()
+                    .unwrap()
+            }))
+        })
+    }
+
+    fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.line.lock().unwrap().clone())) })
+    }
+
+    fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            self.took.fetch_add(1, Ordering::SeqCst);
+            self.entered.notify_one();
+            self.release.notified().await;
+            let mut line = self.line.lock().unwrap();
+            if !line.iter().any(|row| row["id"] == prompt.id.as_str()) {
+                let delivery = if prompt.queue { "queue" } else { "steer" };
+                line.push(json!({ "id": prompt.id, "type": "user", "delivery": delivery,
+                    "payload": { "text": prompt.text, "files": prompt.files } }));
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Removed after the wait for a send's answer ran out: the removal says it's still on its way,
+/// and the message waits unchanged.
+#[tokio::test(start_paused = true)]
+async fn a_removal_after_the_send_handoff_wait_leaves_the_waiting_message_as_it_was() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(HeldSend::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agents.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let queue = format!("kuvo/sessions/{SESSION}/queue");
+    let id = "msg_heldSend";
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok(), "pause the queue");
+    let prompt = crate::queue::Prompt {
+        id: id.into(),
+        text: "Keep my backup.".into(),
+        delivery: crate::queue::Delivery::Queue,
+        send_now: false,
+        files: Vec::new(),
+        metadata: None,
+    };
+    assert!(engine.queues.keep(SESSION, &prompt, Some("Keep my backup."), None, None).await.unwrap());
+    let sending = tokio::spawn({
+        let dispatcher = dispatcher.clone();
+        let path = format!("{queue}/{id}/now");
+        async move { request(&dispatcher, Method::POST, &path, json!({})).await }
+    });
+    agents.entered.notified().await;
+    assert_eq!(agents.took.load(Ordering::SeqCst), 1);
+    let (_, before) = request(&dispatcher, Method::GET, &queue, json!({})).await;
+    let raw_before = serde_json::to_value(engine.queues.get(SESSION).await.unwrap()).unwrap();
+    let payload_path = home.path().join("run/waiting").join(format!("{id}.json"));
+    let payload = std::fs::read(&payload_path).unwrap();
+
+    let started = tokio::time::Instant::now();
+    let (status, answer) = tokio::time::timeout(Duration::from_secs(21),
+        request(&dispatcher, Method::DELETE, &format!("{queue}/{id}?receipt=msg_takeBack"), json!({})))
+        .await.expect("the removal didn't answer after the wait");
+    let waited = started.elapsed();
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    assert_eq!(answer, json!({ "message": "The previous send may still be on its way." }));
+    assert!(waited >= Duration::from_secs(20), "the removal didn't wait for the send's answer: {waited:?}");
+    assert!(waited <= Duration::from_secs(21), "the removal waited past the deadline: {waited:?}");
+
+    let (_, after) = request(&dispatcher, Method::GET, &queue, json!({})).await;
+    assert_eq!(after, before, "the queue changed after the timed-out removal");
+    let raw_after = serde_json::to_value(engine.queues.get(SESSION).await.unwrap()).unwrap();
+    assert_eq!(raw_after, raw_before, "the saved queue changed after the timed-out removal");
+    assert_eq!(std::fs::read(&payload_path).unwrap(), payload, "the waiting payload changed");
+    assert!(agents.line.lock().unwrap().is_empty(), "the message reached the agent's line");
+
+    agents.release.notify_one();
+    let sent = tokio::time::timeout(Duration::from_secs(5), sending)
+        .await.expect("the send didn't finish once answered")
+        .unwrap();
+    assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
+}
+
 /// A message waiting in the box's paused queue: opening Edit holds it, cancelling restores it
 /// queued unchanged, and saving puts the changed words in its place.
 #[tokio::test]
