@@ -940,6 +940,76 @@ async fn automatic_resume_waits_for_a_limit_stop_queued_after_five_seconds() {
     assert!(matches!(resume, Some(crate::LimitResume::Reset(at)) if at == reset));
 }
 
+/// A conversation whose saved header changes when its archive flag is written.
+struct Archivable(std::sync::Mutex<Map<String, Value>>);
+
+impl Archivable {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(
+            json!({
+                "id": SESSION, "title": "Archived", "location": { "directory": "/nowhere" },
+                "time": { "created": 1, "updated": 1 },
+                "metadata": { "kuvo.archived": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ))
+    }
+}
+
+impl AgentSessionSource for Archivable {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.0.lock().unwrap().clone())) })
+    }
+
+    fn update<'a>(
+        &'a self,
+        id: &'a str,
+        patch: crate::AgentSessionPatch,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            if id != SESSION {
+                return Ok(None);
+            }
+            let mut header = self.0.lock().unwrap();
+            if let Some(metadata) = patch.metadata {
+                header.insert("metadata".into(), Value::Object(metadata));
+            }
+            Ok(Some(header.clone()))
+        })
+    }
+}
+
+/// Unarchive loses nothing, so a message that reached the paused queue since the page was read
+/// doesn't refuse it: it works from a read on any computer, older ones included, and the
+/// message stays waiting.
+#[tokio::test]
+async fn unarchiving_keeps_a_message_that_entered_the_paused_queue_since_the_read() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Archivable::new());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let path = format!("kuvo/sessions/{SESSION}/archive");
+    keep(&engine, SESSION, "msg_waiting").await;
+    // (A read from a box that put its queue's state in `was` is taken too.)
+    for was in [json!({"archived": true, "updated": 1}), json!({"archived": true, "updated": 1, "queue": "0".repeat(64)})] {
+        agents.0.lock().unwrap().insert("metadata".into(), json!({ "kuvo.archived": true }));
+        let (status, said) = call(&dispatcher, Method::POST, &path, json!({"archived": false, "was": was})).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(false));
+    }
+    assert!(engine.queues.get(SESSION).await.unwrap().pending_archive());
+    // A read from before it was unarchived is still refused.
+    let (status, said) = call(&dispatcher, Method::POST, &path, json!({"archived": true, "was": {"archived": true, "updated": 1}})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{said}");
+    assert_eq!(agents.0.lock().unwrap()["metadata"]["kuvo.archived"], json!(false));
+}
+
 #[tokio::test]
 async fn busy_mail_accepted_step_is_not_reported_as_waiting() {
     use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};

@@ -248,6 +248,12 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
   });
   assert.equal((await request(record, "POST", "kuvo/sessions/deletes", { sessions: [] }, headers)).status, 400);
   assert.equal((await request(record, "POST", "kuvo/sessions/deletes", { sessions: ["ses_missing", "ses_hiddenRun"] }, headers)).status, 404);
+  // An older client's `was` has no side chats or work, and one some builds sent carried a queue
+  // state: either is accepted when the rest matches.
+  const { running: _running, sides: _sides, ...olderWas } = each.json.each.ses_goneTree.was;
+  const removed = await request(record, "DELETE", "kuvo/sessions/ses_goneTree", { was: { ...olderWas, queue: "0".repeat(64) } }, headers);
+  assert.equal(removed.status, 200, removed.text);
+  assert.ok(!fs.existsSync(path.join(home, "agents/sessions/ses_goneTree/session.json")));
 
   // Another conversation open in the worktree keeps it.
   const extra = await begin({ folder: live, title: "Also here" });

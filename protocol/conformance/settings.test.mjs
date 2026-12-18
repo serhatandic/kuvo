@@ -1161,6 +1161,20 @@ test("Archived Sessions can unarchive and delete a session archived by hand afte
   assert.deepEqual(keptAll(box).map(s => s.id), []);
 });
 
+test("Archived Sessions unarchives with the revision it showed after a message waits in the stopped queue", async t => {
+  const { box, id, ask, read } = await archiveAfterTurn(t);
+  const before = item(await read(), "session-" + id);
+  const stopped = await ask("POST", `kuvo/sessions/${id}/stop`, {});
+  assert.equal(stopped.status, 200, stopped.text);
+  const sent = await ask("POST", `kuvo/sessions/${id}/send`, { id: "msg_archivedQueue", words: "Later.", delivery: "queue" });
+  assert.equal(sent.status, 200, sent.text);
+  // Delete still refuses while a message waits.
+  assert.notEqual((await perform(ask, "archived", before, "delete")).status, 200);
+  const restored = await perform(ask, "archived", before, "unarchive");
+  assert.equal(restored.status, 200, restored.text);
+  assert.equal(kept(box, id).metadata["kuvo.archived"], false);
+});
+
 test("Archived Sessions refuses stale actions after a change that leaves last use alone", async t => {
   const { box, id, ask, read } = await archiveAfterTurn(t);
   const page = await read();
@@ -1216,6 +1230,11 @@ test("Archived Sessions publishes owner menus and checks a remote change again o
   try {
     const frames=followed.frames();
     assert.ok(item((await frames.next()).value,remoteId));
+    // A message waiting on Lab since Studio read the page doesn't stop Unarchive from Studio.
+    const stopped=await far("POST",`kuvo/sessions/${session.id}/stop`,{});
+    assert.equal(stopped.status,200,stopped.text);
+    const queued=await far("POST",`kuvo/sessions/${session.id}/send`,{id:"msg_archiveWaiting",words:"Later.",delivery:"queue"});
+    assert.equal(queued.status,200,queued.text);
     const restored=await perform(near,"archived",copied,"unarchive");
     assert.equal(restored.status,200,restored.text);
     let next;

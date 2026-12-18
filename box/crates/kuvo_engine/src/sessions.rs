@@ -425,7 +425,13 @@ fn check_was(
                 now.remove("running");
                 now.remove("sides");
             }
-            *was == now
+            // (A queue state some unreleased builds put in `was` says nothing: a waiting
+            // message refuses a delete on its own.)
+            let mut was = was.clone();
+            if let Some(was) = was.as_object_mut() {
+                was.remove("queue");
+            }
+            was == now
         }
         None => {
             was.get("updated") == session.time.updated.map(|at| json!(at)).as_ref()
