@@ -83,6 +83,11 @@ impl Candidate {
     pub fn engine(&self) -> &str {
         self.signed.engine()
     }
+
+    /// The version a computer runs, confirmed, before it takes this release (box/2); none for box/1.
+    pub fn requires(&self) -> Option<&str> {
+        self.signed.requires()
+    }
     /// Private releases publish packs next to their channel manifest. Public
     /// GitHub release packs are versioned, so use the installed public channel.
     /// The manifest's name there is as for a public channel, by whether this computer is `past` 0.8.0.
