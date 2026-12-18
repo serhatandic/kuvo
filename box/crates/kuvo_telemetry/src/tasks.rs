@@ -61,6 +61,7 @@ fn save(waiting: &BTreeMap<String, (Option<Agent>, u64)>) {
 
 /// A subagent task began in child `key`. A resumed turn for the same child doesn't count again.
 pub fn started(key: &str, agent: Option<Agent>) {
+    let _writing = crate::send::writing();
     if !crate::send::sending() {
         return;
     }
@@ -83,6 +84,7 @@ pub fn started(key: &str, agent: Option<Agent>) {
 
 /// The task in child `key` ended: its duration is since the recorded start when it is known.
 pub fn finished(key: &str, agent: Option<Agent>, status: TaskStatus, fallback_duration_ms: u64) {
+    let _writing = crate::send::writing();
     if !crate::send::sending() {
         return;
     }

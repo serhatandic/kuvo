@@ -61,6 +61,7 @@ fn save(waiting: &BTreeMap<String, (RoutineKind, u64)>) {
 
 /// A routine went to `session`, `late_ms` after its time.
 pub fn started(session: &str, kind: RoutineKind, late_ms: Option<u64>) {
+    let _writing = crate::send::writing();
     if !crate::send::sending() {
         return;
     }
@@ -82,6 +83,7 @@ pub fn undelivered(kind: RoutineKind) {
 
 /// The turn a routine started in `session` ended.
 pub fn ended(session: &str, completed: bool) {
+    let _writing = crate::send::writing();
     if !crate::send::sending() {
         return;
     }
