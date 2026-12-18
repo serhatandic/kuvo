@@ -92,6 +92,14 @@ pub(crate) fn checked_report(value: &Value) -> Option<Value> {
     Some(Value::Object(checked))
 }
 
+/// Reports that name no Chief, made or deleted: what every computer shares when it starts, which
+/// isn't setup data of its own (it reports again into a setup it joins).
+pub(crate) fn traceless(reports: &Value) -> bool {
+    reports.as_object().is_some_and(|reports| {
+        reports.values().all(|report| Report::read(report).is_some_and(|read| read.evidence.is_none()))
+    })
+}
+
 /// What the main computer decides from the reports, or None while it must wait.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {

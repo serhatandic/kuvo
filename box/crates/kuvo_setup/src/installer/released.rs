@@ -194,11 +194,11 @@ fn pending_work(files: &Files) -> Result<bool, Error> {
         "run/waiting",
         "run/work-queue/queues",
     ] {
-        if files
-            .names(folder)?
-            .iter()
-            .any(|name| name.ends_with(".json") || name.ends_with(".failed"))
-        {
+        if files.names(folder)?.iter().any(|name| {
+            (name.ends_with(".json") || name.ends_with(".failed"))
+                && !(folder == "run/owned-data/edit-outbox"
+                    && crate::edits::traceless_report(files, name))
+        }) {
             return Ok(true);
         }
     }
