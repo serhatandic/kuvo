@@ -911,7 +911,7 @@ fn parent(path: &str) -> String {
 fn config_yaml(files: &mut Files, root: &str) -> Value {
     files
         .text(&join(root, "config.yaml"))
-        .and_then(|s| serde_yaml::from_str(&s).ok())
+        .and_then(|s| serde_norway::from_str(&s).ok())
         .unwrap_or_default()
 }
 fn hermes(files: &mut Files) -> Vec<BotPlan> {
