@@ -78,6 +78,17 @@ impl Conversation {
         drop(self.0.held.lock().await.take());
     }
 
+    /// Its native session, once opened.
+    pub(super) async fn native(&self) -> Option<String> {
+        self.0
+            .state
+            .lock()
+            .await
+            .get(SESSION)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+
     pub fn keeps_working(&self) -> bool {
         self.0.commands.keeps_working()
     }

@@ -9,7 +9,7 @@ use gpui::{
     div, list, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::work_queue::{Item, ItemChange};
-use kuvo_ui::{ColumnAlign, column as cell, 
+use kuvo_ui::{ColumnAlign, ColumnRowHeight, column as cell, pressable_column_row_of,
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
@@ -23,9 +23,6 @@ use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Ta
 use crate::areas::look_tint;
 use crate::time;
 
-/// A lane band's height, and a row's highlight: one each, folded or open.
-const BAND: f32 = 40.;
-const ROW: f32 = 40.;
 /// The gap above each band and each row: a row's highlight sits inset by it, as far from the band
 /// or row above as from the one below.
 const GAP: gpui::Pixels = space::S1;
@@ -145,8 +142,9 @@ impl QueueView {
     pub fn priority_mark_for_shot(&self, id: &str) -> Option<gpui::Point<gpui::Pixels>> {
         let ix = self.rows.iter().position(|row| matches!(row, Row::Item { item, depth: 0, .. } if item.id == id))?;
         let bounds = self.list.bounds_for_item(ix)?;
+        let row_height = kuvo_ui::theme::scaled(ColumnRowHeight::Tall.height());
         // (Its row starts past the list's side padding, and its mark past the row's lead.)
-        Some(gpui::point(bounds.left() + space::S6 + LEAD + px(MARK / 2.), bounds.bottom() - px(ROW / 2.)))
+        Some(gpui::point(bounds.left() + space::S6 + LEAD + px(MARK / 2.), bounds.bottom() - row_height / 2.))
     }
 
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -206,19 +204,10 @@ impl QueueView {
         let act = Act::Fold(key.clone());
         let new = Act::NewIn(key.clone());
         let add_selector = format!("group-{key}-add");
-        div()
-            .id(SharedString::from(selector.clone()))
+        pressable_column_row_of(SharedString::from(selector.clone()), ColumnRowHeight::Tall, cx)
             .debug_selector(move || selector)
             .group("lane-band")
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .h(px(BAND))
-            .px(space::S3)
-            .rounded(radius::NAV)
             .bg(c.card)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
             .child(kuvo_ui::Disclosure::new(!folded).nav().strong())
             .child(if key == DELETED { Icon::new(IconName::Trash).color(c.icon).into_any_element() } else { status_mark(&key, cx) })
@@ -364,7 +353,8 @@ impl QueueView {
         // row above where another sub-item came first, and in to 4 before what its own mark draws; on
         // down to the next where another follows.)
         let lead = LEAD + STEP * f32::from(depth);
-        let mid = px(ROW / 2.);
+        let row_height = kuvo_ui::theme::scaled(ColumnRowHeight::Tall.height());
+        let mid = row_height / 2.;
         let x = lead - STEP + px(MARK / 2.);
         let tree_line = (depth > 0).then(|| {
             // (A mark's bars reach 5.5 below its row's middle: the line meets them there, a hair
@@ -382,23 +372,16 @@ impl QueueView {
         // (A line from further up, running on through it to a sub-item further down.)
         let tree_through: Vec<_> = tree.through.iter().map(|level| {
             let x = LEAD + STEP * f32::from(*level) - STEP + px(MARK / 2.);
-            div().absolute().left(x).top(-GAP).w(px(1.)).h(px(ROW) + GAP).border_l_1().border_color(c.border)
+            div().absolute().left(x).top(-GAP).w(px(1.)).h(row_height + GAP).border_l_1().border_color(c.border)
         }).collect();
-        div()
-            .id(SharedString::from(selector.clone()))
+        pressable_column_row_of(SharedString::from(selector.clone()), ColumnRowHeight::Tall, cx)
             .group(row_group.clone())
             .debug_selector(move || selector)
             .w_full()
-            .h(px(ROW))
-            .flex()
-            .items_center()
-            .gap(space::S3)
             .relative()
             .pl(lead)
             .pr(space::S1)
-            .rounded(radius::NAV)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
+            .gap(space::S3)
             .when(hovered_shot, |d| d.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
             .children(tree_line)

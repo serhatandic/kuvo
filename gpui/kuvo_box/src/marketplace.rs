@@ -45,7 +45,7 @@ pub struct SkillImport {
 
 impl SkillImport {
     pub fn has_skills(&self) -> bool {
-        self.agents.iter().any(|agent| !agent.skills.is_empty())
+        self.agents.iter().any(|agent| !agent.skills.is_empty() || !agent.blocked.is_empty())
     }
 }
 
@@ -55,6 +55,28 @@ pub struct ImportAgent {
     pub title: String,
     #[serde(default)]
     pub skills: Vec<ImportSkill>,
+    #[serde(default)]
+    pub blocked: Vec<ImportBlocked>,
+}
+
+/// Why a skill found in another agent's folder can't be imported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportState {
+    Linked,
+    TooLarge,
+    ContainsLink,
+    Unreadable,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ImportBlocked {
+    pub name: String,
+    #[serde(default)]
+    pub state: ImportState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -87,6 +109,8 @@ pub struct ImportResult {
     pub skipped: Vec<ImportSkipped>,
     #[serde(default)]
     pub failed: Vec<ImportFailed>,
+    #[serde(default, rename = "notTried")]
+    pub not_tried: Vec<ImportSkipped>,
     #[serde(default)]
     pub problems: Vec<String>,
 }
@@ -902,10 +926,31 @@ pub struct SkillDetails {
     pub text: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Available {
     pub version: String,
     pub revision: String,
+    #[serde(default)]
+    pub files: Vec<SkillFile>,
+    #[serde(default)]
+    pub changes: Vec<SkillChange>,
+    /// A GitHub skill update's staged preview, to install those exact bytes.
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+/// One file an update adds, changes or removes, with its unified diff where it's text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SkillChange {
+    pub path: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
 }
 
 /// One of a skill's files in its editor: SKILL.md's text is the instructions; another's text is

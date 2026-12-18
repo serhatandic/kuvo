@@ -296,7 +296,9 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                         beside = confirmation::Beside::of(&rows, &id);
                     }
                     let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
-                    check_was(&given, &session, Some(confirmation::as_read(&session, &confirm, running, &beside)))?;
+                    let queue = engine.queues.archive_state(&id).await
+                        .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+                    check_was(&given, &session, Some(confirmation::as_read(&session, &confirm, running, &beside, &queue)))?;
                     if whole {
                         // (Never one at work, whatever was read.)
                         if running || beside.running {
@@ -418,12 +420,16 @@ fn check_was(
     };
     let same = match read {
         Some(mut now) => {
-            // (Its side chats, and whether any is at work, only where the client read them.)
-            if was.get("running").is_none()
-                && let Some(now) = now.as_object_mut()
-            {
-                now.remove("running");
-                now.remove("sides");
+            // (Its side chats, whether any is at work, and its queue's state, only where
+            // the client read them.)
+            if let Some(now) = now.as_object_mut() {
+                if was.get("running").is_none() {
+                    now.remove("running");
+                    now.remove("sides");
+                }
+                if was.get("queue").is_none() {
+                    now.remove("queue");
+                }
             }
             *was == now
         }
@@ -566,6 +572,36 @@ async fn change_info(
                 format!("It couldn't be {action}: {error}"),
             )
         };
+        // A message reaching a paused queue changes what archive and unarchive may act on,
+        // even though it leaves the conversation's last use alone. Hold the queue's writer
+        // permit through the write so one cannot arrive as it is decided.
+        let was_queue = given.get("was").and_then(|was| was.get("queue")).cloned();
+        let queue_guard = if matches!(change, Change::Archive) && given.contains_key("was") {
+            match was_queue {
+                Some(was_queue) => {
+                    let (permit, state) = engine
+                        .queues
+                        .archive_guard_state(&id)
+                        .await
+                        .map_err(|error| failed(&error))?;
+                    if was_queue != json!(state) {
+                        return Err(stale());
+                    }
+                    Some(permit)
+                }
+                // Older clients don't send the queue's state: keep refusing while it holds work.
+                None => Some(
+                    engine
+                        .queues
+                        .archive_guard(&id)
+                        .await
+                        .map_err(|error| failed(&error))?
+                        .ok_or_else(stale)?,
+                ),
+            }
+        } else {
+            None
+        };
         let header = if let Some((mark, descendants)) = automatic_check {
             source.prepare_archive(&id).await.map_err(|error| failed(&error))?;
             let Some(_queue) = engine.queues.archive_guard(&id).await.map_err(|error| failed(&error))?
@@ -584,6 +620,9 @@ async fn change_info(
             source.update(&id, agent_patch(patch.clone())).await.map_err(|error| failed(&error))?
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?
         };
+        // Release the queue writer as soon as the header is saved: hold_wakes and
+        // stop_if_waiting can wait for a turn to end.
+        drop(queue_guard);
         // (A rename is answered with the saved header; notes are written onto the conversation as
         // it was read.)
         // (A bot's work session archived or back: its work changed, for its clients to read again.)

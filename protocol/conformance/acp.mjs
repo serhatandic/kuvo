@@ -484,7 +484,11 @@ export function agentsOn(home, env) {
       await until(async () => {
         const rows = await agents.rows(listener, id);
         const start = rows.findIndex(row => row.type === "user" && row.text?.includes(turn.token));
-        return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
+        if (start < 0 || !rows.slice(start + 1).some(row => row.type === "idle")) return false;
+        // (The idle row is saved before the turn's header and active state settle: wait for it.)
+        const active = await request(listener, "GET", "kuvo/agents/api/session/active", undefined, headers);
+        const busy = active.json?.data?.[id];
+        return !busy || busy.turn !== "msg_" + turn.token;
       }, `The agent's held turn ${turn.token} did not finish.`, 20000);
       turns.delete(id);
     },
@@ -611,10 +615,11 @@ export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = 
     async replyForm(id, form, answers) {
       return request(listener, "POST", `${acp.route(id)}/form/${form}/reply`, { answer: answers }, headers);
     },
-    /** The box's answer to the stand-in's ask, by its method. */
-    answered: (method) => until(() => {
+    /** The box's answer to the stand-in's ask, by its method. With `after`, the answer to the ask after the first `after` asks of that method. */
+    answered: (method, after) => until(() => {
       const heard = acp.heard();
-      const asked = heard.filter((line) => line.asked?.method === method).at(-1);
+      const asks = heard.filter((line) => line.asked?.method === method);
+      const asked = after === undefined ? asks.at(-1) : asks[after];
       return asked && heard.find((line) => line.pid === asked.pid && line.answer?.id === asked.asked.id)?.answer;
     }, `The box never answered ${method}.`),
     async work() {

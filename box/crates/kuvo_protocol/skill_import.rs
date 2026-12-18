@@ -6,12 +6,16 @@ use serde_json::json;
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let state = json!({"oneOf":[
+        {"literal":"linked"},{"literal":"tooLarge"},{"literal":"containsLink"},{"literal":"unreadable"}
+    ]});
     let skill = json!({"object":{
         "id":"string","name":"string","description":"string","synced":"bool",
         "clash":"bool","alternative?":"string"
     }});
+    let blocked = json!({"object":{"name":"string","state":state}});
     let agent = json!({"object":{
-        "id":"string","title":"string","skills":{"list":skill}
+        "id":"string","title":"string","skills":{"list":skill},"blocked?":{"list":blocked}
     }});
     let scan = json!({"object":{"agents":{"list":agent}}});
     let pick = json!({"object":{"agent":"string","skill":"string","choice?":"string"}});
@@ -19,7 +23,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let skipped = json!({"object":{"agent":"string","source":"string","name":"string"}});
     let failed = json!({"object":{"agent":"string","source":"string","name":"string","reason":"string"}});
     let result = json!({"object":{
-        "copied":{"list":copied},"skipped":{"list":skipped},"failed":{"list":failed},"problems":{"list":"string"}
+        "copied":{"list":copied},"skipped":{"list":skipped},"failed":{"list":failed},"notTried?":{"list":skipped},"problems":{"list":"string"}
     }});
     answers.routes.push(serde_json::from_value::<Route>(json!({
         "route":"GET kuvo/marketplace/skill-import",

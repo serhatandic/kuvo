@@ -177,6 +177,15 @@ struct Confirm {
     calm: bool,
 }
 
+/// Counts a tab asked for whole until its answer is taken (or its ask dropped).
+struct OnTheirWay(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for OnTheirWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
@@ -274,6 +283,9 @@ pub struct SettingsView {
     sign_in: Option<Entity<SignIn>>,
     added_sign_in: Option<String>,
     sign_in_closed: Option<Subscription>,
+    /// A sign-in asked for from elsewhere (Chief's conversation): opened once Accounts is read,
+    /// while it's still the page on screen.
+    sign_in_when_read: Option<String>,
     /// A form the box asked to be filled in, as a sheet, and what it says as it ends.
     form: Option<Entity<FormSheet>>,
     form_events: Option<Subscription>,
@@ -532,6 +544,7 @@ impl SettingsView {
             sign_in: None,
             added_sign_in: None,
             sign_in_closed: None,
+            sign_in_when_read: None,
             form: None,
             form_events: None,
             vault_sheet: None,
@@ -1913,21 +1926,21 @@ impl SettingsView {
         then: impl FnOnce(&mut SettingsView, T, &mut Context<SettingsView>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if !self.live {
-            let done = work(&client);
-            then(self, done, cx);
-            self.rebuild(cx);
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| {
+        let name = name.into();
+        let live = self.live;
+        let started = crate::live::run(
+            self,
+            live,
+            cx,
+            move || work(&client),
+            move |this, done, cx| {
                 then(this, done, cx);
                 this.rebuild(cx);
-            })
-            .ok();
-        });
-        self.tasks.insert(name.into(), task);
+            },
+        );
+        if let Some(task) = started.into_task() {
+            self.tasks.insert(name, task);
+        }
     }
 
     /// Asks the computer's box what its sections are, then reads the page open (and, while
@@ -2135,13 +2148,13 @@ impl SettingsView {
         }
         let (sender, answer) = async_channel::bounded(1);
         let asked = tab.clone();
-        let on_their_way = self.tabs_asked.clone();
-        on_their_way.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.tabs_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let on_their_way = OnTheirWay(self.tabs_asked.clone());
         std::thread::spawn(move || {
             let _ = sender.send_blocking(client.settings_tab(&asked));
-            on_their_way.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         let task = cx.spawn(async move |this, cx| {
+            let _on_their_way = on_their_way;
             let Ok(read) = answer.recv().await else { return };
             this.update(cx, |this, cx| {
                 if this.pending.remove(&name) && this.pending.is_empty() {
@@ -2323,7 +2336,27 @@ impl SettingsView {
             self.form = None;
             self.form_events = None;
         }
+        let accounts = section == "accounts" && matches!(page, Reading::Ready(_));
         self.pages.insert(section, page);
+        if accounts && let Some(account) = self.sign_in_when_read.take() {
+            self.sign_in_to(&account, cx);
+        }
+    }
+
+    /// The agent `account`'s sign-in, as its row on Accounts opens it, once Accounts is read; none
+    /// where its row offers none (an agent to install first: its row says so), or while Accounts
+    /// is no longer the page on screen.
+    pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
+        if self.sign_in.is_some() || !self.place().ends_with("/accounts") {
+            return;
+        }
+        let Some(Reading::Ready(page)) = self.pages.get("accounts") else {
+            self.sign_in_when_read = Some(account.to_owned());
+            return;
+        };
+        if let Some(act @ Act::SignIn { .. }) = ["signIn", "signInAgain"].into_iter().find_map(|id| self.account_act_on(page, account, id)) {
+            self.act(act, cx);
+        }
     }
 
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {

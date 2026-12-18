@@ -220,19 +220,22 @@ describe("a client with no rules of its own", () => {
     const rows = draw.queue(waiting, running).items;
     assert.deepEqual(rows.map(row => row.id), ["msg_thinOffered"]);
     assert.deepEqual({ shownIn: rows[0].shownIn, offered: rows[0].offered }, sending);
-    // Edit, as offered on its way: opened, but the agent has it before the change is saved. The
-    // box says what to do with the change, and the message went once, as it was.
+    // Edit, as offered on its way: opened, and its message is held while the edit is open.
     const edit = await client.queueAction(session, sending.offered.menu.find(action => action.id === "edit"), "msg_thinOffered");
     assert.equal(edit.status, 200, edit.text);
+    // Saving the change puts it in its place, and it goes once, as changed.
+    const saved = await client.saveEdit(session, edit.json, "As changed");
+    assert.equal(saved.status, 200, saved.text);
     const steered = await client.queueAction(session, sending.offered.go, "msg_thinOffered");
     assert.equal(steered.status, 200, steered.text);
     await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinOffered"), "the steered message gone");
-    const late = await client.saveEdit(session, edit.json, "As changed");
+    // A change saved from the revision it opened at, once the agent has it, says what to do with it.
+    const late = await client.saveEdit(session, edit.json, "As changed again");
     assert.equal(late.status, 404, late.text);
     assert.ok(draw.unsaved(late)?.length > draw.refusal(late).length, late.text);
     codex.go("thin-offer-go");
     await turnEnded(session);
-    assert.equal(codex.sent("turn/steer").filter(each => JSON.stringify(each).includes("As first written")).length, 1);
+    assert.equal(codex.sent("turn/steer").filter(each => JSON.stringify(each).includes("As changed")).length, 1);
     // What's said of an answer the box never heard, for when it can't be asked.
     assert.ok(draw.unanswered(info.json)?.length > 0, info.text);
   });

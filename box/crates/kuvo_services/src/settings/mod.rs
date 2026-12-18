@@ -846,6 +846,7 @@ pub fn register(
             let mut peer = matches!(section, Section::Archived | Section::Computer | Section::Vault).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
+            let mut queues = (section == Section::Archived).then(|| ctx.settings.engine.queue_changes());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::Accounts | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
@@ -883,6 +884,7 @@ pub fn register(
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },
                         result = async { match &mut sessions { Some(s) => s.changed_beyond_moments().await, None => std::future::pending().await } } => if !result { sessions = None; },
+                        _ = watched(&mut queues) => {},
                     }
                 }
             }))

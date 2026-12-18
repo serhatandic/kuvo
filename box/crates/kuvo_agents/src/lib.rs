@@ -14,6 +14,7 @@ pub mod custom_subagents;
 pub mod feed;
 pub mod file_change;
 mod foreground;
+mod generate;
 pub mod hold;
 pub mod hooks;
 pub mod inbox;

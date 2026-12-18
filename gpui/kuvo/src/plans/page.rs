@@ -165,14 +165,8 @@ impl PlansView {
     /// Runs `work` against the box (off this thread in the app), then `then` with its answer.
     fn run<T: Send + 'static>(&mut self, work: impl FnOnce(&kuvo_box::BoxClient) -> kuvo_box::Result<T> + Send + 'static, then: impl FnOnce(&mut Self, kuvo_box::Result<T>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
         let (client, live) = self.client(cx);
-        if !live {
-            let done = work(&client);
-            return then(self, done, cx);
-        }
-        self.work = Some(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| then(this, done, cx)).ok();
-        }));
+        let started = crate::live::run(self, live, cx, move || work(&client), then);
+        started.keep(&mut self.work);
     }
 
     /// Continue to Payment: signed in, to checkout; else signing in first.

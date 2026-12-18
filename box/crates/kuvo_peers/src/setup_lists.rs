@@ -107,6 +107,13 @@ impl Reader {
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         self.views.changed().await
     }
+    /// A reader whose `changed()` waits for a view change published after this call, not one
+    /// this reader already missed.
+    fn watch(&self) -> Self {
+        let mut watch = self.clone();
+        watch.views.mark_unchanged();
+        watch
+    }
 
     /// The view changed, or what this computer has told the others of its agents did (which
     /// letters wait on: the view isn't told again when only that changed). Over only when the view
@@ -144,6 +151,22 @@ impl Reader {
         } else {
             list.complete.then_some(false)
         }
+    }
+}
+
+/// Waits for changes to a reader's view, keeping one receiver across waits. Cloning the reader
+/// for each wait from one that had already missed a change returned that change at once every
+/// time, spinning a wait loop.
+pub struct ChangeWatch {
+    reader: tokio::sync::Mutex<Reader>,
+}
+
+impl ChangeWatch {
+    pub fn new(reader: Reader) -> Self {
+        Self { reader: tokio::sync::Mutex::new(reader.watch()) }
+    }
+    pub async fn changed(&self) -> Result<(), watch::error::RecvError> {
+        self.reader.lock().await.changed().await
     }
 }
 
@@ -279,7 +302,7 @@ impl ResidentPeers {
         devices: Option<Devices>,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, clock, None, &[], false).await
+        Self::start_with_bridge(home, roster, relay, devices, clock, None, &[], false, false).await
     }
 
     /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
@@ -293,6 +316,7 @@ impl ResidentPeers {
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
         wait_for_notice_asks: bool,
+        wait_for_routes: bool,
     ) -> io::Result<Self> {
         kuvo_os::ssh_address::Destinations::prepare().await;
         let run = home.join("run");
@@ -323,6 +347,7 @@ impl ResidentPeers {
             change_rx,
             waiting_updates,
             clock.clone(),
+            wait_for_routes,
         ));
         Ok(Self {
             reader: Reader {
@@ -670,6 +695,7 @@ impl Resident {
         mut changes: mpsc::Receiver<Change>,
         mut waiting_updates: watch::Receiver<Arc<BTreeSet<String>>>,
         clock: Clock,
+        wait_for_routes: bool,
     ) {
         let PublishedViews {
             views: publish,
@@ -686,7 +712,7 @@ impl Resident {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut publisher = relay
             .as_ref()
-            .map(|relay| Publisher::start(relay.sender.clone(), self.run.clone(), sent_agents, clock.clone()));
+            .map(|relay| Publisher::start(relay.sender.clone(), self.run.clone(), sent_agents, clock.clone(), wait_for_routes));
         let mut grants = devices.as_ref().map_or_else(HashMap::new, Devices::grants);
         let mut legacy = devices.as_ref().map(Devices::legacy_watch);
         if let Some(legacy) = &legacy {
@@ -804,7 +830,13 @@ impl Resident {
                             }
                         }
                     },
-                    Some(Change::Dispatch(dispatcher)) => dispatch = Some(dispatcher),
+                    Some(Change::Dispatch(dispatcher)) => {
+                        let first = dispatch.is_none();
+                        dispatch = Some(dispatcher);
+                        if first && let Some(publisher) = &mut publisher {
+                            publisher.release();
+                        }
+                    }
                     Some(Change::ReachAgain(key, done)) => {
                         if !self.view.relay_connected || self.view.roster.member(&key).is_none() {
                             let _ = done.send(false);
@@ -1462,6 +1494,45 @@ mod announced_tests {
     use super::*;
 
     #[test]
+    fn a_members_version_is_the_kuvo_that_runs_not_its_apps_version() {
+        let run = tempfile::tempdir().unwrap();
+        let roster = Roster {
+            here: Some([1; 32]),
+            main: Some([1; 32]),
+            name: "Here".into(),
+            members: vec![crate::directory::Member {
+                id: None,
+                key: [7; 32],
+                address: Some([8; 16]),
+                name: "Other".into(),
+                kind: crate::session::ComputerKind::Machine,
+            }],
+        };
+        let mut view = Resident::load(run.path().to_owned(), roster, None).view;
+        let peer = view.roster.members[0].clone();
+        let told = view
+            .incoming_announcement(
+                &peer,
+                json!({"at": 1_000, "list": [], "computer": {"kuvo": "0.8.0-beta.66", "version": "0.7.9"}}),
+                1_000,
+            )
+            .expect("a newer announcement");
+        Arc::make_mut(&mut view.announced).insert(encode(&peer.key), told);
+        assert_eq!(view.member_versions(), vec![(peer.key, Some("0.8.0-beta.66"))]);
+
+        // A computer from before it said `kuvo` runs the version it names.
+        let told = view
+            .incoming_announcement(
+                &peer,
+                json!({"at": 2_000, "list": [], "computer": {"version": "0.8.0-beta.65"}}),
+                2_000,
+            )
+            .expect("a newer announcement");
+        Arc::make_mut(&mut view.announced).insert(encode(&peer.key), told);
+        assert_eq!(view.member_versions(), vec![(peer.key, Some("0.8.0-beta.65"))]);
+    }
+
+    #[test]
     fn one_computer_this_box_cant_read_leaves_the_others_bots() {
         let run = tempfile::tempdir().unwrap();
         let bot = json!({"session": "ses_one", "name": "Helper", "kind": "bot", "id": "bot_one"});
@@ -1797,6 +1868,27 @@ mod announced_tests {
         assert!(reader.changed_or_agents_told().now_or_never().is_none(), "still waiting");
         views.send_replace(Arc::new(view));
         assert!(matches!(reader.changed_or_agents_told().now_or_never(), Some(Ok(()))), "the view changed");
+    }
+
+    /// A watch made after a change waits for the next one, and each change is seen once: a
+    /// reader cloned from one that hadn't caught up returned the old change again and again,
+    /// spinning the Marketplace's check loop on every box with another computer.
+    #[tokio::test]
+    async fn a_change_watch_waits_for_changes_after_it_was_made_and_sees_each_once() {
+        use futures_util::FutureExt;
+        let run = tempfile::tempdir().unwrap();
+        let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        let (views, watched) = watch::channel(Arc::new(view.clone()));
+        let (_, agent_mail) = watch::channel(AgentMail::new());
+        let reader = Reader { views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        let mut changed = view.clone();
+        changed.relay_connected = !view.relay_connected;
+        views.send_replace(Arc::new(changed));
+        let watch = ChangeWatch::new(reader);
+        assert!(watch.changed().now_or_never().is_none(), "a watch returned a change from before it was made");
+        views.send_replace(Arc::new(view.clone()));
+        assert!(matches!(watch.changed().await, Ok(())), "the view changed");
+        assert!(watch.changed().now_or_never().is_none(), "a watch returned the same change twice");
     }
 
     /// A box just restarted, its own bots not read yet: it still says it takes your other

@@ -84,6 +84,7 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "area::ShowAccounts" => ("Going places", "Open Accounts"),
         "area::ShowQueue" => ("Going places", "Show Work Queue"),
         "area::ShowBots" => ("Going places", "Show Bots"),
+        "area::ShowChief" => ("Going places", "Show Chief"),
         "area::ShowSessions" => ("Going places", "Show Sessions"),
         "area::ShowComputers" => ("Going places", "Show Computers"),
         "area::ShowUsage" => ("Going places", "Show Insights"),

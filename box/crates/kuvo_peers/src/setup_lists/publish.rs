@@ -1,5 +1,6 @@
 //! Publishing this computer's lists to the others, and taking theirs.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
@@ -88,6 +89,7 @@ pub(super) struct Publisher {
     pub(super) ready: watch::Sender<u64>,
     pub(super) task: JoinHandle<()>,
     acknowledgements: Arc<Mutex<BTreeMap<ComputerKey, Millis>>>,
+    held: Arc<AtomicBool>,
 }
 
 impl Drop for Publisher {
@@ -97,7 +99,9 @@ impl Drop for Publisher {
 }
 
 impl Publisher {
-    pub(super) fn start(relay: relay::Sender, run: PathBuf, sent_agents: watch::Sender<AgentMail>, clock: Clock) -> Self {
+    pub(super) fn start(relay: relay::Sender, run: PathBuf, sent_agents: watch::Sender<AgentMail>, clock: Clock, held: bool) -> Self {
+        let held = Arc::new(AtomicBool::new(held));
+        let holding = held.clone();
         let pending = Arc::new(Mutex::new(None::<PendingPublication>));
         let (ready, mut changes) = watch::channel(0u64);
         let inbox = pending.clone();
@@ -115,6 +119,7 @@ impl Publisher {
                 tokio::select! {
                     changed = changes.changed() => {
                         if changed.is_err() { break; }
+                        if holding.load(Ordering::Acquire) { continue; }
                         let request = inbox.lock().unwrap().take();
                         let Some(PendingPublication { view, now, refresh }) = request else { continue; };
                         if !view.relay_connected || view.roster.members.is_empty() {
@@ -184,7 +189,12 @@ impl Publisher {
                 }
             }
         });
-        Self { pending, ready, task, acknowledgements }
+        Self { pending, ready, task, acknowledgements, held }
+    }
+
+    pub(super) fn release(&mut self) {
+        self.held.store(false, Ordering::Release);
+        self.ready.send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     pub(super) fn acknowledge(&self, key: ComputerKey, at: Millis) {

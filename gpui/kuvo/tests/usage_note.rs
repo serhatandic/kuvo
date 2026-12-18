@@ -131,7 +131,7 @@ fn app_started_times_the_workspace_and_first_sessions_draw_once(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn app_started_excludes_time_spent_with_the_list_hidden(cx: &mut TestAppContext) {
+fn app_started_is_sent_without_sessions_and_never_waits_for_its_list(cx: &mut TestAppContext) {
     let folder = folder();
     let stand_in = StandIn::at(Replies::Never, NOW);
     cx.update(|cx| kuvo::usage_note::launched(cx.background_executor().now(), cx));
@@ -139,12 +139,15 @@ fn app_started_excludes_time_spent_with_the_list_hidden(cx: &mut TestAppContext)
     cx.simulate_resize(size(px(720.), px(800.)));
     cx.run_until_parked();
     assert!(!shown(cx, "area-sidebar"));
+    assert_eq!(events(&stand_in), vec![json!({
+        "name": "app_started", "properties": { "window_ms": 0 }
+    })], "the launch is recorded on the first usable frame, without waiting for Sessions");
     home.update_in(cx, |home, _, cx| home.read_at_once(cx));
     cx.run_until_parked();
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.run_until_parked();
     assert!(shown(cx, "area-sidebar"));
-    assert!(events(&stand_in).is_empty());
+    assert_eq!(events(&stand_in).len(), 1, "once per launch, showing Sessions later adds nothing");
 }
 
 #[gpui::test]

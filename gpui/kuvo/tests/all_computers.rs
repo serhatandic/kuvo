@@ -4,6 +4,8 @@
 //! is away its rows stay, saying it's updating or when it was last seen, and don't open. The boxes
 //! are the stand-in and its peer (`devbox`); clicks go through the window.
 
+use std::time::Duration;
+
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::sidebar::Line;
 use kuvo::stand_in::{Replies, StandIn};
@@ -138,6 +140,39 @@ fn an_away_computers_conversation_shows_its_last_messages_and_a_quiet_line(cx: &
         assert_eq!(rows(view), messages);
         assert_eq!(view.composer().read(cx).note().map(|note| note.text.to_string()), None);
     });
+}
+
+#[gpui::test]
+fn an_away_conversations_line_counts_down_between_reads(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = read_again(&workspace, "ses_releases", cx);
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let live = kuvo::conversation::read_now(&client, "ses_releases").expect("read while devbox answers");
+    devbox.set_down(true);
+    stand_in.setup_away("key_devbox", NOW - 5.0 * MINUTE, false);
+    let view = read_again(&workspace, "ses_releases", cx);
+    let note = |view: &Entity<kuvo::conversation::ConversationView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.composer().read(cx).note().map(|note| note.text.to_string()))
+    };
+    assert_eq!(note(&view, cx).as_deref(), Some("devbox isn’t answering · seen 5m"));
+    // A minute on, with no new read: the line is drawn again when its words change.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(note(&view, cx).as_deref(), Some("devbox isn’t answering · seen 6m"));
+    // And the timer is scheduled for the change after that too.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(note(&view, cx).as_deref(), Some("devbox isn’t answering · seen 7m"));
+    // Back: the line goes, and its timer is dropped.
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(live), cx));
+    cx.run_until_parked();
+    assert_eq!(note(&view, cx), None);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(note(&view, cx), None);
 }
 
 /// A computer switching to a new release: its conversation's line says it's updating and when it

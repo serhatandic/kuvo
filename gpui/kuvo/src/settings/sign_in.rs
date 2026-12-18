@@ -252,20 +252,18 @@ impl SignIn {
     /// Runs `work` against the box (in the app off this thread; in tests and shots at once).
     fn run<T: Send + 'static>(&mut self, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut SignIn, T, &mut Context<SignIn>) + 'static, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        if !self.live {
-            let done = work(&client);
-            then(self, done, cx);
-            cx.notify();
-            return;
-        }
-        self.work = Some(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| {
+        let live = self.live;
+        let started = crate::live::run(
+            self,
+            live,
+            cx,
+            move || work(&client),
+            move |this, done, cx| {
                 then(this, done, cx);
                 cx.notify();
-            })
-            .ok();
-        }));
+            },
+        );
+        started.keep(&mut self.work);
     }
 
     /// Reads the ways in; with one alone, it starts at once (the Mac's).

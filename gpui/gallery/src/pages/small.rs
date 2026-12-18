@@ -4,7 +4,7 @@ use kuvo_ui::{
     QuoteChip, StatusDot, StatusMark, StyledType, Tab, TypeSize, UnderlineTabs,
     bot::{Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
-    small::{Checkbox, Chip, ChipTone, Switch, count_badge, spinner},
+    small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner},
     theme::{radius, space},
 };
 
@@ -37,7 +37,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
-            section("Status marks and quote chips", ends, cx),
+            section("Status marks, check marks and quote chips", ends, cx),
         ],
         cx,
     )
@@ -155,6 +155,14 @@ fn chips(cx: &App) -> impl IntoElement {
             .child(count_badge(12, cx))
             .child(count_badge(76, cx))
             .child(count_badge(240, cx))
+            .into_any_element(),
+        line()
+            .child(label("Filters", cx))
+            .child(FilterChip::new("f-all", "All").on(true))
+            .child(FilterChip::new("f-open", "Open").count(Some(19)).on(true))
+            .child(FilterChip::new("f-needs", "Needs you").count(Some(1)))
+            .child(FilterChip::new("f-todo", "Todo").count(Some(0)).quiet(true))
+            .child(FilterChip::new("f-done", "Done").count(Some(12)).on_click(|_, _, _| {}))
             .into_any_element(),
     ])
 }
@@ -394,11 +402,17 @@ fn tabs(cx: &App) -> impl IntoElement {
 }
 
 fn ends(cx: &mut Context<Gallery>) -> impl IntoElement + use<> {
+    let c = &cx.theme().colors;
     lines([
         line()
             .child(label("Status marks", cx))
             .child(StatusMark::done())
             .child(StatusMark::failed())
+            .into_any_element(),
+        line()
+            .child(label("Check marks", cx))
+            .child(div().flex().items_center().gap(space::S1_5).child(check_mark(true, px(16.), c.text_faint, c.surface)).child(div().text_ui(TypeSize::Small).text_color(c.text).child("Done")))
+            .child(div().flex().items_center().gap(space::S1_5).child(check_mark(false, px(16.), c.text_faint, c.surface)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("To do")))
             .into_any_element(),
         line()
             .child(label("Quote chips", cx))

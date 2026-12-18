@@ -25,12 +25,7 @@ impl Context<'_> {
         {
             return Err(bad("Couldn't hide the filled fields."));
         }
-        let (width, height) = if std::env::var("KUVO_PAPER").as_deref() == Ok("letter") {
-            (8.5, 11.0)
-        } else {
-            (8.27, 11.69)
-        };
-        let data=self.live.pipe.call_for("Page.printToPDF",json!({"printBackground":true,"preferCSSPageSize":true,"marginTop":0.5,"marginBottom":0.5,"marginLeft":0.5,"marginRight":0.5,"paperWidth":width,"paperHeight":height}),Some(&self.p.session),Duration::from_secs(60)).await;
+        let data = self.live.pipe.print(&self.p.session).await;
         let _ = self
             .run(self.live.config.script("printUnmask"), json!({}))
             .await;
