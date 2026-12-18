@@ -6,6 +6,7 @@ import type { Deps } from "./deps.ts";
 import { mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
 import { ApiError } from "./errors.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
+import { EXPORT_FORMAT, checkExportManifest, releasedBoxManifest } from "./export-manifest.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
 import type { Signedin } from "./sessions.ts";
 
@@ -253,7 +254,11 @@ export class Rentals {
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
       demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
-  async exportManifest(who: Signedin, id: string) {
+  /**
+   * The ended rental's export, checked whole: chunks-v1 (export-manifest.ts) for a box that asks for
+   * it, else as boxes released before it read it.
+   */
+  async exportManifest(who: Signedin, id: string, format: string | null): Promise<object> {
     const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
       this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
     const row = this.own(who, id);
@@ -261,9 +266,9 @@ export class Rentals {
     const provider = this.provider(row);
     if (!provider.capabilities.export || !provider.exportManifest) throw new ApiError("subscription_ended");
     if ((await provider.inspect(row.machine_id)).state !== "stopped") throw new ApiError("rental_not_stopped");
-    const manifest = await provider.exportManifest(row.machine_id);
+    const manifest = checkExportManifest(await provider.exportManifest(row.machine_id));
     if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
-    return manifest;
+    return format === EXPORT_FORMAT ? manifest : releasedBoxManifest(manifest);
   }
   /**
    * `handover`: asked by one of the owner's computers that can't take main back from this rental,

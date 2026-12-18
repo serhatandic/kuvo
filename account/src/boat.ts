@@ -6,6 +6,7 @@
 // (providers.ts) here, and nowhere else.
 import type { Db } from "./db.ts";
 import type { PlanId } from "./plans.ts";
+import { EXPORT_FORMAT, EXPORT_LIMITS, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { PLAIN_HTTPS, SETUP_SCRIPT_LIMIT, TARGET, downloadPack, manifestPack, packName, setupScript } from "../boat-template/setup-script.ts";
 import {
   ProviderError, type MachineState, type ProviderAdapter, type ProviderAlarm, type ProviderCapabilities,
@@ -162,7 +163,14 @@ export class BoatClient {
     try { await this.request("DELETE", this.path(id), undefined, { "x-ascii-confirm-delete": id }); }
     catch (error) { if (!(error instanceof BoatError) || error.status !== 404) throw error; }
   }
-  async exportManifest(id: string): Promise<unknown> {
+  /**
+   * The latest completed snapshot as the export's files: one `generation-NNNNNN.tar.zst` per
+   * generation, base first, each its chunks in order (boat: "for each snapshot in ascending
+   * generation, concat its chunks by chunkIndex and pipe through zstd -d | tar -x"). The whole chain
+   * must be there, every chunk with its size and digest, or nothing is exported. boat's inventory
+   * (a listing of the final snapshot's files) is left out: it comes with no size or digest to check.
+   */
+  async exportManifest(id: string): Promise<ExportManifest> {
     const snapshot = (await this.request("GET", `${this.path(id)}/snapshots/latest`)).snapshot;
     if (!snapshot || snapshot.sandboxId !== id || snapshot.status !== "completed" || typeof snapshot.id !== "string") throw new BoatError(409, 30);
     const manifest = await this.request("GET", `/snapshots/${encodeURIComponent(snapshot.id)}/download`);
@@ -179,18 +187,27 @@ export class BoatClient {
       }
       return parsed.toString();
     };
-    if (!Number.isSafeInteger(manifest.generation) || manifest.generation < 0 || !Array.isArray(manifest.chunks) || !manifest.chunks.length || manifest.chunks.length > 8192) throw new Error("Invalid snapshot chain");
-    let total = 0;
-    const chunks = manifest.chunks.map((chunk: any) => {
+    if (!Number.isSafeInteger(manifest.generation) || manifest.generation < 0 || manifest.generation >= EXPORT_LIMITS.entries ||
+        !Array.isArray(manifest.chunks) || !manifest.chunks.length || manifest.chunks.length > EXPORT_LIMITS.chunks) throw new Error("Invalid snapshot chain");
+    const generations: { snapshotId: string; chunks: { index: number; chunk: ExportManifest["entries"][number]["chunks"][number] }[] }[] = [];
+    for (const chunk of manifest.chunks) {
       if (!Number.isSafeInteger(chunk.generation) || chunk.generation < 0 || chunk.generation > manifest.generation ||
           !Number.isSafeInteger(chunk.chunkIndex) || chunk.chunkIndex < 0 || !Number.isSafeInteger(chunk.sizeBytes) || chunk.sizeBytes < 1 ||
           typeof chunk.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(chunk.sha256) || typeof chunk.snapshotId !== "string") throw new Error("Invalid snapshot chunk");
-      total += chunk.sizeBytes;
-      if (total > 1024 ** 4) throw new Error("Snapshot export too large");
-      return {snapshotId:chunk.snapshotId,generation:chunk.generation,chunkIndex:chunk.chunkIndex,sizeBytes:chunk.sizeBytes,sha256:chunk.sha256,signedUrl:url(chunk.signedUrl)};
+      const generation = generations[chunk.generation] ??= { snapshotId: chunk.snapshotId, chunks: [] };
+      if (generation.snapshotId !== chunk.snapshotId) throw new Error("Invalid snapshot chain");
+      generation.chunks.push({ index: chunk.chunkIndex, chunk: { size: chunk.sizeBytes, sha256: chunk.sha256, url: url(chunk.signedUrl) } });
+    }
+    // The newest generation is the snapshot asked for: a chain ending anywhere else isn't this disk.
+    if (generations[manifest.generation]?.snapshotId !== snapshot.id) throw new Error("Boat snapshot mismatch");
+    const entries = Array.from({ length: manifest.generation + 1 }, (_, number) => {
+      // Every generation from the base, each with its chunks 0, 1, 2… once: a gap is a broken chain.
+      const chunks = generations[number]?.chunks.sort((a, b) => a.index - b.index);
+      if (!chunks || chunks.some(({ index }, at) => index !== at)) throw new Error("Invalid snapshot chain");
+      const size = chunks.reduce((sum, { chunk }) => sum + chunk.size, 0);
+      return { name: `generation-${String(number).padStart(6, "0")}.tar.zst`, size, chunks: chunks.map(({ chunk }) => chunk) };
     });
-    return {type:manifest.type,sandboxId:id,snapshotId:snapshot.id,generation:manifest.generation,
-      chunks,inventory:manifest.inventory ? {signedUrl:url(manifest.inventory.signedUrl)} : null};
+    return checkExportManifest({ format: EXPORT_FORMAT, entries });
   }
   /** `GET /limits`: whether boat can start more, the wallet, and the start windows. */
   async alarms(): Promise<ProviderAlarm[]> {
@@ -281,7 +298,7 @@ export class BoatProvider implements SandboxProvider {
   sleep(machineId: string): Promise<void> { return mapped(this.client.stop(machineId)); }
   wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped(this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
   renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped(this.client.lease(machineId, ttlSeconds)); }
-  exportManifest(machineId: string): Promise<unknown> { return mapped(this.client.exportManifest(machineId)); }
+  exportManifest(machineId: string): Promise<ExportManifest> { return mapped(this.client.exportManifest(machineId)); }
   release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped(this.client.delete(machineId)); }
   alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
 }

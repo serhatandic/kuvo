@@ -1259,7 +1259,7 @@ impl Account {
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await.ok()? {
-            let limit = if tail == "/export" { 8 * 1024 * 1024 } else { 64 * 1024 };
+            let limit = if tail == EXPORT_TAIL { 8 * 1024 * 1024 } else { 64 * 1024 };
             if bytes.len() + part.len() > limit { return None; }
             bytes.extend(part);
         }
@@ -1759,12 +1759,17 @@ pub fn register(registry: &mut Registry, account: &Account) {
             if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
                 return Err(kuvo_server::Refusal::new(StatusCode::CONFLICT, "This rental is not in its export window."));
             }
-            let manifest = account.rental_call(&scope, id, "/export", None).await.ok_or_else(unavailable)?;
+            let manifest = account.rental_call(&scope, id, EXPORT_TAIL, None).await.ok_or_else(unavailable)?;
+            // (`generations`: the files it holds, named for the archives the route first had.)
             let (path, generations) = super::rental_export::download(&account.home, manifest, call.cancel).await.map_err(|_| unavailable())?;
             Ok(RouteReply::json::<200>(serde_json::from_value(json!({"path":path,"generations":generations})).map_err(|_| unavailable())?))
         }
     });
 }
+
+/// The account service's export of a rental, in the provider-neutral shape `rental_export` reads
+/// (its `MANIFEST_FORMAT`).
+pub(super) const EXPORT_TAIL: &str = "/export?format=chunks-v1";
 
 /// A plan-ended rental's export as one stream, which an app on this computer saves to the file its
 /// user picked; then what it saved, checked; and cancelling it.
@@ -1786,8 +1791,8 @@ fn register_export_file(registry: &mut Registry, account: &Account) {
             if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
                 return Err(refused(StatusCode::CONFLICT, "This rental is not in its export window."));
             }
-            let manifest = account.rental_call(&scope, &id, "/export", None).await.ok_or_else(unavailable)?;
-            let archive = super::rental_export::Archive::prepare(manifest).await.map_err(|_| unavailable())?;
+            let manifest = account.rental_call(&scope, &id, EXPORT_TAIL, None).await.ok_or_else(unavailable)?;
+            let archive = super::rental_export::Archive::prepare(manifest).map_err(|_| unavailable())?;
             let total = archive.total();
             let mut reply = RouteReply::stream::<200>("application/x-tar", account.exports.stream(reserved, archive));
             reply.headers_mut().insert(http::header::CONTENT_LENGTH, total.into());

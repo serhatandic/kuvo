@@ -465,8 +465,8 @@ words per plan (each billing's price, the line under it, the buy label and total
 that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
-the export as one tar, `Content-Length` its whole size, every chunk checked before the archive's end
-is sent; the app writes it to the file its user picked, syncs it, then says
+the export as one tar (`README.txt`, then the files the account service lists, naming no provider),
+`Content-Length` its whole size, every chunk checked before the archive's end is sent; the app writes it to the file its user picked, syncs it, then says
 `POST …/export/saved {bytes, path}`, and the box says `saved` (verified) or `failed`.
 `DELETE kuvo/account/rentals/:id/export` cancels it. Progress is the row's `sandbox.export`, whatever
 page is open. A file that isn't saved whole is removed by the app: the stream can't resume.
