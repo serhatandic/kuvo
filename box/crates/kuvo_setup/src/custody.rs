@@ -38,12 +38,7 @@ pub(crate) fn client(
     endpoint.set_path("/custody");
     endpoint.set_query(None);
     endpoint.set_fragment(None);
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
+    let http = http()?;
     Some(Arc::new(Client {
         setup,
         computer: identity.public.clone(),
@@ -52,6 +47,17 @@ pub(crate) fn client(
         endpoint,
         http,
     }))
+}
+
+/// (The relay sits behind a proxy that may turn away requests naming no client.)
+fn http() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .user_agent("Kuvo")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()
 }
 
 impl Client {
@@ -189,5 +195,30 @@ impl ownership::Custody for Client {
         operation: &'a str,
     ) -> ownership::CustodyFuture<'a, ()> {
         Box::pin(self.remove(peer, operation))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn it_names_itself_to_the_relay() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buffer).unwrap();
+                if n == 0 { break; }
+                request.extend_from_slice(&buffer[..n]);
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").unwrap();
+            String::from_utf8_lossy(&request).to_lowercase().lines().any(|line| line == "user-agent: kuvo")
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async { super::http().unwrap().post(url).body("{}").send().await.unwrap() });
+        assert!(server.join().unwrap(), "custody calls name their client");
     }
 }

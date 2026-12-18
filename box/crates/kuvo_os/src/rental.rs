@@ -124,39 +124,67 @@ pub fn wake_stamp() -> Option<WakeStamp> { RENTAL.get().map(|gate| gate.0.lock()
 
 /// All user programs, including detached grandchildren, must stay in the service cgroup.
 /// No private cgroup or an incomplete census is *not* evidence of idle. Only the resident and
-/// its own launchers may remain. Idle agent holders eventually close through their existing timers.
+/// Kuvo's own keeper may remain: the keeper's other children (its round's `sleep`, the periodic
+/// repair, a release guard) are its own, not work. Idle agent holders eventually close through
+/// their existing timers.
 #[cfg(target_os = "linux")]
 pub fn service_has_other_processes() -> bool {
     // The template must first establish that all user workloads (including Docker and
     // detached systemd scopes) are contained by this cgroup. Without that guarantee a
     // private-looking subtree alone is insufficient evidence that stopping is safe.
     if std::env::var("KUVO_RENTAL_CGROUP_CONFINED").as_deref() != Ok("1") { return true; }
-    use std::{collections::BTreeSet, fs, path::Path};
+    use std::{fs, path::Path};
     fn parent(pid: u32) -> Option<u32> {
         let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         status.lines().find_map(|line| line.strip_prefix("PPid:")?.trim().parse().ok())
     }
-    fn inspect(path: &Path, own: &BTreeSet<u32>) -> Option<bool> {
+    fn collect(path: &Path, pids: &mut Vec<u32>) -> Option<()> {
         for line in fs::read_to_string(path.join("cgroup.procs")).ok()?.lines() {
-            if !own.contains(&line.parse().ok()?) { return Some(true); }
+            pids.push(line.parse().ok()?);
         }
         for entry in fs::read_dir(path).ok()? {
             let entry = entry.ok()?;
-            if entry.file_type().ok()?.is_dir() && inspect(&entry.path(), own)? { return Some(true); }
+            if entry.file_type().ok()?.is_dir() { collect(&entry.path(), pids)?; }
         }
-        Some(false)
+        Some(())
     }
     let read = || -> Option<bool> {
         let membership = fs::read_to_string("/proc/self/cgroup").ok()?;
         let group = membership.lines().find_map(|line| line.strip_prefix("0::/"))?;
         if group.is_empty() || !group.split('/').all(|part| !part.is_empty() && part != "." && part != "..") { return None; }
-        let path = Path::new("/sys/fs/cgroup").join(group);
-        let mut own = BTreeSet::new();
-        let mut pid = std::process::id();
-        while pid > 1 && own.insert(pid) { pid = parent(pid)?; }
-        inspect(&path, &own)
+        let mut pids = Vec::new();
+        collect(&Path::new("/sys/fs/cgroup").join(group), &mut pids)?;
+        others_than_kuvo(std::process::id(), &pids, parent)
     };
     read().unwrap_or(true)
+}
+
+/// Whether any of `pids` (the service's processes) is someone's work rather than Kuvo's: not this
+/// resident (`own`), its keeper and the keeper's ancestors, nor anything the keeper started beside
+/// it. Anything this resident started (agents, terminals, their children) is work, and so is
+/// anything left behind under init. None where a parent can't be read.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn others_than_kuvo(own: u32, pids: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Option<bool> {
+    let mut keeper = std::collections::BTreeSet::new();
+    let mut pid = parent(own)?;
+    while pid > 1 && keeper.insert(pid) { pid = parent(pid)?; }
+    for &start in pids {
+        if start == own || keeper.contains(&start) { continue; }
+        // Up its parents: Kuvo's if it meets the keeper before this resident or init.
+        let mut pid = start;
+        let mut seen = std::collections::BTreeSet::new();
+        let kuvos = loop {
+            if !seen.insert(pid) { break false; }
+            match parent(pid) {
+                Some(up) if up == own || up <= 1 => break false,
+                Some(up) if keeper.contains(&up) => break true,
+                Some(up) => pid = up,
+                None => return None,
+            }
+        };
+        if !kuvos { return Some(true); }
+    }
+    Some(false)
 }
 #[cfg(not(target_os = "linux"))]
 pub fn service_has_other_processes() -> bool { true }
@@ -164,6 +192,26 @@ pub fn service_has_other_processes() -> bool { true }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keepers_own_processes_are_not_work() {
+        // systemd (1) › run keep (5) › kuvo-start keep (10) › this resident (20); beside it the
+        // keeper's round `sleep` (11), the periodic repair (12) and its child (13), a guard (14).
+        let parents = std::collections::BTreeMap::from([
+            (5, 1), (10, 5), (20, 10), (11, 10), (12, 10), (13, 12), (14, 10),
+            // An agent and its child; something it left running under init.
+            (21, 20), (22, 21), (30, 1),
+        ]);
+        let parent = |pid: u32| parents.get(&pid).copied();
+        let keeper = [5, 10, 20, 11, 12, 13, 14];
+        assert_eq!(others_than_kuvo(20, &keeper, parent), Some(false), "the keeper's sleep, repair and guard leave it idle");
+        for work in [21, 22, 30] {
+            let mut all = keeper.to_vec();
+            all.push(work);
+            assert_eq!(others_than_kuvo(20, &all, parent), Some(true), "{work} is work");
+        }
+        assert_eq!(others_than_kuvo(20, &[11, 99], parent), None, "a parent not read is not evidence of idle");
+    }
     #[test]
     fn continuous_idle_and_admission_share_the_fence() {
         let gate = Gate::new();

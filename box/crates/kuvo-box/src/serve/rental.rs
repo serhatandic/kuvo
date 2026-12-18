@@ -77,12 +77,7 @@ impl Guest {
             .ok()?
             .pop_if_empty()
             .extend(["v1", "rentals", &id]);
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .ok()?;
+        let http = broker_client()?;
         Some(Self {
             id,
             key,
@@ -227,6 +222,18 @@ impl Guest {
         }
         None
     }
+}
+
+/// How it reaches its broker. (The broker sits behind a proxy that may turn away requests naming
+/// no client.)
+fn broker_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .user_agent("Kuvo")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .ok()
 }
 
 pub(super) struct Runtime {
@@ -430,6 +437,29 @@ pub(super) fn start(
     })
 }
 
+/// The User-Agent `client` sends, read by a one-request loopback server (tests).
+#[cfg(test)]
+pub(super) async fn user_agent_of(client: reqwest::Client) -> Option<String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buffer).unwrap();
+            if n == 0 { break; }
+            request.extend_from_slice(&buffer[..n]);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").unwrap();
+        String::from_utf8_lossy(&request).lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("user-agent")).map(|(_, value)| value.trim().to_owned()))
+    });
+    client.post(url).body("{}").send().await.unwrap();
+    server.join().unwrap()
+}
+
 /// Runs before the template's keeper, not while a resident holds the enrollment home lock.
 pub(crate) async fn bootstrap(
     home: &kuvo_store::home::Home,
@@ -522,6 +552,11 @@ mod tests {
         let mut answer = json!({"paid": true, "mayWork": true, "paidUntil": 3_600_000u64, "serverAt": 0, "demandRevision": 1});
         answer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         answer
+    }
+
+    #[tokio::test]
+    async fn it_names_itself_to_its_broker() {
+        assert_eq!(user_agent_of(broker_client().unwrap()).await.as_deref(), Some("Kuvo"));
     }
 
     #[test]
