@@ -708,7 +708,7 @@ impl Settings {
                         // Only what the catalog says of an account: its label, version and update.
                         let said = &account["metadata"];
                         let mut metadata = json!({});
-                        for name in ["accountLabel", "accountShortName", "version"] {
+                        for name in ["accountLabel", "accountShortName", "plan", "version"] {
                             if said[name].is_string() {
                                 metadata[name] = said[name].clone();
                             }

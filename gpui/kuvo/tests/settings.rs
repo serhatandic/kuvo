@@ -884,8 +884,13 @@ fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut Te
         assert!(!shown(cx, left_out), "{left_out}");
     }
     for marked in ["row-program-claude-code", "row-program-codex-cli", "row-program-opencode-agent",
-        "row-account-engine-github-copilot", "row-account-engine-openrouter", "row-account-engine-gitlab"] {
+        "row-account-engine-gitlab"] {
         assert!(shown(cx, &format!("{marked}-mark")), "{marked}");
+    }
+    // Healthy sign-in rows lead with their own person or key glyph, not the provider's mark
+    // (the ended one above is a warning, drawn as it was).
+    for glyph in ["row-account-engine-github-copilot", "row-account-engine-openrouter"] {
+        assert!(shown(cx, &format!("{glyph}-glyph")) && !shown(cx, &format!("{glyph}-mark")), "{glyph}");
     }
     assert!(!shown(cx, "row-account-agents-claude-code-mark") && !shown(cx, "row-account-agents-claude-code-initial"));
     // Signed in, ended, never: each says so, with the box's ways.
@@ -999,6 +1004,35 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     assert!(matches!(step(&view, cx), Some(Step::Failed(_))));
     click(cx, "sign-in-back");
     assert!(shown(cx, "sign-in-search"));
+}
+
+/// A healthy sign-in row leads with a person or key glyph, says who in its name, and shows a
+/// known plan (or that it is a key) as a quiet chip. An unknown plan says nothing; unchecked and
+/// ended rows keep their warning look.
+#[gpui::test]
+fn account_rows_name_the_sign_in_and_chip_its_plan_or_key(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    // A known plan: the login is the row's name, the plan is a quiet chip (the added account
+    // keeps its label in the name).
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-agents-claude-code")).as_deref(), Some("sam@example.com"));
+    assert!(shown(cx, "row-account-agents-claude-code-glyph") && shown(cx, "row-account-agents-claude-code-chip"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-agents-claude-code@w0rk1a2b")).as_deref(), Some("sam@studio.example · Work"));
+    assert!(shown(cx, "row-account-agents-claude-code@w0rk1a2b-glyph") && shown(cx, "row-account-agents-claude-code@w0rk1a2b-chip"));
+    // An unknown plan: the login alone, a person glyph, no chip and no "Plan not checked".
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-agents-codex-cli")).as_deref(), Some("sam@example.com"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-account-agents-codex-cli")).as_deref(), Some(""));
+    assert!(shown(cx, "row-account-agents-codex-cli-glyph") && !shown(cx, "row-account-agents-codex-cli-chip"));
+    // An API-key provider: a key glyph and its chip; the key's own label stays a quiet line.
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-engine-openrouter")).as_deref(), Some("OpenRouter"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-account-engine-openrouter")).as_deref(), Some("Team key"));
+    assert!(shown(cx, "row-account-engine-openrouter-glyph") && shown(cx, "row-account-engine-openrouter-chip"));
+    // The warning state is as it was: its notice, and no account glyph or chip.
+    assert!(shown(cx, "row-account-engine-gitlab-needs-you"));
+    assert!(!shown(cx, "row-account-engine-gitlab-glyph") && !shown(cx, "row-account-engine-gitlab-chip"));
+    let page = view.read_with(cx, |view, _| view.page_words());
+    assert!(!page.contains("Plan not checked"), "{page}");
 }
 
 /// The coding agents not running on a computer (PROTOCOL.md, "The coding agents' state"): Accounts
