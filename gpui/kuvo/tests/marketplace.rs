@@ -2003,11 +2003,14 @@ fn importing_skills_shows_a_partial_failure_with_copies_and_refreshes(cx: &mut T
     click(cx, "pick-claude-accessibility-audit");
     click(cx, "source-codex");
     click(cx, "pick-codex-playwright");
+    click(cx, "source-cursor");
+    click(cx, "pick-cursor-component-tests");
     click(cx, "import-next");
-    // The copy already made is shown beside the failure.
+    // The copy already made is shown beside the failure, and the pick after it was not tried.
     assert!(shown(cx, "import-step-receipt"));
     assert!(shown(cx, "import-copied-0") && !shown(cx, "import-copied-1"));
     assert!(shown(cx, "import-not-copied-0") && shown(cx, "import-partial-failure-0"));
+    assert!(shown(cx, "import-not-tried-0"));
     click(cx, "import-dismiss");
     assert!(!shown(cx, "import-skills"));
     // The list refreshed: what was copied is in Kuvo, what failed is not.

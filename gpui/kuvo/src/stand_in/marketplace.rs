@@ -886,8 +886,9 @@ impl Market {
         let mut copied = Vec::new();
         let mut skipped = Vec::new();
         let mut failed = Vec::new();
+        let mut not_tried = Vec::new();
         let mut taken: HashSet<String> = self.skills.iter().filter_map(|skill| skill["id"].as_str().map(str::to_owned)).collect();
-        for pick in picks {
+        for (index, pick) in picks.iter().enumerate() {
             let (agent, skill_id) = (pick["agent"].as_str().unwrap_or_default(), pick["skill"].as_str().unwrap_or_default());
             let choice = pick["choice"].as_str();
             let Some(source) = import::SOURCES.iter().find(|source| source.service == agent) else {
@@ -918,6 +919,24 @@ impl Market {
             }
             if self.import_fail_on.as_deref() == Some(skill.name) {
                 failed.push(json!({ "agent": source.service, "source": source.title, "name": target, "reason": "The skill couldn’t be copied." }));
+                for later in &picks[index + 1..] {
+                    let (agent, skill_id) = (later["agent"].as_str().unwrap_or_default(), later["skill"].as_str().unwrap_or_default());
+                    let Some(source) = import::SOURCES.iter().find(|source| source.service == agent) else { continue };
+                    let Some(skill) = source.skills.iter().find(|skill| skill.name == skill_id) else { continue };
+                    let choice = later["choice"].as_str();
+                    if choice == Some("skip") {
+                        skipped.push(json!({ "agent": source.service, "source": source.title, "name": skill.name }));
+                        continue;
+                    }
+                    let exists = self.skills.iter().any(|each| each["id"] == skill.name);
+                    let clash = skill.alternative.is_some() || exists;
+                    let name = match (clash, choice) {
+                        (true, Some("keepBoth")) => skill.alternative.map(str::to_owned).unwrap_or_else(|| format!("{}-{}", skill.name, source.service)),
+                        (false, Some("keepBoth")) => format!("{}-{}", skill.name, source.service),
+                        _ => skill.name.to_owned(),
+                    };
+                    not_tried.push(json!({ "agent": source.service, "source": source.title, "name": name }));
+                }
                 break;
             }
             let text = skill_md(&target, &format!("Imported from {}.", source.title), "Instructions from the original.");
@@ -927,7 +946,7 @@ impl Market {
             }));
             copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "from": skill.name }));
         }
-        (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "problems": [] }))
+        (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "notTried": not_tried, "problems": [] }))
     }
 
     /// Its answer to `method route` (a status, a type and the bytes), or none where it isn't the

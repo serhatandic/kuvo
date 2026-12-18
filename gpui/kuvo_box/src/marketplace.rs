@@ -103,6 +103,8 @@ pub struct ImportResult {
     pub skipped: Vec<ImportSkipped>,
     #[serde(default)]
     pub failed: Vec<ImportFailed>,
+    #[serde(default, rename = "notTried")]
+    pub not_tried: Vec<ImportSkipped>,
     #[serde(default)]
     pub problems: Vec<String>,
 }

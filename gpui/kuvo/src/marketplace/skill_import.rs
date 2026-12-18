@@ -35,6 +35,7 @@ pub(super) struct ImportDialog {
     copied: Vec<ImportCopied>,
     skipped: Vec<ImportSkipped>,
     not_copied: Vec<ImportFailed>,
+    not_tried: Vec<ImportSkipped>,
 }
 
 impl ImportDialog {
@@ -49,6 +50,7 @@ impl ImportDialog {
             copied: Vec::new(),
             skipped: Vec::new(),
             not_copied: Vec::new(),
+            not_tried: Vec::new(),
         }
     }
 
@@ -426,6 +428,19 @@ fn receipt(dialog: &ImportDialog, cx: &App) -> AnyElement {
                 .end_slot(caption("Not added", cx)),
         );
     }
+    for (index, entry) in dialog.not_tried.iter().enumerate() {
+        if !first {
+            rows = rows.child(Divider::horizontal());
+        }
+        first = false;
+        rows = rows.child(
+            ListRow::new(SharedString::from(format!("import-not-tried-{index}")), entry.name.clone())
+                .spacing(RowSpacing::Dense)
+                .muted(true)
+                .start_slot(mark(&entry.agent))
+                .end_slot(caption("Not tried", cx)),
+        );
+    }
     rows.into_any_element()
 }
 
@@ -514,6 +529,7 @@ impl MarketplaceView {
                     dialog.copied = done.copied;
                     dialog.skipped = done.skipped;
                     dialog.not_copied = done.failed;
+                    dialog.not_tried = done.not_tried;
                     dialog.failed = None;
                     refresh = true;
                 }

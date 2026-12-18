@@ -636,8 +636,10 @@ impl MarketplaceService {
 
         let mut copied = Vec::new();
         let mut failed: Vec<Value> = Vec::new();
+        let mut not_tried: Vec<Value> = Vec::new();
         let mut problems: Vec<Value> = Vec::new();
-        for (kind, source, target, files) in planned {
+        let mut planned = planned.into_iter();
+        while let Some((kind, source, target, files)) = planned.next() {
             let skill = InstalledSkill {
                 name: target.clone(),
                 files,
@@ -660,6 +662,13 @@ impl MarketplaceService {
                     "name": target,
                     "reason": reason,
                 }));
+                for (kind, _source, target, _files) in planned.by_ref() {
+                    not_tried.push(json!({
+                        "agent": kind.name(),
+                        "source": kind.display_name(),
+                        "name": target,
+                    }));
+                }
                 break;
             }
             if let Some(list) = out.get("problems").and_then(Value::as_array) {
@@ -679,6 +688,7 @@ impl MarketplaceService {
                 "copied": copied,
                 "skipped": skipped,
                 "failed": failed,
+                "notTried": not_tried,
                 "problems": problems,
             }),
         )
@@ -1094,8 +1104,10 @@ mod tests {
         let long = "A".repeat(1800);
         let alpha_source = tmp.path().join("home/.cursor/skills/alpha");
         let beta_source = tmp.path().join("home/.cursor/skills/beta");
+        let gamma_source = tmp.path().join("home/.cursor/skills/gamma");
         write_skill(&alpha_source, "alpha", &long, &[]);
         write_skill(&beta_source, "beta", &long, &[]);
+        write_skill(&gamma_source, "gamma", &long, &[]);
         let alpha_pkg = local_skill(&alpha_source).unwrap();
         let beta_pkg = local_skill(&beta_source).unwrap();
         let alpha = InstalledSkill { name: "alpha".into(), files: alpha_pkg.files, origin: "folder".into(), source: None, version: None };
@@ -1151,7 +1163,11 @@ mod tests {
 
         let (status, out) = apply(
             &svc,
-            json!({ "picks": [{ "agent": "cursor", "skill": "alpha" }, { "agent": "cursor", "skill": "beta" }] }),
+            json!({ "picks": [
+                { "agent": "cursor", "skill": "alpha" },
+                { "agent": "cursor", "skill": "beta" },
+                { "agent": "cursor", "skill": "gamma" },
+            ] }),
         )
         .await;
         assert_eq!(status, 200, "{out}");
@@ -1161,12 +1177,15 @@ mod tests {
         assert_eq!(out["failed"][0]["source"], "Cursor");
         assert_eq!(out["failed"][0]["name"], "beta");
         assert!(out["failed"][0]["reason"].as_str().is_some_and(|reason| !reason.is_empty()));
+        assert_eq!(out["notTried"], json!([{ "agent": "cursor", "source": "Cursor", "name": "gamma" }]));
         assert_eq!(out["skipped"], json!([]));
         let saved = svc.installations.read().unwrap();
         assert!(saved.skills.iter().any(|skill| skill.name == "alpha"));
         assert!(!saved.skills.iter().any(|skill| skill.name == "beta"));
+        assert!(!saved.skills.iter().any(|skill| skill.name == "gamma"));
         assert!(tmp.path().join("box/config/opencode/skills/alpha/SKILL.md").is_file());
         assert!(!tmp.path().join("box/config/opencode/skills/beta").exists());
+        assert!(!tmp.path().join("box/config/opencode/skills/gamma").exists());
         drop(saved);
         assert!(encoded(&svc.installations.read().unwrap()) <= max);
     }

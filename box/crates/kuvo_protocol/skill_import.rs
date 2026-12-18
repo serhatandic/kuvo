@@ -22,7 +22,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let skipped = json!({"object":{"agent":"string","source":"string","name":"string"}});
     let failed = json!({"object":{"agent":"string","source":"string","name":"string","reason":"string"}});
     let result = json!({"object":{
-        "copied":{"list":copied},"skipped":{"list":skipped},"failed":{"list":failed},"problems":{"list":"string"}
+        "copied":{"list":copied},"skipped":{"list":skipped},"failed":{"list":failed},"notTried?":{"list":skipped},"problems":{"list":"string"}
     }});
     answers.routes.push(serde_json::from_value::<Route>(json!({
         "route":"GET kuvo/marketplace/skill-import",
