@@ -30,6 +30,12 @@ export const MAIN_HOLD = 7 * DAY;
  */
 export const HANDOVER_WAKE = 10 * MINUTE;
 export const HANDOVER_AGAIN = 30 * MINUTE;
+/**
+ * How many machines in a row may fail before joining (an error, or a setup that failed) before no
+ * more are made for that rental. Counted per run of the service: a restart, as after its settings
+ * are fixed, tries again.
+ */
+export const FAILED_MAKES = 3;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
 const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
@@ -92,6 +98,8 @@ export class Rentals {
   private readonly privateKey;
   readonly brokerKey: string;
   private readonly inFlight = new Map<string, Promise<void>>();
+  /** Machines that failed before joining, in a row, per rental, since this service started. */
+  private readonly failedMakes = new Map<string, number>();
   private readonly deps: Deps;
   private readonly providers: ProviderRegistry;
   constructor(deps: Deps) {
@@ -189,6 +197,7 @@ export class Rentals {
     if (row.joined_at !== null) return this.view(who, id);
     if (!row.invitation) throw new ApiError("invalid_request");
     this.update(id, "joined_at=?, invitation=NULL, invitation_until=NULL, phase='ready'", this.deps.clock.now());
+    this.failedMakes.delete(id);
     return this.view(who, id);
   }
   private shared(key: string): string {
@@ -435,6 +444,8 @@ export class Rentals {
       row = this.row(id);
       if (!machine) {
         if (!this.paid(row)) return;
+        // Its machines keep failing before they join: no more until the service restarts.
+        if ((this.failedMakes.get(id) ?? 0) >= FAILED_MAKES) return;
         if (row.claim_until! <= now || this.ttl(row) < body.ttl) {
           // Do not replay a stale create with changed parameters or an expired claim.
           // The label lookup above recovers any earlier committed create. Once nothing it
@@ -461,12 +472,20 @@ export class Rentals {
     const info = await provider.inspect(row.machine_id);
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
-    if (info.state === "error" || info.state === "gone") {
+    // A machine whose setup failed never claims; once joined, its setup's outcome no longer matters.
+    const failed = info.state === "error" || (info.setupFailed === true && row.joined_at === null);
+    if (failed || info.state === "gone") {
       if (row.joined_at === null) {
-        // It never joined, so nothing of anyone's is on it: make it again with a fresh claim.
-        if (info.state === "error") await provider.release(row.machine_id!, "failed_init");
+        // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
+        // few times in a row at most.
+        if (failed) await provider.release(row.machine_id!, "failed_init");
+        const inRow = failed ? (this.failedMakes.get(id) ?? 0) + 1 : 0;
+        if (failed) this.failedMakes.set(id, inRow);
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
-        console.error(`Rental ${id}: its machine is ${info.state} before joining; making it again`);
+        const what = info.state === "error" ? "is error" : info.state === "gone" ? "is gone" : "failed its setup";
+        console.error(inRow >= FAILED_MAKES
+          ? `Rental ${id}: its machine ${what} before joining, ${inRow} in a row; no more are made until the service restarts`
+          : `Rental ${id}: its machine ${what} before joining; making it again`);
       } else {
         // A joined computer's disk is never silently replaced by a blank one.
         console.error(`Rental ${id}: its machine is ${info.state}; it needs a look`);

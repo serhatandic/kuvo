@@ -119,7 +119,8 @@ export class FakeBoat {
       if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
       // What the guest reads from its file, kept as `env` for the scenarios.
       const env = Object.fromEntries(body.files[0].content.trim().split("\n").map((line: string) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-      const machine = { id, state: "provisioning", ...body, env };
+      // A setup script (INTERIM, BOAT_SETUP_*) runs in the background once the machine is up; a scenario sets how it ends.
+      const machine = { id, state: "provisioning", ...body, env, setupStatus: body.setupScript === undefined ? null : "running" };
       this.machines.set(id, machine);
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
       return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });

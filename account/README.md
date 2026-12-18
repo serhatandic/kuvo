@@ -537,6 +537,13 @@ the pack from `BOAT_SETUP_PACK_URL` as `kuvo` (User-Agent `Kuvo`), checks its SH
 before installing anything from it, and then starts Kuvo's service, which claims the rental as
 usual. The claim still goes only in boat's file; the script holds nothing of one rental.
 
+boat keeps a machine whose script failed and calls it ready (`setupStatus: "failed"`, with
+`setupError`), but it will never claim. So the service deletes it and makes another with a fresh
+claim, as it does for a machine in error before joining, at most three in a row for a rental
+(`FAILED_MAKES` in `src/rentals.ts`); after that it makes none until the service restarts, and
+the log says so. Both apt lines wait up to ten minutes for apt's lock (Ubuntu's own updates at
+first boot) and retry a mirror's file.
+
 The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
 `GET /v1/rental-pack/<name>.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
 access log, cached for good, at most 20 open connections per address). The service never sees
@@ -554,8 +561,11 @@ not on one a builder has already installed once. To go back: build the template,
 
 1. Fetch the release from the Mac mini's private feed (`scripts/private-feed.sh`, over Tailscale):
    its `boxes.json` and its Linux pack, `packs["x86_64-unknown-linux-musl"]` in the manifest
-   (today `box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz`, 36463706 bytes). Check the pack's
-   size and `sha256sum` against the manifest.
+   (`box-<version>-x86_64-unknown-linux-musl.tar.gz`). **It must be a release built with the
+   rental's own fixes** (its idle check, the updater off on a rental, the User-Agent): an older
+   one runs on the rental and never sleeps, its keeper's own waiting counting as work, so every
+   heartbeat renews boat's lease. 0.8.0-beta.66 and earlier are too old. Check the pack's size and
+   `sha256sum` against the manifest.
 2. Put the pack, under the same name, in the edge proxy's `/opt/edge/nginx/rental-pack/`, readable
    by nginx. Install the updated `nginx/kuvo-sandbox-broker.conf` and
    `relay/nginx/01-kuvo-common.conf`; `nginx -t`; reload.
@@ -565,16 +575,17 @@ not on one a builder has already installed once. To go back: build the template,
    403; another name answers 404, and so do `/v1/rental-pack/` and `/v1/admin/overview`.
 4. In `account/.env`: no `BOAT_TEMPLATE`, and
    ```sh
-   BOAT_SETUP_PACK_URL=https://sandbox-broker.kuvo.run/v1/rental-pack/box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz
+   BOAT_SETUP_PACK_URL=https://sandbox-broker.kuvo.run/v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz
    BOAT_SETUP_PACK_SHA256=<the manifest's sha256 for that pack>
-   BOAT_SETUP_PACK_SIZE=36463706
+   BOAT_SETUP_PACK_SIZE=<the manifest's size for that pack, in bytes>
    BOAT_SETUP_RELEASE=<base64 -w0 of that same boxes.json>
    ```
    Recreate the container: the log says `rentals on (boat)` and no `Rentals are off` line (a
    mismatch between the four names what's wrong).
 5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
    for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
-   `setupError`).
+   `setupError`), and the account log names each machine made again; after three in a row the
+   rental shows "Getting ready…" with no machine until the cause is fixed and the service restarts.
 
 ### The broker host and the relay's wake
 

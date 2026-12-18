@@ -88,6 +88,10 @@ describe("template build", () => {
         assert.ok(install.split(" ").includes(name), name);
       }
       assert.ok(script.indexOf("apt-get install") < script.indexOf("useradd"), "packages before anything uses them");
+      // Ubuntu's automatic updates may hold apt's lock at first boot: both apt lines wait for it and retry a mirror.
+      const apt = script.split("\n").filter((line) => /apt-get (update|install)/.test(line));
+      assert.equal(apt.length, 2);
+      for (const line of apt) assert.match(line, / -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3( |$)/);
       // The script and the files it installs are valid shell.
       const path = join(folder, "setup.sh");
       writeFileSync(path, script);

@@ -128,8 +128,10 @@ cd /
 . /etc/os-release
 echo "template base: \${PRETTY_NAME:-unknown} $(uname -m)"
 [ "$(uname -m)" = "${arch}" ] || { echo "this machine isn't ${arch}" >&2; exit 1; }
-sudo DEBIAN_FRONTEND=noninteractive apt-get update -q
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ${packages.join(" ")}
+# At first boot Ubuntu's own automatic updates may hold apt's lock for a while: wait for it (up to
+# ten minutes) rather than fail, and try a mirror's file again before giving up on it.
+sudo DEBIAN_FRONTEND=noninteractive apt-get update -q -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 --no-install-recommends ${packages.join(" ")}
 # Kuvo and its agents run as \`kuvo\`: no sudo, in no admin group, and boat's \`user\` home (with
 # boat's key) closed to it.
 id kuvo > /dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash --user-group kuvo

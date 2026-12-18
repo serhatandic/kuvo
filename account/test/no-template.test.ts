@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { BoatClient, parseBoat } from "../src/boat.ts";
+import { BoatClient, BoatProvider, parseBoat } from "../src/boat.ts";
 import { FakeBoat } from "./fake-boat.ts";
 
 const NAME = "box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz";
@@ -74,8 +74,21 @@ describe("rentals without a template (interim)", () => {
     assert.match(script, /^Environment=KUVO_RENTAL_CGROUP_CONFINED=1$/m);
     assert.ok(at("sudo systemctl start kuvo-firewall.service") < start, "the outbound rules are on before Kuvo starts");
     assert.ok(at("apt-get install") < download);
+    for (const line of script.split("\n").filter((l) => /apt-get (update|install)/.test(l))) assert.match(line, / -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3( |$)/);
     // The rental's settings boat wrote stay for Kuvo's service to keep; a template build removes them.
     assert.equal(script.includes("rm -f /tmp/kuvo-rental.env"), false);
+  });
+
+  it("a machine whose setup script failed reads as such, while one still running or done doesn't", async () => {
+    const provider = new BoatProvider(new BoatClient(parseBoat(env()).config!));
+    const made = await provider.provision({ rentalId: "sbx_fails", plan: "starter", ttlSeconds: 7200, claim: "claim-fails", brokerUrl: "https://sandbox-broker.kuvo.run/", idempotencyKey: "sbx_fails.1" });
+    const machine = boat.machines.get(made.id)!;
+    machine.state = "ready";
+    assert.deepEqual(await provider.inspect(made.id), { id: made.id, state: "running" }, "running its setup");
+    machine.setupStatus = "done";
+    assert.deepEqual(await provider.inspect(made.id), { id: made.id, state: "running" });
+    machine.setupStatus = "failed"; machine.setupError = "exit 100: Could not get lock /var/lib/dpkg/lock-frontend";
+    assert.deepEqual(await provider.inspect(made.id), { id: made.id, state: "running", setupFailed: true });
   });
 
   it("with BOAT_TEMPLATE set, the template is used as before, whatever the setup settings say", async () => {

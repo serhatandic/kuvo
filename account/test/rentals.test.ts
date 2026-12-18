@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac } from "node:crypto";
 import { it } from "node:test";
+import { FAILED_MAKES } from "../src/rentals.ts";
 import { boat, buy, call, clock, creem, DAY, deliver, HOUR, MINUTE, mail, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
@@ -295,6 +296,40 @@ it("a machine that fails before joining is made again; a joined one is never rep
   const second=[...boat().machines.values()][0];
   assert.notEqual(second.id,first.id);
   assert.notEqual(second.env.KUVO_RENTAL_CLAIM,first.env.KUVO_RENTAL_CLAIM);
+});
+
+it("a machine whose setup failed before it claimed is made again, a few times in a row at most", async () => {
+  await setCapacity(2);
+  const token=await signIn("setup-fails@example.com");
+  const {sandboxId}=await buy(token,"starter");
+  const path=`/v1/rentals/${sandboxId}`;
+  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-fails"}});
+  await minuteJob();
+  const made:string[]=[];
+  for(let i=0;i<FAILED_MAKES;i++){
+    assert.equal(boat().machines.size,1,`machine ${i+1} is made`);
+    const machine=[...boat().machines.values()][0];
+    made.push(machine.id);
+    // boat keeps a machine whose setup script failed (say, on apt's lock), and calls it ready.
+    machine.state="ready";machine.setupStatus="failed";
+    await minuteJob();
+    assert.equal(boat().machines.has(machine.id),false,"the machine that will never claim is deleted");
+    assert.equal((await call("GET",path,{token})).json.phase,"getting_ready");
+    await minuteJob();
+  }
+  assert.equal(new Set(made).size,FAILED_MAKES,"each a new machine, with a fresh claim");
+  assert.equal(boat().machines.size,0,`no more after ${FAILED_MAKES} in a row`);
+  clock.advance(HOUR);await minuteJob();
+  assert.equal(boat().machines.size,0,"not later either, until the service restarts");
+  // A setup still running, or done, is left alone.
+  const other=await signIn("setup-runs@example.com");
+  const second=await buy(other,"starter");
+  await call("POST",`/v1/rentals/${second.sandboxId}/bind`,{token:other,body:{setupId:"setup-runs"}});
+  await minuteJob();
+  const running=[...boat().machines.values()][0];
+  running.state="ready";running.setupStatus="running";
+  await minuteJob();clock.advance(MINUTE);await minuteJob();
+  assert.equal(boat().machines.has(running.id),true);
 });
 
 it("a rental whose machine boat already deleted ends as deleted, in the export window too", async () => {

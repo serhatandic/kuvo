@@ -40,7 +40,11 @@ export interface BoatConfig {
  * boat's states: init, provisioning, provisioned, cloning, ready, idle, running (up), archiving
  * (stopping), archived (stopped: disk kept), error, cancelled (gone for good).
  */
-export interface Machine { id: string; state: string; labels?: Record<string, string> }
+export interface Machine {
+  id: string; state: string; labels?: Record<string, string>;
+  /** A create's setup script: pending, running, done, failed (non-zero exit, or boat lost track of it), or null without one. */
+  setupStatus?: string | null;
+}
 
 /** Where the guest's service finds its rental, written once by boat at first start (`files`). */
 export const RENTAL_ENV_FILE = "/tmp/kuvo-rental.env";
@@ -264,7 +268,11 @@ export class BoatProvider implements SandboxProvider {
     return { id: machine.id, state: machineState(machine.state) };
   }
   async inspect(machineId: string): Promise<ProviderMachine> {
-    try { return { id: machineId, state: machineState((await this.client.get(machineId)).state) }; }
+    try {
+      const machine = await this.client.get(machineId);
+      // boat keeps a machine whose setup script failed, and calls it ready (INTERIM, BOAT_SETUP_*).
+      return { id: machineId, state: machineState(machine.state), ...(machine.setupStatus === "failed" ? { setupFailed: true } : {}) };
+    }
     catch (error) {
       if (error instanceof BoatError && error.status === 404) return { id: machineId, state: "gone" };
       throw providerError(error);
