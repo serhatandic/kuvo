@@ -457,6 +457,63 @@ fn a_skill_page_says_which_computer_has_which_version(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_skill_with_a_newer_version_shows_update_on_its_row_only(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_skill_update("review-changes");
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    let update = bounds(cx, "market-update-review-changes").expect("Update on the row with a newer version");
+    let row = bounds(cx, "market-item-review-changes").expect("its row");
+    assert!(update.top() >= row.top() && update.bottom() <= row.bottom(), "Update is on its row");
+    for id in ["pr-checklist", "release", "frontend-design"] {
+        assert!(!shown(cx, &format!("market-update-{id}")), "{id} has no newer version known");
+    }
+}
+
+#[gpui::test]
+fn tapping_update_shows_the_changed_files_and_diff_then_updates_a_catalog_skill(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_skill_update("review-changes");
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    click(cx, "market-update-review-changes");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skills/review-changes").len(), 1);
+    assert!(shown(cx, "market-update-sheet") && !shown(cx, "market-skill-sheet"));
+    assert!(shown(cx, "market-update-files"));
+    assert!(shown(cx, "market-update-file-SKILL.md") && shown(cx, "market-update-file-examples/new-step.md"));
+    assert!(shown(cx, "market-update-diff") && shown(cx, "market-update-diff-lines"));
+    assert!(bodies(&stand_in, "POST", "kuvo/marketplace/skills/review-changes/add").is_empty());
+
+    click(cx, "market-update-confirm");
+    assert_eq!(
+        bodies(&stand_in, "POST", "kuvo/marketplace/skills/review-changes/add"),
+        vec![json!({ "version": "2.0.0", "revision": "rev-update-review-changes", "was": "rev-review-changes" })]
+    );
+    assert!(!shown(cx, "market-update-sheet"));
+    assert!(!shown(cx, "market-update-review-changes"), "nothing newer to offer once updated");
+}
+
+#[gpui::test]
+fn updating_a_github_skill_from_its_row_installs_the_checked_preview(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_skill_update("pr-checklist");
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    click(cx, "market-update-pr-checklist");
+    assert!(shown(cx, "market-update-sheet"));
+    assert!(shown(cx, "market-update-file-SKILL.md") && shown(cx, "market-update-diff-lines"));
+    assert!(bodies(&stand_in, "POST", "kuvo/marketplace/skills/install").is_empty());
+
+    click(cx, "market-update-confirm");
+    assert_eq!(
+        bodies(&stand_in, "POST", "kuvo/marketplace/skills/install"),
+        vec![json!({ "preview": "preview-update-pr-checklist", "was": "rev-pr-checklist" })]
+    );
+    assert!(!shown(cx, "market-update-sheet"));
+    assert!(!shown(cx, "market-update-pr-checklist"));
+}
+
+#[gpui::test]
 fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, Sample::InUse);
     stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
