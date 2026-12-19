@@ -782,8 +782,8 @@ impl SignIn {
                     .cursor_pointer()
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .child(kuvo_ui::Disclosure::new(open).nav().strong())
                     .child("Other ways to sign in")
+                    .child(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.others = !this.others;
                         cx.notify();

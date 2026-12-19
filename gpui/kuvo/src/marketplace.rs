@@ -2650,8 +2650,8 @@ impl MarketplaceView {
                     cx.notify();
                 }
             }))
-            .child(kuvo_ui::Disclosure::new(advanced))
-            .child("Advanced");
+            .child("Advanced")
+            .child(kuvo_ui::Disclosure::new(advanced).vertical());
         let mut folded = div().flex().flex_col().gap(space::S3).child(toggle);
         let keyed = sheet.host.is_some() && (pasted || sheet.chosen.is_some() || header_problem.is_some());
         if advanced {

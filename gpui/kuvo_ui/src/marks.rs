@@ -256,9 +256,11 @@ impl RenderOnce for Meter {
 
 /// The disclosure chevron: › while what it opens is folded, ⌄ while it's open.
 ///
-/// A mark, not a button: the whole row or header it leads is what's clicked, so it has no hover or
-/// focus of its own. [`Self::vertical`] is for a control that opens a list under it (⌄, then ⌃);
-/// [`Self::opens_up`] for one whose list opens above it.
+/// A mark, not a button: the whole row or header it's on is what's clicked, so it has no hover or
+/// focus of its own. A row or line that folds has it at its end, after its words, as
+/// [`Self::vertical`] (⌄, then ⌃), its title flush left ([`crate::ListRow::toggle`] draws it so);
+/// only a tree (projects in the sidebar, files) leads with it, as › and ⌄. [`Self::opens_up`] is for
+/// a control whose list opens above it.
 #[derive(IntoElement)]
 pub struct Disclosure {
     open: bool,

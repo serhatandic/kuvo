@@ -663,8 +663,8 @@ impl VaultSheet {
                         .debug_selector(|| "vault-import-failed".into())
                         .flex().items_center().gap(space::S1).cursor_pointer()
                         .text_ui(TypeSize::Body).text_color(c.warning_text)
-                        .child(kuvo_ui::Disclosure::new(open).color(c.warning_text))
                         .child(format!("{} couldn’t be added", plural(failed.len() as u64, "item", "items")))
+                        .child(kuvo_ui::Disclosure::new(open).vertical().color(c.warning_text))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Step::Imported(imported) = &mut this.step { imported.open = !imported.open; }
                             cx.notify();
@@ -705,8 +705,8 @@ impl VaultSheet {
                         .debug_selector(|| "vault-export-excluded".into())
                         .flex().items_center().gap(space::S1).cursor_pointer()
                         .text_ui(TypeSize::Body).text_color(c.text)
-                        .child(kuvo_ui::Disclosure::new(open))
                         .child(format!("{} left out", plural(exported.excluded.len() as u64, "item", "items")))
+                        .child(kuvo_ui::Disclosure::new(open).vertical())
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Step::Exported { open, .. } = &mut this.step { *open = !*open; }
                             cx.notify();

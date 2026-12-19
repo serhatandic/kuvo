@@ -63,7 +63,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::LimitSlider` with `adjustable` for a draggable limit over a measured value. `UsageTrack` is the one line a usage card draws for every limit: its name on one line, then how old an old reading is, the reset time and the reading above the strip; it shows the proposed limit during a drag. Where no limit can be set, pass a plain thin `Meter` as the strip.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
-- `Disclosure`: the chevron of something that folds.
+- `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.

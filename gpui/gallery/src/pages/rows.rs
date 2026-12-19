@@ -44,7 +44,8 @@ fn status_rows(cx: &App) -> impl IntoElement {
             .in_card(true, false))
         .child(ListRow::new("details", "Details")
             .description("macOS 27.0.1")
-            .end_slot(kuvo_ui::Disclosure::new(false).vertical().nav().strong())
+            .toggle(false)
+            .on_click(|_, _, _| {})
             .in_card(false, true))
 }
 

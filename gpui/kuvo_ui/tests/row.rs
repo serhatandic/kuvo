@@ -219,3 +219,37 @@ fn headed_card_dividers_match_the_content_of_padded_and_flush_parts(cx: &mut Tes
         assert_eq!((line.left(), line.size.width), (row.left(), row.size.width), "{selector}");
     }
 }
+
+/// A row that folds has its chevron at its end, after its end slot, and its title flush with the
+/// rows that don't fold: never a chevron before the title.
+#[gpui::test]
+fn a_folding_list_row_has_its_chevron_at_its_end(cx: &mut TestAppContext) {
+    struct Rows;
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let title = |selector: &'static str, words: &'static str| div().debug_selector(move || selector.into()).child(words);
+            div()
+                .w(px(CONTAINER_W))
+                .flex()
+                .flex_col()
+                .child(ListRow::new("plain", "").body(title("plain-title", "Items")).in_card(true, false))
+                .child(
+                    ListRow::new("folds", "")
+                        .body(title("folds-title", "2 integration tokens"))
+                        .end_slot(div().debug_selector(|| "folds-aside".into()).child("Managed in Integrations"))
+                        .toggle(false)
+                        .on_click(|_, _, _| {})
+                        .in_card(false, true),
+                )
+        }
+    }
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let (_, cx) = cx.add_window_view(|_, _| Rows);
+    cx.simulate_resize(size(px(600.), px(400.)));
+    cx.run_until_parked();
+    let (row, fold, aside) = (bounds(cx, "folds"), bounds(cx, "folds-fold"), bounds(cx, "folds-aside"));
+    assert!(fold.left() >= aside.right(), "the chevron comes after the row's end slot: fold={fold:?}, aside={aside:?}");
+    // (Only the card's padding and its 1 px edge after it.)
+    assert!(row.right() - fold.right() <= space::S5 + px(1.5), "the chevron is at the row's end: fold={fold:?}, row={row:?}");
+    assert_eq!(bounds(cx, "folds-title").left(), bounds(cx, "plain-title").left(), "its title lines up with a row that doesn't fold");
+}

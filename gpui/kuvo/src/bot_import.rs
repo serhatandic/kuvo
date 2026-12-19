@@ -1170,8 +1170,8 @@ impl BotImport {
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
                     .hover(move |s| s.text_color(c.text))
-                    .child(kuvo_ui::Disclosure::new(open).strong())
                     .child(label)
+                    .child(kuvo_ui::Disclosure::new(open).vertical().strong())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_folded(cx))),
             )
             .when(open, |d| {

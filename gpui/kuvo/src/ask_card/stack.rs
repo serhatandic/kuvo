@@ -29,7 +29,8 @@ impl AskCard {
                 .size(ButtonSize::Small)
                 .outlined()
                 .pill()
-                .icon(IconName::ChevronRight)
+                // (Folded: its ⌄ after its words, as every fold's; the open card's ⌃ folds it.)
+                .icon_after(IconName::ChevronDown)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.expanded = Some(true);
                     this.quiet_since = Some(cx.background_executor().now());

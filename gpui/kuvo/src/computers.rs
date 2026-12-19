@@ -2143,7 +2143,7 @@ impl ComputersView {
                     .selector("computer-details")
                     .when(!line.is_empty(), |row| row.description(line))
                     .in_card(first, !open)
-                    .end_slot(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
+                    .toggle(open)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.details = !this.details;
                         this.rebuild(cx);

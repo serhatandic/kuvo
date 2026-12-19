@@ -269,7 +269,7 @@ impl SettingsView {
         if !retry && !sign_in && !signed_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
             return Empty::new(SharedString::from(key.clone()), detail).selector(key).in_card(first, last).into_any_element();
         }
-        // A folded line: its chevron first, pressed whole to open or fold it.
+        // A folded line: its chevron at its end, pressed whole to open or fold it.
         let (leading, mut control, folds) = match control {
             Control::Fold { open, act } => (Leading::None, Control::None, Some((open, act))),
             control => (leading, control, None),
@@ -343,7 +343,7 @@ impl SettingsView {
             notice.trailing(div().flex().items_center().gap(space::S2).children(buttons).child(show))
         });
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
-        // A row that opens a page is pressed whole, its › at the end; a folded line, its chevron first.
+        // A row that opens a page is pressed whole, its › at the end; a folded line, its ⌄ or ⌃ there.
         let presses = match (&control, &folds) {
             (Control::Opens(act), _) => Some((act.clone(), true)),
             (_, Some((_, act))) => Some((act.clone(), false)),
@@ -392,7 +392,7 @@ impl SettingsView {
         } else if let Some(line) = line {
             drawn = drawn.description_element(line);
         }
-        // A folded line: its chevron in the gutter before it, pressed whole to open or fold it.
+        // A folded line: its chevron last at its end, pressed whole to open or fold it.
         if let Some((open, _)) = &folds {
             drawn = drawn.toggle(*open).spacing(RowSpacing::Dense);
         }
@@ -937,8 +937,8 @@ fn parts_drawn(key: &str, parts: &[Part], open: bool, expand: Act, cx: &mut Cont
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .hover(|d| d.text_color(c.text))
-            .child(kuvo_ui::Disclosure::new(open).nav().strong())
             .child("Breakdown")
+            .child(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
             .on_click(cx.listener(move |this, _, _, cx| this.act(expand.clone(), cx)));
         let list = open.then(|| {
             kuvo_ui::row::card_piece(true, true, cx)
