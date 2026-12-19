@@ -1,7 +1,7 @@
 //! A page lists names but carries only the selected file. Resolve each component
 //! from the pinned bots directory, on reads and again under the bot's edit lock.
 use super::here::BotHere;
-use kuvo_os::files::{EntryKind, PinnedDirectory, parent};
+use kuvo_os::files::{EntryKind, PinnedDirectory, parent, permission_bits};
 use kuvo_protocol::bot_page;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,13 +19,21 @@ fn topic(name: &str) -> bool {
     name.ends_with(".md") && !name.contains(['/', '\\', ':', '\0'])
 }
 
-fn read(dir: &PinnedDirectory, name: &str) -> io::Result<String> {
+#[derive(PartialEq)]
+struct MemoryFile {
+    text: String,
+    permissions: u16,
+}
+
+fn read(dir: &PinnedDirectory, name: &str) -> io::Result<MemoryFile> {
+    let file = dir.open_file(name)?;
+    let permissions = permission_bits(&file.metadata()?);
     let mut text = String::new();
-    dir.open_file(name)?.take(LIMIT as u64 + 1).read_to_string(&mut text)?;
+    file.take(LIMIT as u64 + 1).read_to_string(&mut text)?;
     if text.len() > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(text)
+    Ok(MemoryFile { text, permissions })
 }
 
 fn revision(text: &str) -> String {
@@ -77,14 +85,16 @@ pub(super) fn section(here: &BotHere, selected: Option<&str>) -> Value {
         Ok(topics) => files.extend(topics),
         Err(_) => bot_page::failed(&mut section, "Couldn’t check the memory folder."),
     }
-    let chosen = selected.or_else(|| files.first().map(String::as_str));
+    let chosen = selected
+        .filter(|&requested| files.iter().any(|file| file == requested))
+        .or_else(|| files.first().map(String::as_str));
     let mut rows = Vec::new();
     for file in &files {
         let id = if file == INDEX { "memory" } else { file.as_str() };
         let mut row = json!({"id":id,"kind":"file","title":file,"detail":"","meta":"","action":"select"});
         if chosen == Some(file.as_str()) {
             match location(&dir, file).and_then(|(sub, name)| read(sub.as_ref().unwrap_or(&dir), name)) {
-                Ok(text) => {
+                Ok(MemoryFile { text, .. }) => {
                     row["meta"] = json!(revision(&text));
                     row["detail"] = Value::String(text);
                     row["action"] = json!("edit");
@@ -98,9 +108,7 @@ pub(super) fn section(here: &BotHere, selected: Option<&str>) -> Value {
         }
         rows.push(row);
     }
-    if selected.is_some_and(|s| !files.iter().any(|f| f == s)) {
-        section["note"] = json!("That memory file is no longer available.");
-    } else if files.is_empty() && section.get("note").is_none() {
+    if files.is_empty() && section.get("note").is_none() {
         section["empty"] = json!("Nothing saved in memory yet.");
     }
     section["rows"] = Value::Array(rows);
@@ -113,6 +121,41 @@ struct Edit {
     file: String,
     revision: String,
     text: String,
+}
+
+// TextField sends LF. For mixed files, keep the endings of the unchanged
+// suffix even when lines were inserted or removed before it.
+fn restore_endings(original: &str, edited: String) -> String {
+    if !original.contains("\r\n") || edited.contains('\r') {
+        return edited;
+    }
+    let lines = original.split_inclusive('\n');
+    if lines.clone().all(|line| !line.ends_with('\n') || line.ends_with("\r\n")) {
+        return edited.replace('\n', "\r\n");
+    }
+    let (mut old_end, mut new_end) = (original.len(), edited.len());
+    for (old, new) in lines.rev().zip(edited.split_inclusive('\n').rev()) {
+        let same_text = old.strip_suffix("\r\n").zip(new.strip_suffix('\n'));
+        if old != new && !same_text.is_some_and(|(a, b)| a == b) {
+            break;
+        }
+        old_end -= old.len();
+        new_end -= new.len();
+    }
+    let mut prior = original[..old_end].split_inclusive('\n');
+    let mut result = String::with_capacity(edited.len());
+    for line in edited[..new_end].split_inclusive('\n') {
+        if let Some(text) = line.strip_suffix('\n')
+            && prior.next().is_some_and(|s| s.ends_with("\r\n"))
+        {
+            result.push_str(text);
+            result.push_str("\r\n");
+        } else {
+            result.push_str(line);
+        }
+    }
+    result.push_str(&original[old_end..]);
+    result
 }
 
 pub(super) fn save(here: &BotHere, value: Value) -> Result<(), (u16, String)> {
@@ -129,18 +172,15 @@ pub(super) fn save(here: &BotHere, value: Value) -> Result<(), (u16, String)> {
     let dir = sub.as_ref().unwrap_or(&dir);
     let current = read(dir, name).map_err(failed)?;
     let conflict = || (409, "This file changed. Copy your edits and reload the file before saving.".to_owned());
-    if revision(&current) != edit.revision {
+    if revision(&current.text) != edit.revision {
         return Err(conflict());
     }
-    // TextField uses LF internally. Keep the file's line endings on Windows too.
-    if current.contains("\r\n") && !edit.text.contains('\r') {
-        edit.text = edit.text.replace('\n', "\r\n");
-    }
+    edit.text = restore_endings(&current.text, edit.text);
     if edit.text.len() > LIMIT {
         return Err((400, "Shorten the memory file to 1 MB or less.".into()));
     }
     // An agent writing this file directly doesn't participate in the bot's edit lock.
-    dir.publish_checked(name, edit.text.as_bytes(), true, || {
+    dir.publish_checked(name, edit.text.as_bytes(), true, Some(current.permissions), || {
         if read(dir, name)? != current {
             return Err(io::ErrorKind::AlreadyExists.into());
         }

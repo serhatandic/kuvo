@@ -200,6 +200,9 @@ test("bot page memory lists files, opens one at a time and saves only that revis
   assert.deepEqual(rows.map(r=>r.title),["MEMORY.md",topic,"memory/work.md"]);
   assert.equal(rows[0].detail,"# Scout's memory\n");
   assert.equal(rows[1].detail,"");
+  const fallback=await page("memory/missing.md");
+  assert.equal(fallback.note,undefined);
+  assert.deepEqual(fallback.rows,rows);
   const selected=(await page(topic)).rows[1];
   assert.equal(selected.detail,"First\n");
   const text="Takes work from bot_lead\n";
@@ -220,9 +223,31 @@ test("bot page memory lists files, opens one at a time and saves only that revis
     assert.equal((await save(bad,rows[0].meta,"bad")).status,400,bad);
   }
   fs.renameSync(path.join(folder,"MEMORY.md"),path.join(folder,"old.md"));
-  const topics=(await page()).rows;
+  const topics=(await page("MEMORY.md")).rows;
   assert.deepEqual(topics.map(r=>r.title),[topic,"memory/work.md"]);
   assert.equal(topics[0].detail,text);
+});
+
+test("bot page memory preserves permissions and line endings when saving",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-format");
+  const file="MEMORY.md", target=path.join(folder,file);
+  const record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  for(const [original,edited,expected] of [
+    ["A\r\nB\nC\r\n","A\nedited\nC\n","A\r\nedited\nC\r\n"],
+    ["A\r\nB\nC\r\n","A\nextra\nB\nC\n","A\r\nextra\nB\nC\r\n"],
+    ["A\r\nB\nC\r\n","A\nC\n","A\r\nC\r\n"],
+    ["A\r\nB\r\nC\r\n","A\nedited\nC\n","A\r\nedited\r\nC\r\n"],
+    ["A\nB\nC\n","A\nedited\nC\n","A\nedited\nC\n"]
+  ]){
+    write(target,original);
+    if(process.platform!=="win32") fs.chmodSync(target,0o640);
+    const page=await request(record,"GET",route+"/page",undefined,headers);
+    const row=page.json.sections.find(s=>s.id==="memory").rows[0];
+    const saved=await request(record,"PATCH",route,{memory:{file,revision:row.meta,text:edited}},headers);
+    assert.equal(saved.status,200,saved.text);
+    assert.equal(fs.readFileSync(target,"utf8"),expected);
+    if(process.platform!=="win32") assert.equal(fs.statSync(target).mode & 0o777,0o640);
+  }
 });
 
 test("bot page memory refuses linked files and folders even after opening",opts,async t=>{

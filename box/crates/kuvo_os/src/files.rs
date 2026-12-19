@@ -49,7 +49,7 @@ impl PinnedDirectory {
     }
 
     pub fn publish(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
-        self.publish_checked(name, bytes, replace, || Ok(()))
+        self.publish_checked(name, bytes, replace, None, || Ok(()))
     }
 
     fn check_child(&self, name: &str) -> io::Result<()> {
@@ -204,7 +204,7 @@ mod tests {
         let dir = PinnedDirectory::open(root.path()).unwrap();
         let file = root.path().join("notes.md");
         fs::write(&file, "before").unwrap();
-        let result = dir.publish_checked("notes.md", b"mine", true, || {
+        let result = dir.publish_checked("notes.md", b"mine", true, None, || {
             fs::write(&file, "another edit")?;
             Err(io::ErrorKind::AlreadyExists.into())
         });

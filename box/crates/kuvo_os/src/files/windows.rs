@@ -694,7 +694,7 @@ impl super::PinnedDirectory {
 
     /// Recheck the target after syncing the temporary file, just before publishing.
     pub fn publish_checked(
-        &self, name: &str, bytes: &[u8], replace_existing: bool, check: impl FnOnce() -> io::Result<()>,
+        &self, name: &str, bytes: &[u8], replace_existing: bool, _permissions: Option<u16>, check: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         use std::io::Write;
         self.check_child(name)?;
