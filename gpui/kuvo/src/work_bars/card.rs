@@ -2055,7 +2055,11 @@ impl Render for ActivityCard {
                     }
                 },
                 |_, _, _, _| {},
-            ).absolute().size_full())
+            )
+            // (No taller than a line, set where the content starts: a scrolling box counts what's in
+            // it plus its own padding, so a measure as big as the card would make it scroll by
+            // that padding even with every row showing.)
+            .absolute().top(space::S1).left_0().w_full().h_0())
             .child(content)
             .into_any_element()
     }
