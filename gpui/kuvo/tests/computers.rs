@@ -75,6 +75,8 @@ fn only_this_mac_is_listed_with_a_way_to_add_a_machine(cx: &mut TestAppContext) 
     assert!(shown(cx, "computer-head-name") && shown(cx, "computer-page") && !shown(cx, "notice-away") && !shown(cx, "notice-older"));
     assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the Mac you’re on"));
     assert!(!shown(cx, "fact-system"), "Details is folded");
+    // (Its Kuvo is the one installed, never an older app's version it once said: beta.12 on beta.67.)
+    assert_eq!(said(&page, cx, "computer-details").map(|(_, line)| line), Some(format!("macOS 15.1 · Kuvo {}", kuvo::stand_in::areas::HERE_KUVO)));
     click(cx, "computer-details");
     assert_eq!(said(&page, cx, "fact-system").map(|(_, value)| value).as_deref(), Some("macOS 15.1"));
     assert!(said(&page, cx, "fact-version").is_none() && said(&page, cx, "fact-kind").is_none());
