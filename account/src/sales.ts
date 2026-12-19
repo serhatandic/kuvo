@@ -31,6 +31,8 @@ const CAPACITY = "(SELECT capacity_units FROM sales_settings WHERE id = 1)";
 const LIVE_UNITS = "(SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live')";
 const openHold = (now: string) => `state = 'open' AND expires_at > ${now}`;
 const heldUnits = (now: string) => `(SELECT COALESCE(SUM(units), 0) FROM holds WHERE ${openHold(now)})`;
+// A paid resubscription keeps its provider and skips placement. It still needs to observe the account-wide pause.
+const FAILURE_RUN = "EXISTS (SELECT 1 FROM provider_pauses WHERE kind = 'failures' AND ended_at IS NULL)";
 const PAUSED = "EXISTS (SELECT 1 FROM pauses WHERE ended_at IS NULL)";
 
 export interface SalesState {
@@ -45,8 +47,8 @@ export interface SalesState {
 }
 
 export function salesState(deps: Deps): SalesState {
-  const row = deps.db.get<{ capacity: number; live: number; held: number; paused: number }>(
-    `SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused`,
+  const row = deps.db.get<{ capacity: number; live: number; held: number; paused: number; failures: number }>(
+    `SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused, ${FAILURE_RUN} AS failures`,
     deps.clock.now(),
   );
   if (!row) throw new Error("sales_settings has no row");
@@ -56,7 +58,7 @@ export function salesState(deps: Deps): SalesState {
     heldUnits: row.held,
     freeUnits: Math.max(0, row.capacity - row.live - row.held),
     paused: row.paused === 1,
-    providersPaused: deps.providers.enabled() && PLAN_IDS.every((id) => deps.providers.place(deps.db, id) === null),
+    providersPaused: row.failures === 1 || (deps.providers.enabled() && PLAN_IDS.every((id) => deps.providers.place(deps.db, id) === null)),
   };
 }
 
@@ -97,7 +99,7 @@ const HOLD_VERDICT = `
   WITH verdict AS (
     SELECT CASE
       ${BUYER_REFUSAL}
-      WHEN ?6 IS NULL AND ${PAUSED} THEN 'sales_paused'
+      WHEN ?6 IS NULL AND (${PAUSED} OR ${FAILURE_RUN}) THEN 'sales_paused'
       WHEN ?12 = 0 THEN 'sales_paused'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
         THEN 'hold_open'

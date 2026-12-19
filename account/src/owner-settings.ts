@@ -19,9 +19,24 @@ export function initOwnerSettings(deps: Deps): void {
     openingProblem(deps) ? "off" : deps.config.creem.mode);
 }
 
-export function setPaidSales(deps: Deps, enabled: boolean): boolean {
+// A single run creates one pause per provider. Identify the run by its first open row.
+export function failureRun(deps: Deps) {
+  return deps.db.get<{ id: string; reason: string; started_at: number }>(
+    `SELECT id, reason, started_at FROM provider_pauses WHERE kind = 'failures' AND ended_at IS NULL
+     ORDER BY started_at, id LIMIT 1`);
+}
+
+export function setPaidSales(deps: Deps, enabled: boolean, seenRun: string | null): boolean {
   if (enabled && openingProblem(deps)) return false;
-  return deps.db.run("UPDATE owner_settings SET new_rentals = ? WHERE id = 1", enabled ? deps.config.creem.mode : "off") === 1;
+  return deps.db.transaction(() => {
+    // An old Turn on or Reopen form must never dismiss a new failure run.
+    if (enabled && (failureRun(deps)?.id ?? null) !== seenRun) return false;
+    if (!deps.db.run("UPDATE owner_settings SET new_rentals = ? WHERE id = 1", enabled ? deps.config.creem.mode : "off")) return false;
+    if (enabled && seenRun) {
+      deps.db.run("UPDATE provider_pauses SET ended_at = ? WHERE kind = 'failures' AND ended_at IS NULL", deps.clock.now());
+    }
+    return true;
+  });
 }
 
 /** All accounts, just the configured test owner, or nobody. */

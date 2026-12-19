@@ -6,6 +6,7 @@ import { isOwner, setPaidSales } from "./owner-settings.ts";
 import { spend } from "./rate-limits.ts";
 import { authenticate, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { normalizeEmail, startSignIn, verifySignIn } from "./signin.ts";
+import { notifyWaitlist } from "./waitlist.ts";
 import { loginPage, panel } from "./admin-pages.ts";
 
 const COOKIE = "__Secure-kuvo-owner";
@@ -72,7 +73,8 @@ export function browserSession(deps: Deps, request: Request): Signedin {
 }
 
 export async function ownerPage(deps: Deps, request: Request, url: URL, owner: Signedin): Promise<Response> {
-  const csrf = deps.hasher.hmac("csrf", owner.sessionId);
+  // A form rendered for owner-only testing must never open live sales after a restart.
+  const csrf = deps.hasher.hmac("csrf", `${owner.sessionId}:${deps.config.creem.mode}`);
   if (request.method === "GET") {
     if (url.pathname === "/admin" || url.pathname === "/admin/") return panel(deps, owner, csrf, "Overview");
     if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Rentals", url.searchParams.get("page"));
@@ -87,6 +89,8 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   }
   const enabled = fields.get("enabled");
   if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
-  if (!setPaidSales(deps, enabled === "on")) return panel(deps, owner, csrf, "Rentals", null, 409);
+  const seenRun = fields.get("failureRun");
+  if (!setPaidSales(deps, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Rentals", null, 409);
+  if (enabled === "on" && seenRun) await notifyWaitlist(deps);
   return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });
 }

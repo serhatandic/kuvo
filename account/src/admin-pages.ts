@@ -1,10 +1,10 @@
 import { DAY, iso } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { html } from "./html.ts";
-import { paidSalesOpen, openingProblem } from "./owner-settings.ts";
-import { listPauses } from "./pauses.ts";
+import { failureRun, paidSalesOpen, openingProblem } from "./owner-settings.ts";
+import { listPauses, listProviderPauses } from "./pauses.ts";
 import { PLAN_IDS, PLANS, type PlanId } from "./plans.ts";
-import { overview } from "./sales.ts";
+import { overview, salesState } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 
 // Local copies of the website's type and surface tokens. No remote assets on private pages.
@@ -50,6 +50,7 @@ td,th{padding-right:1.25rem}
 td:last-child,th:last-child{padding-right:0}
 th{border:0;font-weight:500}
 td small{display:block}
+td[data-label="Last refusal"]{white-space:normal;overflow-wrap:anywhere;min-width:8rem}
 .login{max-width:32rem;margin:9vh auto}
 .login h1{font-size:1.6rem;margin-bottom:1rem}
 input{display:block;background:var(--bg);color:inherit;border:1px solid var(--fg-2);border-radius:.5rem;padding:.7rem;width:100%;margin:.4rem 0 1rem}
@@ -113,10 +114,13 @@ function summary(deps: Deps): string {
     ${rows("Feedback received", [["Last 24 hours", feedback.day], ["Last 7 days", feedback.week], ["Last 30 days", feedback.month]], coverage)}`;
 }
 
+const refunds = { due: "Pending", done: "Refunded", nothing: "Nothing to refund", manual: "Manual review" };
+
 function rentalList(deps: Deps, page: number): string {
   const size = 50;
-  const list = deps.db.all<{ id: string; plan: PlanId; created_at: number; phase: string; grant_id: string | null }>(
-    `SELECT s.id, s.plan, s.created_at, r.phase, h.grant_id FROM rentals r
+  const list = deps.db.all<{ id: string; plan: PlanId; created_at: number; phase: string; grant_id: string | null;
+    failure: string | null; failure_detail: string | null; refund: keyof typeof refunds | null }>(
+    `SELECT s.id, s.plan, s.created_at, r.phase, h.grant_id, r.failure, r.failure_detail, r.refund FROM rentals r
       JOIN sandboxes s ON s.id = r.sandbox_id JOIN holds h ON h.id = s.hold_id
       ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`, size + 1, page * size);
   const previous = page > 0 ? `<a href="/admin/rentals?page=${page - 1}">Newer rentals</a>` : "";
@@ -126,23 +130,30 @@ function rentalList(deps: Deps, page: number): string {
     <thead><tr><th>Rental</th><th>Started (UTC)</th><th>State</th><th>Last refusal</th><th>Refund</th></tr></thead>
     <tbody>${list.slice(0, size).map(row => `<tr><td>${PLANS[row.plan].name}<small>${escape(row.id.slice(0, 12))}</small></td>
       <td data-label="Started (UTC)">${utc(row.created_at)}</td><td data-label="State">${escape(row.phase.replaceAll("_", " "))}</td>
-      <td data-label="Last refusal">Not recorded</td><td data-label="Refund">${row.grant_id ? "No payment" : "Not recorded"}</td></tr>`).join("")}</tbody></table>
+      <td data-label="Last refusal">${escape(row.failure_detail ?? row.failure?.replaceAll("_", " ") ?? "Not recorded")}</td>
+      <td data-label="Refund">${row.refund ? refunds[row.refund] : row.grant_id ? "No payment" : "Not recorded"}</td></tr>`).join("")}</tbody></table>
     ${previous || next ? `<div class="line">${previous}${next}</div>` : ""}</section>`;
 }
 
 function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): string {
-  const on = paidSalesOpen(deps, owner.accountId);
+  const run = failureRun(deps);
+  const on = !run && paidSalesOpen(deps, owner.accountId);
+  const providerPauses = listProviderPauses(deps).filter(pause => pause.endedAt === null && pause.kind !== "failures");
   const problem = openingProblem(deps);
   const pauses = listPauses(deps).filter(pause => pause.endedAt === null);
-  const test = deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout." : "";
+  const hint = problem ?? (deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout."
+    : run ? "" : "Existing rentals keep running when paid sales are off.");
   const state = on
-    ? (pauses.length ? "New paid rentals are on, but sales are paused" : "New paid rentals are on")
+    ? (pauses.length || salesState(deps).providersPaused ? "New paid rentals are on, but sales are paused" : "New paid rentals are on")
     : (deps.providers.enabled() ? "New paid rentals are off. Grants still start." : "New paid rentals are off.");
   return `<section class="summary switch"><div><h2>${state}</h2>
-    <p>${problem ?? (test || "Existing rentals keep running when paid sales are off.")}</p>
+    ${run ? `<p>Sales paused at ${utc(run.started_at)} UTC. ${escape(run.reason)}.</p>` : ""}
+    ${hint ? `<p>${hint}</p>` : ""}
+    ${providerPauses.map(pause => `<p>${escape(pause.provider)} paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}
     ${pauses.map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}</div>
     ${problem && !on ? "" : `<form method="post" action="/admin/rentals">${hidden}
-      <button name="enabled" value="${on ? "off" : "on"}">Turn ${on ? "off" : "on"} paid rentals</button></form>`}</section>
+      ${run ? `<input type="hidden" name="failureRun" value="${escape(run.id)}">` : ""}
+      <button name="enabled" value="${on ? "off" : "on"}">${run ? "Reopen" : on ? "Turn off" : "Turn on"} paid rentals</button></form>`}</section>
     ${rentalList(deps, page)}`;
 }
 

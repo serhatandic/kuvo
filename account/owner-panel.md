@@ -11,6 +11,10 @@ Keep new paid rentals **off** for the public beta. The account service starts cl
 - Keep the broker and provider environment configured for existing computers. `BOAT_LIVE` controls the provider. The switch closes new Creem checkouts, including standalone licences. An owner-issued grant still works within provider and capacity limits. Only a grant covering the entire request can start a rental while paid sales are off.
 - Back up the database before upgrading. Migration 0023 adds `owner_settings`. Earlier account builds refuse a newer SQLite user version. Use the matching backup for a rollback before taking writes. Never lower the version by hand.
 
+## Reopening after failures
+
+When paid rentals fail for two different accounts within 24 hours, the service pauses new rental sales across providers. Rentals shows the reason and start time in UTC, each recorded failure and its refund status. Confirm the cause is fixed before using **Reopen paid rentals**. This opens the switch and ends only that failure run across providers. Other pauses still apply, including separate provider refusals. A stale form cannot end a later run. The test payment restrictions still apply. The panel never requests a refund.
+
 ## Edge
 
 In the HTTPS `api.kuvo.run` server in `nginx/kuvo-account.conf`, replace the old `location /v1/admin/` with the following. Keep the existing Cloudflare-only origin, authenticated origin pulls, real-IP settings, rate zones, proxy headers and `$kuvoaccount`. Keep the HTTP-only refusal in that file too. Do not add these routes to the broker host.

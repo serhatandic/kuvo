@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 import { createService } from "../src/app.ts";
+import { checkFailureRun, openProviderPause } from "../src/pauses.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
   mail, minuteJob, pay, setCapacity, signIn, useService } from "./http.ts";
@@ -122,6 +123,16 @@ describe("owner panel", () => {
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
   });
 
+  it("a form for owner-only testing cannot open public sales after switching to live payments", async () => {
+    deps().config.creem.mode = "test";
+    deps().config.ownerTestRentals = true;
+    const { toggle } = await browser();
+    deps().config.creem.mode = "live";
+    createService(deps());
+    assert.equal((await toggle("on")).status, 404);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+  });
+
   it("shows the reason and time of an active sales pause without clearing unrelated pauses", async () => {
     const { toggle, get } = await browser();
     await admin("POST", "/pauses", { reason: "Check <capacity>" });
@@ -129,6 +140,59 @@ describe("owner panel", () => {
     const page = await get("/admin/rentals");
     assert.match(page.text, /Sales paused at 2026-12-01 09:00 UTC. Check &lt;capacity&gt;/);
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+  });
+
+  it("reopens only the failure run the owner saw, leaving other pauses and refunds alone", async () => {
+    const { toggle, get, cookie, csrf } = await browser();
+    await toggle("on");
+    await setCapacity(6);
+    for (const email of ["first@example.test", "second@example.test"]) {
+      const token = await signIn(email);
+      const { sandboxId } = await buy(token, "starter");
+      await call("POST", "/v1/rentals/" + sandboxId + "/bind", { token, body: { setupId: "setup-" + sandboxId } });
+    }
+    boat().refuseCreates = { status: 403, code: "api_key_action_forbidden", message: "private body", details: { action: "network.write" } };
+    creem().refundAnswers = ["pending"];
+    await minuteJob();
+    // One run spans every provider. A separate refusal pause also exists on boat.
+    const open = () => db().all("SELECT id FROM provider_pauses WHERE kind='failures' AND ended_at IS NULL");
+    assert.equal(open().length, 1);
+    clock.advance(1000);
+    openProviderPause(deps(), "second", "failures", "Same failure run");
+    const page = (await get("/admin/rentals")).text;
+    assert.match(page, /New paid rentals are off. Grants still start./);
+    assert.match(page, /Sales paused at 2026-12-01 09:00 UTC. Paid sandboxes couldn't be made for 2 different accounts/);
+    assert.match(page, /Reopen paid rentals/);
+    assert.match(page, /data-label="Last refusal">403 api_key_action_forbidden action=network.write/);
+    assert.match(page, /data-label="Refund">Pending/);
+    assert.match(page, /data-label="Refund">Refunded/);
+    assert.doesNotMatch(page, /private body|refund_payments|@example.test/);
+    const path = "/admin/rentals";
+    const fields = { csrf, enabled: "on", failureRun: field(page, "failureRun") };
+    assert.equal((await form(path, fields)).status, 404);
+    assert.equal((await form(path, { ...fields, csrf: "bad" }, cookie)).status, 404);
+    assert.equal((await toggle("on")).status, 409, "a pre-pause form cannot reopen");
+    deps().config.creem.mode = "test";
+    const testPage = await get(path);
+    assert.match(testPage.text, /Payments are in test mode/);
+    assert.doesNotMatch(testPage.text, /Reopen paid rentals/);
+    assert.equal((await form(path, { ...fields, csrf: field(testPage.text, "csrf") }, cookie)).status, 409);
+    assert.equal(open().length, 2);
+    deps().config.creem.mode = "live";
+    const requests = creem().calls.length;
+    assert.equal((await form(path, fields, cookie)).status, 303);
+    assert.equal(open().length, 0);
+    assert.equal(await checkFailureRun(deps()), false, "past failures cannot trip it again");
+    assert.equal(creem().calls.length, requests, "no payment or refund action");
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+    const remaining = db().get<{ id: string }>("SELECT id FROM provider_pauses WHERE kind='refused' AND ended_at IS NULL")!;
+    assert.match((await get(path)).text, /boat.*paused/i);
+    assert.equal((await admin("POST", "/pauses/" + remaining.id + "/end")).status, 200);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
+    openProviderPause(deps(), "boat", "failures", "New <incident>");
+    assert.equal((await form(path, fields, cookie)).status, 409, "a stale reopen cannot clear a later run");
+    assert.equal(open().length, 1);
+    assert.match((await get(path)).text, /New &lt;incident&gt;/);
   });
 
   it("a late checkout cannot create while closed and its event can be retried", async () => {
