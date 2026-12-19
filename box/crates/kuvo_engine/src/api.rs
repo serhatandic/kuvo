@@ -89,6 +89,18 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+fn startup_timeout() -> Refusal {
+    Refusal::new(StatusCode::GATEWAY_TIMEOUT, "OpenCode didn't answer in time. Try again.")
+}
+
+fn refusal(error: Error) -> Refusal {
+    match error {
+        Error::Status(status, message) => Refusal::new(status, message),
+        Error::Transport(error) if error.is_timeout() => startup_timeout(),
+        other => Refusal::new(StatusCode::BAD_GATEWAY, other.to_string()),
+    }
+}
+
 impl Engine {
     /// The engine's JSON answer while it runs, never started for it: what
     /// another part of the box reads of its settings.
@@ -175,20 +187,37 @@ impl Engine {
         if !self.opencode_installed() {
             return Ok(Vec::new());
         }
-        let mut answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
-        // In newer OpenCode the listener can be ready before its provider plugins.
-        // An empty integration list isn't a useful answer from an installed engine.
-        if answer["data"].as_array().is_some_and(Vec::is_empty) {
-            let until = tokio::time::Instant::now() + Duration::from_secs(3);
-            while answer["data"].as_array().is_some_and(Vec::is_empty) && tokio::time::Instant::now() < until {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
+        // Accounts shares this background read and stops waiting for it after
+        // one second. Allow for release handover (15 s) and server readiness
+        // (30 s) before starting the normal HTTP deadline. Keep the same
+        // lease while provider plugins finish loading.
+        let lease = tokio::time::timeout(Duration::from_secs(45), self.start_for_accounts())
+            .await.map_err(|_| startup_timeout())??;
+        let mut until = None;
+        loop {
+            let mut answer = self.call_raw(&lease, Method::GET, "api/integration", None, WAIT)
+                .await.map_err(refusal)?;
+            match answer["data"].take() {
+                Value::Array(accounts) if !accounts.is_empty() => return Ok(accounts),
+                Value::Array(_) => {
+                    let until = *until.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(3));
+                    if tokio::time::Instant::now() >= until { break; }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                _ => break,
             }
         }
-        match answer["data"].take() {
-            Value::Array(accounts) => Ok(accounts),
-            _ => Err(Refusal::new(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again.")),
-        }
+        Err(Refusal::new(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again."))
+    }
+
+    /// Let a slow startup finish even if this caller stops waiting. Another
+    /// request can then use the same server instead of cancelling each start.
+    async fn start_for_accounts(&self) -> Result<Lease, Refusal> {
+        let engine = self.clone();
+        let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
+        start.await.ok().flatten().ok_or_else(|| {
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Accounts and finish any update before signing in.")
+        })
     }
 
     /// COMPAT(2027-03-11): Bring a legacy auth.json key into the computer's own OpenCode. This explicit
@@ -207,11 +236,7 @@ impl Engine {
         let wait = Duration::from_secs(8);
         tokio::time::timeout(wait, async {
             let _mutation = self.turn("provider-credentials").await;
-            let engine = self.clone();
-            let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
-            let lease = start.await.ok().flatten().ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Accounts and finish any update before signing in.")
-            })?;
+            let lease = self.start_for_accounts().await?;
             let unread = || Refusal::new(
                 StatusCode::BAD_GATEWAY,
                 "OpenCode’s sign-ins couldn’t be read. Try again.",
@@ -254,13 +279,7 @@ impl Engine {
             } else {
                 None
             };
-            // Let a slow startup finish even if this request reaches its deadline.
-            // Retrying can then use the same server instead of cancelling each cold start.
-            let engine = self.clone();
-            let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
-            let lease = start.await.ok().flatten().ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Accounts and finish any update before signing in.")
-            })?;
+            let lease = self.start_for_accounts().await?;
             let key = method == Method::POST && path.starts_with("api/integration/") && path.ends_with("/connect/key");
             let mut until = None;
             loop {
@@ -274,12 +293,9 @@ impl Engine {
                         continue;
                     }
                 }
-                return answer.map_err(|error| match error {
-                    Error::Status(status, message) => Refusal::new(status, message),
-                    other => Refusal::new(StatusCode::BAD_GATEWAY, other.to_string()),
-                });
+                return answer.map_err(refusal);
             }
-        }).await.map_err(|_| Refusal::new(StatusCode::GATEWAY_TIMEOUT, "OpenCode didn't answer in time. Try again."))?
+        }).await.map_err(|_| startup_timeout())?
     }
 
     /// A page may observe an engine without starting it or renewing its idle lifetime.
@@ -404,6 +420,21 @@ mod found_key_tests {
         fn events(&self) -> mpsc::UnboundedReceiver<(String, Value)> {
             mpsc::unbounded_channel().1
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accounts_wait_for_the_cold_start_before_reporting_a_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let server = Arc::new(Starting::default());
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_opencode_server(server.clone());
+        let mut read = tokio::spawn(async move { engine.opencode_accounts().await });
+        server.entered.notified().await;
+        // The server is still within its 30-second readiness window. Accounts
+        // should still be reading, even past the normal request deadline.
+        assert!(tokio::time::timeout(Duration::from_secs(12), &mut read).await.is_err());
+        server.release.notify_one();
+        assert_eq!(read.await.unwrap().unwrap_err().status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test(start_paused = true)]
