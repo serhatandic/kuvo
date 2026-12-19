@@ -230,7 +230,12 @@ export class Rentals {
     const now = this.deps.clock.now();
     const paid = this.paid(row, now);
     // Older deadline revisions cannot undo a cancellation or reintroduce stale work.
-    if (revision === row.deadline_revision && deadline !== row.deadline) throw new ApiError("invalid_request");
+    // Only report authenticated heartbeats. Never log the payload or its proof.
+    const refuseDrain = (reason: string) => console.error(`Rental ${id} refused drained heartbeat (${reason})`);
+    if (revision === row.deadline_revision && deadline !== row.deadline) {
+      if (body.drained) refuseDrain("deadline changed without a new revision");
+      throw new ApiError("invalid_request");
+    }
     const current = revision >= row.deadline_revision;
     const due = current ? deadline : row.deadline;
     // A new demand may arrive while a provider stop is still in progress. Its generation
@@ -240,7 +245,16 @@ export class Rentals {
     const mayWork = paid && (["getting_ready","ready","starting"].includes(row.phase) || row.phase === "resuming" && row.demand === 1);
     const joined = body.joined && row.joined_at !== null && mayWork;
     const ackDemand = demandRevision === row.demand_revision && joined && !body.drained;
-    const drained = joined && body.drained && !row.demand && demandRevision === row.demand_revision && current && Math.abs(now - at) <= 30_000 && (due === null || due > now + 2 * MINUTE);
+    const refusal = !mayWork ? "work not authorized"
+      : !joined ? "membership unconfirmed"
+      : row.demand ? "demand pending"
+      : demandRevision !== row.demand_revision ? "demand revision mismatch"
+      : !current ? "stale deadline revision"
+      : Math.abs(now - at) > 30_000 ? "clock skew"
+      : due !== null && due <= now + 2 * MINUTE ? "deadline due soon"
+      : null;
+    if (body.drained && refusal) refuseDrain(refusal);
+    const drained = body.drained && refusal === null;
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
       phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main),
