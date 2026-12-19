@@ -75,6 +75,9 @@ export function plan(version, listedNames) {
   const own = [...listedNames.map(name => ({ name, from: { staged: name } })), { name: "files.txt", from: { staged: "files.txt" } }];
   const scheduled = { scheduled: names.boxes };
   const stable = isStable(version);
+  // Before the gateway, the keeper repairs from boxes.json on the version tag.
+  // It is signed at publication time, so files.txt never includes it.
+  if (kind === "before") own.push({ name: "boxes.json", from: scheduled });
   // A stable release's own tag becomes Latest: it carries what every computer reads there.
   if (stable && kind === "stone") own.push({ name: "boxes.json", from: scheduled }, { name: CURRENT_BOXES, from: scheduled });
   if (stable && kind === "after") {

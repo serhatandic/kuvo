@@ -44,7 +44,9 @@ test("a beta before 0.8.0 publishes as betas always have; no stable release come
   const beta = plan("0.8.0-beta.66", ["KuvoCode.dmg", "appcast.xml"]);
   assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json", "install.sh"]);
   assert.deepEqual(beta.channel.find(entry => entry.name === "boxes.json").from, { scheduled: "boxes.json" });
-  assert.deepEqual(names(beta.own), ["KuvoCode.dmg", "appcast.xml", "files.txt"]);
+  assert.deepEqual(names(beta.own), ["KuvoCode.dmg", "appcast.xml", "files.txt", "boxes.json"]);
+  // A computer repairing this beta needs its own signed record even after the channel moves on.
+  assert.deepEqual(beta.own.find(entry => entry.name === "boxes.json"), beta.channel.find(entry => entry.name === "boxes.json"));
   assert.equal(beta.latest, false);
   assert.throws(() => plan("0.7.9", []), /only betas/);
 });

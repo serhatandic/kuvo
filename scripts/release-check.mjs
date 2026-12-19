@@ -429,8 +429,11 @@ async function served(address, version, folder) {
     }
     for (const target of [...APP_TARGETS, MAC_APP]) if (!manifest.apps?.[target]) fault(`${channel(live.boxes)} names no app for ${target}.`);
   }
-  // Its own signed record, for repair, from 0.8.0 on: this release's, as signed.
-  if (lanes.lane !== "before") {
+  // Before 0.8.0 the version tag keeps the scheduled manifest for repair.
+  if (lanes.lane === "before") {
+    const record = await fetched(own("boxes.json"));
+    if (record && !sameBytes(record, feed)) fault(`${own("boxes.json")} differs from the channel's signed release.`);
+  } else {
     const record = files.get("boxes-release.json") ?? await fetched(own("boxes-release.json"));
     if (record) checkManifest(signed(record, keys, own("boxes-release.json")), version, address, keys, own("boxes-release.json"));
   }
