@@ -433,7 +433,10 @@ impl super::PinnedDirectory {
         Ok(())
     }
 
-    pub fn publish(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
+    /// Recheck the target after syncing the temporary file, just before publishing.
+    pub fn publish_checked(
+        &self, name: &str, bytes: &[u8], replace: bool, check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
         use std::io::{Read, Write};
         self.check_child(name)?;
@@ -447,6 +450,7 @@ impl super::PinnedDirectory {
             file.write_all(bytes)?;
             file.sync_all()?;
             self.check()?;
+            check()?;
             let flags = if replace { RenameFlags::empty() } else { RenameFlags::NOREPLACE };
             renameat_with(dir, draft.as_str(), dir, name, flags)?;
             Ok(())
