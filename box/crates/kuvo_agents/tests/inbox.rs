@@ -57,6 +57,9 @@ struct Script {
     gate: Option<Arc<Notify>>,
     /// Its thread opens (its agent started) only once this says so.
     opening: Option<Arc<Notify>>,
+    /// Its turns say their first words only once this says so, and say so back once they're
+    /// answered (saved, or kept to be).
+    words: Option<Arc<Notify>>,
     resolve: Option<bool>,
     signed_out: bool,
     fails_to_open: bool,
@@ -91,6 +94,7 @@ fn script() -> Shared {
         receipts: false,
         gate: None,
         opening: None,
+        words: None,
         resolve: None,
         signed_out: false,
         fails_to_open: false,
@@ -248,16 +252,16 @@ impl Thread for StandThread {
             };
             let (stop, stopped) = mpsc::channel(1);
             let (release, released) = oneshot::channel();
-            let mode = {
+            let (mode, words) = {
                 let mut script = script.lock().unwrap();
                 script.sink = Some(Arc::downgrade(&sink));
                 script.runs.push(text.clone());
                 script.turns.push((input.id.clone(), input.model.id.clone()));
                 script.instructions.push(input.instructions.clone());
                 script.release.push(release);
-                script.mode
+                (script.mode, script.words.clone())
             };
-            tokio::spawn(run(sink, mode, text, stopped, released));
+            tokio::spawn(run(sink, mode, text, words, stopped, released));
             let turn: Arc<dyn ActiveTurn> = Arc::new(StandTurn { script, stop });
             Ok(turn)
         })
@@ -277,6 +281,7 @@ async fn run(
     sink: Arc<dyn TurnSink>,
     mode: Mode,
     text: String,
+    words_gate: Option<Arc<Notify>>,
     mut stopped: mpsc::Receiver<()>,
     released: oneshot::Receiver<Outcome>,
 ) {
@@ -301,6 +306,9 @@ async fn run(
     let mut state = kuvo_agents::session::VendorState::new();
     state.insert("nativeID".into(), json!("stand-native"));
     let _ = sink.save_state(state).await;
+    if let Some(gate) = &words_gate {
+        gate.notified().await;
+    }
     let words = match mode {
         Mode::Replies => format!("on: {text}"),
         Mode::Works | Mode::Ignores => "working".into(),
@@ -313,6 +321,9 @@ async fn run(
             delta: words,
         }))
         .await;
+    if let Some(gate) = &words_gate {
+        gate.notify_one();
+    }
     let outcome = match mode {
         Mode::Replies => Outcome::Succeeded,
         Mode::Works => tokio::select! {
@@ -4067,4 +4078,222 @@ async fn an_automatic_summary_started_at_the_limit_is_stored_as_automatic() {
     .await
     .expect("the automatic summary never finished");
     assert_eq!(summary["reason"], "auto");
+}
+
+/// `id`'s transcript database taken by another connection, as another writer takes it, until
+/// it's dropped.
+fn hold_database(case: &Case, id: &str) -> rusqlite::Connection {
+    let file = case.root.join("agents/sessions").join(id).join("messages-v1.sqlite");
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    db
+}
+
+/// What the agent's steps in `id` say, as saved.
+async fn saved_words(case: &Case, id: &str) -> String {
+    case.rows(id)
+        .await
+        .iter()
+        .filter(|row| row["type"] == "assistant")
+        .flat_map(|row| row["content"].as_array().cloned().unwrap_or_default())
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A turn under way in a conversation of its own, its first words ("working") saved.
+async fn working(case: &mut Case, id: &str) -> String {
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create(id);
+    case.send(&id, "work", Delivery::Steer).await;
+    for _ in 0..500 {
+        if saved_words(case, &id).await == "working" {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("its first words weren't saved");
+}
+
+/// A message sent with Send Now: it stays in its line until its agent is seen to start it.
+async fn sent_now(case: &Case, id: &str) -> String {
+    let mut input = Input::new("msg_work".into(), "work".into(), vec![], Delivery::Steer);
+    input.send_now = true;
+    case.runs.prompt(id.into(), input.clone(), None).await.unwrap();
+    input.id
+}
+
+/// The agent says `words` in the turn under way, as it streams them.
+async fn says(case: &Case, words: &str) {
+    let sink = case.with(|script| script.sink.clone().and_then(|sink| sink.upgrade())).unwrap();
+    sink.event(EventEnvelope {
+        position: None,
+        delivery: kuvo_agents::session::Delivery::Live,
+        event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: words.into() },
+    })
+    .await
+    .expect("its words were refused while its database was held");
+}
+
+// Another writer holding a conversation's database for a few seconds (a client's long write)
+// ended the turn under way as unwritable, and what it said since its last save was lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_keeps_every_word_while_its_database_is_held_five_seconds() {
+    let mut case = Case::new().await;
+    let id = working(&mut case, "ses_held_words").await;
+    let held = hold_database(&case, &id);
+    let since = std::time::Instant::now();
+    let mut said = "working".to_owned();
+    for word in 0..20 {
+        let word = format!(" {word}");
+        says(&case, &word).await;
+        said.push_str(&word);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // It ends while its database is still held: its end waits too.
+    case.release(Outcome::Succeeded);
+    tokio::time::sleep(Duration::from_secs(5).saturating_sub(since.elapsed())).await;
+    assert!(case.runs.running().contains(&id), "its turn ended while its database was held");
+    assert_eq!(saved_words(&case, &id).await, "working");
+    drop(held);
+
+    case.settled(&id, 1).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    assert_eq!(saved_words(&case, &id).await, said);
+}
+
+// A Stop ends a turn waiting for its held database at once, not after the wait's thirty seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_a_turn_waiting_for_its_held_database_at_once() {
+    let mut case = Case::new().await;
+    let id = working(&mut case, "ses_held_stop").await;
+    let held = hold_database(&case, &id);
+    for _ in 0..15 {
+        says(&case, " before the stop").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(case.runs.running().contains(&id), "its turn ended while its database was held");
+
+    let stopping = std::time::Instant::now();
+    answered(case.runs.interrupt(id.clone())).await.unwrap();
+    turn_idle(&mut case.events, &id).await;
+    // (Its wait alone would have gone on for thirty seconds.)
+    assert!(stopping.elapsed() < Duration::from_secs(6), "{:?}", stopping.elapsed());
+    assert_eq!(case.with(|script| script.stops), 1);
+    // (What it said since couldn't be saved with its database held: what was saved stays.)
+    drop(held);
+    assert_eq!(saved_words(&case, &id).await, "working");
+}
+
+// The accepted start tells its line the message is in the conversation: never before its row and
+// first words are on disk, however long another holds its database.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turns_start_is_settled_only_once_it_is_saved_while_its_database_is_held() {
+    let mut case = Case::new().await;
+    let words = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.words = Some(words.clone());
+    });
+    let id = case.create("ses_held_start");
+    let turn = sent_now(&case, &id).await;
+    until("its agent", || case.runs().len() == 1).await;
+    let waits = |line: Vec<Input>| line.iter().any(|input| input.id == turn);
+    assert!(waits(case.inbox(&id).await), "settled before its agent began");
+
+    let held = hold_database(&case, &id);
+    words.notify_one();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(case.runs.running().contains(&id), "its turn ended while its database was held");
+    assert!(waits(case.inbox(&id).await), "its start was settled before it was saved");
+    drop(held);
+
+    for _ in 0..500 {
+        if !waits(case.inbox(&id).await) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!waits(case.inbox(&id).await), "its start was never settled");
+    assert_eq!(saved_words(&case, &id).await, "working");
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+}
+
+// An update while a turn's start waits for its held database: the resident's handover and its
+// agent (which an update freezes for the next resident) aren't kept waiting past their two
+// seconds each, and the start the database refused isn't settled.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_doesnt_wait_for_a_turns_held_database() {
+    let mut case = Case::new().await;
+    let words = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.words = Some(words.clone());
+    });
+    let id = case.create("ses_held_update");
+    let turn = sent_now(&case, &id).await;
+    until("its agent", || case.runs().len() == 1).await;
+    let held = hold_database(&case, &id);
+    words.notify_one();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(case.runs.running().contains(&id), "its turn ended while its database was held");
+
+    let since = std::time::Instant::now();
+    case.hands_over().await;
+    assert!(since.elapsed() < Duration::from_secs(2), "{:?}", since.elapsed());
+    // Its words, waiting for their save as the update came, are answered: an agent is frozen
+    // between two of its events.
+    let since = std::time::Instant::now();
+    answered(words.notified()).await;
+    assert!(since.elapsed() < Duration::from_secs(2), "its agent waited {:?}", since.elapsed());
+    assert!(
+        case.inbox(&id).await.iter().any(|input| input.id == turn),
+        "its start was settled before it was saved"
+    );
+    drop(held);
+}
+
+// A Stop while a turn's start waits for its held database, with more of its words already on
+// their way: each of them is kept as it comes, not tried for a second, so the turn still ends at
+// once. Its start, never saved, isn't settled: its message stays in its line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_a_turns_start_waits_for_its_held_database_ends_it_at_once() {
+    let mut case = Case::new().await;
+    let words = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.words = Some(words.clone());
+    });
+    let id = case.create("ses_held_start_stop");
+    let turn = sent_now(&case, &id).await;
+    until("its agent", || case.runs().len() == 1).await;
+    let held = hold_database(&case, &id);
+    words.notify_one();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let sink = case.with(|script| script.sink.clone().and_then(|sink| sink.upgrade())).unwrap();
+    for word in 0..10 {
+        let sink = sink.clone();
+        tokio::spawn(async move {
+            let _ = sink
+                .event(EventEnvelope {
+                    position: None,
+                    delivery: kuvo_agents::session::Delivery::Live,
+                    event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: format!(" {word}") },
+                })
+                .await;
+        });
+    }
+    drop(sink);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(case.runs.running().contains(&id), "its turn ended while its database was held");
+
+    let stopping = std::time::Instant::now();
+    answered(case.runs.interrupt(id.clone())).await.unwrap();
+    turn_idle(&mut case.events, &id).await;
+    assert!(stopping.elapsed() < Duration::from_secs(6), "{:?}", stopping.elapsed());
+    drop(held);
+    assert!(case.inbox(&id).await.iter().any(|input| input.id == turn), "its unsaved start was settled");
 }

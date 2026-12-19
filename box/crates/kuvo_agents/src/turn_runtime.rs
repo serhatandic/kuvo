@@ -7,7 +7,7 @@ use crate::{
         ActiveTurn, EventEnvelope, ModelRef, Outcome, Prompt, Steer, SteerReceipt,
         Thread, TurnEvent, TurnInput, TurnKind, TurnResult, PROCESS_CARRY_ON,
     },
-    turn_projection::{Projection, failed_result},
+    turn_projection::{Projection, Waits, failed_result},
     turn_sink::{EventWrite, ResidentSink},
 };
 use std::{
@@ -185,6 +185,8 @@ pub struct RunningTurn {
     stop: CancellationToken,
     waiting_start: Arc<AtomicBool>,
     retries: Retries,
+    /// This resident makes way for the next: its writer waits for no held database any more.
+    making_way: CancellationToken,
 }
 
 impl RunningTurn {
@@ -207,6 +209,8 @@ impl RunningTurn {
         let stop = attempt.input.start_cancel.clone();
         let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start()));
         let retries = Retries::new(watch::channel(RetryGate::default()).0);
+        let making_way = CancellationToken::new();
+        let writer = writer.waiting(Waits { stop: stop.clone(), making_way: making_way.clone() });
         tokio::spawn(run(
             attempt,
             control,
@@ -220,11 +224,13 @@ impl RunningTurn {
             boundary,
             reopen,
         ));
-        Self { state, stop, waiting_start, retries }
+        Self { state, stop, waiting_start, retries, making_way }
     }
 
-    /// This resident makes way: no process is started again for this turn here.
+    /// This resident makes way: no process is started again for this turn here, and its saves
+    /// stop waiting for a held database (the next resident takes the turn up from what's saved).
     pub(crate) fn close_retries(&self) {
+        self.making_way.cancel();
         self.retries.send_modify(|gate| gate.closed = true);
     }
 
@@ -787,6 +793,7 @@ mod tests {
             stop: CancellationToken::new(),
             waiting_start: Arc::default(),
             retries: Retries::new(watch::channel(gate).0),
+            making_way: CancellationToken::new(),
         };
         (turn, controls, publish)
     }

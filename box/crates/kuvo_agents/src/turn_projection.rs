@@ -73,15 +73,46 @@ pub(crate) struct Projection {
     unsaved: BTreeMap<String, Value>,
     progress: kuvo_store::sqlite::WalBatch,
     unsaved_since: Option<tokio::time::Instant>,
-    /// A subagent's: since when its saves have found its database held by another.
+    /// Since when its saves have found its database held by another.
     held_since: Option<tokio::time::Instant>,
+    /// A conversation's own turn, once under way: what ends its wait for a held database. Until
+    /// then (and for a turn that never runs) each save is tried once.
+    waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
+}
+
+/// What ends an own turn's wait for its database: Stop, or its resident making way for the next.
+pub(crate) struct Waits {
+    pub stop: tokio_util::sync::CancellationToken,
+    pub making_way: tokio_util::sync::CancellationToken,
+}
+
+impl Waits {
+    fn ended(&self) -> bool {
+        self.stop.is_cancelled() || self.making_way.is_cancelled()
+    }
+}
+
+/// What a write does when another holds its database.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// Its rows are kept here, told at once, and saved with a later write (`save_at`).
+    Kept,
+    /// It waits until they're saved: what's done next counts on them being on disk. Its wait
+    /// ended (`Waits`), it's tried once more, and if that's refused they're kept as `Kept` keeps
+    /// them, and it says they aren't saved.
+    Saved,
+    /// As `Saved`, for the save that settles an accepted start, which can be left unsettled: its
+    /// wait ended, it's `Kept` (what's kept goes with a later save).
+    Settling,
+    /// The turn's end, which nothing is written after: it waits until it's saved, or fails.
+    Finished,
 }
 
 /// How often a step that streams is saved, at most (each piece is told as it comes).
 pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// How long a subagent's saves wait in all for a database another holds, before its turn fails.
+/// How long a turn's saves wait in all for a database another holds, before the turn fails.
 const HELD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How soon its end, which can't go on without its save, tries again.
 const HELD_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
@@ -95,6 +126,12 @@ impl Projection {
     /// What it writes is told to `tell` as it's written: the words as they stream.
     pub(crate) fn telling(mut self, tell: Tell) -> Self {
         self.tell = Some(tell);
+        self
+    }
+
+    /// Its turn is under way: its saves wait out a held database until `waits` ends that.
+    pub(crate) fn waiting(mut self, waits: Waits) -> Self {
+        self.waits = Some(waits);
         self
     }
 
@@ -208,6 +245,7 @@ impl Projection {
             progress: Default::default(),
             unsaved_since: None,
             held_since: None,
+            waits: None,
             accepted_start: None,
         };
         let mut projection = projection;
@@ -285,7 +323,8 @@ impl Projection {
         let id = self.id();
         self.last_notice = Some(text.clone());
         self.told.push(Told::Notice(text.clone()));
-        self.write(vec![json!({
+        // (On disk before the next resident may be handed the next attempt, after it.)
+        self.write_saved(vec![json!({
             "type":"synthetic", "id": id, "text": text,
             "time":{"created":now()}, "metadata":{"kuvo":{"notice":true,"nativeAttempt":true}}
         })]).await?;
@@ -347,20 +386,8 @@ impl Projection {
             format!("{}{}", row_prefix(&self.turn), self.next)
         };
         // Save the partial attempt before the cursor checks its actual work.
-        self.write(rows).await?;
-        self.store
-            .note_seen(
-                &self.session,
-                &self.model.provider,
-                &self.turn,
-                &last,
-                result,
-                (self.replay_from > 0)
-                    .then(|| format!("{}{}", row_prefix(&self.turn), self.replay_from))
-                    .as_deref(),
-                self.began_itself,
-            )
-            .await?;
+        self.write_saved(rows).await?;
+        self.note_seen(&last, result).await?;
         if result.took_prompt {
             self.settle_start().await;
         }
@@ -412,18 +439,34 @@ impl Projection {
     }
 
     async fn write(&mut self, rows: Vec<Value>) -> io::Result<()> {
-        self.write_checkpointed(rows, false).await
+        self.write_checkpointed(rows, Held::Kept).await.map(drop)
     }
 
-    /// A subagent's rows aren't given up because another holds its database: they're kept here,
-    /// told at once, and saved with a later write (`save_at`). Its end (`finished`), which nothing
-    /// is written after, waits until they're saved.
-    async fn write_checkpointed(&mut self, rows: Vec<Value>, finished: bool) -> io::Result<()> {
+    /// `write`, on disk when it returns (with what streamed before): what's done next counts on it.
+    async fn write_saved(&mut self, rows: Vec<Value>) -> io::Result<()> {
+        if self.write_checkpointed(rows, Held::Saved).await? {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "Something else is using the conversation's database."))
+        }
+    }
+
+    /// A turn's rows aren't given up because another holds its database (a subagent's, or its own
+    /// once under way): they're kept here, told at once, and saved with a later write
+    /// (`save_at`). What can't go on without them waits until they're saved (`Held`). Whether
+    /// they're on disk.
+    async fn write_checkpointed(&mut self, rows: Vec<Value>, held: Held) -> io::Result<bool> {
+        // (Once Stop or the next resident ended its wait, a start's save is kept as any other.)
+        let held = if held == Held::Settling && self.waits.as_ref().is_some_and(Waits::ended) {
+            Held::Kept
+        } else {
+            held
+        };
         // (Each try waits a second itself: not one for every event meanwhile.)
-        if !finished && self.held_since.is_some() && self.save_at().is_some_and(|at| at > tokio::time::Instant::now()) {
+        if held == Held::Kept && self.held_since.is_some() && self.save_at().is_some_and(|at| at > tokio::time::Instant::now()) {
             self.keep_unsaved(rows);
             self.tell();
-            return Ok(());
+            return Ok(false);
         }
         // (What streamed first, unless written anew now.)
         self.unsaved_since = None;
@@ -438,36 +481,46 @@ impl Projection {
             // and several may be new by now.)
             rows.sort_by_key(|row| row["id"].as_str().and_then(|id| self.index(id)));
         }
+        let mut saved = true;
         let written = rows.is_empty() || loop {
             let began = tokio::time::Instant::now();
-            let trying = if self.child { rows.clone() } else { std::mem::take(&mut rows) };
-            let result = if finished {
+            let trying = if self.child || self.waits.is_some() { rows.clone() } else { std::mem::take(&mut rows) };
+            let result = if held == Held::Finished {
                 self.store.write_messages(&self.session, trying).await
             } else {
                 self.store.write_turn_progress(&self.session, trying, &self.progress).await
             };
-            match result {
+            let error = match result {
                 Ok(written) => {
                     self.held_since = None;
                     break written;
                 }
-                Err(error) => {
-                    if let Err(error) = self.still_held(error, began) {
-                        self.told.clear();
-                        return Err(error);
-                    }
-                }
+                Err(error) => error,
+            };
+            if !self.still_held(&error, began) {
+                self.told.clear();
+                return Err(error);
             }
-            if !finished {
+            if held != Held::Kept {
+                self.held_again().await;
+            }
+            // (Once Stop or the next resident ends the wait, it isn't tried again: each try can
+            // itself wait a second, and what's kept is tried again with the next write.)
+            let ended = self.waits.as_ref().is_some_and(Waits::ended);
+            if held == Held::Finished && ended {
+                self.told.clear();
+                return Err(error);
+            }
+            if held == Held::Kept || ended {
                 self.keep_unsaved(rows);
                 self.unsaved_since = Some(tokio::time::Instant::now());
+                saved = false;
                 break true;
             }
-            held_again().await;
         };
         if written {
             self.tell();
-            Ok(())
+            Ok(saved)
         } else {
             // (What wasn't written isn't told.)
             self.told.clear();
@@ -486,16 +539,56 @@ impl Projection {
         }
     }
 
-    /// Ok while a subagent's change refused with `error` can be tried again: only another holds
-    /// its database, and not for `HELD_LIMIT` yet. Any other failure is given back.
-    fn still_held(&mut self, error: io::Error, began: tokio::time::Instant) -> io::Result<()> {
-        if !self.child || !crate::session_store::database_held(&error) {
-            return Err(error);
+    /// Whether a change refused with `error` can be tried again: only another holds its
+    /// database, not for `HELD_LIMIT` yet, and its turn is a subagent's or its own under way.
+    fn still_held(&mut self, error: &io::Error, began: tokio::time::Instant) -> bool {
+        (self.child || self.waits.is_some())
+            && crate::session_store::database_held(error)
+            && self.held_since.get_or_insert(began).elapsed() < HELD_LIMIT
+    }
+
+    /// What its agent saw, up to `last`, noted for its next turn. (It reads the transcript, so it
+    /// waits out a held database as the saves do.)
+    async fn note_seen(&mut self, last: &str, result: &TurnResult) -> io::Result<()> {
+        let replay_from = (self.replay_from > 0).then(|| format!("{}{}", row_prefix(&self.turn), self.replay_from));
+        loop {
+            let began = tokio::time::Instant::now();
+            let error = match self.store.note_seen(
+                &self.session,
+                &self.model.provider,
+                &self.turn,
+                last,
+                result,
+                replay_from.as_deref(),
+                self.began_itself,
+            ).await {
+                Ok(()) => {
+                    self.held_since = None;
+                    return Ok(());
+                }
+                Err(error) => error,
+            };
+            if !self.still_held(&error, began) {
+                return Err(error);
+            }
+            self.held_again().await;
+            // (Once Stop or the next resident ended the wait, it isn't tried again.)
+            if self.waits.as_ref().is_some_and(Waits::ended) {
+                return Err(error);
+            }
         }
-        if self.held_since.get_or_insert(began).elapsed() >= HELD_LIMIT {
-            return Err(error);
+    }
+
+    /// A moment before the next try, or less once Stop or the next resident ends the wait.
+    async fn held_again(&self) {
+        match &self.waits {
+            Some(waits) => tokio::select! {
+                () = held_again() => {}
+                () = waits.stop.cancelled() => {}
+                () = waits.making_way.cancelled() => {}
+            },
+            None => held_again().await,
         }
-        Ok(())
     }
 
     /// What was written, told (in the order it was written).
@@ -1075,8 +1168,11 @@ impl TurnWriter for Projection {
                     | TurnEvent::Tool { state: ToolState::Streaming(_), .. }
             ) {
                 self.stream(rows).await?;
-                if accepted && self.accepted_start.is_some() {
-                    self.save().await?;
+                // Settled only once its row and what streamed are on disk. (Stop or an update
+                // ending the wait leaves it unsettled: its message stays in its line.)
+                if accepted && self.accepted_start.is_some()
+                    && self.write_checkpointed(Vec::new(), Held::Settling).await?
+                {
                     self.settle_start().await;
                 }
                 return Ok(());
@@ -1086,25 +1182,24 @@ impl TurnWriter for Projection {
                 && !self.child
                 && let Some(last) = rows.last().and_then(|row| row["id"].as_str())
             {
+                // What was kept while its database was held, on disk before the cursor reads it.
+                if self.held_since.is_some() {
+                    self.write_saved(Vec::new()).await?;
+                }
                 // Keep native progress before the idle row becomes visible. A crash between
                 // these writes leaves an absent cursor, which safely hands the history again.
-                self.store
-                    .note_seen(
-                        &self.session,
-                        &self.model.provider,
-                        &self.turn,
-                        last,
-                        result,
-                        (self.replay_from > 0)
-                            .then(|| format!("{}{}", row_prefix(&self.turn), self.replay_from))
-                            .as_deref(),
-                        self.began_itself,
-                    )
-                    .await?;
+                self.note_seen(last, result).await?;
             }
-            self.write_checkpointed(rows, finished).await?;
+            let held = if finished {
+                Held::Finished
+            } else if accepted && self.accepted_start.is_some() {
+                Held::Settling
+            } else {
+                Held::Kept
+            };
+            let saved = self.write_checkpointed(rows, held).await?;
             self.update_header(&event.event).await?;
-            if accepted {
+            if accepted && saved {
                 self.settle_start().await;
             }
             // Shown ended now; what the turn changed is kept for Undo (Git, as slow as it is)
@@ -1185,9 +1280,13 @@ impl Projection {
             let began = tokio::time::Instant::now();
             match self.store.remove_messages(&self.session, stale.clone()).await {
                 Ok(_) => return Ok(()),
-                Err(error) => self.still_held(error, began)?,
+                Err(error) => {
+                    if !self.still_held(&error, began) || self.waits.as_ref().is_some_and(Waits::ended) {
+                        return Err(error);
+                    }
+                }
             }
-            held_again().await;
+            self.held_again().await;
         }
     }
 }
@@ -1824,6 +1923,106 @@ mod tests {
         assert_eq!(*deltas.lock().unwrap(), 601);
     }
 
+    /// A conversation's own turn under way (its saves wait out a held database until `stop`), with
+    /// "Before " saved.
+    async fn under_way(home: &std::path::Path, session: &str) -> (SessionStore, Projection, tokio_util::sync::CancellationToken) {
+        let store = SessionStore::new(home.to_owned());
+        let header = json!({"id": session, "title": "Held", "location": {"directory": home},
+            "model": {"providerID": "codex", "id": "gpt-test"}, "time": {"created": 1, "updated": 1}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let input = TurnInput {
+            id: "turn_held".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex".into(), id: "gpt-test".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+            bot: false,
+        };
+        let stop = tokio_util::sync::CancellationToken::new();
+        let waits = Waits { stop: stop.clone(), making_way: Default::default() };
+        let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .waiting(waits);
+        projection.apply(&live(TurnEvent::StepStarted { model: None })).await.unwrap();
+        projection.apply(&words("Before ")).await.unwrap();
+        projection.save().await.unwrap();
+        (store, projection, stop)
+    }
+
+    fn live(event: TurnEvent) -> EventEnvelope {
+        EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event }
+    }
+
+    fn words(text: &str) -> EventEnvelope {
+        live(TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: text.into() })
+    }
+
+    /// `session`'s transcript database taken by another connection until it's dropped: from its
+    /// writers, or (`readers`) from its readers too, as one in exclusive locking mode takes it.
+    fn hold(home: &std::path::Path, session: &str, readers: bool) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open(home.join(session).join("messages-v1.sqlite")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        if readers {
+            db.execute_batch("PRAGMA locking_mode=EXCLUSIVE").unwrap();
+        }
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        db
+    }
+
+    /// What the turn's steps say as saved, and its end's outcome.
+    async fn saved(store: &SessionStore, session: &str) -> (String, Option<Value>) {
+        let rows = store.turn_messages(session, row_prefix("turn_held")).await.unwrap();
+        let said = rows.iter().filter(|row| row["type"] == "assistant")
+            .flat_map(|row| row["content"].as_array().cloned().unwrap_or_default())
+            .filter_map(|part| part["text"].as_str().map(str::to_owned)).collect();
+        let idle = rows.iter().find(|row| row["type"] == "idle").map(|row| row["outcome"].clone());
+        (said, idle)
+    }
+
+    /// A save refused a moment before Stop, by a database let go of since: the turn's end, written
+    /// as Stop ends it, saves what was kept with it (it isn't left for a later save that never
+    /// comes).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_turns_end_saves_what_was_kept_once_its_database_is_free() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut projection, stop) = under_way(home.path(), "ses_kept_stop").await;
+        let held = hold(home.path(), "ses_kept_stop", false);
+        projection.apply(&words("the stop")).await.unwrap();
+        projection.save().await.unwrap();
+        assert!(projection.save_at().is_some_and(|at| at > tokio::time::Instant::now()), "its save was refused");
+        drop(held);
+        stop.cancel();
+        projection.apply(&live(TurnEvent::Finished(TurnResult {
+            outcome: Outcome::Interrupted,
+            took_prompt: true,
+            missed: Vec::new(),
+        }))).await.expect("its end wasn't saved");
+        assert_eq!(saved(&store, "ses_kept_stop").await, ("Before the stop".into(), Some(json!("interrupted"))));
+    }
+
+    /// A turn whose saves all went through ends while another holds its database from its readers
+    /// too, for three seconds: noting what its agent saw, which reads the transcript, waits too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turns_end_waits_for_a_database_held_from_its_readers() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut projection, _stop) = under_way(home.path(), "ses_held_seen").await;
+        let held = hold(home.path(), "ses_held_seen", true);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            drop(held);
+        });
+        // (A failed turn that took no prompt: what it saw is worked out from its saved rows.)
+        let error = TurnError { kind: "agent".into(), message: "It broke.".into(), status: None, limit: None };
+        projection.apply(&live(TurnEvent::Finished(TurnResult {
+            outcome: Outcome::Failed(error),
+            took_prompt: false,
+            missed: Vec::new(),
+        }))).await.expect("its end gave up on the held database");
+        assert_eq!(saved(&store, "ses_held_seen").await, ("Before ".into(), Some(json!("failed"))));
+    }
 
     /// When the restarted process is itself carried through a resident update,
     /// its replay must not replace output from the interrupted process.
