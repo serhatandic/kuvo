@@ -139,8 +139,9 @@ impl ItemWords {
             cx.subscribe(&title, move |this: &mut QueueView, _, event: &TextFieldEvent, cx| match event {
                 // Return in the title goes on to the description; ⌘↩ saves.
                 TextFieldEvent::Submit(_) => {
-                    this.wants_focus = this.pages.get(&at_title).map(|words| words.body.focus_handle(cx));
-                    cx.notify();
+                    if this.shown == Shown::Item(at_title.clone()) && this.sheet.is_none() {
+                        this.write_body(cx);
+                    }
                 }
                 TextFieldEvent::Cancel => this.close_sheet(cx),
                 TextFieldEvent::Changed => this.note_words(&at_title, Spot::Title, cx),
@@ -502,7 +503,7 @@ impl QueueView {
 
     /// The page is left (another item, the list, New Item): the field being written is saved, as
     /// leaving it does. Its answer comes back to its own item.
-    pub(super) fn leave_writing(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_writing(&mut self, cx: &mut Context<Self>) {
         if let Some(spot) = self.page.writing.take() {
             self.save_spot(spot, cx);
         }

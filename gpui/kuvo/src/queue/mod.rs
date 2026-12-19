@@ -1190,6 +1190,8 @@ impl QueueView {
                 if let Some((shown, whole)) = self.return_to_draft.take() {
                     self.shown = shown;
                     self.whole = whole;
+                    self.problem = None;
+                    self.read_newest(cx);
                     self.list.scroll_to(gpui::ListOffset::default());
                     self.wants_focus = Some(self.body.focus_handle(cx));
                 }
@@ -1353,6 +1355,7 @@ impl QueueView {
             Act::DeleteNote(note) => {
                 if let Some(whole) = self.whole().filter(|whole| whole.notes.iter().any(|each| each.id == note)) {
                     let item = whole.item.id.clone();
+                    self.leave_writing(cx);
                     self.open_sheet(Sheet::DeleteNote { item, note }, None);
                 }
             }
@@ -1515,7 +1518,7 @@ impl QueueView {
     /// The sheet's Save: sent to the box as written, less the space around it (what an item or a
     /// label may be called is the box's to say), the sheet staying until it answers.
     pub fn save_sheet(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || matches!(&self.sheet, Some(Sheet::DeleteNote { item, .. }) if self.busy.contains(item)) {
             return;
         }
         let Some(sheet) = self.sheet.clone() else { return };

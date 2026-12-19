@@ -63,9 +63,12 @@ impl QueueView {
     /// The description field's pictures and links, drawn in it; `page` for one written in place on
     /// an item's page (up to the page height), else New Item's.
     pub(super) fn decorate_editor(&mut self, new: bool, suggestions: bool, page: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (body, composer) = match self.page_words().filter(|_| page) {
-            Some(words) => (words.body.clone(), words.composer.clone()),
-            None => (self.body.clone(), self.body_composer.clone()),
+        // The item behind New Item still draws its own editor.
+        let (body, composer) = if page {
+            let Some(words) = self.whole().and_then(|whole| self.pages.get(&whole.item.id)) else { return Vec::new() };
+            (words.body.clone(), words.composer.clone())
+        } else {
+            (self.body.clone(), self.body_composer.clone())
         };
         let text = body.read(cx).text().to_owned();
         let mut files = if new { Vec::new() } else { self.whole().map(attachments::kept).unwrap_or_default() };

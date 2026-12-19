@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.
+
 - Quick changes to a Work Queue item’s properties and text save in turn. Reopening a description after attaching a file uses the saved text.
 
 - Work Queue descriptions keep their attached files when you restart Kuvo and wait for pictures you’re pasting before saving.

@@ -381,10 +381,20 @@ impl Workspace {
         self.show_area(Area::Insights, window, cx);
     }
 
+    /// A page hidden by navigation won't see the keyboard leave its editor.
+    pub(super) fn switch_area(&mut self, area: Area, cx: &mut Context<Self>) {
+        if self.area == Area::Queue && area != Area::Queue
+            && let Some(page) = self.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned())
+        {
+            page.update(cx, |page, cx| page.leave_writing(cx));
+        }
+        self.area = area;
+    }
+
     pub fn show_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         self.session_with_bot_strip = false;
         if area == Area::Queue { self.queue_opened(cx); }
-        self.area = area;
+        self.switch_area(area, cx);
         self.sidebar_for_area(window);
         if area == Area::Insights || area == Area::Library || area == Area::Marketplace {
             self.record(Nav::Area(area, None), cx);

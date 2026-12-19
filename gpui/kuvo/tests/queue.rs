@@ -2223,6 +2223,101 @@ mod live {
         assert!(sent[0]["body"].as_str().unwrap().starts_with("Evidence"));
     }
 
+    #[gpui::test]
+    fn item_save_keeps_a_cleared_description_until_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.work_item_fixture("wqi_234", json!({"body":"Out of date"}), None);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-body");
+        keys(cx, "cmd-a backspace");
+        let page = restart(cx, &stand_in, folder.path());
+        show(&page, cx, Some("item:wqi_234"));
+        assert_eq!(written(&page, cx).1, "");
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        keys(cx, "cmd-enter");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "");
+    }
+
+    #[gpui::test]
+    fn item_save_return_opens_the_description(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-title");
+        keys(cx, "enter");
+        cx.simulate_input("My plan");
+        assert!(shown(cx, "item-body-editor"));
+        assert_eq!(written(&page, cx).1, "My plan");
+    }
+
+    #[gpui::test]
+    fn item_save_leaving_the_queue_saves_the_field(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (workspace, _page, cx) = queue(cx, &stand_in);
+        click(cx, "item-wqi_234");
+        click(cx, "item-no-body");
+        cx.simulate_input("My plan");
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "My plan");
+    }
+
+    #[gpui::test]
+    fn item_save_leaves_the_field_before_confirming_note_deletion(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_231"));
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("Revised");
+        page.update(cx, |page, cx| page.act(Act::DeleteNote("wqi_231-note-1".into()), cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_231")["title"], "Revised");
+        click(cx, "sheet-save");
+        assert_eq!(bodies(&stand_in, "PATCH", OPEN).len(), 2);
+        assert!(!shown(cx, "item-meanwhile"));
+    }
+
+    #[gpui::test]
+    fn item_save_opening_a_session_saves_the_title(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (workspace, _page, cx) = queue(cx, &stand_in);
+        click(cx, "item-wqi_234");
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("New title");
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_dark", window, cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "New title");
+    }
+
+    #[gpui::test]
+    fn item_save_back_to_draft_leaves_the_referenced_items_error_on_its_page(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Keep me");
+        stand_in.set_down(true);
+        keys(cx, "cmd-enter");
+        stand_in.set_down(false);
+        show(&page, cx, Some("item:wqi_231"));
+        page.update(cx, |page, cx| page.act(Act::New, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Draft");
+        page.update(cx, |page, cx| page.open_reference("wqi_234".into(), cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "queue-problem"));
+        page.update(cx, |page, cx| page.act(Act::Back, cx));
+        cx.run_until_parked();
+        assert!(!shown(cx, "queue-problem"));
+        assert_eq!(written(&page, cx).0, "Draft");
+    }
+
     /// What an item's page fields say now: its title and its description.
     fn written(page: &Entity<QueueView>, cx: &mut VisualTestContext) -> (String, String) {
         page.read_with(cx, |page, cx| {

@@ -153,8 +153,8 @@ fn read(folder: &Path) -> BTreeMap<String, Kept> {
     };
     let oldest = now().saturating_sub(KEPT.as_millis() as u64);
     file.into_iter().filter_map(|(whose, value)| {
-        // Deleting all the words can be an intentional edit to a message with files.
-        let edit = whose.starts_with(EDIT) && value.get("words").is_some_and(Value::is_string);
+        // An empty description or a message with just files can be an intentional edit.
+        let edit = (whose.starts_with(EDIT) || whose.starts_with("work-item:")) && value.get("words").is_some_and(Value::is_string);
         let kept = serde_json::from_value::<Kept>(value).ok()?;
         (kept.at >= oldest && (edit || !kept.written.is_empty())).then_some((whose, kept))
     }).collect()
