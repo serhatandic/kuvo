@@ -855,7 +855,7 @@ impl MarketplaceView {
         cx.new(|cx| {
             let mut text = TextField::new(cx).in_frame().placeholder(placeholder);
             if lines {
-                text = text.multi_line(min, max);
+                text = text.multi_line(min, max).markdown();
             }
             if masked {
                 text = text.masked();

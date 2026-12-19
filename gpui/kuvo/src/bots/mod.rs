@@ -386,6 +386,7 @@ impl BotsView {
                 .in_frame()
                 .tab_stop()
                 .multi_line(3, 6)
+                .markdown()
                 .submits_on_enter(false)
                 .placeholder("Watch a repo, send a morning brief, or help with everyday work.")
         });

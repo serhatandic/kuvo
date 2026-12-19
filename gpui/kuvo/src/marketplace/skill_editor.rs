@@ -21,7 +21,6 @@ use kuvo_box::BoxClient;
 use kuvo_box::marketplace::{EditorAct, EditorFields, NameCheck, SkillEditor};
 use kuvo_box::models::Offered;
 use kuvo_box::typed::ModelRef;
-use kuvo_ui::markdown::Markdown;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::space;
@@ -90,7 +89,6 @@ pub struct SkillEditorView {
     /// A change the agent is asked for, once it's drafted.
     change: Entity<TextField>,
     picked: String,
-    preview: bool,
     /// Writing it yourself: the agent's invitation set aside.
     writing: bool,
     /// Draft with an Agent pressed over what's written: its bar shown.
@@ -117,12 +115,21 @@ impl SkillEditorView {
     /// `skill`: yours to change (none: a new one). `picked`, `preview`: what's shown first.
     pub fn new(client: BoxClient, skill: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| TextField::new(cx).bare().title());
-        let description = cx.new(|cx| TextField::new(cx).multi_line(2, 6).submits_on_enter(false));
-        let instructions = cx.new(|cx| TextField::new(cx).bare().multi_line(16, 4000).submits_on_enter(false));
-        let file_text = cx.new(|cx| TextField::new(cx).bare().mono().multi_line(16, 4000).submits_on_enter(false));
-        let request = cx.new(|cx| TextField::new(cx).multi_line(3, 6).submits_on_enter(false));
+        let description = cx.new(|cx| TextField::new(cx).multi_line(2, 6).markdown().submits_on_enter(false));
+        let instructions = cx.new(|cx| TextField::new(cx).bare().multi_line(16, 24).markdown().submits_on_enter(false));
+        let file_text = cx.new(|cx| TextField::new(cx).bare().mono().multi_line(16, 24).submits_on_enter(false));
+        let request = cx.new(|cx| TextField::new(cx).multi_line(3, 6).markdown().submits_on_enter(false));
         let change = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let mut typed = Vec::new();
+        // The draft controls follow the editor's mode, independently of text changes.
+        let mut preview = false;
+        typed.push(cx.observe(&instructions, move |_, field, cx| {
+            let showing = field.read(cx).previewing();
+            if showing != preview {
+                preview = showing;
+                cx.notify();
+            }
+        }));
         for field in [&name, &description, &instructions] {
             let is_name = field == &name;
             typed.push(cx.subscribe_in(field, window, move |this, _, event: &TextFieldEvent, _, cx| {
@@ -163,7 +170,6 @@ impl SkillEditorView {
             request,
             change,
             picked: SKILL_MD.into(),
-            preview: false,
             writing: false,
             asking: false,
             offered: None,
@@ -189,7 +195,7 @@ impl SkillEditorView {
 
     /// Shows `path` and Preview (or Write) as it's first drawn (shots).
     pub fn show(&mut self, path: &str, preview: bool, cx: &mut Context<Self>) {
-        self.preview = preview;
+        self.instructions.update(cx, |field, cx| field.set_preview(preview, cx));
         self.pick(path.to_owned(), cx);
     }
 
@@ -342,7 +348,11 @@ impl SkillEditorView {
             return;
         }
         let text = self.files().iter().find(|file| file.path == self.picked).and_then(|file| file.text.clone()).unwrap_or_default();
-        self.file_text.update(cx, |field, cx| if field.text() != text { field.set_text(text, cx) });
+        let markdown = self.picked.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+        self.file_text.update(cx, |field, cx| {
+            field.set_markdown(markdown, cx);
+            if field.text() != text { field.set_text(text, cx); }
+        });
     }
 
     fn pick(&mut self, path: String, cx: &mut Context<Self>) {
@@ -351,6 +361,7 @@ impl SkillEditorView {
         }
         self.keep_file_now(cx);
         self.picked = path;
+        self.file_text.update(cx, |field, cx| field.set_preview(false, cx));
         self.fill_file(cx);
         cx.notify();
     }
@@ -752,7 +763,7 @@ impl SkillEditorView {
             (None, Some(_)) if editor.held => editor.word("edited"),
             (None, Some(_)) => editor.word("saved"),
         };
-        let offer_agent = !drafting && self.can_draft() && !self.invites(editor, cx) && !self.ask_bar_shown(editor);
+        let offer_agent = !drafting && self.can_draft() && !self.invites(editor, cx) && !self.ask_bar_shown(editor, cx);
         div()
             .flex_none()
             .h(px(52.))
@@ -778,7 +789,7 @@ impl SkillEditorView {
                 d.child(Button::new("skill-editor-draft-with-agent", editor.word("draftWithAgent")).icon(IconName::Sparkle).size(ButtonSize::Small).on_click(cx.listener(|this, _, window, cx| {
                     this.asking = true;
                     this.picked = SKILL_MD.into();
-                    this.preview = false;
+                    this.instructions.update(cx, |field, cx| field.set_preview(false, cx));
                     window.focus(&this.change.read(cx).focus_handle(cx), cx);
                     cx.notify();
                 })))
@@ -815,8 +826,8 @@ impl SkillEditorView {
     }
 
     /// The bar asking the agent for a change, under what it drafted.
-    fn ask_bar_shown(&self, editor: &SkillEditor) -> bool {
-        self.can_draft() && !editor.drafting() && self.picked == SKILL_MD && !self.preview && (self.asking || editor.draft_state == "drafted" || (editor.draft_state == "stopped" && editor.can_undo))
+    fn ask_bar_shown(&self, editor: &SkillEditor, cx: &App) -> bool {
+        self.can_draft() && !editor.drafting() && self.picked == SKILL_MD && !self.instructions.read(cx).previewing() && (self.asking || editor.draft_state == "drafted" || (editor.draft_state == "stopped" && editor.can_undo))
     }
 
     fn head(&self, editor: &SkillEditor, cx: &mut Context<Self>) -> AnyElement {
@@ -882,7 +893,7 @@ impl SkillEditorView {
                 found(
                     key.clone(),
                     row(&key, icon, label, depth, on).on_click(cx.listener(move |this, _, _, cx| {
-                        this.preview = false;
+                        this.instructions.update(cx, |field, cx| field.set_preview(false, cx));
                         this.pick(picked.clone(), cx);
                     })),
                 )
@@ -924,20 +935,6 @@ impl SkillEditorView {
             .into_any_element()
     }
 
-    fn segmented(&self, editor: &SkillEditor, cx: &mut Context<Self>) -> AnyElement {
-        kuvo_ui::Segmented::new("skill-editor-mode")
-            .small()
-            .segment(kuvo_ui::Segment::new(editor.word("write")).id("skill-editor-write").selected(!self.preview).on_click(cx.listener(|this, _, _, cx| {
-                this.preview = false;
-                cx.notify();
-            })))
-            .segment(kuvo_ui::Segment::new(editor.word("preview")).id("skill-editor-preview").selected(self.preview).on_click(cx.listener(|this, _, _, cx| {
-                this.preview = true;
-                cx.notify();
-            })))
-            .into_any_element()
-    }
-
     fn editor_card(&self, editor: &SkillEditor, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let skill_md = self.picked == SKILL_MD;
@@ -949,18 +946,10 @@ impl SkillEditorView {
             .flex()
             .items_center()
             .gap(space::S3)
-            .child(if skill_md {
-                self.segmented(editor, cx)
-            } else {
+            .when(!skill_md, |d| {
                 let icon = if is_script(&self.picked) { IconName::Terminal } else { IconName::File };
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(Icon::new(icon).size(IconSize::XSmall).color(c.icon))
+                d.child(Icon::new(icon).size(IconSize::XSmall).color(c.icon))
                     .child(div().debug_selector(|| "skill-editor-file-path".into()).min_w_0().truncate().text_mono(TypeSize::Small).text_color(c.text).child(self.picked.clone()))
-                    .into_any_element()
             })
             .child(div().flex_1())
             .when(skill_md, |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{SKILL_MD} · {}", editor.word("markdown")))))
@@ -999,14 +988,12 @@ impl SkillEditorView {
             }
         } else if self.invites(editor, cx) {
             self.invitation(editor, cx)
-        } else if self.preview {
-            let text = self.instructions.read(cx).text().to_owned();
-            div().debug_selector(|| "skill-editor-rendered".into()).max_w(px(680.)).text_ui(TypeSize::Body).text_color(c.text).child(Markdown::new("skill-editor-rendered-md", &text).wrap_code()).into_any_element()
         } else {
-            div().debug_selector(|| "skill-editor-instructions".into()).max_w(px(680.)).child(self.instructions.clone()).into_any_element()
+            let selector = if self.instructions.read(cx).previewing() { "skill-editor-rendered" } else { "skill-editor-instructions" };
+            div().debug_selector(move || selector.into()).max_w(px(680.)).child(self.instructions.clone()).into_any_element()
         };
 
-        let ask_bar = self.ask_bar_shown(editor).then(|| {
+        let ask_bar = self.ask_bar_shown(editor, cx).then(|| {
             div().mx(space::S4).mb(space::S4).child(
                 kuvo_ui::TextInput::new(&self.change)
                     .selector("skill-editor-ask")

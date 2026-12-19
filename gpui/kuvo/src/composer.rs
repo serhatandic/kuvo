@@ -636,7 +636,7 @@ impl Composer {
             // (What's pasted long is kept apart in what's sent: drawn monospaced, folded, in a
             // group chat's too, whose messages carry only words and what was pasted in them.)
             let field = if takes_files && !item_editor { field.takes_files() } else { field };
-            if item_editor { field } else { field.marks_pastes(kuvo_box::parts::is_long_paste) }
+            if item_editor { field.markdown() } else { field.marks_pastes(kuvo_box::parts::is_long_paste) }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
         // A file's name is a chip in the words: one Backspace takes it, and the file with it.

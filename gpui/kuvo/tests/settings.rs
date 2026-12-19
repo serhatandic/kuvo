@@ -1958,6 +1958,9 @@ fn multiline_instructions_keep_whitespace_and_return_adds_a_line(cx: &mut TestAp
     cx.simulate_input("  First");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("Second  ");
+    click(cx, "markdown-preview");
+    assert!(shown(cx, "markdown-rendered"));
+    click(cx, "markdown-write");
     assert!(bodies(&stand_in,"PATCH","kuvo/settings/git").is_empty());
     // Saved as it's left: a press anywhere else on the page.
     click(cx,"settings-title");
