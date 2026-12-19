@@ -290,8 +290,14 @@ impl Writer {
                 self.list_words(args, owner, visible).await
             }
             "queue_show" => {
-                self.show_words(&args, self.tool_owner(&caller, false)?, visible)
-                    .await
+                let owner = self.tool_owner(&caller, false)?;
+                if let Some(file) = args.get("file") {
+                    let reference = self.tool_item_reference(&args["item"])?;
+                    let name = file.as_str().filter(|name| store::file_name(name))
+                        .ok_or_else(|| bad("Give the exact file name listed by queue_show."))?;
+                    return self.show_file(reference, name, &caller.session, engine).await;
+                }
+                self.show_words(&args, owner, visible).await
             }
             "queue_remove" => self.remove_words(args, caller, operation).await,
             "queue_hand" => {

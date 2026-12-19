@@ -18,6 +18,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Opening the model picker now checks Claude Code for your account’s models before your first message. It shows versions and includes Fable when your account offers it.
 - Answered questions appear once in a session, with the answer and who gave it. Older questions show “Answered” when Kuvo can’t verify the details.
 
+- Sessions can open screenshots and other files attached to Work Queue items, even when another computer keeps the queue.
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.
 

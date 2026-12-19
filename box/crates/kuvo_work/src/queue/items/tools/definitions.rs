@@ -62,7 +62,11 @@ pub(super) fn offered(home: &Path) -> Value {
         "queue_show",
         "Read a Work Queue item",
         "Read an item, its notes and history in order, or its last shared summary if offline. Follow the next page with the same item.",
-        json!({"item":item,"page":field(json!("integer"),"Page number from 1. Page size depends on the text.")}),
+        json!({
+            "item":item,
+            "page":field(json!("integer"),"Page number from 1. Page size depends on the text."),
+            "file":field(json!("string"),"An exact name from Files. Returns just the full path of a copy on this computer to open with your tools."),
+        }),
         &["item"],
     );
     let add = tool(

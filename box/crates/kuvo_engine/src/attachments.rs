@@ -89,6 +89,24 @@ pub(crate) fn session_folder(name: &str) -> bool {
     name.starts_with("ses_") && (5..=124).contains(&name.len()) && crate::sessions::valid_id(name)
 }
 
+impl Engine {
+    /// Keep a file requested by a running tool alongside the session's other temporary
+    /// attachments. The tool gets its own copy, never the queue's original.
+    pub async fn keep_tool_attachment(
+        &self,
+        session: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Option<PathBuf> {
+        if !session_folder(session) {
+            return None;
+        }
+        let root = self.home.join("attachments");
+        self.attachment_expiry.schedule(root.clone());
+        save(&root.join(session), name, bytes).await
+    }
+}
+
 /// Files kept beside the transcript are shown after the files carried in its prompt.
 pub(crate) async fn for_edit(home: &Path, removed: &Value, mut files: Vec<Value>) -> Vec<Value> {
     let metadata = removed.pointer("/metadata/kuvo/parts");
