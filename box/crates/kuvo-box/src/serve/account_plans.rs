@@ -1272,6 +1272,25 @@ impl Account {
         serde_json::from_slice(&bytes).ok()
     }
 
+    /// Recheck the buying setup and export window on renewal, just as on the first request.
+    async fn export_manifest(&self, scope: &str, id: &str, unavailable: &'static str) -> Result<Value, kuvo_server::Refusal> {
+        let unavailable = || kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, unavailable);
+        let view = self.rental_call(scope, id, "", None).await.ok_or_else(unavailable)?;
+        if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
+            return Err(kuvo_server::Refusal::new(StatusCode::CONFLICT, "This rental is not in its export window."));
+        }
+        self.rental_call(scope, id, EXPORT_TAIL, None).await.ok_or_else(unavailable)
+    }
+
+    async fn export_download(&self, scope: String, id: String, unavailable: &'static str) -> Result<super::rental_export::Download, kuvo_server::Refusal> {
+        let manifest = self.export_manifest(&scope, &id, unavailable).await?;
+        let account = self.clone();
+        super::rental_export::Download::new(manifest, move || {
+            let (account, scope, id) = (account.clone(), scope.clone(), id.clone());
+            async move { account.export_manifest(&scope, &id, unavailable).await.ok() }
+        }).map_err(|_| kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, unavailable))
+    }
+
     /// A release box enrolls the rented computers its account has (the service makes them only
     /// once paid or granted). A debug box does only in scenarios that opt in.
     fn rental_enrollment_enabled(&self) -> bool {
@@ -1757,16 +1776,13 @@ pub fn register(registry: &mut Registry, account: &Account) {
     registry.register::<post_kuvo_account_rentals_id_export::Spec, _, _>(Access::LocalApp, move |call| {
         let account = account.clone();
         async move {
-            let unavailable = || kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The snapshot export is not available right now.");
+            const UNAVAILABLE: &str = "The snapshot export is not available right now.";
+            let unavailable = || kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
             let scope = (account.setup)().ok_or_else(unavailable)?;
-            let id = call.param("id").unwrap_or_default();
-            let view = account.rental_call(&scope, id, "", None).await.ok_or_else(unavailable)?;
-            if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
-                return Err(kuvo_server::Refusal::new(StatusCode::CONFLICT, "This rental is not in its export window."));
-            }
-            let manifest = account.rental_call(&scope, id, EXPORT_TAIL, None).await.ok_or_else(unavailable)?;
+            let id = call.param("id").unwrap_or_default().to_owned();
+            let download = account.export_download(scope, id, UNAVAILABLE).await?;
             // (`generations`: the files it holds, named for the archives the route first had.)
-            let (path, generations) = super::rental_export::download(&account.home, manifest, call.cancel).await.map_err(|_| unavailable())?;
+            let (path, generations) = download.save(&account.home, call.cancel).await.map_err(|_| unavailable())?;
             Ok(RouteReply::json::<200>(serde_json::from_value(json!({"path":path,"generations":generations})).map_err(|_| unavailable())?))
         }
     });
@@ -1784,7 +1800,8 @@ fn register_export_file(registry: &mut Registry, account: &Account) {
     registry.register::<get_kuvo_account_rentals_id_export_file::Spec, _, _>(Access::LocalApp, move |call| {
         let account = opened.clone();
         async move {
-            let unavailable = || refused(StatusCode::SERVICE_UNAVAILABLE, "The export isn’t available right now. Try again.");
+            const UNAVAILABLE: &str = "The export isn’t available right now. Try again.";
+            let unavailable = || refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
             let scope = (account.setup)().ok_or_else(unavailable)?;
             let id = call.param("id").unwrap_or_default().to_owned();
             if !id.starts_with("sbx_") || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -1792,12 +1809,8 @@ fn register_export_file(registry: &mut Registry, account: &Account) {
             }
             // (Taken before the first wait, so two at once can't both begin.)
             let reserved = account.exports.reserve(&id).ok_or_else(|| refused(StatusCode::CONFLICT, "This export is under way already."))?;
-            let view = account.rental_call(&scope, &id, "", None).await.ok_or_else(unavailable)?;
-            if view["setupId"] != scope || view["paid"] != false || view["revoke"] != false {
-                return Err(refused(StatusCode::CONFLICT, "This rental is not in its export window."));
-            }
-            let manifest = account.rental_call(&scope, &id, EXPORT_TAIL, None).await.ok_or_else(unavailable)?;
-            let archive = super::rental_export::Archive::prepare(manifest).map_err(|_| unavailable())?;
+            let download = account.export_download(scope, id, UNAVAILABLE).await?;
+            let archive = super::rental_export::Archive::prepare(download);
             let total = archive.total();
             let mut reply = RouteReply::stream::<200>("application/x-tar", account.exports.stream(reserved, archive));
             reply.headers_mut().insert(http::header::CONTENT_LENGTH, total.into());

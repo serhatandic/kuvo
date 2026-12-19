@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 // Mirrors the account service contract, plus the provisioning and checkout-status fields
 // agreed for the app. Payment and provisioning are advanced explicitly by the scenario.
-export async function accountStandIn(t) {
+export async function accountStandIn(t, rental = undefined) {
   let authenticated = false, soldOut = false, paused = false, waiting = false, counter = 0, unavailable = false, reads = 0, signIns = 0, extra = false, newerPlan = false;
   const missing = new Set();
   // A newer service: every object it answers with carries a field the box doesn't know, and
@@ -29,6 +29,8 @@ export async function accountStandIn(t) {
       waiting=true; return reply(202,{joined:true});
     }
     if (!authenticated || req.headers.authorization !== "Bearer fixture-token") return reply(401,{error:"signed_out"});
+    if (rental && route === "GET /v1/rentals/sbx_export") return reply(200, rental.view());
+    if (rental && route === "GET /v1/rentals/sbx_export/export?format=chunks-v1") return reply(200, rental.manifest());
     if (route === "GET /v1/me") return reply(200,{account,sessionId:"session-1"});
     if (route === "GET /v1/sessions") return reply(200,{sessions:[{id:"session-1", label:"Kuvo",createdAt:end,lastUsedAt:end,current:true}]});
     if (route === "DELETE /v1/sessions/session-1") { authenticated=false; return reply(204); }

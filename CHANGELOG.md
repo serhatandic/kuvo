@@ -16,6 +16,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings keeps the last known data read-only while it reconnects to another computer.
 - Messages waiting for a computer to wake stay queued if the relay temporarily can’t check which computers are linked.
 
+- Long sandbox exports keep going when download links expire, as long as the files still match.
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - Opening the model picker now checks Claude Code for your account’s models before your first message. It shows versions and includes Fable when your account offers it.
 - Answered questions appear once in a session, with the answer and who gave it. Older questions show “Answered” when Kuvo can’t verify the details.
