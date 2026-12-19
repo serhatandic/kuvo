@@ -62,6 +62,7 @@ box.rehome.run
 box.rehome.signIns
 box.serve
 box.serve.mac
+box.tray
 box.uninstall
 box.update
 box.update.no-cut

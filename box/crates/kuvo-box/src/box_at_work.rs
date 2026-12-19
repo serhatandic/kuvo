@@ -1,5 +1,8 @@
 //! What's at work here and on the other enrolled computers, for the Helper menu.
 
+mod tray;
+mod visibility;
+use futures_util::StreamExt;
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::HashSet,
@@ -186,7 +189,7 @@ pub fn register(
     sessions: LocalSessions,
     peers: Reader,
     limits: MenuLimits,
-) {
+) -> Option<tokio::task::JoinHandle<()>> {
     let menu = Arc::new(Menu {
         home: home.to_owned(),
         applies: applies(home, is_mac),
@@ -209,49 +212,64 @@ pub fn register(
             ))
         }
     });
+    let visibility = visibility::register(routes, home);
+    let native = tray::start(home, visibility, menu.clone(), sessions.clone());
     routes.register::<events::Spec, _, _>(Access::Any, move |call| {
         let menu = menu.clone();
-        let mut list = sessions.clone();
-        let mut peers = menu.peers.clone();
-        let mut limits = menu.limits.subscribe();
+        let list = sessions.clone();
         async move {
             menu.engine.queue_items_ready()?;
-            menu.limits.requested();
-            Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
-                let mut last = None;
-                let run = menu.home.join("run");
-                let hub = kuvo_os::watch::WatchHub::default();
-                let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-                files.set_targets(WATCHED.iter().filter(|name| **name != "work-queue/queues").map(|name| run.join(name)).collect(), vec![(run.join("work-queue/queues"), false)]);
-                let mut bots = kuvo_os::watch::FileSet::new(hub);
-                bots.set_child_files(menu.home.join("bots"), ["bot.json", "session"]);
-                loop {
-                    let Ok((current, background_due)) = menu.read(&mut list, &call.cancel).await else { break };
-                    if last.as_ref() != Some(&current) {
-                        yield JsonLine::new(current.clone())?;
-                        last = Some(current);
-                    }
-                    let now = told::now();
-                    let peer_now = peers.now();
-                    let peer_due = peers.view().next_helper_change(&run, peer_now)
-                        .map(|at| now.saturating_add(at.saturating_sub(peer_now).max(0) as u64));
-                    let due = peer_due.into_iter().chain(background_due).min();
-                    tokio::select! {
-                        changed = list.changed_beyond_moments() => if !changed { break; },
-                        changed = peers.changed() => if changed.is_err() { break; },
-                        changed = limits.changed() => if changed.is_err() { break; },
-                        _ = files.changed() => {},
-                        _ = bots.changed() => {},
-                        () = call.cancel.cancelled() => break,
-                        _ = async { match due {
-                            Some(at) => timer_fires::sleep(Timer::WorkAtWorkFollow, Duration::from_millis(at.saturating_sub(told::now()).max(1))).await,
-                            None => std::future::pending().await,
-                        } } => {},
-                    }
-                }
-            }))
+            let stream = menu.follow(list, call.cancel);
+            Ok(RouteReply::ndjson::<200>(stream.map(JsonLine::new)))
         }
     });
+    native
+}
+
+impl Menu {
+    fn follow(
+        self: Arc<Self>,
+        mut list: LocalSessions,
+        cancel: CancellationToken,
+    ) -> impl futures_core::Stream<Item = read::Status200> + Send + 'static {
+        let menu = self;
+        let mut peers = menu.peers.clone();
+        let mut limits = menu.limits.subscribe();
+        menu.limits.requested();
+        async_stream::stream! {
+            let mut last = None;
+            let run = menu.home.join("run");
+            let hub = kuvo_os::watch::WatchHub::default();
+            let mut files = kuvo_os::watch::FileSet::new(hub.clone());
+            files.set_targets(WATCHED.iter().filter(|name| **name != "work-queue/queues").map(|name| run.join(name)).collect(), vec![(run.join("work-queue/queues"), false)]);
+            let mut bots = kuvo_os::watch::FileSet::new(hub);
+            bots.set_child_files(menu.home.join("bots"), ["bot.json", "session"]);
+            loop {
+                let Ok((current, background_due)) = menu.read(&mut list, &cancel).await else { break };
+                if last.as_ref() != Some(&current) {
+                    yield current.clone();
+                    last = Some(current);
+                }
+                let now = told::now();
+                let peer_now = peers.now();
+                let peer_due = peers.view().next_helper_change(&run, peer_now)
+                    .map(|at| now.saturating_add(at.saturating_sub(peer_now).max(0) as u64));
+                let due = peer_due.into_iter().chain(background_due).min();
+                tokio::select! {
+                    changed = list.changed_beyond_moments() => if !changed { break; },
+                    changed = peers.changed() => if changed.is_err() { break; },
+                    changed = limits.changed() => if changed.is_err() { break; },
+                    _ = files.changed() => {},
+                    _ = bots.changed() => {},
+                    () = cancel.cancelled() => break,
+                    _ = async { match due {
+                        Some(at) => timer_fires::sleep(Timer::WorkAtWorkFollow, Duration::from_millis(at.saturating_sub(told::now()).max(1))).await,
+                        None => std::future::pending().await,
+                    } } => {},
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -397,7 +415,7 @@ mod tests {
         .unwrap();
         let mut routes = Registry::new();
         let sessions = engine.register(&mut routes);
-        register(
+        let _native = register(
             &mut routes,
             home,
             false,

@@ -13,6 +13,7 @@ workspace = true
 agent-runtime-fixture = ["kuvo_services/agent-runtime-fixture"]
 
 [dependencies]
+kuvo_tray = { path = "../kuvo_tray" }
 base64 = "0.22"
 hostname = "0.4"
 http = "1"
@@ -42,7 +43,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 kuvo_installed_app = { path = "../kuvo_installed_app" }
-tokio = { version = "1", features = ["fs", "io-util", "io-std", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "io-std", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = "0.7"
 tempfile = "3"
 tar = "0.4"

@@ -12,6 +12,7 @@ pub(super) fn advertised(
         "line",
         "engine.restart",
         "box.atWork",
+        "box.tray",
         "box.permissions",
         "box.permissions.list",
         "sessions.mentions",

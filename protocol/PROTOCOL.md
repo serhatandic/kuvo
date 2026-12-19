@@ -1279,8 +1279,10 @@ and removals to it by peer mail, and the main checks the asker again before it s
 A box keeps itself running with no client. Its keeper (`bin/kuvo-start keep`) starts the resident box
 again when it ends, unless it was stopped on purpose
 (`run/stopped`). On a Mac, Kuvo Helper (`mac/helper`, which holds no box logic) runs
-`serve --resident`, keeps the box's keys in the Keychain, and shows Kuvo in the menu bar
-(`kuvo/box/at-work`) for as long as it runs the box. The desktop app reads `run/serve.json` and talks
+`serve --resident`, keeps the box's keys in the Keychain, and draws Kuvo in the menu bar
+from `kuvo/box/at-work`. On installed Windows and Linux desktops the resident draws the tray
+from those same facts. With `box.tray`, local clients follow `kuvo/box/tray/events` even while
+the icon is hidden. Older Helpers always show it. The desktop app reads `run/serve.json` and talks
 to the box on loopback ([one client process](../docs/architecture/one-client-process.md)).
 
 - `box/kind` says `mac` or `machine`; anything else counts as a machine.
