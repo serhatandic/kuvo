@@ -30,6 +30,9 @@ fn main() -> anyhow::Result<()> {
         bind_keys(cx);
     });
 
+    if only.iter().any(|s| s == "tray") {
+        kuvo_gallery::drafts::tray::shots(&mut cx, &out)?;
+    }
     for &block in Block::ALL {
         if !block.is_built() || !block.is_page_shot() || (!only.is_empty() && !only.iter().any(|s| s == block.slug())) {
             continue;
