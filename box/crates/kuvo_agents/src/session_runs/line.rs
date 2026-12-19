@@ -3267,8 +3267,14 @@ pub(super) fn with_yours(home: &std::path::Path, conversation: String) -> String
     };
     let yours = kuvo_store::your_instructions::told(&given);
     let skills = crate::skills::told(home).unwrap_or_default();
+    // Older rentals can update Kuvo without getting the template's system tools.
+    let rental = if std::env::var("KUVO_RENTAL_TOOLS").as_deref() == Ok("1") {
+        "This sandbox has rootless Docker and Compose. Install Ubuntu build packages with `kuvo-install <package> ...` (names only, no general sudo)."
+    } else {
+        ""
+    };
     let commands = "Run commands that may take more than about a minute in the background, including builds, test batches and scenario runs. Never wait for them in the foreground or in a sleep loop. You can read steered messages only between steps.";
-    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue, commands]
+    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue, rental, commands]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()

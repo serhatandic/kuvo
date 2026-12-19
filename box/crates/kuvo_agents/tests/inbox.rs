@@ -617,6 +617,24 @@ fn deliveries(line: &[Input]) -> Vec<Delivery> {
     line.iter().map(|input| input.delivery).collect()
 }
 
+#[tokio::test]
+async fn only_rentals_with_the_package_helper_advertise_it() {
+    // Give the rental its service environment without changing other tests' sessions.
+    let rental = std::env::var_os("KUVO_RENTAL_TOOLS").is_some();
+    let mut case = Case::new().await;
+    let id = case.create("ses_packages");
+    case.send(&id, "Build the project.", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let words = case.with(|script| script.instructions[0].clone());
+    assert_eq!(words.contains("kuvo-install"), rental);
+    if !rental {
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "only_rentals_with_the_package_helper_advertise_it"])
+            .env("KUVO_RENTAL_TOOLS", "1")
+            .status().unwrap().success());
+    }
+}
+
 // An already-open agent can have cached the MCP instructions. Its next turn must
 // hear the current preference, not keep the words it saw when its thread began.
 #[tokio::test]
