@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{Controller, Directory, Metadata},
-    rpc::{Framing, Incoming, Options, Rpc, RpcError},
+    rpc::{Asked, Framing, Incoming, Options, Rpc, RpcError},
 };
 
 use super::{
@@ -890,7 +890,10 @@ impl Shared {
                     None => Some((id, method)),
                 };
                 if let Some((id, method)) = unsent {
-                    process.rpc.respond(id, unrouted(&method)).await;
+                    process
+                        .rpc
+                        .answer(Asked { id, sequence }, unrouted(&method))
+                        .await;
                 }
             }
             Incoming::Answer { id, answer, .. } => {
