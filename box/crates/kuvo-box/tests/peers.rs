@@ -1480,6 +1480,77 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
     .expect("the computer started, shared its Library and was measured");
 }
 
+/// Observe a complete copy heartbeat on the relay after the initial handshake.
+#[tokio::test]
+#[ignore = "a real minute on the relay, run by hand"]
+async fn measure_an_idle_minute_of_library_and_archive_copies() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = relay_socket().await;
+    let url = relay_url(&listener);
+    fixture(home.path(), &url, 1, Some(2));
+    let _relay = run_relay(listener);
+    let (_resident, _record) = start(home.path()).await;
+    let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+    let at = system_clock();
+    let announce = json!({"at":at,"agents":{"at":at,"list":[],"features":[
+        "line.setup-lists", "library", "line.merged-library", "data.library-change-copy",
+        "line.merged-archives", "line.archive-revision"
+    ]}});
+    for mail in [announce, json!({"ask":"library-copy"})] {
+        peer.sender
+            .mail(host(1), Envelope(mail.as_object().unwrap().clone()))
+            .await
+            .unwrap();
+    }
+    let (mut library, mut archive) = (None, None);
+    time::timeout(Duration::from_secs(45), async {
+        while library.is_none() || archive.is_none() {
+            if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap() {
+                if let Some(mut copy) = envelope.0.get("libraryCopy").cloned() {
+                    copy.as_object_mut().unwrap().shift_remove("at");
+                    library = Some(encode(&Sha256::digest(serde_json::to_vec(&copy).unwrap())));
+                }
+                if let Some(copy) = envelope.0.get("archiveCopy") {
+                    archive = copy["at"].as_i64();
+                }
+            }
+        }
+    })
+    .await
+    .expect("both initial copies arrived");
+    // Re-establish readiness as after a reconnect, with the Library already saved.
+    let ready = json!({"ask":"library-copy","libraryDigest":library.unwrap()});
+    peer.sender
+        .mail(host(1), Envelope(ready.as_object().unwrap().clone()))
+        .await
+        .unwrap();
+    let deadline = time::Instant::now() + Duration::from_secs(65);
+    let mut confirmed = 0;
+    let mut ready = false;
+    let mut repeated = Vec::new();
+    while let Ok(Some(event)) = time::timeout_at(deadline, peer.events.recv()).await {
+        if let Event::Mail { envelope, .. } = event {
+            ready |= envelope.0.get("libraryReady") == Some(&Value::Bool(true));
+            for key in ["libraryCopy", "archiveCopy"] {
+                if envelope.0.contains_key(key) {
+                    repeated.push(key);
+                }
+            }
+            if let Some(at) = envelope.0.get("archiveAt") {
+                assert_eq!(at.as_i64(), archive);
+                confirmed += 1;
+            }
+        }
+    }
+    eprintln!("65 seconds after initial copies, {confirmed} confirmations, repeated {repeated:?}");
+    assert!(repeated.is_empty());
+    assert!(confirmed > 0);
+    assert!(
+        ready,
+        "a peer that only lost its subscription can publish its next edit"
+    );
+}
+
 /// The other computer reads the handed-over picture from the originating computer's Library,
 /// rather than the worktree that has since been removed.
 #[tokio::test]
@@ -6136,6 +6207,65 @@ async fn measure_a_linked_turn_on_a_large_queue() {
     })
     .await
     .expect("linked changes reached both computers");
+}
+
+/// Only the worker loses its connection. The main must solicit the next page
+/// even if the worker has no further edits to push.
+#[tokio::test]
+async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
+    async fn pulled(peer: &mut Relay) -> Value {
+        loop {
+            if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap()
+                && let Some(mail) = envelope.0.get("seat")
+                && mail["kind"] == "insights"
+                && mail["action"] == "pull"
+            {
+                return mail.clone();
+            }
+        }
+    }
+    async fn send(peer: &Relay, body: Value) {
+        for frame in kuvo_peers::usage_peer_mails(body, system_clock()).unwrap() {
+            peer.sender.mail(host(1), frame).await.unwrap();
+        }
+    }
+    time::timeout(Duration::from_secs(30), async {
+        let home = tempfile::tempdir().unwrap();
+        let (url, _relay) = stand_in().await;
+        fixture(home.path(), &url, 1, Some(2));
+        let mut worker = connecting_client(&url, 2, vec![host(1)]).await;
+        let (_main, _) = start(home.path()).await;
+        assert_eq!(pulled(&mut worker).await["after"], 0);
+        // A page can advance past rows which aren't exported to this reader.
+        let page = |after, next| {
+            json!({"kind":"insights", "action":"page", "after":after,
+            "next":next, "epoch":"known", "more":false, "records":[]})
+        };
+        send(&worker, page(0, 100)).await;
+        assert_eq!(pulled(&mut worker).await["after"], 100);
+        drop(worker);
+        time::sleep(Duration::from_secs(3)).await;
+        let mut worker = connecting_client(&url, 2, vec![host(1)]).await;
+        let snapshot = kuvo_services::usage::history_peers::Snapshot::new(Vec::new(), system_clock());
+        send(&worker, snapshot.probe(system_clock())).await;
+        let request = pulled(&mut worker).await;
+        assert_eq!(request["after"], 100);
+        assert_eq!(request["epoch"], "known");
+        send(&worker, page(100, 125)).await;
+        assert_eq!(pulled(&mut worker).await["after"], 125);
+        send(&worker, page(125, 125)).await;
+        let until = time::Instant::now() + Duration::from_secs(6);
+        while let Ok(Some(event)) = time::timeout_at(until, worker.events.recv()).await {
+            if let Event::Mail { envelope, .. } = event {
+                assert!(!envelope.0.contains_key("seatPart"));
+                if let Some(mail) = envelope.0.get("seat") {
+                    assert_ne!(mail["action"], "pull");
+                }
+            }
+        }
+    })
+    .await
+    .expect("the main resumed the worker's history");
 }
 
 /// A number is reserved outside the writer lock. A competing add or

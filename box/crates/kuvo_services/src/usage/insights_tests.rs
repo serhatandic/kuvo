@@ -1080,3 +1080,223 @@ async fn rail_counts_bot_started_opencode_go_turns_from_another_computer() {
         .map(|item| item["ring"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(order, ["opencode#abcdefabcdefabcd", "claude#abcdefabcdefabcd", "codex#abcdefabcdefabcd"]);
 }
+
+/// Two real indexes and the actual multipart mail codec. The clock stands in for
+/// a minute of calls in one long conversation, one completed call each second.
+#[test]
+fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
+    use crate::usage::insight_mail::{Mail, Scope};
+    use kuvo_peers::{PeerMailParts, usage_peer_mails};
+
+    let temp = tempfile::tempdir().unwrap();
+    let computer = |id: &str, peer: &str| {
+        let service = Service::new(temp.path().join(id), id.into(), id.into(), id);
+        service
+            .peer_roster(Scope {
+                setup: Some("setup".into()),
+                own: Some(id.into()),
+                peers: BTreeMap::from([(peer.into(), peer.into())]),
+                ..Default::default()
+            })
+            .unwrap();
+        service
+    };
+    let worker = computer("worker", "main");
+    let main = computer("main", "worker");
+    let now = kuvo_store::now_ms();
+    let append = |count: u64| {
+        let mut db = worker.open().unwrap();
+        let tx = db.transaction().unwrap();
+        let mut seq = get(&tx, "sequence").unwrap().and_then(|n| n.as_u64()).unwrap_or(0);
+        for _ in 0..count {
+            let id = format!("{seq:064x}");
+            let body = json!({"key":id,"call":id,"session":"ses_long","computer":"worker",
+                "at":now - 86_400_000 + seq as i64 * 1000,"provider":"fixture","model":"model",
+                "title":"One long conversation about a project with many files and many changes",
+                "nativeSession":"long-session-with-many-calls","agent":"fixture","bot":"bot_demo",
+                "botName":"Demo","root":"ses_start","accountObserved":true,"attributed":true,
+                "account":"worker/fixture","tokens":{"input":100,"output":20,"cacheRead":5,
+                    "cacheWrite5m":0,"cacheWrite1h":0}});
+            save_event(
+                &tx,
+                &mut seq,
+                now,
+                body,
+                None,
+                Some(120),
+                Some(125),
+                Some(100),
+                Some(5),
+                Some(0),
+                Some(20),
+            )
+            .unwrap();
+        }
+        set(&tx, "sequence", &json!(seq)).unwrap();
+        tx.commit().unwrap();
+    };
+    let public = |byte| kuvo_wire::keys::Identity::from_bytes([byte; 32], [0; 32]).public();
+    let (sender, receiver) = (public(1), public(2));
+    let sync = |worker: &Service, main: &Service| {
+        let mut cursor = main.peer_cursor("worker").unwrap().unwrap();
+        let mut parts = PeerMailParts::default();
+        let (mut bytes, mut rows, mut frames) = (0, 0, 0);
+        loop {
+            let mail = worker.peer_page("main", cursor, true).unwrap().unwrap();
+            if let Mail::Page { records, .. } = &mail {
+                rows += records.len();
+            }
+            let mut body = serde_json::to_value(mail).unwrap();
+            body["kind"] = "insights".into();
+            let mut page = None;
+            for frame in usage_peer_mails(body, now).unwrap() {
+                let sealed = frame.seal(&[1; 32], &receiver).unwrap();
+                bytes += sealed.len() + 17; // Same address header as the relay minute log.
+                frames += 1;
+                let mail = kuvo_wire::mail::Envelope::open(&sealed[5..], &[2; 32], &sender).unwrap();
+                page = parts.take("worker", &mail);
+            }
+            let received = serde_json::from_value(page.unwrap()).unwrap();
+            let Some(next) = main.take_page("worker", received).unwrap() else {
+                break;
+            };
+            cursor = next;
+        }
+        (bytes, rows, frames)
+    };
+    let history = if std::env::var_os("KUVO_TEST_MEASURE_INSIGHTS").is_some() {
+        12_000
+    } else {
+        200
+    };
+    append(history);
+    assert_eq!(sync(&worker, &main).1, history as usize);
+    for service in [&worker, &main] {
+        let mut scope = service.scope();
+        scope.peers.insert("rental".into(), "Rental".into());
+        service.peer_roster(scope).unwrap();
+    }
+    let (mut bytes, mut records, mut frames) = (0, 0, 0);
+    for _ in 0..60 {
+        append(1);
+        let sent = sync(&worker, &main);
+        bytes += sent.0;
+        records += sent.1;
+        frames += sent.2;
+    }
+    eprintln!("minute with {history} prior calls: {bytes} bytes, {frames} frames, {records} records");
+    let db = main.open().unwrap();
+    let totals: (u64, u64) = db
+        .query_row("SELECT COUNT(*), SUM(output) FROM event", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(totals, (history + 60, (history + 60) * 20));
+    assert_eq!(sync(&worker, &main).1, 0);
+    // Lose the acknowledgement of a full page, then reconnect with both
+    // processes reading only their saved state. Resume at the receiver's
+    // committed cursor even when the sender remembers an older one.
+    append(125);
+    let cursor = main.peer_cursor("worker").unwrap().unwrap();
+    let first = worker.peer_page("main", cursor, true).unwrap().unwrap();
+    assert!(main.take_page("worker", first).unwrap().is_some());
+    let rejoin = |id: &str, old: &Service| {
+        let new = Service::new(temp.path().join(id), id.into(), id.into(), id);
+        new.peer_roster(old.scope()).unwrap();
+        new
+    };
+    let reconnected = rejoin("worker", &worker);
+    let resumed = rejoin("main", &main);
+    let catch_up = sync(&reconnected, &resumed);
+    assert_eq!((catch_up.1, catch_up.2), (25, 2));
+    for _ in 0..4 {
+        let idle = sync(&reconnected, &resumed);
+        assert_eq!((idle.1, idle.2), (0, 1));
+        assert!(idle.0 < 512);
+    }
+    assert_eq!(
+        resumed
+            .open()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM event", [], |r| r.get::<_, u64>(0))
+            .unwrap(),
+        history + 185
+    );
+    assert_eq!(records, 60);
+    assert!(bytes < 90_000);
+}
+
+/// Each new call of a running turn lands in the managed log. The transcript
+/// records the completed turn later, at which point all its calls are read.
+#[test]
+fn a_live_call_does_not_reread_completed_turns_but_a_late_call_still_repairs_one() {
+    use std::io::Write;
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().into(), "Fixture".into(), "fixture".into(), "fixture");
+    let mut db = service.open().unwrap();
+    let now = kuvo_store::now_ms();
+    let old = now - 60_000;
+    let mut root = native_index::Root::fixture(
+        home.path().into(),
+        super::super::native_logs::Kind::Claude,
+        "claude-code",
+    );
+    root.managed = true;
+    let mut seq = 0;
+    save_event(
+        &db,
+        &mut seq,
+        now,
+        json!({
+            "key":"step", "session":"ses_one","computer":"fixture","at":old,
+            "provider":"claude","account":"fixture/claude-code","partial":true
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    set(&db, "sequence", &json!(seq)).unwrap();
+    db.execute("INSERT INTO native_thread VALUES('claude-code','thread','ses_one')", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO native_step VALUES('step','ses_one','claude-code','thread',?)",
+        [old - 500],
+    )
+    .unwrap();
+    let pricing = service.pricing().unwrap();
+    let mut observations = native_index::Observations::new();
+    let log = home.path().join("thread.jsonl");
+    let mut writer = std::fs::File::create(&log).unwrap();
+    let mut append = |id: &str, at| {
+        writeln!(writer, "{}", json!({"timestamp":Timestamp::from_millisecond(at).unwrap().to_string(),
+            "sessionId":"thread","message":{"id":id,"model":"fixture","usage":{"input_tokens":10,"output_tokens":5}}})).unwrap();
+        native_index::fold_file(
+            &mut db,
+            home.path(),
+            &root,
+            &log,
+            now,
+            &pricing,
+            None,
+            &mut observations,
+        )
+        .unwrap()
+    };
+    let session = BTreeSet::from(["ses_one".to_owned()]);
+    assert_eq!(append("first", old), session);
+    assert!(append("live", now).is_empty());
+    let late = append("late", old);
+    assert_eq!(late, session);
+    assert!(service.reconcile_native(late, now).unwrap());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM event WHERE supersedes='step'", [], |r| r
+            .get::<_, u64>(0))
+            .unwrap(),
+        2
+    );
+}

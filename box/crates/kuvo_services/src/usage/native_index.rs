@@ -765,12 +765,31 @@ pub(super) fn fold_file(
             )?;
         }
         if managed && let Some(session) = event.session.as_deref() {
+            // A new call outside all completed turns will be picked up when
+            // its turn finishes. A rewrite or a competing observation can
+            // instead change the winner of an earlier call (see CANONICAL).
             let mut query = tx.prepare_cached(
-                "SELECT session FROM native_thread WHERE provider=? AND native_session=?",
+                "SELECT t.session FROM native_thread t WHERE t.provider=?1 AND t.native_session=?2 AND (
+                     ?3 OR EXISTS (SELECT 1 FROM native_call WHERE provider=?1 AND dedup=?4 LIMIT 1 OFFSET 1)
+                     OR EXISTS (SELECT 1 FROM native_call WHERE provider=?1 AND message=?5 LIMIT 1 OFFSET 1)
+                     OR EXISTS (SELECT 1 FROM native_step s JOIN event e ON e.key=s.key
+                                WHERE s.session=t.session AND s.provider=?1 AND s.thread=?2
+                                AND s.created<=?6 AND e.at>=?7))",
             )?;
             sessions.extend(
                 query
-                    .query_map(params![root.provider, session], |r| r.get::<_, String>(0))?
+                    .query_map(
+                        params![
+                            root.provider,
+                            session,
+                            rewritten,
+                            dedup,
+                            event.message,
+                            event.at.saturating_add(1000),
+                            event.at.saturating_sub(1000)
+                        ],
+                        |r| r.get::<_, String>(0),
+                    )?
                     .collect::<rusqlite::Result<Vec<_>>>()?,
             );
         }
@@ -885,7 +904,7 @@ pub fn candidates(
     start: i64,
     end: i64,
 ) -> Result<Vec<(String, Observation)>> {
-    let mut query=db.prepare(&format!("SELECT n.dedup,n.body FROM native_call n WHERE n.provider=? AND n.native_session=? AND n.managed=1 AND n.at>=? AND n.at<=? AND {CANONICAL} ORDER BY n.at,n.source,n.position,n.ordinal"))?;
+    let mut query=db.prepare_cached(&format!("SELECT n.dedup,n.body FROM native_call n WHERE n.provider=? AND n.native_session=? AND n.managed=1 AND n.at>=? AND n.at<=? AND {CANONICAL} ORDER BY n.at,n.source,n.position,n.ordinal"))?;
     let mut rows = query.query(params![provider, thread, start, end])?;
     let mut result = vec![];
     while let Some(row) = rows.next()? {

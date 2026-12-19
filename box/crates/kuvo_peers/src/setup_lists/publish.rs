@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(super) const ARCHIVE_REVISION: &str = "line.archive-revision";
 pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
 
@@ -531,6 +532,7 @@ async fn publish_round(
                 &host,
                 Publication {
                     field: "archiveCopy",
+                    revision: known.supports(ARCHIVE_REVISION).then_some(refresh.heartbeat),
                     content: serde_json::to_value(archives.as_ref()).expect("archives serialize"),
                     now,
                     forced,
@@ -548,6 +550,7 @@ async fn publish_round(
                 &host,
                 Publication {
                     field: "noticeCopy",
+                    revision: None,
                     content: notice.clone(),
                     now,
                     forced,
@@ -564,6 +567,7 @@ async fn publish_round(
                 &host,
                 Publication {
                     field: "noticeMarks",
+                    revision: None,
                     content: bell.clone(),
                     now,
                     forced,
@@ -659,6 +663,8 @@ pub(super) struct Publication {
     pub(super) now: Millis,
     pub(super) forced: bool,
     pub(super) spacing: Millis,
+    /// For archives on a peer that accepts the revision alone, whether a heartbeat is due.
+    pub(super) revision: Option<bool>,
 }
 pub(super) type Sent = BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>;
 
@@ -669,10 +675,24 @@ pub(super) async fn publish_copy(relay: &relay::Sender, host: &Host, item: Publi
         now,
         forced,
         spacing,
+        revision,
     } = item;
     let key = (host.key, field);
     let digest: [u8; 32] = Sha256::digest(content.to_string()).into();
     if let Some((old, at)) = previous.get(&key) {
+        // A heartbeat confirms the last complete archive. A receiver missing
+        // that revision asks for it, which forces a whole copy.
+        if !forced
+            && old == &digest
+            && let Some(heartbeat) = revision
+        {
+            if heartbeat {
+                let _ = relay
+                    .mail(host.clone(), envelope(json!({"at":now,"archiveAt":at})))
+                    .await;
+            }
+            return;
+        }
         let age = now.saturating_sub(*at);
         if !forced && (age < spacing || (age < 60_000 && old == &digest)) {
             return;
