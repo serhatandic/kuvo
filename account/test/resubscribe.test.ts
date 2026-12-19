@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { openProviderPause } from "../src/pauses.ts";
-import { admin, boat, buy, call, clock, creem, DAY, db, deps, deliver, MINUTE, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, DAY, db, deps, deliver, mail, MINUTE, minuteJob, paid, pay, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -161,6 +161,34 @@ it("once its old subscription is cancelled a sandbox can be resubscribed, and th
   assert.deepEqual(sandboxes(), after);
   await minuteJob();
   assert.deepEqual(sandboxes(), after);
+  assert.equal(creem().sub(subscriptionId).status, "canceled");
+  assert.equal(creem().sub(again.subscriptionId).status, "active");
+  assert.equal(mail.to(ADMIN_EMAIL).filter(m => m.text.includes(subscriptionId)).length, 1);
+});
+
+it("a resubscribe paid after disk expiry stops billing even if the first cancellation fails", async () => {
+  await setCapacity(2);
+  const token = await signIn("late@example.test");
+  const { sandboxId, subscriptionId } = await buy(token, "starter");
+  await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: SETUP } });
+  await minuteJob();
+  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await minuteJob();
+  const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
+  assert.equal(held.status, 201);
+  clock.advance(3 * DAY);
+  await minuteJob();
+  creem().ignoreImmediateCancel = true;
+  const late = await pay(held.json.checkoutUrl);
+  assert.deepEqual(db().all<{id: string}>("SELECT id FROM sandboxes").map(s => s.id), [sandboxId]);
+  assert.ok(mail.to(ADMIN_EMAIL).some(m => m.text.includes(late)));
+  await restart();
+  creem().ignoreImmediateCancel = false;
+  clock.advance(61 * MINUTE);
+  await minuteJob();
+  assert.equal(creem().sub(late).status, "canceled");
+  assert.equal(boat().machines.size, 0);
+  assert.equal((await subscriptions(token)).find(s => s.id === late).sandbox, null);
 });
 
 it("with sales paused, a grant's ended sandbox says it can come back, though its plan isn't on sale again", async () => {

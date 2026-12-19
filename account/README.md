@@ -158,7 +158,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
   repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events
   and answers arriving out of order still end at Creem's latest state. A sandbox exists only once
-  Creem says `active` (a trial has paid nothing). A paid checkout always gets its sandbox, even after its hold
+  Creem says `active` (a trial has paid nothing). A new purchase gets its sandbox even after its hold
   ran out (counted and shown as over capacity). Renewals move the paid period on; a failed
   payment keeps the sandbox running and mails a portal link; when Creem gives up (`unpaid`,
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
@@ -169,6 +169,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
   subscription again before fulfilling the order, even if no further webhook arrives.
+  Resubscribe only restores the requested disk. If it can no longer be restored, or an old
+  subscription renews with no live sandboxes left, Kuvo requests immediate cancellation
+  and checks again after an hour if needed. The owner reviews the charge and refunds any
+  unused payment manually. If other sandboxes remain, the owner reviews the quantity too.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription

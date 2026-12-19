@@ -264,6 +264,7 @@ it("renewal in the export window revives the same disk, not an erased one", asyn
   await minuteJob();
   const subs = await call("GET", "/v1/subscriptions", { token });
   assert.equal(subs.json.subscriptions[0].sandbox.state, "ended");
+  assert.equal(creem().sub(subscriptionId).status, "canceled");
   assert.equal((await call("POST", `${path}/wake`, { token })).status, 409);
   assert.equal(boat().machines.size, 0);
 });

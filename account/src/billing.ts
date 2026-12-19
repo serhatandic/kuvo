@@ -32,6 +32,7 @@ type Effect =
   | { kind: "stop_licence_renewal"; subscriptionId: string }
   | { kind: "room_freed" }
   | { kind: "deferred_sale"; subscriptionId: string }
+  | { kind: "unmatched_sale"; subscriptionId: string; cancel: boolean; first: boolean }
   | { kind: "dispute"; subscriptionId: string };
 
 // ---------------------------------------------------------------------------------------------
@@ -271,13 +272,8 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         checkout.hold_id,
       );
       let sandboxes = holdSandboxes();
-      if (!sandboxes.length && sub.status === "active") {
-        if (deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND state = 'sold'", checkout.hold_id)) {
-          // Sold, but its sandbox has moved to a later hold (brought back by a resubscribe once this
-          // subscription was cancelled): it bills nothing of ours now. Recorded, never refused.
-          console.warn(`Creem subscription ${sub.id} is ${sub.status}, but its sandbox has moved to another subscription: left alone`);
-          return;
-        }
+      const hold = deps.db.get<{ state: string; quantity: number }>("SELECT state, quantity FROM holds WHERE id = ?", checkout.hold_id);
+      if (!sandboxes.length && sub.status === "active" && hold?.state !== "sold") {
         // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
         // A link issued before closing can still be paid. Commit the subscription and
         // receipt together. Its unsold hold tells the minute job to recheck on reopening.
@@ -292,7 +288,19 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
       }
-      if (!sandboxes.length) return;
+      // A sold hold can lose its sandbox to a later subscription, or be paid
+      // too late to restore its disk. A renewal after erasure has the same problem.
+      const checkCoverage = () => {
+        if (sub.status !== "active" || !hold || deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
+        const live = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes WHERE subscription_id = ? AND state = 'live'", sub.id)!.n;
+        if (live >= hold.quantity) return;
+        const first = known?.status !== "active" || known.period_end !== sub.periodEnd || hold.state !== "sold";
+        if (first || !live) effects.push({ kind: "unmatched_sale", subscriptionId: sub.id, cancel: !live, first });
+      };
+      if (!sandboxes.length) {
+        checkCoverage();
+        return;
+      }
       let freed = false;
       let ended = false;
       for (const sandbox of sandboxes) {
@@ -303,8 +311,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         if (sandbox.ended_reason === "chargeback") {
           // Stays stopped whatever Creem says next.
         } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - EXPORT_WINDOW)) {
-          // A payment after irreversible disk expiry cannot revive the old computer. Leave it ended
-          // for support to resolve the billing; never present a blank replacement as the old disk.
+          // Keep the old disk ended. Check billing once every sibling has been considered.
           endSandbox(deps, sandbox.id, "plan_ended");
         } else if (isRunning && sandbox.state === "ended") {
           // Renewed within the window: it comes back with its data, outside the capacity check.
@@ -319,6 +326,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
             sandbox.id, now - EXPORT_WINDOW);
         }
       }
+      checkCoverage();
       // Said once for the subscription, however many sandboxes it bills.
       if (freed) effects.push({ kind: "room_freed" });
       if (ended) effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan });
@@ -397,6 +405,18 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
       switch (effect.kind) {
         case "stop_licence_renewal":
           await stopLicenceRenewal(deps, effect.subscriptionId);
+          break;
+        case "unmatched_sale":
+          // No rental owns these charges. Earlier periods may have run under a
+          // different hold, so a whole-payment refund needs the owner's review.
+          await raiseAlert(deps, "refund_failed", "A subscription no longer covers all its sandboxes",
+            `Check subscription ${effect.subscriptionId} in Creem and refund any payments for service the buyer did not receive. ` +
+            (effect.cancel ? "No sandbox remains on this plan. Kuvo is requesting immediate cancellation. Check that it ends."
+              : "Other sandboxes still use this plan. Adjust its quantity before renewal."), effect.first ? 0 : HOUR);
+          if (effect.cancel) {
+            await endSubscriptionNow(deps, effect.subscriptionId).catch(() =>
+              console.error(`Cancellation of unmatched subscription ${effect.subscriptionId} unconfirmed. Will recheck.`));
+          }
           break;
         case "deferred_sale":
           await raiseAlert(deps, "refund_failed", "A sandbox payment arrived while paid rentals were off",
@@ -879,7 +899,11 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
        (s.period_end < ?1 AND s.checked_at < ?1) OR
        (s.kind = 'sandbox' AND s.status = 'active' AND (?3 = 'all' OR s.account_id = ?3)
         AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state <> 'sold')
-        AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)))
+        AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)) OR
+       (s.kind = 'sandbox' AND s.status = 'active' AND s.checked_at < ?1
+        AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state = 'sold')
+        AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)
+        AND NOT EXISTS (SELECT 1 FROM sandboxes b WHERE b.subscription_id = s.id AND b.state = 'live')))
      ORDER BY s.checked_at LIMIT ?2`,
     now - HOUR,
     limit,

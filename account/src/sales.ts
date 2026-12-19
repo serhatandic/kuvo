@@ -211,7 +211,7 @@ export async function expireHolds(deps: Deps): Promise<number> {
 }
 
 export interface Sale {
-  /** The hold's sandboxes: as many as it was for, or the one it brought back. */
+  /** The hold's sandboxes: as many as it was for, or the one it brought back. Empty if it could no longer be restored. */
   sandboxIds: string[];
   /** Paid after its hold had ended while sales were full: it still gets its sandboxes. */
   overCapacity: boolean;
@@ -221,7 +221,7 @@ export interface Sale {
  * Once a payment is confirmed: the hold becomes live sandboxes, as many as it was for. It never
  * goes through the capacity check (a payment always gets its sandboxes) and is safe to repeat. A
  * hold that names an ended sandbox brings that one back if its machine is still kept and its old
- * subscription is cancelled; if not, it gets a new one. The caller links the subscription in the same transaction, so a rental reads
+ * subscription is cancelled. It never substitutes a new disk. The caller links the subscription in the same transaction, so a rental reads
  * paid the moment it's live.
  */
 export function recordSale(deps: Deps, holdId: string): Sale {
@@ -249,12 +249,18 @@ export function recordSale(deps: Deps, holdId: string): Sale {
       deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
       return { sandboxIds: [revived.id], overCapacity: revived.over_capacity === 1 };
     }
+    // A paid resubscribe is for that disk alone. Consume its hold even when it
+    // cannot be restored. Billing ends a sold subscription with no sandbox.
+    if (deps.db.run(`UPDATE holds SET state = 'sold', ended_at = ?2
+        WHERE id = ?1 AND state <> 'sold' AND resumes IS NOT NULL AND grant_id IS NULL`, holdId, now)) {
+      return { sandboxIds: [], overCapacity: false };
+    }
     // Decided once for all of them, before any is counted as live.
     const hold = deps.db.get<{ account_id: string; plan: PlanId; billing: Billing; quantity: number; over_capacity: number }>(
       `SELECT account_id, plan, billing, quantity,
          CASE WHEN state = 'open' AND expires_at > ?2 THEN 0
               WHEN ${LIVE_UNITS} + ${heldUnits("?2")} + units > ${CAPACITY} THEN 1 ELSE 0 END AS over_capacity
-       FROM holds WHERE id = ?1 AND state <> 'sold'`,
+       FROM holds WHERE id = ?1 AND state <> 'sold' AND resumes IS NULL`,
       holdId,
       now,
     );
