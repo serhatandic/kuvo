@@ -46,6 +46,21 @@ Connections count all current WebSockets, including those waiting for hello. The
 cover incoming and outgoing WebSocket messages since the last sample or startup, including
 protocol messages. Both reset after each line. The relay sends nothing to OpenPanel.
 
+## Short setup codes
+
+Deploy the relay and both nginx snippets together for `POST /setup-code`. Only the trusted proxy
+can supply a visitor address. It overwrites the forwarded address. Keep request and response
+bodies out of logs. The index is a digest of the short code. A request carries the applicant’s
+public key, name, system and proof. The relay supplies the source address. A single applicant
+can wait on each code. Only after approval does the issuing computer send an encrypted invite.
+Collection consumes that reply, leaving only a spent marker until expiry. All operations check the
+deadline even between sweeps. The limit is 10,000 slots, each for at most 15 minutes, three claim
+attempts per code and eight per source with one replenished every 7½ minutes (IPv6 by /64).
+
+Interim storage is process memory. A restart invalidates outstanding short codes. Before using
+multiple relay processes, share atomic reservations, decisions, single-use collection and limits
+in an expiring store. Long codes and the setup lease need no migration.
+
 ## Setup leases on disk
 
 Each setup has one record in `DATA_DIR/setup-leases`. A new holder or term, roster or number floor
