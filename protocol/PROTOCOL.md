@@ -900,7 +900,9 @@ words.
 
 One rule, the box's (`asked`): a permission or question from the session or its subagents,
 a vault ask, a browsing ask, or a work ask. Older computers may still send a sandbox card. `needsYou`, a
-project's `asking`, a bot's `now.asking` and `kuvo/waiting` all come from it. Each box counts its
+project's `asking`, a bot's `now.asking` and `kuvo/waiting` all come from it. A question or permission
+request routed to the bot that started the session stays on the session's ask stream and out of
+`asked` and Activity's `asking`. Other requests for the user in that session still count. Each box counts its
 own. A client adds them up across computers, but never adds the three areas together. A session
 that waits on you is never counted as at work. A posted question stays on the conversation's
 ask stream while its turn runs and counts toward `asked` only once the turn ends. A blocking

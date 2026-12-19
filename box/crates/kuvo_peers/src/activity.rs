@@ -191,13 +191,16 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
         .iter()
         .filter_map(|(session, row)| {
             let facts = &row.facts;
-            let asking =
-                facts.own_ask.is_some() || (facts.asked.is_some() && facts.child_ask.is_none());
             // (At work by the box's one rule, never only for a command left running, #5751; a
             // list kept before `atWork` goes by `running`.)
             let working = crate::lists::at_work(facts)
                 && facts.child_only.is_none()
                 && facts.child_ask.is_none();
+            // Keep idle helpers with a pending bot ask in the peer activity
+            // copy so automatic archival still sees work under the starter.
+            let asking = facts.own_ask.is_some()
+                || (facts.asked.is_some() && facts.child_ask.is_none())
+                || (row.ask_for_bot && !working);
             if facts.away == Some(true)
                 || facts.archived == Some(true)
                 || facts.kind == Kind::Hidden
@@ -454,6 +457,9 @@ impl View {
             pending_computers: self.pending(FEATURE, |key| self.activities.contains_key(key)),
         };
         for (fact, computer, last_seen) in rows.into_values() {
+            if fact.state == State::Asking && fact.ask_for_bot {
+                continue;
+            }
             if besides && root == Some(&fact.session) {
                 continue;
             }

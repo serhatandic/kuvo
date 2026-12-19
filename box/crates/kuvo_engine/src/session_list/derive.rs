@@ -190,7 +190,7 @@ impl Decor {
         if let Some(at_work) = self.at_work {
             facts.extra.insert("atWork".into(), json!(at_work));
         }
-        facts.ask_for_bot = self.ask_for_bot;
+        facts.ask_for_bot = self.ask_for_bot && self.asked.is_none() && !self.own_ask;
         facts.asking_message.clone_from(&self.asking_message);
         facts.waiting_for_ask_news = self.waiting_for_ask_news;
     }
@@ -659,17 +659,15 @@ fn decorate(
 
     let mut asked = BTreeMap::<String, &crate::asks::Pending>::new();
     let mut direct = BTreeMap::<&str, (&str, u64)>::new();
-    let mut external = BTreeSet::new();
+    let news_starter = |id: &str| -> Option<&str> {
+        crate::start_session::ask_starter(base.get(id)?.row.session.notes())
+    };
     for (key, ask) in asks {
         // Posted questions stay on the conversation's own stream. Count
         // them as needing attention when the turn ends. Permissions and
         // other blocking requests still take precedence during the turn.
         if ask.posted && base.get(&ask.session).is_some_and(|row| row.row.running) {
             continue;
-        }
-        let entry = direct.entry(&ask.session).or_insert((key, ask.at));
-        if (ask.at, key.as_str()) < (entry.1, entry.0) {
-            *entry = (key, ask.at);
         }
         let mut root = ask.session.as_str();
         for _ in 0..10 {
@@ -678,9 +676,16 @@ fn decorate(
             };
             root = up;
         }
-        // Vault, sign-in and reset requests always need the user, even beside an agent ask.
-        if !key.starts_with("agents:") {
-            external.insert(root);
+        // The watcher forwards native asks under the root conversation. Keep
+        // them on their cards, out of both the user's direct and rolled-up
+        // asks. A simultaneous Vault, sign-in or reset request still counts.
+        if key.starts_with("agents:") && news_starter(root).is_some_and(bot_starter) {
+            decor.entry(ask.session.clone()).or_default().ask_for_bot = true;
+            continue;
+        }
+        let entry = direct.entry(&ask.session).or_insert((key, ask.at));
+        if (ask.at, key.as_str()) < (entry.1, entry.0) {
+            *entry = (key, ask.at);
         }
         let entry = asked.entry(root.to_owned()).or_insert(ask);
         if ask.at < entry.at {
@@ -703,10 +708,6 @@ fn decorate(
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
     };
-    // Who the work watcher tells of a conversation's asks: its starter, when it wakes for them.
-    let news_starter = |id: &str| -> Option<&str> {
-        crate::start_session::ask_starter(base.get(id)?.row.session.notes())
-    };
     for (&session, &(key, at)) in &direct {
         if !base.contains_key(session) {
             continue;
@@ -717,10 +718,6 @@ fn decorate(
         for _ in 0..5 {
             let Some(up) = parent(root) else { break };
             root = up;
-        }
-        if news_starter(root).is_some_and(bot_starter) {
-            decor.entry(session.to_owned()).or_default().ask_for_bot = true;
-            decor.entry(root.to_owned()).or_default().ask_for_bot = true;
         }
         let record = &told["sessions"][root];
         let message = record["askNews"][ask].as_str().map(str::to_owned);
@@ -748,12 +745,8 @@ fn decorate(
     for (session, ask) in &asked {
         let Some(row) = base.get(session) else { continue };
         let entry = decor.entry(session.clone()).or_default();
-        if external.contains(session.as_str()) {
-            entry.ask_for_bot = false;
-        }
         entry.asked = Some(ask.at);
-        entry.unread_ask = !entry.ask_for_bot
-            && super::unfollowed(&row.row.session, row.facts.kind)
+        entry.unread_ask = super::unfollowed(&row.row.session, row.facts.kind)
             && ask.at > row.row.session.time.viewed.unwrap_or_default();
         entry.child_ask = !direct.contains_key(session.as_str());
         needs.push((session.clone(), ask.at, json!(ask.asks)));
