@@ -615,11 +615,7 @@ live_name() {
 
 # Whether two signed manifests are the same release, signed at other times.
 same_release() {
-    node - "$1" "$2" <<'EOF'
-const fs = require("node:fs");
-const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
-process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
-EOF
+    node scripts/release-check.mjs scheduled "$1" "$2"
 }
 
 # Every file the plan puts on a tag, as it goes there: $R/out/own/<name> and $R/out/channel/<name>. The

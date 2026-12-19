@@ -182,3 +182,25 @@ test("release notes install the exact Linux release from its own tag", () => {
   const result = lanes(["notes", version]);
   assert.ok(result.stdout.includes(`curl -fsSL https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh | sh`));
 });
+
+test("a retry refuses an unsigned copy of the scheduled manifest", t => {
+  const root = folder(t), version = "0.8.0-beta.100", keys = path.join(root, "test");
+  const stage = path.join(root, "test-releases", version);
+  const site = path.join(root, "site");
+  fs.mkdirSync(keys);
+  fs.writeFileSync(path.join(keys, "test-keys"), "");
+  fs.writeFileSync(path.join(keys, "address"), "http://127.0.0.1:8795");
+  fs.writeFileSync(path.join(keys, "release.pem"), "no signing key available");
+  const envelope = JSON.stringify({ manifest: Buffer.from(JSON.stringify({ version })).toString("base64"), key: "", signature: "" });
+  for (const folder of ["release", "published"]) {
+    fs.mkdirSync(path.join(stage, folder), { recursive: true });
+    fs.writeFileSync(path.join(stage, folder, "boxes.json"), envelope);
+  }
+  const list = names(plan(version, []).channel).filter(name => name !== "boxes.json");
+  for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name);
+  fs.writeFileSync(path.join(stage, "release/files.txt"), list.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
+  const result = spawnSync("scripts/release.sh", ["site", version, "--test", keys, site],
+    { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH, BUILD_HOME: root } });
+  assert.notEqual(result.status, 0);
+  assert.ok(!fs.existsSync(path.join(site, "download/beta/boxes.json")));
+});

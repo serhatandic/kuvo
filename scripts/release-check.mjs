@@ -486,6 +486,19 @@ async function frozen(at, lanes, live, version, keys) {
   }
 }
 
+// A retry can reuse a copy only if the staged release's signer actually signed
+// that schedule. The staged file has already passed the pinned-key check.
+function scheduled(candidate, staged) {
+  const envelope = JSON.parse(fs.readFileSync(staged, "utf8"));
+  const prior = signed(fs.readFileSync(candidate), [envelope.key], candidate);
+  if (!prior || !(Date.parse(prior.switchAt) >= Date.parse(prior.released))) return false;
+  const { released, switchAt, ...body } = prior;
+  const original = JSON.parse(Buffer.from(envelope.manifest, "base64"));
+  delete original.released;
+  delete original.switchAt;
+  return JSON.stringify(body) === JSON.stringify(original);
+}
+
 function publishable(folder) {
   const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
   if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
@@ -520,6 +533,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
 async function main() {
 const [what, ...rest] = process.argv.slice(2);
 try {
+  if (what === "scheduled" && rest.length === 2) {
+    try { process.exit(scheduled(...rest) ? 0 : 1); } catch { process.exit(1); }
+  }
   if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
   else if (what === "list" && rest.length === 1) list(path.resolve(rest[0]));
   else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
