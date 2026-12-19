@@ -273,6 +273,26 @@ pub fn bots_gone_to(run: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Where `bot` is going while a move of it is under way, from when the move starts until its new
+/// computer has it or it's given up: the key of the computer it goes to (empty where a record
+/// doesn't say). As this computer's own moves have it, else as another computer moving it
+/// told this one lately.
+pub fn bot_moving_to(
+    run: &Path,
+    view: &crate::setup_lists::View,
+    bot: &str,
+    now: Millis,
+) -> Option<String> {
+    journal_rows(run)
+        .filter_map(Result::ok)
+        .find(|record| record.kind == Some(Kind::Bot) && record.thing == bot && record.listed())
+        .map(|record| {
+            let peer = (record.role == Role::From).then_some(record.peer);
+            record.to.or(peer).unwrap_or_default()
+        })
+        .or_else(|| view.move_notices.bot_going_to(bot, now).map(str::to_owned))
+}
+
 fn journals(run: &Path) -> Result<Vec<Journal>, kuvo_store::format::Error> {
     let mut records = journal_rows(run).collect::<Result<Vec<_>, _>>()?;
     records.sort_by_key(|record| record.started);

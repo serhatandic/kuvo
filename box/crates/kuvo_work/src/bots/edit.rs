@@ -703,7 +703,7 @@ impl Bots {
             Some(intent) => intent,
             None => {
                 let here = read()?;
-                if here.moving() { return no(409, MOVING); }
+                if let Some(moving) = self.deleting_while_moving(id) { return no(409, moving); }
                 if here.session != session { return no(409, "The bot changed meanwhile."); }
                 // The backup folder name uses the local calendar and time zone.
                 let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();

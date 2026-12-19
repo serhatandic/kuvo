@@ -748,6 +748,25 @@ impl Bots {
             .is_some_and(|owner| !owner.local)
     }
 
+    /// What Delete is refused with while `bot` is moving, here or as the computer moving it told
+    /// this one: it's deleted once it's on one computer again, so a delete never goes to the one
+    /// it's leaving.
+    pub(super) fn deleting_while_moving(&self, bot: &str) -> Option<String> {
+        let view = self.inner.peers.view();
+        let to = kuvo_peers::moves::bot_moving_to(&self.inner.run, &view, bot, self.inner.peers.now())
+            .or_else(|| BotHere::read_any(&self.inner.bots, bot).filter(BotHere::moving).map(|_| String::new()))?;
+        let computer = if view.roster.here.is_some_and(|here| encode(&here) == to) {
+            self.inner.computer.clone()
+        } else {
+            view.roster.members.iter()
+                .find(|peer| encode(&peer.key) == to)
+                .map(|peer| plain_name_of(Some(&json!(peer.name))))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "another computer".into())
+        };
+        Some(kuvo_protocol::bot_words::deleting_while_moving(&computer))
+    }
+
     /// Whether a change to `bot` is held for another of your computers rather than made here: one
     /// that isn't here, or whose settings another keeps.
     pub(super) fn lives_elsewhere(&self, bot: &str) -> bool {
@@ -1424,9 +1443,21 @@ impl Bots {
         let admit = || matches!(authority(), PairingState::Allowed);
         let admit: &(dyn Fn() -> bool + Send + Sync) = &admit;
         let mut done = if given["delete"] == true {
-            match self.owned_elsewhere(bot) {
-                true => moved(),
-                false => self.delete(bot).await.map(|value| (200, value)),
+            let done = if let Some(moving) = self.deleting_while_moving(bot) {
+                Err((409, moving))
+            } else if self.owned_elsewhere(bot) {
+                moved()
+            } else {
+                self.delete(bot).await.map(|value| (200, value))
+            };
+            // (A bot that moved on is deleted where it is now: the holder keeps the delete until
+            // it sees where that is, and sends it there. Gone from everywhere, it's done.)
+            match done {
+                Err((404, _)) => match Self::keeper_of(&self.inner.peers.view(), bot, None, Some(sender)) {
+                    Some(keeper) => Err((409, format!("It’s on {} now.", keeper.name))),
+                    None => done,
+                },
+                done => done,
             }
         } else {
             self.take_change(bot, given, scoped.then_some(admit)).await

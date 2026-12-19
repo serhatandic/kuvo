@@ -11,6 +11,7 @@ import test from "node:test";
 import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const otherFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
@@ -255,4 +256,49 @@ test(`a live bot wakes and checks its watch on the first round with ${offline ? 
   } finally {
     resume();
   }
+});
+
+// While a bot moves, Delete waits for the move to end, on the computer it's leaving and on any
+// other: a delete never goes to the computer it's leaving, nor is it let go as done there.
+test("a moving bot can't be deleted, there or from another computer, until its move ends", { timeout: 150000 }, async t => {
+  const { computer, relay } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const { main, spare } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  seedPeerSetup(lab.home, relay.url, 2, 3);
+  bot(studio, "bot_far1", "Far");
+  // Studio is moving it to Spare (not on): it's switching over.
+  const move = "mov_deleteWaits";
+  const folder = path.join(studio.home, "bots", "bot_far1");
+  const journal = path.join(studio.home, "run", "moves", move + ".json");
+  write(journal, JSON.stringify({
+    formatVersion: 1, id: move, kind: "bot", thing: "bot_far1", name: "Far", from: main.key, to: spare.key,
+    role: "from", stage: "switching", step: "switch", sessions: [session("bot_far1")], peer: spare.key,
+    started: Date.now(), switchSince: Date.now(),
+  }));
+  write(path.join(folder, "paused"), "moving:" + move);
+  const studioBox = studio.start(), labBox = lab.start();
+  const there = asApp(studio.connect(await studioBox.ready()));
+  const ask = asApp(lab.connect(await labBox.ready()));
+  const words = "This bot is moving to Spare. You can delete it once the move finishes.";
+  const refused = async (on) => {
+    const answer = await on("DELETE", "kuvo/bots/bot_far1");
+    assert.equal(answer.status, 409, answer.text);
+    assert.deepEqual(answer.json, { message: words, reason: "explained" });
+  };
+  await refused(there);
+  await until(async () => (await ask("GET", "kuvo/moves")).json?.elsewhere?.length, "Lab never heard of the move.", 30000, 200);
+  await refused(ask);
+  assert.deepEqual((await listed(ask)).held ?? [], [], "nothing is held for the computer it's leaving");
+  assert.ok(fs.existsSync(path.join(folder, "bot.json")));
+
+  // The move is given up: the bot stays on Studio, and Delete works again, from Lab too.
+  fs.unlinkSync(path.join(folder, "paused"));
+  fs.unlinkSync(journal);
+  await until(async () => !(await ask("GET", "kuvo/moves")).json?.elsewhere, "Lab still saw the move.", 30000, 200);
+  await until(async () => (await listed(ask)).elsewhere?.some(each => each.id === "bot_far1"), "Lab never listed Studio's bot.", 60000, 500);
+  const deleting = await ask("DELETE", "kuvo/bots/bot_far1");
+  assert.equal(deleting.status, 202, deleting.text);
+  assert.equal(deleting.json.held.delete, true);
+  await until(() => !fs.existsSync(folder), "Studio never deleted the bot as Lab held.", 90000, 500);
 });
