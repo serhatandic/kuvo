@@ -26,11 +26,12 @@ pub(super) struct FieldType {
     pub weight: Option<gpui::FontWeight>,
     /// Set in the monospaced face (a key, a code).
     pub mono: bool,
+    pub ink: Option<super::markdown::Ink>,
 }
 
 impl Default for FieldType {
     fn default() -> Self {
-        FieldType { size: TypeSize::Body, weight: None, mono: false }
+        FieldType { size: TypeSize::Body, weight: None, mono: false, ink: None }
     }
 }
 
@@ -66,7 +67,16 @@ pub(super) fn dots(text: &str) -> String {
     std::iter::repeat_n(DOT, text.chars().count()).collect()
 }
 
+fn row_height(line: &WrappedLine, body: Pixels) -> Pixels {
+    if line.unwrapped_layout.font_size == TypeSize::Title.size() { TypeSize::Title.line_height() } else { body }
+}
+
 impl Layout {
+    pub fn height_at(&self, y: Pixels) -> Pixels {
+        let ix = self.tops.partition_point(|top| *top <= y).saturating_sub(1);
+        self.lines.get(ix).map_or(self.line_height, |line| row_height(line, self.line_height))
+    }
+
     /// Shapes new text where the old was drawn, for questions asked about text that changed
     /// since the last paint (an input method placing its window, an arrow key pressed twice
     /// within a frame). The next paint replaces it.
@@ -127,7 +137,7 @@ impl Layout {
             return point(px(0.), self.tops[ix] + if offset >= range.end { *height - self.line_height } else { px(0.) });
         }
         let local = offset.saturating_sub(self.starts[ix]).min(self.lines[ix].len());
-        let at = self.lines[ix].position_for_index(local, self.line_height).unwrap_or_default();
+        let at = self.lines[ix].position_for_index(local, row_height(&self.lines[ix], self.line_height)).unwrap_or_default();
         point(at.x, at.y + self.tops[ix])
     }
 
@@ -153,16 +163,17 @@ impl Layout {
         }
         let line = &self.lines[ix];
         let rows = line.wrap_boundaries.len() + 1;
-        let local_y = (at.y - self.tops[ix]).min(self.line_height * rows as f32 - px(0.5));
-        let local = match line.closest_index_for_position(point(at.x.max(px(0.)), local_y), self.line_height) {
+        let height = row_height(line, self.line_height);
+        let local_y = (at.y - self.tops[ix]).min(height * rows as f32 - px(0.5));
+        let local = match line.closest_index_for_position(point(at.x.max(px(0.)), local_y), height) {
             Ok(i) | Err(i) => i,
         };
         self.starts[ix] + local.min(line.len())
     }
 
     pub fn vertical_y(&self, y: Pixels, rows: f32) -> Pixels {
-        let step = self.line_height * rows;
-        let mut target = y + step + self.line_height / 2.;
+        // Aim just inside the adjacent row, even across a change in heading size.
+        let mut target = if rows > 0. { y + self.height_at(y) + self.line_height / 2. } else { y - self.line_height / 2. };
         for (row, _, height) in &self.blocks {
             let top = self.tops[*row];
             if rows > 0. && target >= top && target < top + *height {
@@ -210,8 +221,9 @@ impl Layout {
                 if covers_newline {
                     x1 += newline_width;
                 }
-                let y = self.tops[ix] + self.line_height * row as f32;
-                rects.push(Bounds::new(point(x0, y), size(x1 - x0, self.line_height)));
+                let height = row_height(line, self.line_height);
+                let y = self.tops[ix] + height * row as f32;
+                rects.push(Bounds::new(point(x0, y), size(x1 - x0, height)));
             }
         }
         rects
@@ -311,10 +323,16 @@ fn shape_runs(
     };
     let runs = runs_of(text.len(), marked, color, apart, accent, run);
     let line_height = kind.size.line_height();
-    let lines = window
-        .text_system()
-        .shape_text(SharedString::from(text.to_string()), kind.size.size(), &runs, width, None)
-        .unwrap_or_default();
+    let shape = |text: &str, size: TypeSize, runs: &[TextRun]| {
+        window.text_system().shape_text(SharedString::from(text.to_string()), size.size(), runs, width, None).unwrap_or_default()
+    };
+    let lines = if let Some(ink) = kind.ink {
+        let mut lines = SmallVec::<[WrappedLine; 1]>::new();
+        super::markdown::paragraphs(text, runs, ink, kind.size, |line, size, runs| lines.extend(shape(line, size, runs)));
+        lines
+    } else {
+        shape(text, kind.size, &runs)
+    };
     let mut starts = Vec::with_capacity(lines.len());
     let mut tops = Vec::with_capacity(lines.len());
     let (mut offset, mut top) = (0, px(0.));
@@ -322,7 +340,7 @@ fn shape_runs(
         starts.push(offset);
         tops.push(top);
         offset += line.len() + 1;
-        top += line_height * (line.wrap_boundaries.len() + 1) as f32;
+        top += row_height(line, line_height) * (line.wrap_boundaries.len() + 1) as f32;
     }
     (lines, starts, tops, top)
 }
@@ -416,7 +434,7 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let field = self.field.read(cx);
-        let kind = field.kind;
+        let kind = field.display_kind(cx);
         let line_height = kind.size.line_height();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -426,7 +444,7 @@ impl Element for TextElement {
         };
         let text = field.content.clone();
         let block_sizes = field.blocks().iter().map(|block| (block.range.clone(), block.height.clone())).collect::<Vec<_>>();
-        let height_limit = field.editor_height;
+        let height_limit = field.height_limit();
         let layout_id = window.request_measured_layout(style, move |known, available, window, _cx| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(w) => Some(w),
@@ -466,6 +484,7 @@ impl Element for TextElement {
     ) -> Prepainted {
         let colors = cx.theme().colors.clone();
         let focused = self.field.read(cx).focus.is_focused(window);
+        let kind = self.field.read(cx).display_kind(cx);
         let (mut painted, overlays) = self.field.update(cx, |field, _cx| {
             let multi = field.lines.is_some();
             let showing_placeholder = field.content.is_empty() && field.marked.is_none();
@@ -480,7 +499,7 @@ impl Element for TextElement {
             let mut links: Vec<_> = field.links().iter().map(|link| (link.range.clone(), Apart::Link)).chain(atoms.iter().map(|atom| (pill_of(atom), Apart::Chip))).collect();
             links.sort_by_key(|(range, _)| range.start);
             let ((lines, starts, tops, content_height), block_rows) =
-                shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, field.kind, window, field.blocks(), &links, colors.accent_text);
+                shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, kind, window, field.blocks(), &links, colors.accent_text);
             let line_height = field.kind.size.line_height();
 
             // Keep the caret in view: vertically for many lines, sideways for one.
@@ -493,7 +512,7 @@ impl Element for TextElement {
                 starts: if showing_placeholder { vec![0] } else { starts },
                 tops: if showing_placeholder { vec![px(0.)] } else { tops },
                 line_height,
-                kind: field.kind,
+                kind,
                 wrap,
                 origin: bounds.origin,
                 content_height: if showing_placeholder { line_height } else { content_height },
@@ -504,13 +523,14 @@ impl Element for TextElement {
             } else {
                 layout.position_for(field.cursor())
             };
+            let caret_height = layout.height_at(caret_at.y);
             if multi {
                 let max_scroll = (layout.content_height - bounds.size.height).max(px(0.));
                 if field.reveal_caret {
                     if caret_at.y < field.scroll {
                         field.scroll = caret_at.y;
-                    } else if caret_at.y + line_height > field.scroll + bounds.size.height {
-                        field.scroll = caret_at.y + line_height - bounds.size.height;
+                    } else if caret_at.y + caret_height > field.scroll + bounds.size.height {
+                        field.scroll = caret_at.y + caret_height - bounds.size.height;
                     }
                 }
                 field.scroll = field.scroll.clamp(px(0.), max_scroll);
@@ -543,7 +563,7 @@ impl Element for TextElement {
             let caret = (focused && window.is_window_active() && field.caret_visible && field.selection.is_empty() && !field.disabled).then(|| {
                 Bounds::new(
                     point(origin.x + caret_at.x - px(0.5), origin.y + caret_at.y + px(1.)),
-                    size(px(2.), line_height - px(2.)),
+                    size(px(2.), caret_height - px(2.)),
                 )
             });
             let overlays = layout.blocks.iter().zip(field.blocks()).filter_map(|((row, _, height), block)| {
@@ -618,7 +638,7 @@ impl Element for TextElement {
                 let rows = line.wrap_boundaries.len() + 1;
                 line.paint(
                     point(prepainted.origin.x, top),
-                    prepainted.line_height,
+                    row_height(line, prepainted.line_height),
                     TextAlign::Left,
                     None,
                     window,

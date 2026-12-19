@@ -47,7 +47,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Icons => 1690.,
         Block::Buttons => 1400.,
         Block::TextField => 1000.,
-        Block::Inputs => 3450.,
+        Block::Inputs => 3710.,
         Block::ChatList => 840.,
         Block::Markdown => 900.,
         Block::Selection => 1000.,

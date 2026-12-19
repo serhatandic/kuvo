@@ -13,6 +13,7 @@
 //! beyond single clicks, events and the look are ours.
 
 mod layout;
+mod markdown;
 
 use std::path::PathBuf;
 use std::{ops::Range, time::Duration};
@@ -313,6 +314,7 @@ pub struct TextField {
     marked: Option<Range<usize>>,
     /// `None` for one line; `Some((min, max))` lines for a growing field.
     lines: Option<(usize, usize)>,
+    markdown: Option<markdown::Editor>,
     editor_height: Option<(Pixels, bool)>,
     decoration_text: String,
     inline_blocks: Vec<InlineBlock>,
@@ -411,6 +413,7 @@ impl TextField {
             reversed: false,
             marked: None,
             lines: None,
+            markdown: None,
             editor_height: None,
             decoration_text: String::new(),
             inline_blocks: Vec::new(),
@@ -468,7 +471,7 @@ impl TextField {
     }
 
     fn sync_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let enabled = self.focus.is_focused(window) && window.is_window_active() && !self.disabled;
+        let enabled = self.focus.is_focused(window) && window.is_window_active() && !self.disabled && !self.previewing();
         if self.blink_enabled != enabled {
             self.blink_enabled = enabled;
             self.reset_blink(cx);
@@ -513,7 +516,7 @@ impl TextField {
     /// Set as a title: the page's title size, in the medium weight (what names a thing being
     /// written, over the body under it).
     pub fn title(mut self) -> Self {
-        self.kind = FieldType { size: crate::theme::TypeSize::Title, weight: Some(crate::theme::MEDIUM), mono: false };
+        self.kind = FieldType { size: crate::theme::TypeSize::Title, weight: Some(crate::theme::MEDIUM), ..Default::default() };
         self
     }
 
@@ -716,6 +719,10 @@ impl TextField {
     /// Replaces the text and puts the caret at its end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = self.normalize(&text.into());
+        if self.content.is_empty() && self.markdown.is_some() {
+            // A cleared comment or new item starts ready to write again.
+            self.markdown = Some(markdown::Editor::default());
+        }
         self.selection = self.content.len()..self.content.len();
         // (A new text's caret keeps no column from the one before.)
         self.goal_x = None;
@@ -1419,7 +1426,16 @@ impl TextField {
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(self.kind.size.line_height());
-        self.scroll -= if self.lines.is_some() { delta.y } else { delta.x };
+        if self.markdown.is_some() {
+            let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) else { return };
+            let max = (layout.content_height - bounds.size.height).max(px(0.));
+            let next = (self.scroll - delta.y).clamp(px(0.), max);
+            if next == self.scroll { return; }
+            self.scroll = next;
+            cx.stop_propagation();
+        } else {
+            self.scroll -= if self.lines.is_some() { delta.y } else { delta.x };
+        }
         cx.notify();
     }
 
@@ -1548,7 +1564,7 @@ impl EntityInputHandler for TextField {
         let start = layout.position_for(range.start);
         let end = layout.position_for(range.end);
         let width = if end.y == start.y && end.x > start.x { end.x - start.x } else { px(1.) };
-        Some(Bounds::new(layout.origin + start, gpui::size(width, layout.line_height)))
+        Some(Bounds::new(layout.origin + start, gpui::size(width, layout.height_at(start.y))))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -1627,6 +1643,10 @@ impl Render for TextField {
             field = field.font_weight(weight);
         }
 
+        let mut field = match self.markdown.as_ref().filter(|_| !self.masked) {
+            Some(editor) => self.markdown_field(field, editor, cx),
+            None => field.child(TextElement { field: cx.entity() }),
+        };
         if !self.bare {
             let state = crate::input::FrameState { focused, error: self.error.is_some(), disabled: self.disabled, read_only: self.read_only };
             field = crate::input::frame(field, state, self.lines.is_some(), cx);
@@ -1634,7 +1654,6 @@ impl Render for TextField {
         if self.disabled {
             field = field.cursor_default();
         }
-        let field = field.child(TextElement { field: cx.entity() });
         match self.error.clone().filter(|_| !self.in_frame) {
             None => field.into_any_element(),
             Some(error) => div()
