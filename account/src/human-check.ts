@@ -1,9 +1,9 @@
-// The website's waitlist form proves a person sent it: a Cloudflare Turnstile token, checked here
-// with Cloudflare before the join counts. The app's joins are signed in and skip it.
+// Owner sign-in and the website's waitlist share a Turnstile widget. Each form accepts
+// only its own hosts. The app's joins are signed in and skip this check.
 
 export interface HumanCheck {
   /** Whether `token` (from the form) proves a person, asked from `ip`. */
-  verify(token: string | null, ip: string): Promise<boolean>;
+  verify(token: string | null, ip: string, hostnames: readonly string[]): Promise<boolean>;
 }
 
 /** No secret set: every join passes (local runs, or before the website adds Turnstile). */
@@ -19,7 +19,7 @@ export class Turnstile implements HumanCheck {
     this.#endpoint = endpoint;
   }
 
-  async verify(token: string | null, ip: string): Promise<boolean> {
+  async verify(token: string | null, ip: string, hostnames: readonly string[]): Promise<boolean> {
     if (!token) return false;
     const response = await fetch(this.#endpoint, {
       method: "POST",
@@ -27,7 +27,7 @@ export class Turnstile implements HumanCheck {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error(`Turnstile answered ${response.status}`);
-    const answer = (await response.json()) as { success?: unknown };
-    return answer.success === true;
+    const answer = (await response.json()) as { success?: unknown; hostname?: unknown } | null;
+    return answer?.success === true && typeof answer.hostname === "string" && hostnames.includes(answer.hostname);
   }
 }

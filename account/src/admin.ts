@@ -38,7 +38,7 @@ export async function webSignIn(deps: Deps, request: Request, ip: string): Promi
   const challenge = fields.get("challenge");
   if (!challenge) {
     const email = normalizeEmail(fields.get("email"));
-    if (!await deps.humanCheck.verify(fields.get("cf-turnstile-response"), ip)) {
+    if (!await deps.humanCheck.verify(fields.get("cf-turnstile-response"), ip, [config.publicBaseUrl.hostname])) {
       return loginPage(config.turnstileSiteKey, null, "The human check failed. Try again.");
     }
     // Return an indistinguishable random challenge even for unknown addresses, limits
@@ -91,6 +91,10 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
   const seenRun = fields.get("failureRun");
   if (!setPaidSales(deps, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Rentals", null, 409);
-  if (enabled === "on" && seenRun) await notifyWaitlist(deps);
+  if (enabled === "on" && seenRun) {
+    // Reopening has already committed. Don't report a failed save or log private details.
+    try { await notifyWaitlist(deps); }
+    catch { console.error("Paid rentals reopened but waitlist notification failed"); }
+  }
   return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });
 }
