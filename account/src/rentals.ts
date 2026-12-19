@@ -494,7 +494,7 @@ export class Rentals {
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
     if (paid && row.ended_at !== null) {
-      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase='sleeping'");
+      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase='failed' THEN phase ELSE 'sleeping' END");
       row = this.row(id);
     }
     if (!paid) {
@@ -508,7 +508,9 @@ export class Rentals {
         now >= ended + EXPORT && now < ended + EXPORT + MAIN_HOLD;
       // One that couldn't be made has nothing to export: it ends at once, without the export mails.
       const neverMade = row.failure !== null && row.machine_id === null && row.create_body === null;
-      const erase = neverMade || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
+      // Grants and shared plans may renew after a short gap and still need their restart retry.
+      const finalFailure = neverMade && row.refund !== null && row.refund !== "manual";
+      const erase = finalFailure || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
       if (held) {
         if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
         if (row.erase_hold_mailed === 0) {
@@ -523,7 +525,7 @@ export class Rentals {
       // Two mails: when it ends, and on its last day.
       const lastDay = EXPORT_DAYS - 1;
       const day = now >= ended + lastDay * DAY ? lastDay : 0;
-      if (!erase && day > row.reminder_day) {
+      if (!erase && !neverMade && day > row.reminder_day) {
         const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
         if (account) try {
           await this.deps.mailer.send(day === 0 ? planEndedMail(account.email,row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day));

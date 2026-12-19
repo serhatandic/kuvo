@@ -60,6 +60,7 @@ export class FakeCreem {
   readonly calls: Call[] = [];
   /** Creem's API answers 500 to everything while set. */
   failing = false;
+  ignoreImmediateCancel = false;
   /** Each payment (Creem's transaction), as its search lists them, by id. */
   readonly payments = new Map<string, Json>();
   /**
@@ -205,6 +206,7 @@ export class FakeCreem {
       if (action[2] === "upgrade") {
         sub.productId = body!.product_id;
       } else if (body?.mode === "immediate") {
+        if (this.ignoreImmediateCancel) return this.subscriptionObject(sub);
         sub.status = "canceled";
         sub.canceledAt = this.#clock.now();
       } else {

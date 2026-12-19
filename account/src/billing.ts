@@ -569,7 +569,11 @@ export async function endSubscriptionNow(deps: Deps, subscriptionId: string): Pr
   let ended: CreemSubscription | null = null;
   await readBack(deps, subscriptionId, async () => {
     const now = await deps.creem.subscription(subscriptionId);
+    if (now.id !== subscriptionId) throw new Error("Unexpected subscription");
     ended = now.status === "canceled" ? now : await deps.creem.cancel(subscriptionId, "immediate");
+    if (ended.id !== subscriptionId || ended.customerId !== now.customerId || ended.status !== "canceled") {
+      throw new Error("Subscription cancellation unconfirmed");
+    }
     return ended;
   });
   return ended!;

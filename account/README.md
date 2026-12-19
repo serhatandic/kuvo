@@ -201,7 +201,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   join end the same way, without a pause. A paid one is refunded by itself (`src/refunds.ts`): its
   subscription is cancelled at once at Creem (so it never renews), then each payment for a period
   it never ran in is refunded (`POST /v1/refunds`, whole payments only), chosen once and kept on the
-  rental, read back before each ask and never asked twice while Creem has it on its way. Its owner's
+  rental, including charges still pending at cancellation. Kuvo checks the amount and period
+  when those settle. An unconfirmed cancellation alerts the admin to stop renewal and blocks
+  refunds until cancellation is confirmed. Kuvo reads each payment before requesting a refund
+  and never asks twice while Creem has it on its way. Its owner's
   app says the payment was refunded only once Creem confirms it. A refund Creem won't make is tried
   again (10 minutes, doubling, at most 6 hours) and alerts the admin (`refund_failed`); fix it in
   Creem's dashboard and the next try sees it. Each payment is kept as asked before Creem is asked,
