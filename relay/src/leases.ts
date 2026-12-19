@@ -248,13 +248,17 @@ export class SetupLeases {
     })();
   }
 
-  /** The persisted roster, even when its main/sleeping peer is not connected. */
-  signingKey(setup: string, computer: string): string | undefined {
-    if (!SETUP.test(setup) || !KEY.test(computer)) return undefined;
+  /** One snapshot for both ends of a custody message. Only a valid roster can prove removal. */
+  signingRoster(setup: string): Readonly<Roster> | 'missing' | 'unavailable' {
+    if (!SETUP.test(setup)) return 'missing';
     try {
-      const sign = this.load(setup)?.roster[computer];
-      return key(sign) ? sign : undefined;
-    } catch { return undefined; }
+      const lease = this.load(setup);
+      if (!lease) return 'missing';
+      const { holder, roster } = lease;
+      if (key(holder) && object(roster) && key(roster[holder]) && authorizedRoster(roster, holder, roster[holder]))
+        return roster;
+    } catch { /* No authoritative answer until the record is readable again. */ }
+    return 'unavailable';
   }
 
   // `mayStart`: whether the sender may start a new setup now (it's counted if so); asked only

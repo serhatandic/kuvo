@@ -81,15 +81,18 @@ export class Custody {
     const targets = new Map<string, {setup:string; recipient:string; rows:{sequence:number;expires:number}[]}>();
     for (const row of rows) {
       const setup = String(row.setup), recipient = String(row.recipient), sender = String(row.sender);
-      if (!this.leases.signingKey(setup, sender) || !this.leases.signingKey(setup, recipient)) {
+      const roster = this.leases.signingRoster(setup);
+      if (typeof roster !== 'string' && (!roster[sender] || !roster[recipient])) {
         this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, sender, row.id!);
-      } else {
-        this.db.prepare('UPDATE held SET attempts=attempts+1 WHERE sequence=?').run(row.sequence!);
-        const key = `${setup}:${recipient}`;
-        const target = targets.get(key) ?? {setup, recipient, rows: []};
-        target.rows.push({sequence:Number(row.sequence),expires:Number(row.expires)});
-        targets.set(key,target);
+        continue;
       }
+      // Rotate unavailable setups past the batch limit so others can still wake.
+      this.db.prepare('UPDATE held SET attempts=attempts+1 WHERE sequence=?').run(row.sequence!);
+      if (typeof roster === 'string') continue;
+      const key = `${setup}:${recipient}`;
+      const target = targets.get(key) ?? {setup, recipient, rows: []};
+      target.rows.push({sequence:Number(row.sequence),expires:Number(row.expires)});
+      targets.set(key,target);
     }
     let next = 0;
     const pending = [...targets.values()];
@@ -130,7 +133,10 @@ export class Custody {
     const { action, setup, computer, at } = body;
     if (!valid(setup, SETUP) || !valid(computer, KEY) || typeof at !== 'number' || !Number.isSafeInteger(at) ||
         Math.abs(at - this.now()) > 30_000) return reply(400);
-    const sign = this.leases.signingKey(setup, computer);
+    const roster = this.leases.signingRoster(setup);
+    if (roster === 'unavailable') return reply(503);
+    if (roster === 'missing') return reply(403);
+    const sign = roster[computer];
     if (!sign) return reply(403);
     try {
       const publicKey = createPublicKey({ key: Buffer.concat([ED_SPKI, Buffer.from(sign, 'base64url')]), format: 'der', type: 'spki' });
@@ -140,7 +146,7 @@ export class Custody {
     if (action === 'wake') {
       const {recipient} = body;
       if (!valid(recipient, KEY) || recipient === computer) return reply(400);
-      if (!this.leases.signingKey(setup, recipient)) return reply(403);
+      if (!roster[recipient]) return reply(403);
       if (!this.wake) return reply(503);
       const now = this.now();
       const key = `${setup}:${recipient}`;
@@ -155,7 +161,7 @@ export class Custody {
     if (action === 'hold') {
       const { id, recipient } = body;
       if (!valid(id, ID) || !valid(recipient, KEY) || recipient === computer) return reply(400);
-      if (!this.leases.signingKey(setup, recipient)) return reply(403);
+      if (!roster[recipient]) return reply(403);
       const bytes = decode(body.payload, this.limits.messageBytes);
       if (!bytes) return reply(413);
       // Require enough bytes for a peer-encrypted Noise envelope and reject an empty buffer.
@@ -181,7 +187,7 @@ export class Custody {
       const rows = this.db.prepare('SELECT sender,id,payload,expires FROM held WHERE setup=? AND recipient=? AND payload IS NOT NULL ORDER BY sequence').all(setup, computer) as unknown as Stored[];
       const messages = [];
       for (const row of rows) {
-        if (!this.leases.signingKey(setup, row.sender)) {
+        if (!roster[row.sender]) {
           this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, row.sender, row.id);
         } else messages.push({ sender: row.sender, id: row.id, expires: row.expires, payload: Buffer.from(row.payload!).toString('base64url') });
       }

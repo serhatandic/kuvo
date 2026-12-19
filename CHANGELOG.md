@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Messages waiting for a computer to wake stay queued if the relay temporarily can’t check which computers are linked.
+
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.
