@@ -382,6 +382,14 @@ keep)
     current=$(bin_target)
     if [ "$selected" != "$current" ]; then exec sh "$(keeper_path)" keep; fi
     if switch_waiting; then sleep 1; continue; fi
+    # Rentals mask cron. Run its rescue tick here, inside the service with the
+    # rental's settings, on boot and every five minutes (20 keeper rounds).
+    # The first tick can seed rescue even if the resident never starts.
+    if { [ -n "${KUVO_RENTAL_ID-}" ] || [ -f "$R/rental-broker.json" ]; } && [ $((round % 20)) -eq 0 ]; then
+      rescue="$K/rescue/kuvo-box"
+      [ -x "$rescue" ] || rescue="$K/bin/kuvo-box"
+      KUVO_HOME="$K" "$rescue" keep rescue >>"$R/keeper-updates.log" 2>&1 </dev/null &
+    fi
     if [ -n "$selected" ] && [ -f "$R/previous" ] && [ "$(previous)" != "$selected" ] &&
       ! keeper_verb "${guard-}" start-guard; then
       sh "$(keeper_path)" start-guard "$selected" "$$" >>"$R/update-start.log" 2>&1 </dev/null &

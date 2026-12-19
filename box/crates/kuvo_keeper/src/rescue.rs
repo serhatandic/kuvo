@@ -157,7 +157,8 @@ pub fn install(home: &Home, env: &Environment) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let _ = profile;
-        if crate::crontab::install_rescue(home)?.is_none() {
+        // The rental's shell keeper runs this job in the service cgroup.
+        if !kuvo_os::rental::rented(home.root()) && crate::crontab::install_rescue(home)?.is_none() {
             return Err(io::Error::other(
                 "No user crontab is available for Kuvo rescue",
             ));

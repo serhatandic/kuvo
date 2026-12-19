@@ -235,6 +235,9 @@ fn prepare_pack(
     if !matches!(purpose, StageFor::Made) {
         crate::stone::admit(home, signed, &crate::fleet::trusted_keys(home))?;
     }
+    let _awake = (matches!(purpose, StageFor::Fleet) && kuvo_os::rental::rented(home.root()))
+        .then(|| kuvo_store::rental::prepare(home.root()))
+        .transpose()?;
     let pack = signed.pack_for(target)?;
     verify_pack(&mut archive, &pack.sha256)?;
     let reference = signed.reference(pack);

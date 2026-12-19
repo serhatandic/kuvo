@@ -427,7 +427,7 @@ impl Service {
     /// The turn an earlier resident left to be tried again, started here as another attempt of the
     /// same turn. None if it was stopped, ended or went on since, or can't go on as it was.
     async fn take_up_retry(&self, state: &mut State, session: &str, retry: &HandedRetry) -> Option<()> {
-        let _rental = kuvo_os::rental::enter().ok()?;
+        let _rental = self.admit_turn().ok()?;
         if state.conversation(session).retired {
             return None;
         }

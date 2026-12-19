@@ -697,6 +697,17 @@ impl Updater {
             && !home.root().join("backup/restoring").exists()
             && !update_status::legacy_updating(home)
         {
+            // Preparation can run beside a turn. Selection waits for a gap
+            // between turns and for a rental draining for sleep to wake.
+            let _switch = if kuvo_os::rental::rented(home.root()) {
+                match kuvo_store::rental::switch(home.root()) {
+                    Ok(guard) => Some(guard),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
             step(home, Some(Step::Installing));
             let result = candidate.activate(home, clock_now(home)).await;
             step(home, None);

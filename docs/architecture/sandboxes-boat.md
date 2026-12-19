@@ -79,9 +79,16 @@ host, even for guest root, and each sandbox is its own VM. Kuvo and its agents r
 boot and Kuvo start, keep it off private, metadata and CGNAT addresses. The account API
 is public and guarded by its own checks.
 
-**Updates.** Never wake just to update. On wake refresh stale announcements,
-prepare the latest signed release and switch/roll back through the existing keeper
-and fleet rules at a safe point; jitter catch-up downloads, skip intermediate releases.
+**Updates.** Never wake just to update. On wake the resident asks the keeper to check
+the installed channel immediately and refreshes stale announcements. The shell keeper
+runs rescue inside the rental service on startup and every 20 rounds (about five
+minutes). Cron is disabled there. Checks and downloads leave the idle clock alone.
+Local preparation can run alongside turns. The keeper selects a signed release only
+between turns, at or after its signed switch time. Preparation, switching and trial
+can delay standby for up to three minutes past the idle deadline, including retries.
+The usual trial and rollback rules apply. A sandbox from before these updates needs
+a release containing the updater installed once, or a fresh rental from an updated
+template. Waking it alone does not upgrade that older release.
 
 **Built.** A real boat client, on only with every setting valid and `BOAT_LIVE=1`; admin grants so
 the owner rents through the normal flow without paying; the template build

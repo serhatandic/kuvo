@@ -100,6 +100,7 @@ const areas = new Map([
   ["usage", "./usage.test.mjs"],
   ["usage-antigravity-refresh", "./usage-antigravity-refresh.test.mjs"],
   ["updates", "./updates.test.mjs"],
+  ["rental-updates", "./rental-updates.test.mjs"],
   ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],
   ["vault-copies", "./vault-copies.test.mjs"],
