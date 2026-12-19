@@ -143,6 +143,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
   const [what, ...rest] = process.argv.slice(2);
   try {
     if (what === "lane" && rest.length === 1) console.log(lane(rest[0]));
+    else if (what === "notes" && rest.length === 1 && valid(rest[0])) {
+      const version = rest[0];
+      const url = `https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh`;
+      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install on Linux, run \`curl -fsSL ${url} | sh\`.`);
+    }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);
     else if (what === "entries" && rest.length === 2 && ["own", "channel"].includes(rest[1])) {

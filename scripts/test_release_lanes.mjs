@@ -151,3 +151,34 @@ test("publishing reads the tag's list as gh gives it, and refuses a tag short of
   assert.equal(checkout.version, "0.8.0");
 });
 // (That a release after 0.8.0 is signed box/2, requiring 0.8.0: scripts/test_rust_packs.mjs.)
+
+test("a public commit may have different history only when its tree matches the build and its tag agrees", t => {
+  const dir = folder(t);
+  const build = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).stdout.trim();
+  const tree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: repo, encoding: "utf8" }).stdout.trim();
+  const target = "c".repeat(40), other = "a".repeat(40);
+  const version = "0.8.0-beta.100";
+  const gh = path.join(dir, "gh");
+  fs.writeFileSync(gh, `#!/bin/sh
+case "$1 $2" in
+  "api repos/example/kuvo/commits/${target}") echo "$COMMIT" ;;
+  "api repos/example/kuvo/git/matching-refs/tags/v${version}") echo "$TAGS" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  const check = (source, tag, sha = target) => spawnSync(process.execPath,
+    ["scripts/release-target.mjs", "example/kuvo", version, build, target], { cwd: repo, encoding: "utf8",
+      env: { PATH: process.env.PATH, GH: gh, COMMIT: JSON.stringify({sha, commit: {tree: {sha: source}}}),
+        TAGS: JSON.stringify(tag ? [{ref: `refs/tags/v${version}`, object: {sha: tag}}] : []) } });
+  assert.equal(check(tree).status, 0);
+  assert.equal(check(tree, target).status, 0);
+  assert.notEqual(check(other).status, 0);
+  assert.notEqual(check(tree, other).status, 0);
+  assert.notEqual(check(tree, target, other).status, 0);
+});
+
+test("release notes install the exact Linux release from its own tag", () => {
+  const version = "0.8.0-beta.100";
+  const result = lanes(["notes", version]);
+  assert.ok(result.stdout.includes(`curl -fsSL https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh | sh`));
+});
