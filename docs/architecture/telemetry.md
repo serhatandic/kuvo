@@ -207,6 +207,7 @@ Neither includes IDs, addresses or other details.
   read at start (`run/analytics/update-seen`) and sends one `update_step` for each, so later feed
   checks overwriting `update.json`'s single `last` record don't erase steps. Each `update_step`
   waits in the durable queue until sent. Nothing is read or written while sharing is off; turning
-  it off clears `update-seen`, and a line already in the log when sharing comes on is skipped
-  rather than sent. Successful `prepared` and `switched` steps carry no `code`; health failures
+  it off clears `update-seen`. Every time sharing starts without an offset, the sender saves
+  the current end of the journal before reporting that sharing is on. The next startup then
+  reads only steps written after that point. Successful `prepared` and `switched` steps carry no `code`; health failures
   and rollbacks carry `health_check`.

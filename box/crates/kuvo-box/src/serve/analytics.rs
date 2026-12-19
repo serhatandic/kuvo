@@ -836,7 +836,7 @@ mod tests {
         let home_path = dir.path().join(".kuvo-code");
         std::fs::create_dir_all(home_path.join("run")).unwrap();
         let home = kuvo_store::home::Home::new(home_path.clone()).unwrap();
-        let (analytics, _) =
+        let (analytics, ended) =
             Analytics::start(home_path.join("run/analytics"), test_config(&url));
         let steps = || {
             events
@@ -942,10 +942,17 @@ mod tests {
         updates(&home_path, &analytics);
         assert!(!seen_file.exists(), "nothing written while sharing is off");
         analytics.change(Some(true), false).await.unwrap();
-        updates(&home_path, &analytics);
+        // The startup reader has finished. A later step can arrive as soon as sharing resumes.
+        let boundary = std::fs::metadata(home_path.join("run/update-steps.jsonl")).unwrap().len();
+        assert_eq!(std::fs::read_to_string(&seen_file).ok(), Some(boundary.to_string()));
         analytics.flush().await;
         assert_eq!(steps().len(), 4, "a line written while off is not sent later");
         note_prepared(&home, 1_700_000_008_000, "0.8.0-beta.64", "0.8.0-beta.65").unwrap();
+        drop(analytics);
+        ended.wait().await;
+        let (analytics, _) = Analytics::start(home_path.join("run/analytics"), test_config(&url));
+        analytics.setup_switch(SetupSwitch::Local);
+        analytics.sending_starts().await;
         updates(&home_path, &analytics);
         updates(&home_path, &analytics);
         analytics.flush().await;

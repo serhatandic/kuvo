@@ -594,6 +594,11 @@ impl Sender {
             status.identity = Some(identity.clone());
         }
         let sending = status.sending;
+        // Mark the boundary synchronously, before acknowledging a local change or publishing
+        // the new status. A watcher can miss an off/on pair between two reads.
+        if sending && !was_sending && let Err(error) = self.store.start_updates() {
+            eprintln!("analytics: couldn't mark the start of update reporting: {error}");
+        }
         self.status.send_replace(status);
         if !sending {
             self.forget();
