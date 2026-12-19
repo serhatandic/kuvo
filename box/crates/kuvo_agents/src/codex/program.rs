@@ -65,6 +65,7 @@ pub(super) struct Program {
 /// Its ChatGPT sign-in, as Codex keeps it.
 pub(super) struct Credentials {
     pub token: String,
+    mark: String,
     pub account: Option<String>,
 }
 
@@ -239,7 +240,7 @@ impl Program {
                 .or_else(|| access[auth]["chatgpt_plan_type"].as_str());
             let identity = chatgpt_identity(&credentials.token, credentials.account.as_deref());
             return Some((
-                json!({"type":"chatgpt","email":email,"planType":plan}),
+                json!({"type":"chatgpt","email":email,"planType":plan,"signIn":credentials.mark}),
                 identity,
             ));
         }
@@ -286,22 +287,37 @@ impl Program {
         oauth(&self.auth.read(self.codex_home()?, read_auth).await?)
     }
 
-    /// The sign-in a resident app-server starts with. ChatGPT token renewals
-    /// leave the identity unchanged; API keys are distinguished from signing
-    /// out and from one another without keeping the key.
+    /// A server and its models belong to this exact sign-in. The member can
+    /// stay the same across a new login, a plan change or a token rotation.
+    pub async fn server_sign_in(&self) -> Option<String> {
+        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        if let Some(credentials) = oauth(&saved) {
+            return Some(credentials.mark);
+        }
+        api_key_identity(&saved)
+    }
+
+    /// The member identity stays stable through token renewals.
     pub async fn identity(&self) -> Option<String> {
         let saved = self.auth.read(self.codex_home()?, read_auth).await?;
         if let Some(credentials) = oauth(&saved) {
             return chatgpt_identity(&credentials.token, credentials.account.as_deref());
         }
-        saved["OPENAI_API_KEY"]
-            .as_str()
-            .filter(|key| !key.is_empty())
-            .map(|key| format!("api-key:{}", fingerprint(key)))
+        api_key_identity(&saved)
     }
 
     /// `codex logout`, for its home: Codex forgets the sign-in tied to it, the Keychain's too.
     pub async fn logout(&self) -> io::Result<()> {
+        self.run(&["logout"], "Codex couldn't sign out.").await
+    }
+
+    /// Unlike model/list, this asks Codex to refresh its own on-disk catalog.
+    pub async fn refresh_catalog(&self) -> io::Result<()> {
+        self.run(&["debug", "models"], "Codex couldn't refresh its models.").await
+    }
+
+    async fn run(&self, args: &[&str], failure: &'static str) -> io::Result<()> {
+        let args = args.iter().map(OsString::from).collect();
         let program = self.clone();
         tokio::task::spawn_blocking(move || {
             let env = program.environment();
@@ -311,7 +327,7 @@ impl Program {
             let mut spawn = Spawn::new(executable.path(), env);
             spawn.priority = kuvo_os::process::Priority::Background;
             spawn.executable = executable;
-            spawn.args = vec!["logout".into()];
+            spawn.args = args;
             spawn.cwd = Some(program.home.root().to_owned());
             let mut child = spawn.spawn()?;
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -320,7 +336,7 @@ impl Program {
                     child.stop(Duration::from_secs(1), |_| {})?;
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "Codex couldn't sign out.",
+                        failure,
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -328,7 +344,7 @@ impl Program {
             if child.wait()?.success() {
                 Ok(())
             } else {
-                Err(io::Error::other("Codex couldn't sign out."))
+                Err(io::Error::other(failure))
             }
         })
         .await?
@@ -399,7 +415,7 @@ fn read_auth_using(home: &Path, lookup: impl FnOnce(&str) -> Option<Value>) -> O
 }
 
 fn plan_proof(credentials: &Credentials) -> Option<(String, String)> {
-    let mark = fingerprint(&credentials.token);
+    let mark = credentials.mark.clone();
     let identity = chatgpt_identity(&credentials.token, credentials.account.as_deref())?;
     Some((mark, identity))
 }
@@ -408,6 +424,13 @@ fn login_claim<'a>(id: &'a Value, access: &'a Value) -> Option<&'a str> {
     id["email"]
         .as_str()
         .or_else(|| access["https://api.openai.com/profile"]["email"].as_str())
+}
+
+fn api_key_identity(saved: &Value) -> Option<String> {
+    saved["OPENAI_API_KEY"]
+        .as_str()
+        .filter(|key| !key.is_empty())
+        .map(|key| format!("api-key:{}", fingerprint(key)))
 }
 
 fn oauth(saved: &Value) -> Option<Credentials> {
@@ -423,6 +446,7 @@ fn oauth(saved: &Value) -> Option<Credentials> {
         .filter(|token| !token.is_empty())?;
     Some(Credentials {
         token: token.to_owned(),
+        mark: fingerprint(&saved.to_string()),
         account: tokens["account_id"].as_str().map(str::to_owned),
     })
 }

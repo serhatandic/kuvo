@@ -233,7 +233,7 @@ impl Agent for Codex {
             // app-server kept a different account. Reconcile once in this
             // demand round rather than waiting for the next manual refresh.
             for _ in 0..if explicit { 2 } else { 1 } {
-                let Some((_, identity)) = self.shared.program.plan_proof().await else {
+                let Some((started_as, identity)) = self.shared.program.plan_proof().await else {
                     return Ok(None);
                 };
                 let answer: io::Result<Option<Value>> = async {
@@ -245,13 +245,7 @@ impl Agent for Codex {
                     } else {
                         return Ok(None);
                     };
-                    if server
-                        .signed_in_as
-                        .lock()
-                        .ok()
-                        .and_then(|id| id.clone())
-                        .as_deref()
-                        != Some(identity.as_str())
+                    if server::lock(&server.signed_in_as).as_deref() != Some(started_as.as_str())
                     {
                         return Ok(None);
                     }
@@ -274,11 +268,22 @@ impl Agent for Codex {
                         .as_str()
                         .is_some_and(|id| expected != Some(id.to_ascii_lowercase().as_str()))
                     {
-                        self.shared.retire_reader(&server, &identity).await;
+                        self.shared.retire_reader(&server, &started_as).await;
                         return Ok(None);
                     }
-                    if server::lock(&server.signed_in_as).as_deref() != Some(identity.as_str()) {
+                    if server::lock(&server.signed_in_as).as_deref() != Some(started_as.as_str()) {
                         return Ok(None);
+                    }
+                    let mut value = value;
+                    if value.is_object() && account::snapshot_plan(&value).is_none() {
+                        // planType is optional on a quota snapshot. Ask the same
+                        // server which account it read, without renewing a token.
+                        if let Ok(info) = server.rpc.request(
+                            "account/read", Some(serde_json::json!({"refreshToken":false})),
+                            Some(Duration::from_secs(10)),
+                        ).await && info["account"]["type"] == "chatgpt" {
+                            value["account"] = info["account"].clone();
+                        }
                     }
                     Ok(Some(value))
                 }
@@ -289,7 +294,7 @@ impl Agent for Codex {
                 let Some((mark, current)) = self.shared.program.plan_proof().await else {
                     return Ok(None);
                 };
-                if current != identity {
+                if current != identity || started_as != mark {
                     continue;
                 }
                 accepted = Some((mark, answer));
@@ -338,6 +343,7 @@ impl Agent for Codex {
                     crate::session::DirectPlanStatus::Changed,
                 )));
             }
+            self.shared.account.record_limits(&value, &mark);
             let mut direct =
                 crate::session::DirectPlanReading::windows(crate::session::PlanLimitReading {
                     windows,
@@ -346,7 +352,7 @@ impl Agent for Codex {
             let main = value["rateLimitsByLimitId"]
                 .get("codex")
                 .unwrap_or(&value["rateLimits"]);
-            direct.plan = main["planType"].as_str().filter(|p| !p.is_empty() && *p != "unknown").map(account::plan_name);
+            direct.plan = account::snapshot_plan(&value).map(account::plan_name);
             if main["credits"]["hasCredits"] == true {
                 let balance = &main["credits"]["balance"];
                 direct.credits = balance
@@ -407,13 +413,11 @@ impl Agent for Codex {
                 Ok(server) => server,
                 Err(_) => return Ok(ResetOutcome::Failed),
             };
-            if server
-                .signed_in_as
-                .lock()
-                .ok()
-                .and_then(|id| id.clone())
-                .as_deref()
-                != Some(identity)
+            let Some((mark, member)) = self.shared.program.plan_proof().await else {
+                return Ok(ResetOutcome::NotNow);
+            };
+            if member != identity
+                || server::lock(&server.signed_in_as).as_deref() != Some(mark.as_str())
             {
                 return Ok(ResetOutcome::NotNow);
             }
@@ -472,6 +476,10 @@ impl Agent for Codex {
 
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
         Box::pin(self.shared.account.models(&self.shared, refresh))
+    }
+
+    fn refresh_plan_models(&self) {
+        self.shared.refresh_plan_models();
     }
 
     fn keep_account(&self) -> Duration {

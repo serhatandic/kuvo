@@ -83,7 +83,7 @@ impl Account {
         if let Some((feed, provider)) = self.told.get() {
             feed.emit(
                 "kuvo.agent.account.changed",
-                serde_json::json!({ "integrationID": provider }),
+                serde_json::json!({ "integrationID": provider, "checkPlan": true }),
             );
         }
     }
@@ -136,7 +136,7 @@ impl Account {
                 Heard::Taken
             }
             "account/updated" => {
-                let identity = shared.program.identity().await;
+                let identity = shared.program.server_sign_in().await;
                 // (A new plan for the same sign-in says so itself; anything else is said here.)
                 let noted = params["planType"]
                     .as_str()
@@ -150,10 +150,10 @@ impl Account {
                 Heard::Taken
             }
             "account/rateLimits/updated" => {
-                let Some((mark, identity)) = shared.program.plan_proof().await else {
+                let Some((mark, _)) = shared.program.plan_proof().await else {
                     return Heard::Taken;
                 };
-                let identity = Some(identity);
+                let identity = Some(mark.clone());
                 let snapshot = &params["rateLimits"];
                 if snapshot.is_object() && *lock(&server.signed_in_as) == identity {
                     let id = snapshot["limitId"].as_str().unwrap_or("codex").to_owned();
@@ -166,13 +166,17 @@ impl Account {
                             kept[key] = previous[key].clone();
                         }
                     }
+                    let changed = ["primary", "secondary"].iter().any(|slot| {
+                        let minutes = &snapshot[*slot]["windowDurationMins"];
+                        !minutes.is_null() && minutes != &previous[*slot]["windowDurationMins"]
+                    });
                     limits.insert(id, kept);
                     drop(limits);
-                    if let Some(plan) = snapshot["planType"]
-                        .as_str()
+                    let noted = snapshot["planType"].as_str()
                         .filter(|plan| *plan != "unknown")
-                    {
-                        self.note_plan(plan, identity);
+                        .is_some_and(|plan| self.note_plan(plan, identity));
+                    if changed && !noted && previous.is_object() {
+                        self.changed();
                     }
                     return Heard::Everyone(mark);
                 }
@@ -182,6 +186,21 @@ impl Account {
             "thread/started" => Heard::Taken,
             _ => Heard::No,
         }
+    }
+
+    /// Rolling notifications can omit a window. Only the full account
+    /// answer can replace the inventory used to explain a limit stop.
+    pub(super) fn record_limits(&self, value: &Value, mark: &str) {
+        let mut limits = lock(&self.rate_limits);
+        limits.clear();
+        if let Some(by_id) = value["rateLimitsByLimitId"].as_object() {
+            limits.extend(by_id.iter().map(|(id, value)| (id.clone(), value.clone())));
+        }
+        if value["rateLimits"].is_object() {
+            limits.entry("codex".into()).or_insert_with(|| value["rateLimits"].clone());
+        }
+        *lock(&self.plan_read) = snapshot_plan(value)
+            .map(|plan| (Some(mark.to_owned()), plan.to_owned()));
     }
 
     /// The plan Codex said: whether it's news (and if so, said).
@@ -200,7 +219,7 @@ impl Account {
     /// Signed in on `server`: what Codex said of the last sign-in goes, and the app-server reads the
     /// new one as it starts again.
     async fn signed_in(&self, shared: &Shared, server: &Server) {
-        let identity = shared.program.identity().await;
+        let identity = shared.program.server_sign_in().await;
         server
             .rpc
             .note(crate::hold::Metadata::from_iter([(
@@ -253,6 +272,7 @@ impl Account {
         answer.signed_in = true;
         if info["type"] == "chatgpt" {
             let plan = info["planType"].as_str().map(str::to_owned);
+            let sign_in = info["signIn"].as_str();
             let mut token_plan = lock(&self.token_plan);
             if token_plan.is_some() && *token_plan != plan {
                 *lock(&self.plan_read) = None;
@@ -261,7 +281,7 @@ impl Account {
             drop(token_plan);
             let read = lock(&self.plan_read)
                 .clone()
-                .filter(|(who, _)| *who == identity)
+                .filter(|(who, _)| who.as_deref() == sign_in)
                 .map(|(_, plan)| plan);
             let plan = read
                 .or(plan)
@@ -357,7 +377,7 @@ impl Account {
     /// those, an app-server starts to list: from an empty picker no turn could start one. A client
     /// asks to look again (`refresh`) each time a picker opens, so that alone starts nothing.
     pub async fn models(&self, shared: &Arc<Shared>, refresh: bool) -> io::Result<Models> {
-        let identity = shared.program.identity().await;
+        let identity = shared.program.server_sign_in().await;
         if !refresh
             && let Some(cached) = lock(&self.models).clone()
             && cached.identity == identity
@@ -396,9 +416,10 @@ impl Account {
     async fn kept(&self, shared: &Shared, identity: &Option<String>) -> Option<Models> {
         if let Ok(bytes) = tokio::fs::read(shared.program.catalog_file()).await
             && let Ok(cached) = serde_json::from_slice::<CachedModels>(&bytes)
-            && cached.identity == *identity
         {
-            return cached.models;
+            // The native file may still be the very list we kept for the
+            // prior login. It has no sign-in proof of its own.
+            return cached.models.filter(|_| cached.identity == *identity);
         }
         let file = shared.program.codex_home()?.join("models_cache.json");
         let bytes = tokio::fs::read(file).await.ok()?;
@@ -465,7 +486,9 @@ impl Account {
             }
         };
         // A concurrently changed sign-in or stopped server cannot publish the old list.
-        if server.closed() || *lock(&server.signed_in_as) != identity {
+        if shared.program.server_sign_in().await != identity
+            || server.closed() || *lock(&server.signed_in_as) != identity
+        {
             return Err(account_changed());
         }
         let changed = {
@@ -710,6 +733,13 @@ pub(super) fn plan_name(kind: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(super) fn snapshot_plan(value: &Value) -> Option<&str> {
+    [&value["rateLimitsByLimitId"]["codex"], &value["rateLimits"], &value["account"]]
+        .into_iter()
+        .filter_map(|snapshot| snapshot["planType"].as_str())
+        .find(|plan| !plan.is_empty() && *plan != "unknown")
 }
 
 /// A Codex usage snapshot's windows: the plan's (`primary`, `secondary`), or a model's own.

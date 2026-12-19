@@ -127,6 +127,9 @@ pub trait Agent: Adoption {
         Box::pin(async { Ok(None) })
     }
 
+    /// A changed plan can expose a different catalog even for the same member.
+    fn refresh_plan_models(&self) {}
+
     /// Consume the already journaled reset target with the same maker request ID.
     fn consume_plan_reset<'a>(
         &'a self,

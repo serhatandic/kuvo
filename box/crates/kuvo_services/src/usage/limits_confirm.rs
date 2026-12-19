@@ -77,6 +77,15 @@ impl Service {
         let mut imported = false;
         let mut withdrawn = BTreeSet::new();
         for account in accounts {
+            // A replacement login loses the previous inventory immediately.
+            // First admission at startup alone must never wake the CLI.
+            if account.service == Provider::Codex && before.get(&account.provider).map_or_else(
+                || self.turn_refresh.receiver_count() > 0,
+                |old| !same_sign_in(old, account),
+            ) {
+                self.codex_changes.lock().expect("Codex changes").insert(account.provider.clone());
+                self.refresh_after_turn(&account.provider);
+            }
             let ambiguous_logs = account.service == Provider::Codex
                 && !super::observe::log_admitted(&state, account);
             let entry = state
@@ -475,6 +484,24 @@ impl Service {
         clock.1 = now.saturating_add(every - (now - clock.1) % every);
         true
     }
+
+    pub fn take_codex_change(&self, provider: &str) -> bool {
+        self.codex_changes.lock().expect("Codex changes").remove(provider)
+    }
+
+    /// Compare a complete answer with the previous inventory before replacing it.
+    /// Spending more or moving a reset doesn't change which models are offered.
+    pub fn codex_plan_changed(&self, account: &Account, plan: Option<&str>, windows: &[Window]) -> bool {
+        let state = self.state.lock().expect("limits lock");
+        let Some(previous) = state.entries.get(&account.provider) else { return false };
+        if previous.facts.plan.as_deref().zip(plan).is_some_and(|(old, new)| old != new) {
+            return true;
+        }
+        previous.facts.window_set_read.is_some() &&
+            previous.trails.values().map(|t| t.current.limit_key()).collect::<BTreeSet<_>>()
+                != windows.iter().map(Window::limit_key).collect()
+    }
+
     pub fn needs_native_refresh(&self, provider: &str, now: u64) -> bool {
         use super::super::readings::{IDLE_READ_MS, REFRESH_INTERVAL_MS};
         let state = self.state.lock().expect("limits lock");

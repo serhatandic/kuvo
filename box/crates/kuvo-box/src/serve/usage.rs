@@ -151,11 +151,14 @@ pub async fn refresh(
             if !explicit && service.held_provider(&provider.to_string(), started) {
                 return false;
             }
+            let changed = provider.kind == AgentKind::Codex
+                && service.take_codex_change(&provider.to_string());
             // Codex may have stopped its app-server since the last turn.
-            let read_now = explicit
+            let read_now = explicit || changed
                 || provider.kind == AgentKind::Codex
                     && service.needs_native_refresh(&provider.to_string(), started);
             let mut failed = false;
+            let mut refresh_models = changed;
             match entry.agent.read_plan_limits(read_now).await {
                 Ok(Some(reading)) => {
                     let Some(sign_in) = entry.agent.plan_sign_in().await else {
@@ -175,6 +178,9 @@ pub async fn refresh(
                     let facts = direct_facts(&reading, at, provider.kind);
                     let only_resets = reading.only_resets;
                     let windows = windows(reading.reading, at, Source::Usage);
+                    refresh_models |= provider.kind == AgentKind::Codex && !only_resets
+                        && facts.problem.is_none()
+                        && service.codex_plan_changed(&account, facts.plan.as_deref(), &windows);
                     let service = service.clone();
                     match tokio::task::spawn_blocking(move || {
                         if only_resets {
@@ -197,6 +203,9 @@ pub async fn refresh(
                     failed = true;
                     eprintln!("Could not refresh {} limits: {error}", provider);
                 }
+            }
+            if refresh_models {
+                entry.agent.refresh_plan_models();
             }
             failed
         }
@@ -582,13 +591,19 @@ impl Turns {
         let mut feed = agents.feed().subscribe();
 
         loop {
-            match feed.recv().await {
-                Ok(event) if event.kind == "kuvo.agent.account.changed" => {}
+            let provider = match feed.recv().await {
+                Ok(event) if event.kind == "kuvo.agent.account.changed" => {
+                    event.data["integrationID"].as_str().and_then(Provider::parse)
+                        .filter(|_| event.data["checkPlan"] == true)
+                }
                 Ok(_) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            }
+            };
             confirm(&service, &agents).await;
+            if let Some(provider) = provider.filter(|p| p.kind == AgentKind::Codex) {
+                service.refresh_after_turn(&provider.to_string());
+            }
             if let Some(readers) = &standalone {
                 readers.confirm(&service).await;
             }
