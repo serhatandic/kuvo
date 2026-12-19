@@ -20,6 +20,8 @@ export function sample(eventType: string): Json {
 
 const rid = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url")}`;
 const iso = (ms: number) => new Date(ms).toISOString();
+/** A refund made whose answer is lost: answered 502. */
+const LOST = Symbol("lost");
 
 interface Checkout {
   id: string;
@@ -61,10 +63,11 @@ export class FakeCreem {
   /** Each payment (Creem's transaction), as its search lists them, by id. */
   readonly payments = new Map<string, Json>();
   /**
-   * How the next refunds are answered, in turn ("error": HTTP 500, nothing refunded; "pending": on
-   * its way, the payment still reads paid until `settleRefunds()`); then each succeeds.
+   * How the next refunds are answered, in turn ("error": HTTP 400, nothing refunded; "pending": on
+   * its way, the payment still reads paid until `settleRefunds()`; "lost": on its way too, but
+   * answered 502, as an answer lost on the way back); then each succeeds.
    */
-  refundAnswers: ("error" | "pending" | "failed")[] = [];
+  refundAnswers: ("error" | "pending" | "failed" | "lost")[] = [];
   /** Payments per page of the search (Creem's default is 10). */
   paymentsPageSize = 10;
   #slowRead: { received: () => void; released: Promise<void> } | null = null;
@@ -106,6 +109,7 @@ export class FakeCreem {
           slow.received();
           await slow.released;
         }
+        if (result === LOST) return answer(502, { error: "Bad Gateway" });
         return result === null ? answer(404, { error: "Not Found" }) : answer(200, result);
       } catch (error) {
         return answer(400, { error: String(error) });
@@ -221,7 +225,8 @@ export class FakeCreem {
       if (!payment || payment.status === "refunded" || payment.refundPending) throw new Error("nothing to refund");
       const answer = this.refundAnswers.shift();
       if (answer === "error") throw new Error("refunds are down");
-      if (answer === "pending") payment.refundPending = true;
+      if (answer === "pending" || answer === "lost") payment.refundPending = true;
+      if (answer === "lost") return LOST;
       else if (answer !== "failed") { payment.status = "refunded"; payment.refunded_amount = payment.amount_paid; }
       return { status: answer === "pending" ? "pending" : answer === "failed" ? "failed" : "succeeded", transaction_id: payment.id, amount: payment.amount_paid, currency: payment.currency };
     }

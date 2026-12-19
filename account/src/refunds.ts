@@ -70,19 +70,36 @@ async function refundOne(deps: Deps, sandboxId: string): Promise<void> {
       continue;
     }
     if (state.askedAt !== null) {
-      // On its way at Creem: never asked for twice. The admin hears if it takes too long.
+      // Asked (on its way at Creem, or its answer lost): never asked for twice. The admin hears if
+      // it isn't confirmed for too long.
       if (now - state.askedAt >= PENDING_ALERT) {
         await raiseAlert(deps, "refund_failed", "A refund is taking longer than a day",
-          `Sandbox ${sandboxId}'s refund of payment ${id} has been on its way at Creem since ${new Date(state.askedAt).toISOString()}. Check it in Creem's dashboard.`, DAY);
+          `Sandbox ${sandboxId}'s refund of payment ${id} was asked of Creem at ${new Date(state.askedAt).toISOString()} and isn't confirmed yet. Check it in Creem's dashboard, and refund it there if it isn't.`, DAY);
       }
       waiting = true;
       continue;
     }
-    const status = await deps.creem.refund(id);
+    // Kept as asked before Creem is asked: an answer lost to a timeout or a 5xx may hide a refund
+    // made, so only a plain no (failed, canceled, or a 4xx) lets it be asked again.
+    const asked = (askedAt: number | null) => {
+      chosen[id] = { askedAt };
+      deps.db.run("UPDATE rentals SET refund_payments = ?2 WHERE sandbox_id = ?1", sandboxId, JSON.stringify(chosen));
+    };
+    asked(now);
+    let status;
+    try { status = await deps.creem.refund(id); }
+    catch (error) {
+      if (error instanceof CreemError && error.status >= 400 && error.status < 500) { asked(null); throw error; }
+      console.error(`Rental ${sandboxId}: Creem's answer to refunding payment ${id} was lost (${why(error)}); it isn't asked again, its next reads confirm it`);
+      await raiseAlert(deps, "refund_failed", "A refund's answer from Creem was lost",
+        [`Sandbox ${sandboxId}'s refund of payment ${id} was asked of Creem, and its answer was lost: ${why(error)}.`,
+          "It isn't asked again, so it can't be refunded twice: the next reads of Creem's payments confirm it, and its owner is told once they do.",
+          "If Creem's dashboard shows the payment not refunded, refund it there."].join("\n\n"), 0);
+      waiting = true;
+      continue;
+    }
     if (status === "succeeded") { refunded++; continue; }
-    if (status === "failed" || status === "canceled") throw new RefundRefused(status);
-    chosen[id] = { askedAt: now };
-    deps.db.run("UPDATE rentals SET refund_payments = ?2 WHERE sandbox_id = ?1", sandboxId, JSON.stringify(chosen));
+    if (status === "failed" || status === "canceled") { asked(null); throw new RefundRefused(status); }
     waiting = true;
   }
   if (waiting) {
@@ -94,6 +111,25 @@ async function refundOne(deps: Deps, sandboxId: string): Promise<void> {
   console.warn(outcome === "done"
     ? `Rental ${sandboxId}: its payment${refunded === 1 ? " was" : "s were"} refunded (${refunded}), and its subscription ended`
     : `Rental ${sandboxId}: its subscription ended; nothing it paid was left to refund`);
+  // Nothing refunded for a paid rental may be Creem's list lagging, or a payment read without its
+  // amount: the admin checks it, told what was listed (it may really have paid nothing).
+  if (outcome === "nothing") {
+    await raiseAlert(deps, "refund_failed", "A sandbox that couldn't be made had nothing to refund",
+      [`Sandbox ${sandboxId} couldn't be made and its subscription ended, but nothing was refunded: ${listedWords(listed)}.`,
+        "If its owner paid (Creem's list may lag, or a payment read without its amount), refund it in Creem's dashboard. If nothing was paid, there's nothing to do."].join("\n\n"), 0);
+  }
+}
+
+/** What Creem listed for the subscription, as counts by status (no amounts, ids or bodies). */
+function listedWords(listed: CreemPayment[]): string {
+  if (!listed.length) return "Creem listed no payments for its subscription";
+  const counts = new Map<string, number>();
+  for (const payment of listed) {
+    const status = /^[A-Za-z_]{1,32}$/.test(payment.status) ? payment.status : "other";
+    const key = (status === "paid" || status === "partialRefund") && payment.amountPaid <= 0 ? `${status} with no amount` : status;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return `Creem listed ${listed.length} payment${listed.length === 1 ? "" : "s"} for its subscription (${[...counts].map(([status, n]) => `${n} ${status}`).join(", ")})`;
 }
 
 class RefundRefused extends Error {

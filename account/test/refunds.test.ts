@@ -166,3 +166,44 @@ it("a call refused for good, whatever it is, pauses the provider and mails the a
   assert.equal(mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: boat is paused (refused)").length, 1);
   assert.equal((await rental.sandbox()).state, "starting", "a rental already sold isn't failed for it");
 });
+
+it("a refund whose answer is lost (a 5xx or a timeout) is never asked for again: the next reads confirm it", async () => {
+  await setCapacity(2);
+  const rental = await bound("lost@example.com");
+  boat().refuseCreates = forbidden;
+  // Creem takes the refund, but its answer is lost on the way back.
+  creem().refundAnswers = ["lost"];
+  await minute();
+  assert.equal(creem().refundsAsked().length, 1);
+  assert.equal((await rental.sandbox()).refunded, undefined, "not said refunded before it's confirmed");
+  const lost = mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: A refund's answer from Creem was lost");
+  assert.equal(lost.length, 1);
+  assert.match(lost[0]!.text, /Creem answered HTTP 502/);
+  assert.doesNotMatch(lost[0]!.text, /Bad Gateway|creem_test/, "never Creem's body or a key");
+  // Still reading paid at Creem a while (on its way): never asked again, across a restart too.
+  for (let i = 0; i < 3; i++) { clock.advance(10 * MINUTE); await minute(); }
+  await restart();
+  clock.advance(10 * MINUTE); await minute();
+  assert.equal(creem().refundsAsked().length, 1, "never asked twice for the same payment");
+  creem().settleRefunds();
+  clock.advance(10 * MINUTE); await minute();
+  assert.equal(refundRow(rental.sandboxId).refund, "done");
+  assert.equal((await rental.sandbox()).refunded, true);
+  assert.equal(creem().refundsAsked().length, 1);
+});
+
+it("a paid rental with nothing to refund tells the admin what Creem listed", async () => {
+  await setCapacity(2);
+  const rental = await bound("noamount@example.com");
+  // Creem lists its payment without an amount (or its list lags): nothing is chosen to refund.
+  for (const payment of creem().payments.values()) if (payment.subscription === rental.subscriptionId) delete payment.amount_paid;
+  boat().refuseCreates = forbidden;
+  await minute();
+  assert.equal(creem().refundsAsked().length, 0);
+  assert.equal(refundRow(rental.sandboxId).refund, "nothing");
+  assert.equal((await rental.sandbox()).refunded, undefined, "never said refunded");
+  const told = mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: A sandbox that couldn't be made had nothing to refund");
+  assert.equal(told.length, 1);
+  assert.match(told[0]!.text, new RegExp(`Sandbox ${rental.sandboxId} .*Creem listed 1 payment for its subscription \\(1 paid with no amount\\)`));
+  assert.match(told[0]!.text, /If nothing was paid, there's nothing to do/);
+});
