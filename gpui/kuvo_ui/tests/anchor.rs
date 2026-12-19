@@ -321,3 +321,70 @@ fn hover_popover_decides_side_before_first_frame_and_never_flips_when_content_gr
     assert_eq!(high_frame2.top(), high_frame1.top(), "top edge stays anchored below trigger");
     inside_window(high_frame2);
 }
+
+/// A hover card in the app's frame (`card_frame`, as the Work Queue's item cards are).
+struct FramedCard;
+
+impl Render for FramedCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        kuvo_ui::menu::card_frame(div().debug_selector(|| "framed-card".into()).h(px(160.)), cx)
+    }
+}
+
+struct FramedHost {
+    card: Entity<FramedCard>,
+}
+
+impl Render for FramedHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let card = self.card.clone();
+        div().size_full().child(
+            div()
+                .absolute()
+                .left(px(100.))
+                .top(px(60.))
+                .child(kuvo_ui::menu::HoverPopover::new("hover-framed", spot(120., 24., "hover-framed"), move |_, _| card.clone().into()).delay(std::time::Duration::from_millis(10))),
+        )
+    }
+}
+
+/// A hover card stays open as the pointer moves from its trigger down onto it and through it,
+/// not only over the room between them: what the card is framed in doesn't hide it from its own
+/// hover. Off both, it closes.
+#[gpui::test]
+fn a_hover_card_stays_open_with_the_pointer_anywhere_on_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo_ui::bind_keys(cx);
+        cx.set_reduce_motion(true);
+    });
+    let card = cx.new(|_| FramedCard);
+    let (_, cx) = cx.add_window_view(move |_, _| FramedHost { card });
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+    let trigger = bounds(cx, "hover-framed");
+    cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let shown = bounds(cx, "framed-card");
+    // Straight down from the trigger, a few pixels a step, into the middle of the card.
+    let (from, to) = (trigger.center(), shown.center());
+    for step in 1..=12 {
+        let t = step as f32 / 12.;
+        cx.simulate_mouse_move(point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t), None, Modifiers::default());
+        cx.executor().advance_clock(std::time::Duration::from_millis(15));
+        cx.run_until_parked();
+    }
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("framed-card").is_some(), "the card stays with the pointer on it");
+
+    cx.simulate_mouse_move(point(px(600.), px(500.)), None, Modifiers::default());
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("framed-card").is_none(), "off both, it closes");
+}

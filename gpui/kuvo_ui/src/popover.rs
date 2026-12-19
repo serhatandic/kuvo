@@ -13,7 +13,7 @@
 //! (One surface for every popover, menu and card alike, rather than a menu's and a card's: the
 //! window has one height above the page, so whatever floats there looks the same.)
 
-use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div, prelude::FluentBuilder as _, px};
 
 use crate::theme::{ActiveTheme, radius, space};
 
@@ -75,8 +75,9 @@ impl<T: Styled> Raised for T {}
 pub const CARD_WIDTH: Pixels = px(280.);
 
 /// A floating card: a popover with a card's room inside and a set width (280 unless told), for a
-/// hover card, a person, a session or a ring's card. It takes the pointer's presses itself, so
-/// what's under it isn't reached.
+/// hover card, a person, a session or a ring's card. Put `.occlude()` on whatever holds it, so
+/// what's under it isn't reached; it doesn't occlude itself, so a holder that keeps it open while
+/// the pointer is on it (`on_hover`) still sees the pointer over all of it, not only its padding.
 #[derive(IntoElement)]
 pub struct PopoverCard {
     width: Option<Pixels>,
@@ -120,12 +121,12 @@ impl ParentElement for PopoverCard {
 
 impl RenderOnce for PopoverCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().occlude().when_some(self.width, |d, w| d.w(w)).max_w_full().popover_inset(self.inset, cx).children(self.children)
+        div().when_some(self.width, |d, w| d.w(w)).max_w_full().popover_inset(self.inset, cx).children(self.children)
     }
 }
 
 /// A [`PopoverCard`]'s frame as a `div`, for a caller that builds on it (a card that's one of
-/// several a match draws).
+/// several a match draws). Like it, held by something that occludes.
 pub fn card(cx: &App) -> gpui::Div {
-    div().occlude().w(CARD_WIDTH).max_w_full().popover_inset(Inset::Card, cx)
+    div().w(CARD_WIDTH).max_w_full().popover_inset(Inset::Card, cx)
 }

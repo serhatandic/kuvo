@@ -219,9 +219,12 @@ fn kuvo_computers(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<
             .ok();
         });
         let drawn = crate::plans::promo::rail_card(&rail, plans, page, cx);
-        // (Its gap to the button is its own padding, so the pointer crosses no gap onto it.)
+        // (Its gap to the button is its own padding, so the pointer crosses no gap onto it. It takes
+        // the pointer itself, as the rings' cards do, and nothing in it does: its hover then covers
+        // all of the card, not only that padding.)
         let card = div()
             .id("rail-kuvo-computers-over")
+            .occlude()
             .pl(space::S2)
             .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(false, *on, cx)))
             .child(drawn);
