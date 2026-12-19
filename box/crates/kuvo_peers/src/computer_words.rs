@@ -173,6 +173,7 @@ fn line(row: &Row) -> String {
     if let Some(rental) = &row.sandbox {
         match rental.state {
             RentalState::Starting => return if slow(rental) { SLOW } else { GETTING_READY }.into(),
+            RentalState::Failed if rental.refunded == Some(true) => return format!("{NOT_MADE} · Your payment was refunded"),
             RentalState::Failed => return format!("{NOT_MADE} · Kuvo has been told"),
             _ => {}
         }
@@ -389,6 +390,7 @@ mod tests {
         assert_eq!(stands(rented("s", "starting", json!({ "slow": true }))), is("busy", "Taking longer than expected…", "Taking longer than expected…"));
         // It couldn't be made: never "Getting ready…" again, and Kuvo knows.
         assert_eq!(stands(rented("s", "failed", json!({}))), is("plain", "Couldn’t be made", "Couldn’t be made · Kuvo has been told"));
+        assert_eq!(stands(rented("s", "failed", json!({ "refunded": true }))), is("plain", "Couldn’t be made", "Couldn’t be made · Your payment was refunded"));
         assert_eq!(stands(rented("s", "renewal_failed", json!({}))), is("plain", "Payment didn’t go through", "Connected"));
         assert_eq!(stands(rented("s", "ready", json!({ "standby": { "words": "Standby" } }))), is("quiet", "", "Standby"));
         assert_eq!(stands(rented("s", "ended", json!({ "line": { "words": "Deletes in 2 days", "tone": "urgent" } }))), is("quiet", "", "Deletes in 2 days"));

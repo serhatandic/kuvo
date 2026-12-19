@@ -294,7 +294,10 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
             None => format!("Changes{to} at renewal"),
         });
     }
-    let renews = text("renews").and_then(|iso| day(&iso));
+    // (A paid one that couldn't be made has its plan ended with its refund: it renews no more.
+    // A grant's subscription reads canceled too, and is still cancelled from its page.)
+    let ended = text("state").as_deref() == Some("failed") && !granted && text("status").as_deref() == Some("canceled");
+    let renews = text("renews").filter(|_| !ended).and_then(|iso| day(&iso));
     words.extend(renews.as_ref().map(|day| format!("Renews {day}")));
     if (said.includes_licence)(&plan) {
         words.push("includes your work licence".into());
@@ -307,12 +310,13 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     rental.notice = match text("state").as_deref() {
         Some("renewal_failed") => Some(Notice { title: "Its renewal didn’t go through".into(), words: "Update your payment method before it’s paused.".into(), billing_label: Some("Open Billing".into()) }),
         Some("paused") => Some(Notice { title: "It’s paused".into(), words: "Its renewal wasn’t paid. Pay it to start it again.".into(), billing_label: Some("Open Billing".into()) }),
-        Some("failed") => Some(Notice { title: "It couldn’t be made".into(), words: "Kuvo has been told about it.".into(), billing_label: None }),
+        Some("failed") => Some(Notice { title: "It couldn’t be made".into(), billing_label: None,
+            words: if rental.refunded == Some(true) { "Kuvo has been told about it, and your payment was refunded." } else { "Kuvo has been told about it." }.into() }),
         _ => None,
     }
     // (A grant has nothing to pay.)
     .filter(|notice| !granted || notice.billing_label.is_none());
-    if text("subscriptionId").is_some() {
+    if text("subscriptionId").is_some() && !ended {
         rental.cancel = Some(Cancel {
             label: "Cancel Sandbox".into(),
             title: format!("Cancel {name}?"),
@@ -391,6 +395,17 @@ mod tests {
         say(&mut failed, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         let notice = failed.notice.as_ref().expect("a failed rental says so");
         assert_eq!((notice.title.as_str(), notice.words.as_str(), notice.billing_label.as_deref()), ("It couldn’t be made", "Kuvo has been told about it.", None));
+
+        // Paid and refunded (only once the refund is confirmed): it says so, and its plan has ended.
+        let mut refunded: Rental = serde_json::from_value(serde_json::json!({
+            "id":"sbx_3","plan":"pro","billing":"monthly","state":"failed","refunded":true,"computerKey":null,
+            "pendingPlan":null,"pendingBilling":null,"overCapacity":false,"subscriptionId":"sub_3",
+            "renews":"2026-12-28T00:00:00Z","status":"canceled"
+        })).expect("a rental");
+        say(&mut refunded, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        assert_eq!(refunded.notice.as_ref().map(|notice| notice.words.as_str()), Some("Kuvo has been told about it, and your payment was refunded."));
+        assert!(refunded.cancel.is_none(), "nothing left to cancel");
+        assert!(!refunded.plan_line.as_ref().expect("its plan").words.contains("Renews"), "it renews no more");
     }
 
     #[test]
