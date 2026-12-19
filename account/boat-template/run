@@ -4,6 +4,9 @@
 # The rental's settings come from the file `prepare` keeps, read line by line, never evaluated.
 set -eu
 K="$HOME/.kuvo-code"
+# Set this only in the unprivileged process. Root's prepare step must never
+# search a directory writable by kuvo.
+export PATH="$K/tools/opencode:$HOME/.local/bin:$HOME/.codex/bin:$HOME/.grok/bin:$HOME/.claude/local:$PATH"
 media=/opt/kuvo-rental/media
 while IFS='=' read -r name value; do
 	case "$name" in

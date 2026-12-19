@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { checkRentalAgents } from "./rental-agents.ts";
 import { FakeBoat } from "./fake-boat.ts";
 
 const SCRIPT = new URL("../boat-template/build.mjs", import.meta.url).pathname;
@@ -62,6 +63,7 @@ describe("template build", () => {
       assert.equal(create.body.noEnv, true);
       assert.equal(create.body.from, undefined);
       const script: string = create.body.setupScript;
+      checkRentalAgents(script);
       assert.ok(script.includes(createHash("sha256").update(PACK).digest("hex")));
       assert.ok(script.includes(PACK_URL));
       assert.ok(script.includes("Environment=KUVO_RENTAL_CGROUP_CONFINED=1"));

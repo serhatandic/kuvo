@@ -13,8 +13,8 @@ import { readFileSync } from "node:fs";
 // ── Baseline packages, as the owner decided them. ─────────────────────────────────────────────
 // `kuvo` has no sudo, so it can't apt install: whatever building needs must be in the template.
 // Rust (rustup), Node and Bun install into kuvo's own home without root; these are what they and
-// ordinary builds need underneath. No coding agent is preinstalled. nftables isn't optional: the
-// outbound rules need it.
+// ordinary builds need underneath. Boat preinstalls system-wide agents. Below, Kuvo replaces
+// the programs Accounts manages with user installs. The outbound rules require nftables.
 export const BASELINE_PACKAGES = [
   "ca-certificates", "curl", "git", "unzip", "xz-utils", // fetching, Git, Node's .tar.xz releases
   "build-essential", "pkg-config", "libssl-dev",          // compilers and linker for Rust and native modules
@@ -104,9 +104,9 @@ export function setupScript({ version, pack, envelope }: Release, { arch, unconf
     ? `# Kuvo on a rented computer with no template, ${version}: INTERIM, test-time only (the account
 # service's BOAT_SETUP_*; production starts rentals from the saved template). Made by
 # account/boat-template/setup-script.ts. Runs once as boat's \`user\` (sudo needs no password), after boat
-# wrote the rental's settings. Installs only the verified release and the service, and starts it.`
+# wrote the rental's settings. Installs the verified release, service and coding agents, and starts it.`
     : `# Kuvo's rental template, ${version}: made by account/boat-template/build.mjs. Runs once as boat's
-# \`user\` (sudo needs no password). Installs only the verified release and the service.`;
+# \`user\` (sudo needs no password). Installs the verified release, service and coding agents.`;
   const ending = rental
     ? `# boat writes the rental's settings (/tmp/kuvo-rental.env, never removed here); Kuvo's service
 # keeps them (prepare waits for them), installs the release above, and claims the rental. Not
@@ -177,5 +177,25 @@ sudo systemctl start kuvo-firewall.service
 # systemd supervises Kuvo here. Cron's @reboot and rescue jobs could start a second keeper outside
 # the service (without its settings or cgroup), so cron is off on rented computers.
 if systemctl list-unit-files cron.service > /dev/null 2>&1; then sudo systemctl disable --now cron.service || true; sudo systemctl mask cron.service; fi
+# Begin rental agents
+# Only programs Accounts runs. Cursor uses its SDK, so both CLI aliases stay.
+# boat may restore the system tools on resume. Kuvo's own directories stay first.
+for agent in claude codex opencode agy grok; do
+  sudo rm -rf -- "/opt/$agent" "/usr/local/bin/$agent"
+done
+# Install from the same stable channels as Accounts, with kuvo's privileges,
+# home and no credentials. The admitted resident installs and checks OpenCode.
+# A vendor outage must not strand the whole rental. Accounts offers Install
+# for any missing program.
+install_agent() {
+  sudo -H -u kuvo env -i HOME=/home/kuvo USER=kuvo LOGNAME=kuvo SHELL=/bin/bash PATH=/usr/local/bin:/usr/bin:/bin \\
+    timeout 180 bash -euc 'cd "$HOME"; installer=$(mktemp); trap "rm -f -- $installer" EXIT; curl -fsSL --proto "=https" --proto-redir "=https" --retry 3 -o "$installer" "$1"; "$2" "$installer"' install "$2" "$3" \\
+    || echo "Could not install $1. Install it in Accounts." >&2
+}
+install_agent claude https://claude.ai/install.sh bash
+install_agent codex https://chatgpt.com/codex/install.sh sh
+install_agent agy https://antigravity.google/cli/install.sh bash
+install_agent grok https://x.ai/cli/install.sh bash
+# End rental agents
 ${ending}`;
 }
