@@ -19,6 +19,12 @@ fn stack() -> gpui::Div {
     div().flex().flex_col().min_w_0()
 }
 
+/// The line under every size's price for `billing`, where it's the same for all of them.
+fn one_under(offers: &Availability, billing: Billing) -> Option<&String> {
+    let words = &offers.plans.first()?.shown.as_ref()?.billed(billing).under;
+    offers.plans.iter().all(|p| p.shown.as_ref().is_some_and(|s| s.billed(billing).under == *words)).then_some(words)
+}
+
 /// What a size's buy button does now.
 enum Buy {
     Pay,
@@ -181,12 +187,7 @@ impl PlansView {
             None
         };
         // Show common terms once. Annual equivalents still sit with their own rate.
-        let shared = offers
-            .plans
-            .first()
-            .and_then(|p| p.shown.as_ref())
-            .map(|s| &s.billed(self.billing).under)
-            .filter(|words| offers.open() && !words.is_empty() && offers.plans.iter().all(|p| p.shown.as_ref().is_some_and(|s| s.billed(self.billing).under == **words)));
+        let shared = one_under(offers, self.billing).filter(|words| offers.open() && !words.is_empty());
         let launch = offers.plans.iter().any(|plan| plan.price.launch_price);
         let terms = if launch { "Launch prices stay yours while you’re subscribed. Prices before tax." } else { "Prices before tax." };
         let terms = shared.map_or_else(|| terms.to_owned(), |words| format!("{words}. {terms}"));
@@ -223,9 +224,19 @@ impl PlansView {
             2.
         };
         // Each column is drawn a row at a time, so a longer pitch moves the whole row down
-        // together: every price, button and spec list stays level across the columns.
+        // together: every price, button and spec list stays level across the columns. The row
+        // above the buttons (a count and its total, or "Sold out") keeps its room in every column
+        // whatever is on sale, so a button never moves up into it and nothing under them jumps
+        // when what's on sale changes.
+        let above = ButtonSize::Large.height().max(TypeSize::Small.line_height() + TypeSize::Body.line_height());
+        // (A price's own line under it keeps its room too wherever it can be said, so Monthly and
+        // Yearly, and sales open or paused, put the buttons on one line: on a plan's change, or
+        // where the sizes' lines differ for either billing.)
+        let under = self.changing.is_some() || [Billing::Monthly, Billing::Yearly].into_iter().any(|billing| one_under(offers, billing).is_none_or(|words| words.is_empty()));
+        let says_under = |plan: &PlanOffer| offers.open() && plan.available && !shared;
         let mut names = Vec::new();
         let mut rates = Vec::new();
+        let mut summaries = Vec::new();
         let mut actions = Vec::new();
         let mut specs = Vec::new();
         for plan in offers.plans.iter() {
@@ -253,15 +264,37 @@ impl PlansView {
                                 .child(div().text_display(Display::Price).text_color(c.text).child(b.price.clone()))
                                 .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(b.per.clone())),
                         )
-                        .when(offers.open() && plan.available && !shared, |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(b.under.clone())))
+                        .map(|d| if single {
+                            d.when(says_under(plan), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(b.under.clone())))
+                        } else {
+                            // Both billings' lines laid in one cell, only the one said drawn: the
+                            // cell is the taller one's height whichever is picked, or neither.
+                            d.when(under, |d| {
+                                d.child(div().grid().grid_cols(1).text_ui(TypeSize::Small).text_color(c.text_muted).children([Billing::Monthly, Billing::Yearly].map(|billing| {
+                                    div()
+                                        .col_start(1)
+                                        .row_start(1)
+                                        .when(billing != self.billing || !says_under(plan), |d| d.invisible())
+                                        .child(shown.billed(billing).under.clone())
+                                })))
+                            })
+                        })
                         .into_any_element()
                 })
                 .unwrap_or_else(|| div().into_any_element());
-            let order = self.buy_row(plan, offers, offers.room, current, cx);
-            let action = stack()
-                .gap(space::S2)
-                .when(sold_out, |d| d.child(div().debug_selector(|| "plans-sold-out".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Sold out")))
-                .child(order)
+            let (summary, button) = self.buy_row(plan, offers, offers.room, current, cx);
+            let summary = summary.or_else(|| sold_out.then(|| div().debug_selector(|| "plans-sold-out".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Sold out").into_any_element()));
+            let (summary_selector, action_selector) = (format!("plans-above-{}", plan.id), format!("plans-action-{}", plan.id));
+            // (Stacked one size under another, there's no other column to keep level with.)
+            let summary = (!single || summary.is_some()).then(|| stack().debug_selector(move || summary_selector).justify_end().when(!single, |d| d.min_h(above)).children(summary).into_any_element());
+            // (A line said in place of a button sits on the buttons' line.)
+            let action = div()
+                .debug_selector(move || action_selector)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .when(!single, |d| d.min_h(ButtonSize::Large.height()))
+                .child(button)
                 .into_any_element();
             let hardware = plan
                 .shown
@@ -286,17 +319,19 @@ impl PlansView {
                 .unwrap_or_else(|| div().into_any_element());
             names.push(name.into_any_element());
             rates.push(rate);
+            summaries.push(summary);
             actions.push(action);
             specs.push(hardware);
         }
         let count = names.len();
         if single {
             let mut list = stack().debug_selector(|| "plans-sizes".into()).gap(space::S3);
-            for (ix, ((name, rate), (action, specs))) in names.into_iter().zip(rates).zip(actions.into_iter().zip(specs)).enumerate() {
+            for (ix, ((name, rate), ((summary, action), specs))) in names.into_iter().zip(rates).zip(summaries.into_iter().zip(actions).zip(specs)).enumerate() {
                 if ix > 0 {
                     list = list.child(Divider::horizontal());
                 }
-                list = list.child(stack().gap(space::S5).child(stack().gap(space::S4).child(name).child(rate).child(action)).child(specs));
+                let order = stack().gap(space::S2).children(summary).child(action);
+                list = list.child(stack().gap(space::S5).child(stack().gap(space::S4).child(name).child(rate).child(order)).child(specs));
             }
             return list;
         }
@@ -312,7 +347,8 @@ impl PlansView {
             row.into_any_element()
         };
         let mut tiers = div().debug_selector(|| "plans-sizes".into()).flex().flex_col();
-        for (cells, below) in [(names, Some(space::S4)), (rates, Some(space::S4)), (actions, Some(space::S5)), (specs, None)] {
+        let summaries: Vec<AnyElement> = summaries.into_iter().map(|summary| summary.unwrap_or_else(|| div().into_any_element())).collect();
+        for (cells, below) in [(names, Some(space::S4)), (rates, Some(space::S4)), (summaries, Some(space::S2)), (actions, Some(space::S5)), (specs, None)] {
             tiers = tiers.child(row(cells, below));
         }
         tiers
@@ -330,8 +366,9 @@ impl PlansView {
         }
     }
 
-    /// The count and its total above the purchase action, or the action for a plan off sale.
-    fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    /// The count and its total that go above the purchase action (none for a plan off sale), and
+    /// the action.
+    fn buy_row(&mut self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>, cx: &mut Context<Self>) -> (Option<AnyElement>, AnyElement) {
         let id = plan.id.clone();
         let most = plan.most.or(room).unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
@@ -388,7 +425,7 @@ impl PlansView {
             }
         };
         if !matches!(action, Buy::Pay) {
-            return button;
+            return (None, button);
         }
         let this = cx.entity().downgrade();
         let counted = id.clone();
@@ -416,8 +453,8 @@ impl PlansView {
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Total"))
                 .child(div().text_ui(TypeSize::Body).semibold().tabular().text_color(c.text).child(amount.to_owned()))
         });
-        let summary = (stepper.is_some() || total.is_some()).then(|| div().flex().items_center().justify_between().gap(space::S2).children(stepper).children(total));
-        div().flex().flex_col().gap(space::S2).children(summary).child(button).into_any_element()
+        let summary = (stepper.is_some() || total.is_some()).then(|| div().flex().items_center().justify_between().gap(space::S2).children(stepper).children(total).into_any_element());
+        (summary, button)
     }
 
     /// The work licence alone: a quiet row, never a fourth card.
@@ -434,17 +471,25 @@ impl PlansView {
         ListRow::new("plans-licence", "Just the work licence")
             .selector("plans-licence")
             .description(description)
-            .end_slot(div().flex().items_center().gap(space::S4).children(price.map(|price| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(price))).when(
-                can,
-                |d| {
-                    d.child(
-                        Button::new("plans-licence-get", "Get Work Licence")
-                            .outlined()
-                            .size(ButtonSize::Row)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buy_licence(cx))),
-                    )
-                },
-            ))
+            .end_slot(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S4)
+                    .children(price.map(|price| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(price)))
+                    .map(|d| if can {
+                        d.child(
+                            Button::new("plans-licence-get", "Get Work Licence")
+                                .outlined()
+                                .size(ButtonSize::Row)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buy_licence(cx))),
+                        )
+                    } else {
+                        // (The waitlist takes only a sandbox's size, so there's nothing to join for
+                        // the licence: it says where it stands.)
+                        d.child(div().debug_selector(|| "plans-licence-off-sale".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Not on sale right now"))
+                    }),
+            )
             .in_card(true, true)
             .into_any_element()
     }

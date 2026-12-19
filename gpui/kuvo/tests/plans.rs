@@ -995,3 +995,139 @@ fn plans_columns_line_up_their_buttons_and_specs_whatever_the_pitch_length(cx: &
         assert!((specs("starter") - specs("pro")).abs() <= px(1.) && (specs("pro") - specs("max")).abs() <= px(1.), "the specs start on one line");
     }
 }
+
+const SIZES: [&str; 3] = ["starter", "pro", "max"];
+
+/// Each column's action area from the top of the sizes: the row above its button (top, height),
+/// the button's row (top, height), and where its specs start. Checked the same in every column,
+/// with each size's button (where it has one) filling its row, so all of them sit on one line.
+fn action_rows(cx: &mut VisualTestContext, state: &str) -> [Pixels; 5] {
+    let top = bounds(cx, "plans-sizes").unwrap().top();
+    let rows = SIZES.map(|id| {
+        let above = bounds(cx, &format!("plans-above-{id}")).unwrap_or_else(|| panic!("{state}: {id} keeps the row above its button"));
+        let action = bounds(cx, &format!("plans-action-{id}")).unwrap_or_else(|| panic!("{state}: {id}'s button row"));
+        let specs = bounds(cx, &format!("plans-specs-{id}")).unwrap();
+        if let Some(button) = ["buy", "waitlist", "switch", "current"].into_iter().find_map(|kind| bounds(cx, &format!("plans-{kind}-{id}"))) {
+            assert!((button.top() - action.top()).abs() <= px(1.) && (button.size.height - action.size.height).abs() <= px(1.), "{state}: {id}'s button fills its row");
+        }
+        [above.top() - top, above.size.height, action.top() - top, action.size.height, specs.top() - top]
+    });
+    for column in &rows[1..] {
+        assert!(rows[0].iter().zip(column).all(|(a, b)| (*a - *b).abs() <= px(1.)), "{state}: every column's action area is level: {rows:?}");
+    }
+    rows[0]
+}
+
+fn same(cx: &mut VisualTestContext, state: &str, first: [Pixels; 5]) {
+    let now = action_rows(cx, state);
+    assert!(first.iter().zip(&now).all(|(a, b)| (*a - *b).abs() <= px(1.)), "{state}: nothing moved from where it was ({first:?}, now {now:?})");
+}
+
+/// The buttons stay on one line and nothing under them moves whatever mix of sizes is on sale:
+/// all on sale, Yearly, one sold out, a grant's one on sale beside two not on sale yet (one of
+/// them joined), all paused, the account full, and changing a sandbox's plan (its own, one to
+/// switch to, one that isn't on sale).
+#[gpui::test]
+fn plans_keep_every_columns_button_on_one_line_whatever_is_on_sale(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rented = || vec![Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z")];
+    stand_in.cloud(Cloud::signed_in(rented(), Licence::Included));
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    let refresh = |cx: &mut VisualTestContext, cloud: Cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+        cx.run_until_parked();
+    };
+    assert!(SIZES.iter().all(|id| shown(cx, &format!("plans-buy-{id}")) && shown(cx, &format!("plans-count-{id}"))));
+    let first = action_rows(cx, "all on sale");
+
+    click(cx, "plans-yearly");
+    same(cx, "yearly", first);
+    click(cx, "plans-monthly");
+    same(cx, "monthly again", first);
+
+    let mut cloud = Cloud::signed_in(rented(), Licence::Included);
+    cloud.sold_out = Some("max");
+    refresh(cx, cloud);
+    assert!(shown(cx, "plans-sold-out") && shown(cx, "plans-waitlist-max") && shown(cx, "plans-buy-pro"));
+    same(cx, "one sold out", first);
+
+    // (As the owner saw it: a grant's size on sale, the other two not on sale yet.)
+    let mut cloud = Cloud::signed_in(rented(), Licence::Included);
+    cloud.paused = true;
+    cloud.granted = Some("starter");
+    refresh(cx, cloud);
+    assert!(shown(cx, "plans-buy-starter") && shown(cx, "plans-count-starter") && shown(cx, "plans-waitlist-pro") && shown(cx, "plans-waitlist-max"));
+    same(cx, "a grant's size on sale", first);
+    click(cx, "plans-waitlist-pro");
+    assert!(shown(cx, "plans-waitlisted-pro"));
+    same(cx, "one joined", first);
+
+    let mut cloud = Cloud::signed_in(rented(), Licence::Included);
+    cloud.paused = true;
+    refresh(cx, cloud);
+    assert!(shown(cx, "plans-not-on-sale") && shown(cx, "plans-waitlist-starter"));
+    same(cx, "all paused", first);
+
+    let mut cloud = Cloud::signed_in(rented(), Licence::Included);
+    cloud.sandbox_limit = Some(1);
+    refresh(cx, cloud);
+    assert!(shown(cx, "plans-full"));
+    same(cx, "full", first);
+
+    refresh(cx, Cloud::signed_in(rented(), Licence::Included));
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_ci-runner");
+    click(cx, "sandbox-change-plan");
+    assert!(shown(cx, "plans-current-pro") && shown(cx, "plans-switch-starter") && shown(cx, "plans-switch-max"));
+    same(cx, "changing a plan", first);
+    let mut cloud = Cloud::signed_in(rented(), Licence::Included);
+    cloud.sold_out = Some("max");
+    refresh(cx, cloud);
+    assert!(shown(cx, "plans-switch-starter") && !shown(cx, "plans-switch-max"));
+    same(cx, "changing a plan, one not on sale", first);
+}
+
+/// The licence on its own says where it stands: Get Work Licence while it's on sale, "Not on
+/// sale right now" while it isn't (also when a grant has a sandbox on sale), never a bare price;
+/// and it isn't offered to someone who has it.
+#[gpui::test]
+fn the_licence_row_says_whether_it_is_on_sale(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    let refresh = |cx: &mut VisualTestContext, cloud: Cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+        cx.run_until_parked();
+    };
+    assert!(shown(cx, "plans-licence") && shown(cx, "plans-licence-get") && !shown(cx, "plans-licence-off-sale"), "on sale");
+    click(cx, "plans-licence-get");
+    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()], "its checkout");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    click(cx, "plans-paying-cancel");
+
+    for granted in [None, Some("starter")] {
+        let mut cloud = Cloud::signed_in(Vec::new(), Licence::None);
+        cloud.paused = true;
+        cloud.granted = granted;
+        refresh(cx, cloud);
+        assert!(shown(cx, "plans-licence") && shown(cx, "plans-licence-off-sale") && !shown(cx, "plans-licence-get"), "not on sale (granted {granted:?})");
+        let row = bounds(cx, "plans-licence").unwrap();
+        assert!(row.contains(&bounds(cx, "plans-licence-off-sale").unwrap().center()), "said in its own row");
+    }
+
+    let mut cloud = Cloud::signed_out();
+    cloud.paused = true;
+    refresh(cx, cloud);
+    assert!(shown(cx, "plans-licence-off-sale") && !shown(cx, "plans-licence-get"), "signed out, not on sale");
+    refresh(cx, Cloud::signed_out());
+    assert!(shown(cx, "plans-licence-get") && !shown(cx, "plans-licence-off-sale"), "signed out, on sale");
+
+    refresh(cx, Cloud::signed_in(Vec::new(), Licence::Own));
+    assert!(!shown(cx, "plans-licence") && !shown(cx, "plans-licence-off-sale"), "held: not offered");
+}
