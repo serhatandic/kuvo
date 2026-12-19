@@ -177,6 +177,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
   pause only that provider, as does the admin's switch for it; sandboxes stop selling only when
   every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  A run of failures pauses every provider (kind `failures`): paid sandboxes that couldn't be made
+  for 2 different accounts within 24 hours (counted once failed for good, after their own tries,
+  with a refund owed or made; never a grant, one still being made or slow, or one its buyer
+  cancelled; two from one account count once). The admin is mailed them once; sandboxes already
+  sold keep running, and failures from before the admin ends it don't count again.
   Only the admin ends a pause, except one whose cause a check can see has passed: boat paused
   because it couldn't be asked for its limits is unpaused by itself once they read again. A
   provider's key that may not make a read the service uses (boat: `BOAT_ACCOUNT_KEY` unset, or

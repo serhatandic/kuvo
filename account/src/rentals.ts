@@ -4,7 +4,7 @@ import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
-import { pauseProvider } from "./pauses.ts";
+import { checkFailureRun, pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
 import { EXPORT_FORMAT, checkExportManifest, releasedBoxManifest } from "./export-manifest.ts";
@@ -381,6 +381,8 @@ export class Rentals {
       : `${detail}`;
     console.error(`Rental ${row.id} couldn't be made: ${why}; ${refund === "due" ? "its plan ends and it's refunded" : "no more tries until the service restarts"}`);
     if (refusal) await this.pauseFor(provider.id, refusal);
+    // (A paid one counts toward a run of failures, which pauses every provider.)
+    if (refund !== null) await checkFailureRun(this.deps);
     const to = this.deps.config.adminEmail;
     if (!to) return;
     const text = [

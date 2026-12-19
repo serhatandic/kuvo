@@ -1,13 +1,15 @@
 // Pauses stop all new sales while any is open, so they're kept for what threatens every sale: the
 // admin's switch and a run of disputes. A provider's own trouble (its alarms, or the admin's switch
 // for that provider) pauses only that provider: new rentals go to another, and sales pause only
-// when none is left. Only the admin ends either. Spikes from one place don't pause anything: they
+// when none is left; paid sandboxes failing for two accounts in a day pause every provider
+// (checkFailureRun). Only the admin ends either. Spikes from one place don't pause anything: they
 // flag that place (spikes.ts).
 
 import { DAY, HOUR, iso, isoOrNull } from "./clock.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
+import { adminAlertMail } from "./mail.ts";
 import type { ProviderAlarm, ProviderPauseKind } from "./providers.ts";
 import { raiseAlert } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -76,6 +78,45 @@ export async function pauseProvider(deps: Deps, provider: string, kind: Exclude<
     cause ? "It ends by itself once its cause has passed." : `Only you end it: fix the cause, then end ${provider}'s pause on the overview.`,
     "Sandboxes already sold keep running."].join("\n\n");
   await raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? HOUR : 0);
+  return true;
+}
+
+/** Different accounts whose paid rental couldn't be made, within FAILURE_RUN_WINDOW, that pause every provider. */
+export const FAILURE_RUN_ACCOUNTS = 2;
+export const FAILURE_RUN_WINDOW = DAY;
+
+/**
+ * A run of failures: paid rentals that couldn't be made for FAILURE_RUN_ACCOUNTS different accounts
+ * within a day (one of ours, or a provider that can't make machines, would fail every sale, each
+ * refunded at a fee). Every provider is paused, so no sandbox is sold, until the admin ends it; the
+ * ones already sold keep running, and the admin is mailed them, once. Counted: a rental failed for
+ * good (after its own tries) that's paid (a refund owed or made), never a grant, never one still
+ * being made or cancelled by its buyer. Failures from before the last such pause ended don't count
+ * again, so ending it doesn't trip it again at once. True if this opened it.
+ */
+export async function checkFailureRun(deps: Deps): Promise<boolean> {
+  const last = deps.db.get<{ open: number; ended: number | null }>(
+    "SELECT COUNT(*) FILTER (WHERE ended_at IS NULL) AS open, MAX(ended_at) AS ended FROM provider_pauses WHERE kind = 'failures'")!;
+  if (last.open > 0) return false;
+  const since = Math.max(deps.clock.now() - FAILURE_RUN_WINDOW, last.ended ?? 0);
+  const failed = deps.db.all<{ sandbox_id: string; account_id: string; provider: string; failure: string; detail: string | null; failed_at: number }>(
+    `SELECT r.sandbox_id, s.account_id, r.provider, r.failure, r.failure_detail AS detail, r.failed_at FROM rentals r
+     JOIN sandboxes s ON s.id = r.sandbox_id
+     WHERE r.failure IS NOT NULL AND r.refund IS NOT NULL AND r.failed_at > ?1 ORDER BY r.failed_at`, since);
+  if (new Set(failed.map((f) => f.account_id)).size < FAILURE_RUN_ACCOUNTS) return false;
+  const reason = `Paid sandboxes couldn't be made for ${FAILURE_RUN_ACCOUNTS} different accounts within a day. Find out why, then end this pause`;
+  const paused = deps.providers.all().filter((provider) => openProviderPause(deps, provider.id, "failures", reason));
+  if (!paused.length) return false;
+  const to = deps.config.adminEmail;
+  if (to) {
+    const text = [
+      `Paid sandboxes couldn't be made for ${FAILURE_RUN_ACCOUNTS} different accounts within a day, so no more are sold (${paused.map((p) => p.id).join(", ")} paused) until you end the pause on the overview. Sandboxes already sold keep running, and each one that failed is refunded by itself.`,
+      ...failed.map((f) => `- ${f.sandbox_id} (account ${f.account_id}, at ${f.provider}, ${iso(f.failed_at)}): ${f.failure}${f.detail ? `: ${f.detail}` : ""}`),
+      "Find out why (a provider that can't make machines, or a fault of ours), fix it, then end the pause.",
+    ].join("\n\n");
+    try { await deps.mailer.send(adminAlertMail(to, "Sandbox sales are paused: a run of failures", text)); }
+    catch { console.error("The admin couldn't be mailed that sandbox sales paused for a run of failures"); }
+  }
   return true;
 }
 

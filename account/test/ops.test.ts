@@ -485,6 +485,7 @@ describe("migration order", () => {
         assert.deepEqual(db.all<object>("SELECT kind, summary, seen_at, mailed_at FROM alerts").map((r) => ({ ...r })), [{ kind: "disputes", summary: "3 disputes", seen_at: 5, mailed_at: 6 }]);
         db.run("INSERT INTO alerts (kind, summary, seen_at) VALUES ('provider_scope', 'boat', 7)");
         db.run("INSERT INTO alerts (kind, summary, seen_at) VALUES ('refund_failed', 'sbx', 8)");
+        db.run("INSERT INTO provider_pauses (id, provider, kind, reason, started_at) VALUES ('pau_run', 'boat', 'failures', 'a run of failures', 9)");
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
       } finally {
         db.close();

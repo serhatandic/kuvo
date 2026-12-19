@@ -76,7 +76,7 @@ export class ProviderError extends Error {
 }
 
 /** Why a provider can't take new rentals now: its own pause, apart from the sales pause. */
-export type ProviderPauseKind = "admin" | "balance" | "refused" | "rate_limit" | "pool_empty" | "unreachable";
+export type ProviderPauseKind = "admin" | "balance" | "refused" | "rate_limit" | "pool_empty" | "unreachable" | "failures";
 /**
  * What a provider's check found. A pause kind pauses the provider; `scope` (its key may not make a
  * call the service uses, as reading its limits) only alerts the admin, since it isn't the provider
