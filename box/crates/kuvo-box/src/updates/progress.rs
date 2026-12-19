@@ -2,7 +2,7 @@
 
 use kuvo_keeper::fleet::Candidate;
 use kuvo_peers::{
-    directory::{PreparedRelease, UpdateFacts},
+    directory::{CannotUpdate, PreparedRelease, UpdateFacts},
     reach::{SWITCH_GRACE, UpdatePresence},
 };
 use kuvo_protocol::{
@@ -29,7 +29,7 @@ pub(super) fn row(
     release: &Candidate,
     facts: Option<&UpdateFacts>,
     presence: UpdatePresence,
-    can_retry: bool,
+    rental: bool,
     now: i64,
 ) -> FleetRow {
     let empty = UpdateFacts::default();
@@ -41,7 +41,19 @@ pub(super) fn row(
         .and_then(|target| release.pack_digest(target));
     let current = facts.kuvo.as_deref();
     // (By the build each runs: a TypeScript box on the compatibility step names this version too.)
-    let up_to_date = release.runs_on(
+    // COMPAT(2027-03-11): A rental without an updater announced only its installed
+    // version. Its installer checked the signed pack. Remove once all rentals
+    // announce the target and digest. Never relax the check for a bridge.
+    let version_only_rental = rental
+        && current == Some(version)
+        && facts.release_target.is_none()
+        && facts.installed_sha256.is_none();
+    let build = kuvo_protocol::update_menu::ListedBuild {
+        current,
+        current_sha256: facts.installed_sha256.as_deref(),
+        target_sha256: digest,
+    };
+    let up_to_date = version_only_rental || release.runs_on(
         current,
         facts.release_target.as_deref(),
         facts.installed_sha256.as_deref(),
@@ -63,11 +75,20 @@ pub(super) fn row(
                 return failure.row(
                     facts.kuvo.clone(),
                     facts.installed_sha256.clone(),
-                    can_retry && presence.away_for.is_none(),
+                    false,
                 );
             }
             if ready {
                 Phase::Ready
+            } else if let Some(expected) = build.mismatch(version) {
+                return CannotUpdate {
+                    release: PreparedRelease {
+                        version: version.into(),
+                        sha256: expected.into(),
+                    },
+                    reason: kuvo_protocol::update_menu::DIFFERENT_BUILD.into(),
+                    fixable: false,
+                }.row(facts.kuvo.clone(), facts.installed_sha256.clone(), false);
             } else {
                 Phase::GettingReady
             }

@@ -516,6 +516,29 @@ fn installed(cx: &mut TestAppContext, version: &str, rollback: bool) {
 }
 
 #[gpui::test]
+fn the_checklist_does_not_confirm_a_different_build_of_the_same_version(cx: &mut TestAppContext) {
+    installed(cx, RELEASE, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_update(
+        json!({ "target": RELEASE, "stage": "downloading", "phase": "switching", "done": 1, "updating": 1,
+            "behind": 0, "failed": 0, "dismissed": false, "failures": [], "shown": true }),
+        vec![
+            ("key_stand_in", json!({ "current": RELEASE, "target": RELEASE, "state": "up-to-date", "canRetry": false,
+                "line": { "words": "Up to date", "brief": "Up to date", "tone": "done", "phase": "done" } })),
+            ("key_devbox", json!({ "current": RELEASE, "target": RELEASE, "state": "getting-ready", "canRetry": false,
+                "currentSha256": "a".repeat(64), "targetSha256": "b".repeat(64),
+                "line": { "words": "Getting ready…", "brief": "Getting ready…", "tone": "working", "phase": "getting-ready" } })),
+        ],
+    );
+    let (_, cx) = open(cx, server);
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-mark-checklist-key_stand_in-done"));
+    assert!(!shown(cx, "fleet-mark-checklist-key_devbox-done"));
+    assert!(shown(cx, "fleet-mark-checklist-key_devbox-warning"));
+    assert!(shown(cx, "fleet-why-key_devbox"));
+}
+
+#[gpui::test]
 fn release_completion_waits_for_the_open_app(cx: &mut TestAppContext) {
     installed(cx, PREVIOUS, false);
     let server = StandIn::at(Replies::Never, NOW);

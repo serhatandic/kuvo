@@ -276,12 +276,17 @@ impl Workspace {
                 .get(key)
                 .map(|r| &r.read)
                 .unwrap_or(&Read::Checking);
-            let status = read.status(name, &target);
             let update = row
                 .computer
                 .fleet_update
                 .as_ref()
                 .filter(|u| u.target == target);
+            let build = update.map(|u| update_menu::ListedBuild {
+                current: u.current.as_deref(),
+                current_sha256: u.current_sha256.as_deref(),
+                target_sha256: u.target_sha256.as_deref(),
+            });
+            let status = read.status_with_build(name, &target, build);
             if selected {
                 work = Some((name.as_str(), status.clone()));
             }
