@@ -28,7 +28,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more.
 - `SectionHeader`: a sidebar section's header, its actions under the pointer.
-- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens).
+- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button.
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights, the Work Queue), `Dense` for a tight line in a tree (the Files tree), and `Large` for a row with a thumbnail (the Library's list). `selectable_column_row` / `selectable_column_row_of` for a list where one row is picked to show more of it (an agent's plans in its usage card, a file in the tree): the selected one keeps its fill. Shown on the gallery's Tables page.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.

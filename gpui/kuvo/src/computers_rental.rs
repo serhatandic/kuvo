@@ -17,7 +17,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::plans::{Banner, Export};
 use kuvo_box::transport::Closer;
 use kuvo_ui::{
-    ActiveTheme, Notice, StyledType, Tone, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, ListRow, StyledType, TypeSize,
     button::{Button, ButtonSize},
     theme::space,
 };
@@ -160,11 +160,11 @@ pub fn cancel(client: BoxClient, id: String, cx: &mut App) {
 impl ComputersView {
     /// The banner of a sandbox whose plan ended: when it deletes, said whole, then how its export
     /// stands (or Export Data), and Resubscribe where its box offers it.
-    pub(super) fn ended_card(&mut self, rental: String, banner: Banner, export: Option<Export>, here: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ended_card(&mut self, rental: String, banner: Banner, export: Option<Export>, here: bool, first: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let writing = Exports::running(&rental, cx);
         let client = self.client.clone();
-        let button = |key: &str, label: String| Button::new(SharedString::from(format!("sandbox-ended-{key}")), label).size(ButtonSize::Small);
+        let button = |key: &str, label: String| Button::new(SharedString::from(format!("sandbox-ended-{key}")), label).outlined().size(ButtonSize::Row);
         // What it says under its title: the export, as its box says it, before its actions in one
         // row, so the banner keeps one height whatever the export's state.
         let state = export.as_ref().map(|export| export.state.as_str());
@@ -218,7 +218,10 @@ impl ComputersView {
         let note = (!here || banner.export_label.is_none()).then(|| banner.export_note.clone()).flatten();
         // Why the last try didn't begin, until the next.
         let problem = (!writing && !matches!(state, Some("exporting" | "verifying"))).then(|| Exports::problem(&rental, cx)).flatten();
-        let notice = Notice::inline("sandbox-ended", Tone::Warning, banner.title.clone()).callout();
+        let notice = ListRow::new("sandbox-ended", banner.title)
+            .wrap_title()
+            .status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
+            .in_card(first, true);
         let notice = match note {
             Some(note) => notice.below(div().debug_selector(|| "sandbox-export-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)),
             None => notice,
@@ -228,7 +231,7 @@ impl ComputersView {
         let notice = if problem.is_some() || words.is_some() || !actions.is_empty() {
             notice.below(
                 div()
-                    .h(px(28.))
+                    .h(ButtonSize::Row.height())
                     .min_w_0()
                     .flex()
                     .items_center()
@@ -242,7 +245,7 @@ impl ComputersView {
         } else {
             notice
         };
-        div().pt(space::S4).child(notice).into_any_element()
+        notice.into_any_element()
     }
 }
 

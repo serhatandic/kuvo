@@ -424,6 +424,14 @@ pub(crate) enum Waiting {
 /// How long a tab waits for its answer before it offers Try Again.
 pub const UNANSWERED: Duration = Duration::from_secs(8);
 
+#[derive(Clone, Debug, PartialEq)]
+struct PermissionWarning {
+    key: String,
+    effect: &'static str,
+    fix: String,
+    button: rows::Push,
+}
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
@@ -432,7 +440,7 @@ enum Item {
     Row { row: Box<Row>, first: bool, last: bool },
     /// One of Keyboard's shortcuts, a row of its group's card.
     Keys { row: keyboard::KeyRow, first: bool, last: bool },
-    Permission { key: String, effect: &'static str, fix: String, button: rows::Push },
+    Permissions(Vec<PermissionWarning>),
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -1376,7 +1384,10 @@ impl SettingsView {
             && self.standing == Standing::Reached && !self.held() && line.is_none()
             && let Some(Reading::Ready(page)) = self.pages.get("computer")
         {
-            items.extend(described::permission_notices(page, &self.drawing("computer")));
+            let warnings = described::permission_notices(page, &self.drawing("computer"));
+            if !warnings.is_empty() {
+                items.push(Item::Permissions(warnings));
+            }
         }
         if embed {
             items.push(Item::ComputerPage);
@@ -1483,7 +1494,7 @@ impl SettingsView {
             // Inserting above the cached Overview would anchor the first row below the
             // notices. Keep the top visible for someone who hasn't scrolled down.
             let top = self.list.logical_scroll_top();
-            let show_first = start == 0 && matches!(items.first(), Some(Item::Permission { .. }))
+            let show_first = start == 0 && matches!(items.first(), Some(Item::Permissions(_)))
                 && top.item_ix == 0 && top.offset_in_item == px(0.);
             self.list.splice(start..self.items.len() - tail, items.len() - tail - start);
             if show_first {

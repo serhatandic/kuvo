@@ -531,7 +531,7 @@ impl Push {
 
 /// Promote only the Mac's actionable warnings. The same action as the row opens the
 /// pane on that Mac, including when the person is looking at it from another computer.
-pub(super) fn permission_notices(page: &Page, drawing: &Drawing) -> Vec<super::Item> {
+pub(super) fn permission_notices(page: &Page, drawing: &Drawing) -> Vec<super::PermissionWarning> {
     page.rows().filter_map(|row| {
         let permission = row.id.strip_prefix("allows-")?;
         let (effect, pane) = match permission {
@@ -549,7 +549,7 @@ pub(super) fn permission_notices(page: &Page, drawing: &Drawing) -> Vec<super::I
         if drawing.busy.iter().any(|(busy, _)| *busy == row_key) {
             button.act = None;
         }
-        Some(super::Item::Permission {
+        Some(super::PermissionWarning {
             key: format!("overview-{}", row.id), effect, fix: format!("Turn on Kuvo Helper under {pane}."), button,
         })
     }).collect()

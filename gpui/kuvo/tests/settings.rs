@@ -2037,13 +2037,16 @@ fn overview_permission_notices_follow_confirmed_access(cx: &mut TestAppContext) 
     let screen = "overview-allows-screenRecording";
     let accessibility = "overview-allows-accessibility";
     assert!(shown(cx, "row-allows-screenRecording"));
-    assert!(!shown(cx, screen) && !shown(cx, accessibility));
+    assert!(!shown(cx, screen) && !shown(cx, accessibility) && !shown(cx, "overview-permissions"));
 
     stand_in.set_permissions(|permissions| permissions.known = true);
     click(cx, "settings-tab-overview");
     assert!(shown(cx, screen) && shown(cx, accessibility));
     assert!(!shown(cx, "overview-allows-fullDiskAccess"));
-    assert!(bounds(cx, screen).unwrap().bottom() <= bounds(cx, "computer-details").unwrap().top());
+    assert!(bounds(cx, "overview-permissions").unwrap().bottom() <= bounds(cx, screen).unwrap().top());
+    assert_eq!(bounds(cx, screen).unwrap().bottom(), bounds(cx, accessibility).unwrap().top());
+    assert!(bounds(cx, accessibility).unwrap().bottom() < bounds(cx, "running-summary").unwrap().top());
+    assert_eq!(bounds(cx, "overview-allows-screenRecording-action").unwrap().size.height, kuvo_ui::ButtonSize::Row.height());
     click(cx, "overview-allows-screenRecording-action");
     assert!(cx.opened_url().is_some_and(|url| url.ends_with("?Privacy_ScreenCapture")));
 
@@ -2054,7 +2057,7 @@ fn overview_permission_notices_follow_confirmed_access(cx: &mut TestAppContext) 
     assert!(!shown(cx, screen) && shown(cx, accessibility));
     stand_in.set_permissions(|permissions| permissions.accessibility = true);
     click(cx, "settings-tab-overview");
-    assert!(!shown(cx, screen) && !shown(cx, accessibility));
+    assert!(!shown(cx, screen) && !shown(cx, accessibility) && !shown(cx, "overview-permissions"));
 }
 
 #[gpui::test]
