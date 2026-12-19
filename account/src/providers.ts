@@ -56,15 +56,35 @@ export class ProviderError extends Error {
   readonly retrySeconds: number;
   /** A create the provider certainly didn't make: the next try may use a fresh claim. */
   readonly createUncommitted: boolean;
-  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false) {
+  /**
+   * A refusal a retry won't change (our key, or what we send, isn't allowed): only a change of
+   * settings, and so a restart, can. A passing one (a rate limit, a full provider, an outage) isn't.
+   */
+  readonly lasting: boolean;
+  /**
+   * What the provider answered, for the log and the admin: its status and error code
+   * (`403 api_key_action_forbidden action=network.write`), never its body or a secret.
+   */
+  readonly detail: string | null;
+  /** The call it answered, in plain words (`stop a machine`), when the provider says. */
+  readonly call: string | null;
+  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { lasting?: boolean; detail?: string | null; call?: string } = {}) {
     super(`Provider error: ${code}`);
     this.code = code; this.retrySeconds = retrySeconds; this.createUncommitted = createUncommitted;
+    this.lasting = more.lasting ?? false; this.detail = more.detail ?? null; this.call = more.call ?? null;
   }
 }
 
 /** Why a provider can't take new rentals now: its own pause, apart from the sales pause. */
-export type ProviderPauseKind = "admin" | "balance" | "refused" | "rate_limit" | "pool_empty" | "unreachable";
-export interface ProviderAlarm { kind: Exclude<ProviderPauseKind, "admin">; reason: string }
+export type ProviderPauseKind = "admin" | "balance" | "refused" | "rate_limit" | "pool_empty" | "unreachable" | "failures";
+/**
+ * What a provider's check found. A pause kind pauses the provider; `scope` (its key may not make a
+ * call the service uses, as reading its limits) only alerts the admin, since it isn't the provider
+ * refusing anything. With a `cause`, the pause it opened ends by itself once a check no longer
+ * raises a pause for that cause. A `summary` is the admin alert's one line, when it says more than
+ * the provider's own.
+ */
+export interface ProviderAlarm { kind: Exclude<ProviderPauseKind, "admin"> | "scope"; reason: string; cause?: string; summary?: string }
 
 export type ReleaseReason = "expired" | "chargeback" | "refund" | "failed_init";
 
@@ -92,6 +112,11 @@ export interface SandboxProvider {
   release(machineId: string, reason: ReleaseReason): Promise<void>;
   /** What should pause new rentals on it, checked every minute. */
   alarms(): Promise<ProviderAlarm[]>;
+  /**
+   * At start: the reads the service makes that its key may not (`scope` alarms naming what it
+   * lacks), found by read-only calls alone. What only a create or a change could show isn't checked.
+   */
+  checkAccess?(): Promise<ProviderAlarm[]>;
 }
 
 /** What a provider's adapter needs from the service. */

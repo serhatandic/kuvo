@@ -124,7 +124,8 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
     humanCheck.accepted = null;
     const boat = withBoat ? new FakeBoat() : null;
     await boat?.start();
-    const config: Config = parseConfig(testEnv({ ...env, ...(boat ? { BOAT_API_BASE: boat.base,
+    // The account key first, so a scenario can leave it out (BOAT_ACCOUNT_KEY: "").
+    const config: Config = parseConfig(testEnv({ ...(boat ? { BOAT_ACCOUNT_KEY: boat.accountKey } : {}), ...env, ...(boat ? { BOAT_API_BASE: boat.base,
       BOAT_API_KEY: boat.key, BOAT_TEMPLATE: "kuvo-test",
       BOAT_BROKER_URL: "https://broker.test", BOAT_BROKER_SECRET: "test-broker-secret-0123456789abcdefgh", BOAT_RELAY_WAKE_SECRET: "test-wake-secret-0123456789abcdefgh" } : {}) }));
     const folder = mkdtempSync(join(tmpdir(), "kuvo-account-test-"));
@@ -156,6 +157,17 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
     r.db.close();
     rmSync(r.folder, { recursive: true, force: true });
   });
+}
+
+/** The service starts again on the same database and stand-ins, as after its settings are changed. */
+export async function restart(): Promise<void> {
+  const r = current();
+  await new Promise<void>((resolve) => r.server.close(() => resolve()));
+  r.server.closeAllConnections();
+  r.service = createService(r.deps);
+  r.server = createHttpServer(r.service, { trustProxy: true });
+  await new Promise<void>((resolve) => r.server.listen(0, "127.0.0.1", resolve));
+  r.base = `http://127.0.0.1:${(r.server.address() as AddressInfo).port}`;
 }
 
 export const db = () => current().db;
@@ -248,6 +260,8 @@ export const hold = (token: string, plan: string, billing = "monthly", ip = fres
 
 /** Runs the minute job, as the server's timer does. */
 export const minuteJob = () => current().service.everyMinute();
+/** What the service checks of its providers' keys as it starts. */
+export const checkAccess = () => current().service.checkAccess();
 
 export function sign(body: string, secret = WEBHOOK_SECRET): string {
   return hmacHex(secret, body);

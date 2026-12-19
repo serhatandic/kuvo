@@ -58,6 +58,15 @@ export class FakeCreem {
   readonly calls: Call[] = [];
   /** Creem's API answers 500 to everything while set. */
   failing = false;
+  /** Each payment (Creem's transaction), as its search lists them, by id. */
+  readonly payments = new Map<string, Json>();
+  /**
+   * How the next refunds are answered, in turn ("error": HTTP 500, nothing refunded; "pending": on
+   * its way, the payment still reads paid until `settleRefunds()`); then each succeeds.
+   */
+  refundAnswers: ("error" | "pending" | "failed")[] = [];
+  /** Payments per page of the search (Creem's default is 10). */
+  paymentsPageSize = 10;
   #slowRead: { received: () => void; released: Promise<void> } | null = null;
   #server: Server | null = null;
   #base = "";
@@ -131,6 +140,23 @@ export class FakeCreem {
     return this.#event("refund.created", object);
   }
 
+  /** Creem's refunds on their way go through. */
+  settleRefunds(): void {
+    for (const payment of this.payments.values()) if (payment.refundPending) { payment.status = "refunded"; payment.refunded_amount = payment.amount_paid; delete payment.refundPending; }
+  }
+
+  /** The refunds asked for, by payment. */
+  refundsAsked(): string[] {
+    return this.calls.filter((c) => c.method === "POST" && c.path === "/v1/refunds").map((c) => c.body!.transaction_id);
+  }
+
+  #paid(sub: Subscription): void {
+    const id = rid("tran");
+    this.payments.set(id, { id, object: "transaction", amount: 1000, amount_paid: 1210, currency: "EUR", type: "invoice", status: "paid",
+      refunded_amount: null, subscription: sub.id, customer: sub.customerId, description: "Subscription payment",
+      period_start: sub.periodStart, period_end: sub.periodEnd, created_at: this.#clock.now(), mode: "test" });
+  }
+
   async stop(): Promise<void> {
     await new Promise<void>((resolve) => (this.#server ? this.#server.close(() => resolve()) : resolve()));
   }
@@ -181,6 +207,23 @@ export class FakeCreem {
         sub.status = "scheduled_cancel";
       }
       return this.subscriptionObject(sub);
+    }
+    if (method === "GET" && path === "/v1/transactions/search") {
+      const all = [...this.payments.values()].filter((p) => p.customer === url.searchParams.get("customer_id"));
+      const page = Number(url.searchParams.get("page_number") ?? 1);
+      const size = Math.min(Number(url.searchParams.get("page_size") ?? 10), this.paymentsPageSize);
+      const pages = Math.max(1, Math.ceil(all.length / size));
+      return { items: all.slice((page - 1) * size, page * size).map(({ refundPending, ...payment }) => payment),
+        pagination: { total_records: all.length, total_pages: pages, current_page: page, next_page: page < pages ? page + 1 : null, prev_page: page > 1 ? page - 1 : null } };
+    }
+    if (method === "POST" && path === "/v1/refunds") {
+      const payment = this.payments.get(body?.transaction_id);
+      if (!payment || payment.status === "refunded" || payment.refundPending) throw new Error("nothing to refund");
+      const answer = this.refundAnswers.shift();
+      if (answer === "error") throw new Error("refunds are down");
+      if (answer === "pending") payment.refundPending = true;
+      else if (answer !== "failed") { payment.status = "refunded"; payment.refunded_amount = payment.amount_paid; }
+      return { status: answer === "pending" ? "pending" : answer === "failed" ? "failed" : "succeeded", transaction_id: payment.id, amount: payment.amount_paid, currency: payment.currency };
     }
     if (method === "POST" && path === "/v1/customers/billing") {
       return { customer_portal_link: `https://creem.test/portal/${body!.customer_id}` };
@@ -249,6 +292,7 @@ export class FakeCreem {
       periodMs,
     };
     this.subscriptions.set(sub.id, sub);
+    this.#paid(sub);
     checkout.status = "completed";
     checkout.subscriptionId = sub.id;
     checkout.customerId = sub.customerId;
@@ -282,6 +326,7 @@ export class FakeCreem {
     sub.periodMs = this.#yearly.has(sub.productId) ? 365 * DAY : 30 * DAY;
     sub.periodStart = sub.periodEnd;
     sub.periodEnd = sub.periodStart + sub.periodMs;
+    this.#paid(sub);
     return this.#event("subscription.paid", this.subscriptionObject(sub));
   }
 

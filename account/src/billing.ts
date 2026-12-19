@@ -18,7 +18,7 @@ import { spend } from "./rate-limits.ts";
 import { buyerRefusal, createHold, endSandbox, planFits, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
-import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
+import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
 import { afterCheckout, afterDispute } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -553,6 +553,20 @@ async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: () => Pro
   }
 }
 
+/**
+ * Ends a subscription at once at Creem (unless it has ended already) and applies that, in turn
+ * with its other read-backs: as for a rental that can't be made, before it's refunded.
+ */
+export async function endSubscriptionNow(deps: Deps, subscriptionId: string): Promise<CreemSubscription> {
+  let ended: CreemSubscription | null = null;
+  await readBack(deps, subscriptionId, async () => {
+    const now = await deps.creem.subscription(subscriptionId);
+    ended = now.status === "canceled" ? now : await deps.creem.cancel(subscriptionId, "immediate");
+    return ended;
+  });
+  return ended!;
+}
+
 /** Asks Creem (`ask` answers the subscription as it stands after) and applies the answer, in turn. */
 async function readBack(deps: Deps, subscriptionId: string, ask: () => Promise<CreemSubscription>): Promise<void> {
   await runEffects(deps, await oneAtATime(deps, subscriptionId, async () => applySubscription(deps, await ask(), null)));
@@ -565,7 +579,12 @@ export interface SandboxView {
   id: string;
   plan: PlanId;
   billing: Billing;
-  state: "live" | "ended" | "starting" | "ready";
+  /** `failed`: it couldn't be made, and the admin has been told; a restart of the service tries again. */
+  state: "live" | "ended" | "starting" | "ready" | "failed";
+  /** Getting ready for longer than it ever should (SLOW_AFTER): it's still being tried. */
+  slow?: boolean;
+  /** Failed, and Creem confirmed its payment refunded (its plan has ended). */
+  refunded?: boolean;
   computerKey?: string | null;
   /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
   exportUntil?: string | null;
@@ -615,22 +634,31 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
     pending_plan: PlanId | null;
     pending_billing: Billing | null;
     over_capacity: number;
-  }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity FROM sandboxes WHERE subscription_id = ?1 ORDER BY created_at, rowid", row.id)
+    created_at: number;
+  }>("SELECT id, plan, billing, state, pending_plan, pending_billing, over_capacity, created_at FROM sandboxes WHERE subscription_id = ?1 ORDER BY created_at, rowid", row.id)
     .map((sandbox): SandboxView => {
-      const rental = rentals ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null; erase_held_at: number | null; is_main: number }>(
-        "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at, erase_held_at, is_main FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
+      const rental = rentals ? deps.db.get<{ phase: string; guest_key: string | null; joined_at: number | null; erase_requested: number; deleted_at: number | null; ended_at: number | null; erase_held_at: number | null; is_main: number; making_since: number | null; failure: string | null; refund: string | null }>(
+        "SELECT phase, guest_key, joined_at, erase_requested, deleted_at, ended_at, erase_held_at, is_main, making_since, failure, refund FROM rentals WHERE sandbox_id=?", sandbox.id) : undefined;
+      // One that couldn't be made and was refunded (its plan ended with it) still says it couldn't be made.
+      const neverMade = rental?.failure != null && rental.joined_at === null && rental.refund !== null && rental.refund !== "manual";
       // The data window runs from the plan's end (as the rental lifecycle keeps it), not its last stop.
       const exportUntil = rental && rental.ended_at !== null && !rental.erase_requested && rental.deleted_at === null
         ? new Date(rental.ended_at + EXPORT_WINDOW).toISOString() : null;
       // (Held as the admin overview's main holds are.)
       const erasesAt = rental && rental.ended_at !== null && rental.erase_held_at !== null && rental.is_main === 1 && !rental.erase_requested && rental.deleted_at === null
         ? new Date(rental.ended_at + EXPORT_WINDOW + MAIN_HOLD).toISOString() : null;
+      const state: SandboxView["state"] = rentals ? (neverMade ? "failed" : sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
+        row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready"
+        : rental?.phase === "failed" ? "failed" : "starting") : sandbox.state;
+      // (A rental row is written at the first minute after the sale: until then, from the sale.)
+      const making = rental?.making_since ?? sandbox.created_at;
       return {
         id: sandbox.id,
         plan: sandbox.plan,
         billing: sandbox.billing,
-        state: rentals ? (sandbox.state === "ended" || rental?.erase_requested || rental?.deleted_at != null ||
-          row.period_end !== null && row.period_end <= deps.clock.now() ? "ended" : rental?.joined_at != null ? "ready" : "starting") : sandbox.state,
+        state,
+        ...(state === "starting" && rentals && deps.clock.now() - making > SLOW_AFTER ? { slow: true } : {}),
+        ...(state === "failed" && rental?.refund === "done" ? { refunded: true } : {}),
         ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt,
           resumable: sandbox.state === "ended" && resumableNow(deps, row.account_id, sandbox.id, sandbox.plan) } : {}),
         pendingPlan: sandbox.pending_plan,

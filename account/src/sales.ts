@@ -395,6 +395,21 @@ export interface Overview extends SalesState {
   alerts: AlertView[];
   /** Rentals past their export window kept because their last heartbeat says they're their owner's main computer. */
   mainHolds: MainHoldView[];
+  /** Rentals that couldn't be made: they wait for a restart of the service, which tries them again. */
+  failedRentals: FailedRentalView[];
+}
+
+export interface FailedRentalView {
+  sandboxId: string;
+  accountId: string;
+  provider: string;
+  /** `refused` (its provider refused in a way trying again won't change) or `machine_failed`. */
+  failure: string;
+  /** What the provider answered (its HTTP status and error code), or how its machines failed. */
+  detail: string | null;
+  failedAt: string;
+  /** `due` (being refunded through Creem), `manual` (the admin refunds its share by hand), or null (a grant). */
+  refund: string | null;
 }
 
 export interface MainHoldView {
@@ -452,5 +467,12 @@ export function overview(deps: Deps): Overview {
        ORDER BY r.erase_held_at, r.sandbox_id`,
     ).map((r) => ({ sandboxId: r.sandbox_id, accountId: r.account_id, provider: r.provider, heldSince: iso(r.erase_held_at),
       erasesAt: iso(r.ended_at + EXPORT_WINDOW + MAIN_HOLD), mailed: r.erase_hold_mailed === 1 })),
+    // Until made again, or refunded (its plan ended at once): one still being refunded stays.
+    failedRentals: deps.db.all<{ sandbox_id: string; account_id: string; provider: string; failure: string; failure_detail: string | null; failed_at: number; refund: string | null }>(
+      `SELECT r.sandbox_id, s.account_id, r.provider, r.failure, r.failure_detail, r.failed_at, r.refund
+       FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
+       WHERE r.failure IS NOT NULL AND ((r.phase = 'failed' AND r.deleted_at IS NULL) OR r.refund = 'due') ORDER BY r.failed_at, r.sandbox_id`,
+    ).map((r) => ({ sandboxId: r.sandbox_id, accountId: r.account_id, provider: r.provider, failure: r.failure,
+      detail: r.failure_detail, failedAt: iso(r.failed_at), refund: r.refund })),
   };
 }

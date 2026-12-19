@@ -41,6 +41,8 @@ server.listen(config.port, config.host, () => {
   console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}, ${rentals}`);
   // One line, without values: a stray or half-set setting turns rentals (or a provider) off, never the service.
   if (config.rentalsProblem) console.error(config.rentalsProblem);
+  // What the providers' keys may not read, said once at start (read-only calls; nothing is made).
+  service.checkAccess().catch(() => console.error("the providers' access couldn't be checked at start"));
 });
 
 // The minute job; a round that runs long is never overlapped by the next.

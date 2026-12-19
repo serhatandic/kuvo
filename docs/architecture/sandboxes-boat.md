@@ -62,7 +62,15 @@ changes; never silently replace it with a blank machine under the old identity.
 for paid users and retry at boat's retry time with bounded backoff and jitter.
 boat's alarms (wallet, refused creates, start windows and spend) pause new rentals at
 boat early; with another provider set up (`account/src/providers.ts`), new rentals go
-there, and sales pause only when every provider is paused. If boat is down or full, queue work and show retry status. If renewal fails or
+there, and sales pause only when every provider is paused. A create refused in a way trying again
+won't change (the key's scopes, a setting) stops: the rental is failed with its reason, boat is
+paused, the admin is mailed, and the app says it couldn't be made and that Kuvo has been told. A
+paid one's plan ends at once and its payment is refunded through Creem by itself (the app says so
+once Creem confirms it); a granted one is tried again when the account service restarts. Any other
+call boat refuses for good pauses boat too, and the admin is mailed what was refused. Paid ones that can't be made for two different accounts within a day pause every provider until the admin ends it (a run of failures: `checkFailureRun` in `account/src/pauses.ts`). Two boat keys: the sandbox key makes and
+manages machines and never reads the account; the account key (the Vault item
+`BOAT_SUPER_KEY` on the server) reads boat's limits and never touches a sandbox. Without it, or
+when it can't read them, the admin is alerted and nothing is paused. If boat is down or full, queue work and show retry status. If renewal fails or
 the plan ends, refuse new turns and checkpoint/stop at expiry, interrupt unfinished
 turns without silently replaying. Keep the machine for a 3-day export window from
 expiry regardless of last stop date (renew/export only, no normal wakes; emails days

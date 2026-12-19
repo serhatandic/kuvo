@@ -53,6 +53,10 @@ describe("rental settings", () => {
     assert.match(parseBoat({ ...LIVE, BOAT_TEMPLATE: undefined }, ACCOUNT).problem ?? "", /BOAT_TEMPLATE/);
     assert.match(parseBoat({ ...LIVE, BOAT_API_BASE: "http://boat.dev/api/v1" }, ACCOUNT).problem ?? "", /BOAT_API_BASE/);
     assert.match(parseBoat({ ...LIVE, BOAT_API_KEY: "sk_not_a_boat_key_0000000000" }, ACCOUNT).problem ?? "", /boat key/);
+    // The account key is optional (its reads go unchecked, with an alert), but never a stray value.
+    assert.equal(on.boat?.accountKey, null);
+    assert.equal(parseBoat({ ...LIVE, BOAT_ACCOUNT_KEY: "boat_account_placeholder_not_real_0" }, ACCOUNT).boat?.accountKey, "boat_account_placeholder_not_real_0");
+    assert.match(parseBoat({ ...LIVE, BOAT_ACCOUNT_KEY: "sk_not_a_boat_key_0000000000" }, ACCOUNT).problem ?? "", /BOAT_ACCOUNT_KEY isn't a boat key/);
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://api.kuvo.run" }, ACCOUNT).problem ?? "", /separate guest-only host/);
     assert.match(parseBoat({ ...LIVE, BOAT_BROKER_URL: "https://sandbox-broker.kuvo.run/v1" }, ACCOUNT).problem ?? "", /an origin/);
     assert.match(parseBoat({ ...LIVE, BOAT_RELAY_WAKE_SECRET: LIVE.BOAT_BROKER_SECRET }, ACCOUNT).problem ?? "", /must differ/);
@@ -118,9 +122,10 @@ describe("rental settings", () => {
 describe("boat client", () => {
   const boat = new FakeBoat();
   let client: BoatClient;
+  let config: BoatConfig;
   before(async () => {
     await boat.start();
-    const config: BoatConfig = { live: false, base: new URL(boat.base), apiKey: boat.key, start: { from: "kuvo-test" },
+    config = { live: false, base: new URL(boat.base), apiKey: boat.key, accountKey: boat.accountKey, start: { from: "kuvo-test" },
       inboundBoatOnly: true, exportHosts: ["127.0.0.1"] };
     client = new BoatClient(config);
   });
@@ -181,8 +186,71 @@ describe("boat client", () => {
     boat.limits.startWindowFull = true;
     assert.deepEqual((await client.alarms()).map((a) => a.kind), ["refused"]);
     boat.limits.startWindowFull = false;
+    // boat can't be asked: paused until it can, and then by itself (its cause).
     boat.failNext = { prefix: "/limits", status: 503, code: "service_unavailable" };
-    assert.deepEqual((await client.alarms()).map((a) => a.kind), ["refused"]);
+    assert.deepEqual((await client.alarms()).map((a) => [a.kind, a.cause]), [["unreachable", "limits_unreadable"]]);
+  });
+
+  it("the account's reads go with the account key, and sandbox calls never do", async () => {
+    await client.create("sbx_keys", "small", 60, "claim", "https://broker.test/", "sbx_keys.1");
+    assert.equal(boat.calls.at(-1)!.headers.authorization, `Bearer ${boat.key}`);
+    assert.deepEqual(await client.alarms(), []);
+    assert.deepEqual([boat.calls.at(-1)!.path, boat.calls.at(-1)!.headers.authorization], ["/limits", `Bearer ${boat.accountKey}`]);
+  });
+
+  it("limits the account key may not read are a missing scope, named, not boat refusing anything", async () => {
+    boat.forbidden.add("/limits");
+    try {
+      const [alarm, ...rest] = await client.alarms();
+      assert.deepEqual(rest, []);
+      assert.deepEqual([alarm!.kind, alarm!.cause], ["scope", "limits_unreadable"], "an alert, never a pause");
+      assert.match(alarm!.reason, /BOAT_ACCOUNT_KEY can't read boat's limits \(GET \/limits answers 403 api_key_action_forbidden\): it needs account\.read/);
+      assert.doesNotMatch(alarm!.reason, /not on the key/, "never boat's words");
+    } finally { boat.forbidden.clear(); }
+  });
+
+  it("without an account key the limits go unchecked, said once as an alert, and boat isn't asked", async () => {
+    const keyless = new BoatClient({ ...config, accountKey: null });
+    const before = boat.calls.length;
+    const [alarm, ...rest] = await keyless.alarms();
+    assert.deepEqual(rest, []);
+    assert.deepEqual([alarm!.kind, alarm!.cause, alarm!.summary], ["scope", "limits_unreadable", "boat account key not set: limits unchecked"]);
+    assert.deepEqual((await keyless.checkAccess()).map((a) => a.summary), ["boat account key not set: limits unchecked"]);
+    assert.ok(boat.calls.slice(before).every((c) => c.path === "/sandboxes" && c.headers.authorization === `Bearer ${boat.key}`), "only the sandbox key's own list");
+  });
+
+  it("at start, each key's reads are checked by read-only calls alone, and the sandbox key's refused account reads are expected", async () => {
+    const before = boat.calls.length;
+    assert.deepEqual(await client.checkAccess(), [], "both keys can do their part");
+    assert.ok(boat.calls.slice(before).every((c) => c.headers.authorization === `Bearer ${["/limits", "/me", "/api-keys"].includes(c.path) ? boat.accountKey : boat.key}`));
+    const reasons = async () => (await client.checkAccess()).map((a) => a.reason);
+    boat.forbidden.add("/limits"); boat.forbidden.add("/me");
+    try {
+      const found = await reasons();
+      assert.equal(found.length, 2);
+      assert.match(found[0]!, /BOAT_ACCOUNT_KEY can't read its limits .*GET \/limits answers 403 api_key_action_forbidden; it needs account\.read/);
+      assert.match(found[1]!, /BOAT_ACCOUNT_KEY can't read its account: GET \/me answers 403 api_key_action_forbidden; it needs account\.read/);
+    } finally { boat.forbidden.clear(); }
+    boat.forbidden.add("/sandboxes");
+    try { assert.match((await reasons()).join(), /BOAT_API_KEY can't list sandboxes: GET \/sandboxes answers 403 api_key_action_forbidden; it needs sandbox\.read/); }
+    finally { boat.forbidden.clear(); }
+    // network.write, as far as the account's list of keys plainly says.
+    boat.keyActions = ["sandbox.create", "sandbox.read"];
+    assert.deepEqual(await reasons(), ["BOAT_API_KEY lacks network.write, so boat refuses every create while inbound is boat-only (BOAT_INBOUND)"]);
+    for (const unclear of [null, ["sandbox.*", "network.*"]]) {
+      boat.keyActions = unclear;
+      const warned: string[] = [];
+      const warn = console.warn;
+      console.warn = (line: string) => { warned.push(line); };
+      try { assert.deepEqual(await reasons(), [], "what it can't tell isn't an alarm"); } finally { console.warn = warn; }
+      assert.match(warned.join(), /network\.write couldn't be checked/);
+    }
+    boat.keyActions = ["sandbox.create", "sandbox.read", "network.write"];
+    assert.deepEqual(await new BoatClient({ ...config, inboundBoatOnly: false, accountKey: boat.accountKey }).checkAccess(), [], "with inbound open, network.write isn't needed");
+    // An outage isn't a missing scope.
+    boat.failNext = { prefix: "/limits", status: 503, code: "service_unavailable" };
+    assert.deepEqual(await client.checkAccess(), []);
+    assert.ok(boat.calls.slice(before).every((c) => c.method === "GET"), "nothing is made or changed to check");
   });
 
   it("behind the seam, boat's states and errors read as every provider's", async () => {
@@ -206,12 +274,43 @@ describe("boat client", () => {
     await client.alarms();
   });
 
+  it("a refusal says boat's status, code and the action it named, and whether a retry could change it", async () => {
+    const provider = new BoatProvider(client);
+    const provision = (key: string) => provider.provision({ rentalId: `sbx_${key}`, plan: "starter", ttlSeconds: 60, claim: "c", brokerUrl: "https://broker.test/", idempotencyKey: `sbx_${key}.1` }).catch((e) => e);
+    const cases: [number, string, object, boolean, string][] = [
+      [403, "api_key_action_forbidden", { action: "network.write" }, true, "403 api_key_action_forbidden action=network.write"],
+      // Free text in the details is never taken for an action.
+      [403, "api_key_action_forbidden", { action: "needs network.write; key boat_xyz" }, true, "403 api_key_action_forbidden"],
+      [401, "unauthorized", {}, true, "401 unauthorized"],
+      // Nor for a code: only a plain code is taken.
+      [403, "Forbidden: key boat_xyz lacks it", {}, true, "403 no code"],
+      [403, `a${"b".repeat(80)}`, {}, true, "403 no code"],
+      [400, "invalid_request", {}, true, "400 invalid_request"],
+      [422, "validation_failed", {}, true, "422 validation_failed"],
+      [400, "limit_reached", {}, false, "400 limit_reached"],
+      [429, "rate_limited", {}, false, "429 rate_limited"],
+      [402, "billing_required", {}, false, "402 billing_required"],
+      [503, "service_unavailable", {}, false, "503 service_unavailable"],
+    ];
+    for (const [status, code, details, lasting, detail] of cases) {
+      boat.refuseCreates = { status, code, details, message: "words boat wrote for a person" };
+      const error = await provision(`${status}${code}`);
+      assert.ok(error instanceof ProviderError);
+      assert.deepEqual([error.lasting, error.detail], [lasting, detail], `${status} ${code}`);
+    }
+    boat.refuseCreates = null;
+    await client.alarms();
+  });
+
   it("a transport failure is a retryable boat error that names nothing", async () => {
-    const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, start: { from: "kuvo-test" },
+    const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, accountKey: null, start: { from: "kuvo-test" },
       inboundBoatOnly: false, exportHosts: [] };
     const error = await new BoatClient(config).get("bx_1").catch((e) => e);
     assert.ok(error instanceof BoatError);
     assert.equal(error.status, 0);
     assert.doesNotMatch(error.message, /boat_test/);
+    const seam = await new BoatProvider(new BoatClient(config)).inspect("bx_1").catch((e) => e);
+    assert.ok(seam instanceof ProviderError);
+    assert.deepEqual([seam.code, seam.lasting, seam.detail], ["unavailable", false, "unreachable"], "a timeout or outage passes");
   });
 });

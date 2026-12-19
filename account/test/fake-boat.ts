@@ -14,7 +14,12 @@ export class FakeBoat {
   readonly machines = new Map<string, any>();
   readonly saved = new Map<string, any>();
   readonly calls: { method: string; path: string; body: any; headers: Record<string, string | string[] | undefined> }[] = [];
+  /** The service's sandbox key: sandbox calls only, refused on the account's reads (as boat's scoped keys are). */
   readonly key = "boat_test_not_a_real_key";
+  /** The account key: the account's reads only (`/limits`, `/me`, `/api-keys`), refused on sandbox calls. */
+  readonly accountKey = "boat_account_test_not_a_real_key";
+  /** What the account's list of keys says the sandbox key may do; null: the key isn't listed. */
+  keyActions: string[] | null = ["sandbox.create", "sandbox.read", "network.write"];
   readonly exportBytes = zstdCompressSync(Buffer.alloc(1024)); // Empty synthetic tar; never customer data.
   /** What a create must send as its network: inbound only from boat unless set otherwise (none: boat's default, open both ways). */
   expectNetwork: object | undefined = { mode: "open", inbound: "boat-only" };
@@ -36,6 +41,10 @@ export class FakeBoat {
   failNext: { prefix: string; status: number; code: string; retryAfter?: number } | null = null;
   /** The next rental create is refused with this code (nothing made). */
   refuseCreate: string | null = null;
+  /** Paths the key may not read (no `account.read`): boat answers 403 api_key_action_forbidden. */
+  readonly forbidden = new Set<string>();
+  /** Every rental create is refused so (nothing made) until it's cleared, as for a key without a scope. */
+  refuseCreates: { status: number; code: string; message?: string; details?: object; retryAfter?: number } | null = null;
   /** Resumes as boat's live API does: 202 "resuming", the machine reading "resuming" until `finishResumes()`. */
   slowResumes = false;
   finishResumes() { for (const machine of this.machines.values()) if (machine.state === "resuming") machine.state = "ready"; }
@@ -74,13 +83,17 @@ export class FakeBoat {
       return res.writeHead(200,{"content-length":bytes.length}).end(bytes);
     }
     const reply = (status: number, data: object) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(data)); };
-    const fail = (status: number, code: string, retryAfter?: number) => {
-      const body = { ...sample("error"), status, code, message: code, error: { code, message: code, status, details: {} } };
+    const fail = (status: number, code: string, retryAfter?: number, message = code, details: object = {}) => {
+      const body = { ...sample("error"), status, code, message, error: { code, message, status, details } };
       if (retryAfter === undefined) delete body.retryAfterSeconds; else body.retryAfterSeconds = retryAfter;
       res.writeHead(status, { "content-type": "application/json", ...(retryAfter === undefined ? {} : { "retry-after": String(retryAfter) }) });
       res.end(JSON.stringify(body));
     };
-    if (req.headers.authorization !== `Bearer ${this.key}`) return fail(401, "unauthorized");
+    const keyed = [this.key, this.accountKey].find((key) => req.headers.authorization === `Bearer ${key}`);
+    if (keyed === undefined) return fail(401, "unauthorized");
+    // Each key may make only its own calls; boat refuses the rest without naming the action.
+    const accountRead = ["/limits", "/me", "/api-keys"].includes(url.pathname);
+    if ((keyed === this.accountKey) !== accountRead) return fail(403, "api_key_action_forbidden", undefined, "The action is not on the key.");
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString() || "null");
@@ -91,7 +104,16 @@ export class FakeBoat {
       return fail(status, code, retryAfter);
     }
     const shown = (machine: any) => ({ ...sample("sandbox"), ...machine });
+    if (this.forbidden.has(url.pathname)) return fail(403, "api_key_action_forbidden", undefined, "The action is not on the key.");
     if (url.pathname === "/limits" && method === "GET") return reply(200, this.limits);
+    if (url.pathname === "/me" && method === "GET") return reply(200, { ok: true, type: "user", user: { id: "usr_test", login: "kuvo-test" } });
+    if (url.pathname === "/api-keys" && method === "GET") {
+      const listed = (key: string, id: string, actions: string[]) => ({ id, name: id, keyPrefix: key.slice(0, 9), keyLastFour: key.slice(-4), scope: { actions } });
+      return reply(200, { ok: true, type: "api_keys", apiKeys: [
+        listed(this.accountKey, "key_account", ["account.read"]),
+        ...(this.keyActions ? [listed(this.key, "key_sandboxes", this.keyActions)] : []),
+      ] });
+    }
     if (url.pathname === "/sandboxes" && method === "GET") {
       for (const name of url.searchParams.keys()) if (!["label", "limit", "cursor", "state", "name"].includes(name)) return fail(400, "invalid_query");
       const label = url.searchParams.get("label");
@@ -123,6 +145,7 @@ export class FakeBoat {
       if (body.setupScript !== undefined) assert.ok(Buffer.byteLength(body.setupScript) <= 64 * 1024, "boat's setup script limit");
       assert.ok(body.files.reduce((n: number, f: any) => n + Buffer.byteLength(f.content), 0) <= 256 * 1024, "boat's limit on files at create");
       if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
+      if (this.refuseCreates) { const { status, code, retryAfter, message, details } = this.refuseCreates; return fail(status, code, retryAfter, message, details); }
       // What the guest reads from its file, kept as `env` for the scenarios.
       const env = Object.fromEntries(body.files[0].content.trim().split("\n").map((line: string) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
       // A setup script (INTERIM, BOAT_SETUP_*) runs in the background once the machine is up; a scenario sets how it ends.
