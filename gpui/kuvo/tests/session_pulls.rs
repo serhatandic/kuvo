@@ -267,3 +267,20 @@ fn a_session_without_a_pull_request_has_a_card_and_no_pull_request_line(cx: &mut
         assert!(bounds(cx, &format!("pull-card-ses_push-{state}")).is_none());
     }
 }
+
+#[gpui::test]
+fn a_long_branch_truncates_inside_the_card_and_the_labels_take_only_their_own_width(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let long = "feature/a-very-long-branch-name-that-keeps-going-well-past-the-edge-of-the-hover-card-for-sure";
+    devbox.set_facts("ses_releases", |facts| facts["branch"] = json!(long));
+    let (_workspace, cx) = open(cx, stand_in);
+    hover(cx, "ses_releases");
+    let card = bounds(cx, "session-card-ses_releases").expect("the card is drawn");
+    let chip = bounds(cx, &format!("session-card-branch-{long}")).expect("the branch is drawn");
+    assert!(chip.right() <= card.right(), "the branch pill ({:?}) stays inside the card ({:?})", chip.right(), card.right());
+    let folder = bounds(cx, "session-card-row-folder").expect("folder row");
+    let value = bounds(cx, "session-card-folder-/home/sam/billing").expect("folder value");
+    assert!(value.left() - folder.left() < px(90.), "the gap follows the longest label, not half the card: {:?}", value.left() - folder.left());
+}
