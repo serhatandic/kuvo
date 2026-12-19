@@ -63,10 +63,13 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal("lifecycle" in await subscription(), false);
   assert.equal(machine.ttlSeconds, 7200);
   await heartbeat(true, 0, null, clock.now() - 30_001);
+  clock.advance(5_000);
+  await heartbeat(true, 0, null, clock.now() - 30_001);
   demandRevision++;
   await heartbeat(true);
   // A wake received in the middle of the stop must not reopen the still-running guest.
   const stopGate=boat().pauseNextStop();
+  await heartbeat(true);
   await heartbeat(true);
   const stopping=minuteJob();await stopGate.received;
   try {
@@ -111,12 +114,17 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   clock.advance(15 * MINUTE);
   await heartbeat(true, 1);
   await heartbeat(true, 3, clock.now() + 2 * MINUTE);
-  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
-    "membership unconfirmed", "clock skew", "demand revision mismatch", "work not authorized", "work not authorized",
-    "demand pending", "stale deadline revision", "deadline due soon",
-  ].map(reason => [`Rental ${sandboxId} refused drained heartbeat (${reason})`]));
-  log.mock.restore();
   await heartbeat(true, 4, null);
+  const refused = (reason: string) => [`Rental ${sandboxId} refused drained heartbeat (${reason})`];
+  const cleared = [`Rental ${sandboxId} drained heartbeat refusal cleared`];
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    refused("membership unconfirmed"), cleared,
+    refused("clock skew"), refused("demand revision mismatch"), cleared,
+    refused("work not authorized"), cleared,
+    refused("demand pending"), cleared,
+    refused("stale deadline revision"), refused("deadline due soon"), cleared,
+  ]);
+  log.mock.restore();
   await minuteJob();
   await minuteJob();
   assert.equal(machine.state, "archived");
