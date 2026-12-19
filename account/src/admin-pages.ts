@@ -1,7 +1,7 @@
 import { DAY, iso } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { html } from "./html.ts";
-import { newRentals, openingProblem } from "./owner-settings.ts";
+import { paidSalesOpen, openingProblem } from "./owner-settings.ts";
 import { listPauses } from "./pauses.ts";
 import { PLAN_IDS, PLANS, type PlanId } from "./plans.ts";
 import { overview } from "./sales.ts";
@@ -131,15 +131,18 @@ function rentalList(deps: Deps, page: number): string {
 }
 
 function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): string {
-  const on = newRentals(deps, owner.accountId);
+  const on = paidSalesOpen(deps, owner.accountId);
   const problem = openingProblem(deps);
   const pauses = listPauses(deps).filter(pause => pause.endedAt === null);
-  const test = deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can rent." : "";
-  return `<section class="summary switch"><div><h2>${on && pauses.length ? "New rentals are on, but sales are paused" : `New rentals are ${on ? "on" : "off"}`}</h2>
-    <p>${problem ?? (test || "Existing rentals keep running when new rentals are off.")}</p>
+  const test = deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout." : "";
+  const state = on
+    ? (pauses.length ? "New paid rentals are on, but sales are paused" : "New paid rentals are on")
+    : (deps.providers.enabled() ? "New paid rentals are off. Grants still start." : "New paid rentals are off.");
+  return `<section class="summary switch"><div><h2>${state}</h2>
+    <p>${problem ?? (test || "Existing rentals keep running when paid sales are off.")}</p>
     ${pauses.map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}</div>
     ${problem && !on ? "" : `<form method="post" action="/admin/rentals">${hidden}
-      <button name="enabled" value="${on ? "off" : "on"}">Turn ${on ? "off" : "on"} rentals</button></form>`}</section>
+      <button name="enabled" value="${on ? "off" : "on"}">Turn ${on ? "off" : "on"} paid rentals</button></form>`}</section>
     ${rentalList(deps, page)}`;
 }
 

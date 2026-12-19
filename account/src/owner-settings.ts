@@ -19,20 +19,20 @@ export function initOwnerSettings(deps: Deps): void {
     openingProblem(deps) ? "off" : deps.config.creem.mode);
 }
 
-export function setNewRentals(deps: Deps, enabled: boolean): boolean {
+export function setPaidSales(deps: Deps, enabled: boolean): boolean {
   if (enabled && openingProblem(deps)) return false;
   return deps.db.run("UPDATE owner_settings SET new_rentals = ? WHERE id = 1", enabled ? deps.config.creem.mode : "off") === 1;
 }
 
 /** All accounts, just the configured test owner, or nobody. */
-export function rentalAudience(deps: Deps): "all" | string | null {
+export function paidAudience(deps: Deps): "all" | string | null {
   if (!deps.db.get("SELECT 1 FROM owner_settings WHERE id = 1 AND new_rentals = ?", deps.config.creem.mode)) return null;
   if (deps.config.creem.mode === "live") return "all";
   if (!deps.config.ownerTestRentals) return null;
   return deps.db.get<{ id: string }>("SELECT id FROM accounts WHERE email = ?", deps.config.ownerEmail)?.id ?? null;
 }
 
-export function newRentals(deps: Deps, accountId: string | null): boolean {
-  const audience = rentalAudience(deps);
+export function paidSalesOpen(deps: Deps, accountId: string | null): boolean {
+  const audience = paidAudience(deps);
   return audience === "all" || (audience !== null && audience === accountId);
 }

@@ -157,6 +157,7 @@ it("once its old subscription is cancelled a sandbox can be resubscribed, and th
 });
 
 it("with sales paused, a grant's ended sandbox says it can come back, though its plan isn't on sale again", async () => {
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
   await setCapacity(10);
   assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
   const grant = await admin("POST", "/grants", { email: "owner@example.com", plan: "starter" });

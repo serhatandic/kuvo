@@ -156,7 +156,7 @@ The first effectful reader of a socket, command, signed envelope or archive chec
 
 The server's external `account.sqlite` uses sequential SQL migrations and SQLite
 `user_version`. Migration 0023 only adds the single-row `owner_settings` table.
-An absent row means new rentals are off. The row records the opening mode
+An absent row means paid sales are off. Grants still work. The row records the opening mode
 (`off`, `test` or `live`) and the start of feedback counting in Unix milliseconds.
 A test opening never becomes a live opening. Older account binaries refuse a
 newer database. The desktop and computer protocol are unchanged.

@@ -6,7 +6,7 @@
 // applied (applySubscription). The minute job reads back any subscription whose period ended
 // without word, so a lost webhook only delays things.
 
-import { newRentals } from "./owner-settings.ts";
+import { paidSalesOpen } from "./owner-settings.ts";
 import { HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
@@ -71,11 +71,12 @@ export interface SandboxCheckout extends HoldView {
  */
 export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null,
   resubscribe: string | null = null, quantity = 1): Promise<SandboxCheckout> {
-  if (!newRentals(deps, who.accountId)) throw new ApiError("sales_paused");
   const resumes = resubscribe === null ? null : resumable(deps, who.accountId, resubscribe, plan);
   // The admin's grant comes first: no checkout, the sandboxes are made (or one comes back) at once.
   const granted = takeGrant(deps, who, plan, billing, rentalSetup, resumes, quantity);
   if (granted) return granted;
+  // Only a grant covering the whole request can bypass the paid sales switch.
+  if (!paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
   const ipHash = ipHashOf(deps, ip);
   const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup, null, resumes, quantity);
   let checkout: { id: string; url: string };
@@ -107,7 +108,7 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
     ipHash,
   });
   await afterCheckout(deps, ipHash);
-  if (!newRentals(deps, who.accountId)) throw new ApiError("sales_paused");
+  if (!paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
   return { ...hold, checkoutUrl: checkout.url };
 }
 
@@ -116,7 +117,7 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
   const ipHash = ipHashOf(deps, ip);
   buyerRefusal(deps, who.accountId, ipHash);
   // The licence takes no capacity, but a pause stops every sale, as it does a plan's.
-  if (salesState(deps).paused || (deps.config.creem.mode === "test" && !newRentals(deps, who.accountId))) throw new ApiError("sales_paused");
+  if (salesState(deps).paused || !paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
   if (licenceStatus(deps, who.accountId).active) throw new ApiError("licence_active");
   spend(deps, "licence_checkout_account", who.accountId);
   const requestId = randomId("lco");
@@ -135,6 +136,7 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
   }
   recordCheckout(deps, { requestId, creemCheckoutId: checkout.id, accountId: who.accountId, kind: "licence", holdId: null, plan: null, billing, ipHash });
   await afterCheckout(deps, ipHash);
+  if (!paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
   return { requestId, checkoutUrl: checkout.url };
 }
 
@@ -278,7 +280,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
         // A checkout link issued before closing can still complete at Creem.
         // Roll back the webhook receipt too, so the provider can retry later.
-        if (!newRentals(deps, checkout.account_id)) throw new ApiError("payments_unavailable");
+        if (!paidSalesOpen(deps, checkout.account_id)) throw new ApiError("payments_unavailable");
         recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
@@ -623,11 +625,10 @@ export interface SubscriptionView {
  * over for good, and room for it: on its grant while that stands (sales paused or not), else on sale.
  */
 function resumableNow(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): boolean {
-  if (!newRentals(deps, accountId)) return false;
   let grantId: string | null;
   try { grantId = resumable(deps, accountId, sandboxId, plan).grantId; } catch (error) { if (error instanceof ApiError) return false; throw error; }
   const state = salesState(deps);
-  return grantStands(deps, grantId, plan) ? PLANS[plan].units <= state.freeUnits : planFits(state, plan);
+  return grantStands(deps, grantId, plan) ? PLANS[plan].units <= state.freeUnits : paidSalesOpen(deps, accountId) && planFits(state, plan);
 }
 
 function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {

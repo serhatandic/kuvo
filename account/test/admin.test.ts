@@ -36,19 +36,33 @@ async function browser() {
 describe("owner panel", () => {
   useService({ ...web, FEEDBACK_TO: "inbox@example.test" }, true, true, undefined, false);
 
-  it("defaults to closed with a configured provider, including grants and direct checkouts", async () => {
+  it("defaults to closed for paid sales and offers only the unused grant to its recipient", async () => {
     await setCapacity(10);
-    const email = "buyer@example.test";
+    const email = "grantee@example.test";
     const token = await signIn(email);
-    assert.equal((await hold(token, "starter")).json.error, "sales_paused");
+    const other = await signIn("other@example.test");
     await admin("POST", "/grants", { email, plan: "starter" });
-    for (const session of [undefined, token]) {
+    const before = creem().calls.length;
+    const mine = (await call("GET", "/v1/availability", { token })).json;
+    assert.equal(mine.sales, "open");
+    assert.deepEqual(mine.plans.map((p: any) => [p.id, p.available, p.paused, p.most]),
+      [["starter", true, false, 1], ["pro", false, true, undefined], ["max", false, true, undefined]]);
+    assert.equal(mine.licence.available, false);
+    for (const session of [undefined, other, "bad-session"]) {
       const view = (await call("GET", "/v1/availability", { token: session })).json;
       assert.equal(view.sales, "paused");
+      assert.equal(view.licence.available, false);
       assert.ok(view.plans.every((p: any) => p.paused && !p.available && !p.most));
     }
-    assert.equal((await hold(token, "starter")).json.error, "sales_paused");
+    assert.equal((await hold(other, "starter")).json.error, "sales_paused");
+    assert.equal((await hold(token, "pro")).json.error, "sales_paused");
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: other, body: { billing: "monthly" } })).json.error, "sales_paused");
+    assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", count: 2 } })).json.error, "sales_paused");
     assert.deepEqual(db().all("SELECT id FROM holds"), []);
+    assert.equal((await hold(token, "starter")).json.state, "paid");
+    assert.equal((await hold(token, "starter")).json.error, "sales_paused");
+    assert.equal((await call("GET", "/v1/availability", { token })).json.sales, "paused");
+    assert.equal(creem().calls.length, before);
   });
 
   it("only mails the owner after the human check and hides recipients and resend limits", async () => {
@@ -216,12 +230,21 @@ for (const override of [false, true]) describe("test payments with override " + 
   it("never opens to the public and only lets the owner test with an explicit override", async () => {
     const { rentals, toggle } = await browser();
     assert.match(rentals.text, /test mode/);
+    assert.match(rentals.text, /New paid rentals are off\. Grants still start\./);
     assert.equal((await toggle("on")).status, override ? 303 : 409);
     await setCapacity(4);
     const token = await signIn("other@example.test");
     assert.equal((await hold(token, "starter")).json.error, "sales_paused");
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
     assert.equal((await call("POST", "/v1/licence/checkout", { token, body: { billing: "monthly" } })).json.error, "sales_paused");
+    await admin("POST", "/grants", { email: "other@example.test", plan: "starter" });
+    const before = creem().calls.length;
+    const granted = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: "set_abcdefghijklmnopqrstuv" } });
+    assert.equal(granted.json.state, "paid", granted.text);
+    await minuteJob();
+    assert.equal(boat().machines.size, 1);
+    assert.equal(creem().calls.length, before);
+    assert.equal((await hold(token, "starter")).json.error, "sales_paused");
     clock.advance(HOUR);
     const owner = await signIn(ADMIN_EMAIL);
     assert.equal((await hold(owner, "starter")).status, override ? 201 : 409);

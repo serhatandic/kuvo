@@ -1,6 +1,6 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
-import { newRentals, rentalAudience } from "./owner-settings.ts";
+import { paidSalesOpen, paidAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -56,7 +56,7 @@ const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  billing_end: number | null; period_end: number | null; sub_status: string | null;
+  billing_end: number | null; period_end: number | null; sub_status: string | null; grant_id: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
@@ -71,7 +71,7 @@ type Row = {
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
-  sub.period_end, sub.status AS sub_status, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
+  sub.period_end, sub.status AS sub_status, sub.grant_id, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
 
 function integer(value: unknown): number {
@@ -167,11 +167,14 @@ export class Rentals {
     const attempt = row.create_body ? (JSON.parse(row.create_body) as { attempt?: string }).attempt : undefined;
     return hmacHex(this.deps.config.rentals!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
+  private canStart(row: Row): boolean {
+    return row.grant_id !== null || paidSalesOpen(this.deps, row.account_id);
+  }
   private syncRows() {
-    const audience = rentalAudience(this.deps);
-    if (!audience) return;
+    const audience = paidAudience(this.deps);
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
-      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL AND (?3 = 'all' OR s.account_id = ?3)`,
+      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL
+        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3)`,
       this.providers.all()[0]!.id, this.deps.clock.now(), audience);
   }
   view(who: Signedin, id: string) {
@@ -202,7 +205,7 @@ export class Rentals {
     const row = this.row(id);
     const now = this.deps.clock.now();
     const key = publicKey(body.computerKey);
-    if (row.guest_key === null && !newRentals(this.deps, row.account_id)) throw new ApiError("sales_paused");
+    if (row.guest_key === null && !this.canStart(row)) throw new ApiError("sales_paused");
     if (!row.setup_id || !this.paid(row) || row.claim_until === null || row.claim_until <= now || !row.claim_hash ||
         !secretsEqual(sha256Hex(string(body.claim, 128)), row.claim_hash)) throw new ApiError("signed_out");
     // Check the public key is usable before consuming the single-use claim.
@@ -457,7 +460,7 @@ export class Rentals {
     let machine = await provider.findByRental(id);
     row = this.row(id);
     if (!machine) {
-      if (!this.paid(row) || !newRentals(this.deps, row.account_id)) return;
+      if (!this.paid(row) || !this.canStart(row)) return;
       // Its machines keep failing before they join: no more until the service restarts.
       if ((this.failedMakes.get(id) ?? 0) >= FAILED_MAKES) return;
       if (row.claim_until! <= now || this.ttl(row) < body.ttl) {
@@ -582,7 +585,7 @@ export class Rentals {
     }
     if (!row.machine_id) {
       // It couldn't be made: nothing more is tried until the service restarts.
-      if (!row.setup_id || row.phase === "failed" || !newRentals(this.deps, row.account_id)) return;
+      if (!row.setup_id || row.phase === "failed" || !this.canStart(row)) return;
       try { await this.make(id, row, provider, now); }
       catch (error) {
         // Refused in a way a retry won't change (a key without a scope, a setting the provider

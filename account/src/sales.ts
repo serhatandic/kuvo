@@ -3,7 +3,7 @@
 // statement so buyers at the same moment can't both take the last units. The hold names that
 // provider, and its rental is made there.
 
-import { newRentals } from "./owner-settings.ts";
+import { paidSalesOpen } from "./owner-settings.ts";
 import { runs } from "./billing.ts";
 import type { CreemStatus } from "./creem.ts";
 import { DAY, HOUR, iso, MINUTE } from "./clock.ts";
@@ -147,10 +147,10 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
   // sees the state the refusal saw (the provider's pauses included).
   return deps.db.transaction(() => {
-    // Where its rental will be made: undefined while rentals are off, null when no provider can.
+    // Where its rental will be made: undefined without providers, null when none can take it.
     // A sandbox coming back stays where its machine is.
     const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
-    // (A grant is only a rental: with rentals off, there's nowhere to make it.)
+    // A grant needs a configured provider even when paid sales are closed.
     const placeable = provider !== null && (provider !== undefined || grantId === null);
     const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
       randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, placeable ? 1 : 0, provider ?? null, resumes?.sandboxId ?? null, quantity] as const;
@@ -348,14 +348,15 @@ export interface Availability {
  */
 export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = new Map(), accountId: string | null = null): Availability {
   const state = salesState(deps);
-  const open = newRentals(deps, accountId);
-  const grantFits = (id: PlanId) => open && granted.has(id) && PLANS[id].units <= state.freeUnits && typeof deps.providers.place(deps.db, id, true) === "string";
-  const fits = (id: PlanId) => open && (planFits(state, id) || grantFits(id));
+  const open = paidSalesOpen(deps, accountId);
+  const paidFits = (id: PlanId) => open && planFits(state, id);
+  const grantFits = (id: PlanId) => granted.has(id) && PLANS[id].units <= state.freeUnits && typeof deps.providers.place(deps.db, id, true) === "string";
+  const fits = (id: PlanId) => paidFits(id) || grantFits(id);
   // (On sale only through its grant: as many as that grant and the capacity have room for.)
-  const most = (id: PlanId) => !planFits(state, id) && grantFits(id)
+  const most = (id: PlanId) => !paidFits(id) && grantFits(id)
     ? { most: Math.min(granted.get(id)!, Math.floor(state.freeUnits / PLANS[id].units)) } : {};
   return {
-    sales: !open || ((state.paused || state.providersPaused) && !PLAN_IDS.some(grantFits)) ? "paused" : "open",
+    sales: (!open || state.paused || state.providersPaused) && !PLAN_IDS.some(grantFits) ? "paused" : "open",
     plans: PLAN_IDS.map((id) => {
       const plan = PLANS[id];
       return {
@@ -377,7 +378,7 @@ export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = 
         recommended: plan.recommended,
       };
     }),
-    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: !state.paused && (deps.config.creem.mode === "live" || open) },
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: open && !state.paused },
   };
 }
 

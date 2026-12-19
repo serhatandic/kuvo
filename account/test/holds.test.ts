@@ -351,7 +351,7 @@ describe("spikes", () => {
   });
 });
 
-it("with rentals off, a granted plan isn't on sale and its hold is refused, whatever the capacity", async () => {
+it("without a configured provider, a granted plan isn't on sale and its hold is refused, whatever the capacity", async () => {
   await setCapacity(1);
   assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
   const token = await signIn("granted@example.com");

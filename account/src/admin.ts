@@ -2,7 +2,7 @@
 import { randomId, secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { isOwner, setNewRentals } from "./owner-settings.ts";
+import { isOwner, setPaidSales } from "./owner-settings.ts";
 import { spend } from "./rate-limits.ts";
 import { authenticate, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { normalizeEmail, startSignIn, verifySignIn } from "./signin.ts";
@@ -87,6 +87,6 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   }
   const enabled = fields.get("enabled");
   if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
-  if (!setNewRentals(deps, enabled === "on")) return panel(deps, owner, csrf, "Rentals", null, 409);
+  if (!setPaidSales(deps, enabled === "on")) return panel(deps, owner, csrf, "Rentals", null, 409);
   return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });
 }

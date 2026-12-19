@@ -15,7 +15,7 @@ VPS beside the relay. It does:
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
-- **[the owner panel](owner-panel.md)** at `/admin` for counts, rentals and service health. New rentals default to off, including grants, even with a configured provider.
+- **[the owner panel](owner-panel.md)** at `/admin` for counts, rentals and service health. New paid rentals default to off, even with a configured provider. Grants still start.
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
 - **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
@@ -26,7 +26,7 @@ refreshed, can it change size, can it export). Every hold names the provider its
 made at: the first one, in that list's order, that isn't paused.
 
 Rentals stay off until the broker's settings and every `BOAT_*` setting are valid and `BOAT_LIVE=1`; sales stay paused
-until the acceptance below passes. Testing with a grant also requires the [owner switch](owner-panel.md).
+until the acceptance below passes. The owner can test with a grant while paid sales are off.
 
 ## Run it locally
 
