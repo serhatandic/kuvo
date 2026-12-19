@@ -11,7 +11,7 @@ pub use client::{
     TurnNote,
 };
 pub(crate) use client::Attachment;
-pub use protocol::{Exit, HoldKind, Metadata, Output, Record, Welcome};
+pub use protocol::{Exit, HoldKind, Metadata, Output, Record, Welcome, line_digest};
 #[cfg(all(test, unix))]
 pub(crate) use worker::stand_in;
 

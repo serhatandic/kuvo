@@ -142,6 +142,11 @@ pub struct Welcome {
 pub(super) struct Input {
     #[serde(rename = "i", skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// With an answer: the `line_digest` of the agent's request line it answers. A holder that
+    /// has a request open under the answer's number refuses it unless that is the request; older
+    /// holders ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ack: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,6 +191,12 @@ pub enum Output {
     Refused {
         refused: String,
     },
+}
+
+/// How an answer names the request line it's for: the line's SHA-256, in hex.
+pub fn line_digest(line: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(line.as_bytes()))
 }
 
 pub(super) const MAX_FRAME: u64 = 128_000_000;

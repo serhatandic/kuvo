@@ -17,6 +17,19 @@ struct Ask {
     id: Value,
     method: String,
     line: String,
+    /// What an answer for this very request names (`line_digest`).
+    digest: String,
+}
+
+/// What becomes of an answer the controller sends.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Answered {
+    /// It goes to the agent.
+    Deliver,
+    /// It answers a request already settled: the agent has its answer.
+    Duplicate,
+    /// It names another request than the one open under its number now.
+    OtherRequest,
 }
 
 pub(super) struct Journal {
@@ -237,6 +250,7 @@ impl Journal {
                     id: message["id"].clone(),
                     method: method.into(),
                     line: line.into(),
+                    digest: super::protocol::line_digest(line),
                 },
             );
             if self.pending.len() > 1000 {
@@ -261,19 +275,24 @@ impl Journal {
 
     /// A response to a known, already-settled request is a duplicate. A
     /// request ID may be reused by the native process; note_ask reopens it.
-    pub(crate) fn acknowledge_answer(&mut self, line: &str) -> bool {
+    /// An answer naming its request (`answers`) reaches only that request: one
+    /// sent for a withdrawn request never reaches another given its number.
+    pub(crate) fn acknowledge_answer(&mut self, line: &str, answers: Option<&str>) -> Answered {
         if self.kind == HoldKind::JsonRpc
             && let Ok(message) = serde_json::from_str::<Value>(line)
             && message.get("method").is_none()
             && !message["id"].is_null()
         {
             if let Some(seq) = self.find_id(&message["id"]) {
+                if answers.is_some_and(|answers| self.pending[&seq].digest != answers) {
+                    return Answered::OtherRequest;
+                }
                 self.settle(seq);
             } else if self.settled.contains(&message["id"].to_string()) {
-                return false;
+                return Answered::Duplicate;
             }
         }
-        true
+        Answered::Deliver
     }
 
     fn find_id(&self, id: &Value) -> Option<u64> {

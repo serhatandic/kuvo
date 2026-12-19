@@ -19,16 +19,17 @@ use sha2::{Digest, Sha256};
 use serde_json::{Value, json};
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    task::{JoinHandle, JoinSet},
+    task::JoinSet,
     time::{Instant, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{
-        AgentProcess, Controller, ControllerInput, Directory, Exit, HoldKind, Limits, Metadata,
-        Output, Start, TurnNote,
+        AgentProcess, Controller, Directory, Exit, HoldKind, Limits, Metadata, Output, Start,
+        TurnNote,
     },
+    rpc::link::{self, Dialect, Writer},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, OwnTurns, Position, Prompt,
@@ -64,9 +65,15 @@ const NOTIFICATION_GRACE: Duration = Duration::from_secs(5);
 
 struct Pipe {
     holder_id: String,
-    input: ControllerInput,
-    output: mpsc::Receiver<io::Result<Output>>,
-    reader: JoinHandle<()>,
+    /// Through the link that takes the same holder up again when only its socket drops.
+    input: Writer,
+    output: mpsc::Receiver<Output>,
+    /// How often the link took the holder up again, and whether Claude Code is still to be asked
+    /// what it asked meanwhile.
+    resumed: watch::Receiver<u64>,
+    reattached: bool,
+    /// The `initialize` it was last sent, to send again then.
+    initialize: Option<Value>,
     sequence: u64,
     task_checkpoint: Option<u64>,
     /// Native completion turn offered but not yet taken by the resident.
@@ -74,6 +81,9 @@ struct Pipe {
     replay_through: Option<u64>,
     replay_cursor: u64,
     reconnect: Option<String>,
+    /// That `initialize` only asks again what Claude Code asked while the socket was down: the
+    /// conversation saw everything else as it happened.
+    relisting: bool,
     can_reconnect: bool,
     needs_initialize: bool,
     exited: bool,
@@ -99,22 +109,16 @@ struct Pipe {
 
 impl Pipe {
     fn new(controller: Controller, replay: bool) -> Self {
-        let (send, output) = mpsc::channel(32);
-        let mut reader = controller.output;
-        let reader = tokio::spawn(async move {
-            loop {
-                let event = reader.next().await;
-                let end = event.is_err();
-                if send.send(event).await.is_err() || end {
-                    return;
-                }
-            }
-        });
-        Self {
-            holder_id: controller.holder_id,
-            input: controller.input,
+        let (frames, output) = mpsc::channel(32);
+        let (writes, written) = mpsc::channel(64);
+        let process = AgentProcess::capture(&controller.welcome);
+        let mut pipe = Self {
+            holder_id: controller.holder_id.clone(),
+            input: Writer::new(writes),
             output,
-            reader,
+            resumed: watch::channel(0).1,
+            reattached: false,
+            initialize: None,
             sequence: controller.welcome.seq,
             task_checkpoint: controller
                 .welcome
@@ -129,11 +133,12 @@ impl Pipe {
             replay_through: replay.then_some(controller.welcome.seq),
             replay_cursor: controller.cursor,
             reconnect: None,
+            relisting: false,
             can_reconnect: controller.welcome.meta.get("claudeReconnect")
                 == Some(&Value::Bool(true)),
             needs_initialize: false,
             exited: controller.welcome.exited.is_some(),
-            process: AgentProcess::capture(&controller.welcome),
+            process: process.clone(),
             compact_at: controller
                 .welcome
                 .meta
@@ -188,7 +193,9 @@ impl Pipe {
             tools: None,
             deferred: Vec::new(),
             reply_generation: 0,
-        }
+        };
+        pipe.resumed = link::start(controller, process, frames, written, Dialect::Claude);
+        pipe
     }
 
     fn task_meta(&mut self, snapshot: Value, through: Option<u64>) -> Metadata {
@@ -215,16 +222,58 @@ impl Pipe {
     }
 
     async fn next(&mut self) -> io::Result<Output> {
-        self.output
-            .recv()
-            .await
-            .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::UnexpectedEof)))
+        loop {
+            if self.reattached {
+                self.ask_again().await?;
+            }
+            tokio::select! {
+                biased;
+                Ok(()) = self.resumed.changed() => self.reattached = true,
+                output = self.output.recv() => {
+                    return output.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+            }
+        }
+    }
+
+    /// Taken up again after only the socket dropped: what Claude Code asked meanwhile never comes
+    /// over it (the holder doesn't keep its requests), so it's asked for them as a conversation
+    /// that takes it over does. They're shown as its answer comes, each once.
+    async fn ask_again(&mut self) -> io::Result<()> {
+        if !self.can_reconnect {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "This Claude Code can't say what it asked while its connection was down.",
+            ));
+        }
+        if let Some(initialize) = self.initialize.clone() {
+            // (One sent to take the conversation over and still unanswered does all it did.)
+            self.relisting |= self.reconnect.is_none();
+            self.reconnect = Some(self.send(initialize).await?);
+        }
+        self.reattached = false;
+        Ok(())
     }
 
     async fn send(&mut self, request: Value) -> io::Result<String> {
         let id = unique_id()?;
+        if request["subtype"] == "initialize" {
+            self.initialize = Some(request.clone());
+        }
         wire::request(&mut self.input, &id, request).await?;
         Ok(id)
+    }
+
+    /// A message of the conversation, and after it a note never written before: the holder took
+    /// the message if its record has the note. A message nothing shows it took is never sent again.
+    async fn say(&mut self, frame: &Value) -> io::Result<()> {
+        self.input.write(frame.to_string()).await?;
+        self.input
+            .note(Metadata::from_iter([(
+                "claudeSaid".into(),
+                json!(unique_id()?),
+            )]))
+            .await
     }
 
     fn confirmed_exit(&self) -> bool {
@@ -283,13 +332,6 @@ impl Pipe {
             self.input.signal("SIGKILL").await?;
         }
         self.input.bye().await
-    }
-}
-
-impl Drop for Pipe {
-    fn drop(&mut self) {
-        // The reader owns a socket half. Cancel it so detaching really disconnects.
-        self.reader.abort();
     }
 }
 
@@ -1758,7 +1800,7 @@ impl Actor {
                 );
             }
         }
-        if let Err(error) = pipe.input.write(message.to_string()).await {
+        if let Err(error) = pipe.say(&message).await {
             let error = pipe.classify_loss(error);
             self.running.take();
             self.pipe.take();
@@ -2116,7 +2158,7 @@ impl Actor {
             .as_mut()
             .and_then(|pipe| pipe.output.try_recv().ok())
         {
-            self.output(frame?).await?;
+            self.output(frame).await?;
             if self.running.is_some() || self.own.is_some() {
                 return Ok(());
             }
@@ -2366,7 +2408,7 @@ impl Actor {
             false,
         );
         let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
-        pipe.input.write(frame.to_string()).await?;
+        pipe.say(&frame).await?;
         if let Some(state) = turn.note.state.as_mut().and_then(Value::as_object_mut) {
             state.remove("taskNotifications");
             state.insert("taskNotificationSent".into(), json!(true));
@@ -2587,7 +2629,7 @@ impl Actor {
         state["steered"] = json!(active.steered);
         state["compact"] = json!(active.explicit_compaction);
         pipe.input.note(turn_note(Some(&active.note))?).await?;
-        if pipe.input.write(frame.to_string()).await.is_err() {
+        if pipe.say(&frame).await.is_err() {
             return Ok(Steer::InDoubt(SteerReceipt {
                 thread: self.session.clone(),
                 turn: turn.into(),
@@ -2933,6 +2975,7 @@ impl Actor {
     async fn reconnected(&mut self, body: wire::ReplyBody) -> io::Result<()> {
         let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
         pipe.reconnect.take();
+        let relisting = std::mem::take(&mut pipe.relisting);
         let wire::ReplyBody::Success {
             pending_permission_requests: Some(asks),
             response,
@@ -2947,10 +2990,14 @@ impl Actor {
         };
         pipe.can_reconnect = true;
         pipe.needs_initialize = false;
-        if matches!(
-            response["session_state"].as_str(),
-            Some("running" | "requires_action")
-        ) {
+        // Only after a takeover is what it's doing news: a turn already under way, its own or
+        // yours, goes on as it was.
+        if !relisting
+            && matches!(
+                response["session_state"].as_str(),
+                Some("running" | "requires_action")
+            )
+        {
             let sequence = pipe.sequence;
             self.native_activity(&[]);
             if self.own.is_none() && !self.pending_completions.is_empty() {
@@ -4610,3 +4657,6 @@ fn relay_note(
         "The user wrote a message for your subagent {title} (agent {native}). Pass it on to that agent with the SendMessage tool (to: \"{native}\"), exactly as it is, without words of your own, {then}. It is addressed to the subagent, not to you: don't act on it yourself.\n\n<message>\n{words}\n</message>"
     ))
 }
+
+#[cfg(all(test, unix))]
+mod reconnect_tests;

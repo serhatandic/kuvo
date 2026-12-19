@@ -1101,6 +1101,10 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   the resident. The new resident takes the holders up where they are (`run/agents-handover.json`
   the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn. A turn waiting
   to start its agent again, its process confirmed gone, is left there too: only the new resident starts it, once.
+  On `hold/1` (box to holder, `docs/architecture/rust-box.md`), an answer to the agent's request may carry
+  `answers`, the SHA-256 (hex) of that request's line; a holder refuses it if another request is open
+  under its number, and older holders ignore the field. Notes after a message are its proof of arrival;
+  holders keep any note key they don't know.
 
 - **The installed app (Windows, Linux).** The computer's updater updates it, after the box ([how](../docs/architecture/updates-unstoppable.md#the-installed-app)).
   `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app

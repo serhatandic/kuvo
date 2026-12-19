@@ -4,9 +4,10 @@ use crate::{
         Replay,
         stand_in::{StandIn, Wire},
     },
-    rpc::{Failure, Incoming, Options, Rpc},
+    rpc::{Asked, Failure, Incoming, Options, Rpc},
 };
 use serde_json::json;
+use std::sync::Arc;
 
 /// An RPC connection to the stand-in over the wire's first connection.
 async fn connect() -> (Wire, StandIn, Rpc, mpsc::Receiver<Incoming>) {
@@ -265,6 +266,80 @@ async fn an_answer_given_while_the_connection_is_gone_arrives_once_if_still_aske
     assert!(incoming.try_recv().is_err());
 }
 
+/// The request the adapter is told of next, about `what`.
+async fn told(incoming: &mut mpsc::Receiver<Incoming>, what: &str) -> Asked {
+    match next(incoming).await {
+        Incoming::Request {
+            id,
+            params,
+            sequence,
+            ..
+        } if id == 17 && params == what => Asked { id, sequence },
+        other => panic!("expected to be asked about {what}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_answer_for_a_withdrawn_request_never_reaches_one_that_took_its_number() {
+    let (_wire, mut agent, rpc, mut incoming) = connect().await;
+    ask(&agent, "first").await;
+    let first = told(&mut incoming, "first").await;
+    agent
+        .say(r#"{"method":"serverRequest/resolved","params":{"requestId":17}}"#)
+        .await;
+    ask(&agent, "second").await;
+    assert_eq!(said(next(&mut incoming).await), json!({ "requestId": 17 }));
+    let second = told(&mut incoming, "second").await;
+
+    // The person's answer to the first was on its way as the agent withdrew it.
+    rpc.answer(first, Ok(json!("run the first"))).await;
+    rpc.answer(second, Ok(json!("not the second"))).await;
+    let heard = agent.hear().await;
+    assert_eq!(heard, json!({ "id": 17, "result": "not the second" }));
+    hears_a_new_request(&rpc, &mut agent).await;
+    assert!(agent.heard.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn what_is_written_last_reaches_the_holder_though_nothing_reads_the_agent_any_more() {
+    let (wire, agent) = Wire::start().await;
+    let agent = Arc::new(agent);
+    let controller = wire
+        .holders
+        .adopt(&agent.record(), Replay::Idle)
+        .await
+        .unwrap();
+    let process = AgentProcess::capture(&controller.welcome);
+    let (frames, output) = mpsc::channel(1);
+    let (writes, written) = mpsc::channel(8);
+    start(controller, process, frames, written, Dialect::Claude);
+    let mut input = Writer::new(writes);
+    // The agent keeps printing, and what read it stops, as a stop that outwaited it does.
+    let printing = tokio::spawn({
+        let agent = agent.clone();
+        async move {
+            let mut n = 0;
+            loop {
+                agent.say(&json!({ "n": n }).to_string()).await;
+                n += 1;
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    });
+    until("its output backs up", || agent.journaled(r#""n":5"#)).await;
+    drop(output);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let _ = input.signal("SIGKILL").await;
+    let _ = input.bye().await;
+    drop(input);
+    until("the stop reached the holder", || {
+        agent.reported("controller signalled child") == 1
+    })
+    .await;
+    printing.abort();
+}
+
 #[tokio::test]
 async fn a_number_reused_before_its_answer_came_ends_the_connection() {
     let (wire, mut agent, rpc, mut incoming) = asked_then_cut().await;
@@ -399,7 +474,13 @@ async fn another_process_in_the_record_is_never_taken_for_its_holder() {
 async fn another_holder_at_the_same_address_is_never_taken_for_it() {
     let (wire, _agent, _rpc, mut incoming) = connect().await;
     let (folder, at) = (wire.folder.join("other"), wire.folder.join("other-socket"));
-    let mut other = StandIn::start(&folder, &at, "a different holder's key").await;
+    let mut other = StandIn::start(
+        &folder,
+        &at,
+        "a different holder's key",
+        crate::hold::HoldKind::JsonRpc,
+    )
+    .await;
     wire.lead_to(&at);
     wire.cut(0);
     is_lost(&mut incoming).await;
@@ -506,7 +587,7 @@ fn note(sent: &mut Sent, value: Value) -> Metadata {
 
 #[test]
 fn only_an_answer_or_a_value_never_noted_before_shows_a_request_arrived() {
-    let mut sent = Sent::new(&Metadata::new(), 4);
+    let mut sent = Sent::new(&Metadata::new(), 4, Dialect::JsonRpc);
     let first = note(&mut sent, json!("a"));
     line(&mut sent, json!({ "id": 1, "method": "turn/start" }));
     assert_eq!(sent.certain(&first), None, "noted before the request");
@@ -527,7 +608,7 @@ fn only_an_answer_or_a_value_never_noted_before_shows_a_request_arrived() {
 
 #[test]
 fn an_answer_never_goes_to_a_later_request_with_the_same_number() {
-    let mut sent = Sent::new(&Metadata::new(), 0);
+    let mut sent = Sent::new(&Metadata::new(), 0, Dialect::JsonRpc);
     let ask = r#"{"id":17,"method":"approve"}"#;
     assert!(sent.heard(1, ask, false));
     line(&mut sent, json!({ "id": 17, "result": "allow" }));
@@ -542,16 +623,17 @@ fn an_answer_never_goes_to_a_later_request_with_the_same_number() {
     assert_eq!(sent.waiting, [answer(2, "deny")]);
 }
 
-/// The answer `what` to number 17, asked on line `asked`.
+/// The answer `what` to number 17, asked on line `asked` as `{"id":17,"method":"approve"}`.
 fn answer(asked: u64, what: &str) -> (Source, Write) {
     let line = json!({ "id": 17, "result": what }).to_string();
-    (Source::Answer(asked), Write::Line(line))
+    let digest = Some(crate::hold::line_digest(r#"{"id":17,"method":"approve"}"#));
+    (Source::Answer { asked, digest }, Write::Line(line))
 }
 
 /// A tracker that heard 17 asked on line 1.
 fn asked() -> (Sent, &'static str) {
     let ask = r#"{"id":17,"method":"approve"}"#;
-    let mut sent = Sent::new(&Metadata::new(), 0);
+    let mut sent = Sent::new(&Metadata::new(), 0, Dialect::JsonRpc);
     assert!(sent.heard(1, ask, false));
     (sent, ask)
 }
@@ -639,7 +721,7 @@ fn a_number_given_to_another_request_before_its_answer_came_is_in_doubt() {
 
 #[test]
 fn with_too_much_to_track_only_a_new_answer_makes_it_certain_again() {
-    let mut sent = Sent::new(&Metadata::new(), 0);
+    let mut sent = Sent::new(&Metadata::new(), 0, Dialect::JsonRpc);
     for _ in 0..=TRACKED {
         line(&mut sent, json!({ "method": "told" }));
     }
@@ -648,4 +730,70 @@ fn with_too_much_to_track_only_a_new_answer_makes_it_certain_again() {
     line(&mut sent, json!({ "id": 1, "method": "read" }));
     assert!(sent.heard(1, r#"{"id":1,"result":null}"#, false));
     assert_eq!(sent.certain(&after), Some(1));
+}
+
+fn control(id: &str, subtype: &str) -> String {
+    json!({ "type": "control_request", "request_id": id, "request": { "subtype": subtype } })
+        .to_string()
+}
+
+fn allowed(id: &str) -> String {
+    json!({ "type": "control_response",
+        "response": { "subtype": "success", "request_id": id, "response": { "behavior": "allow" } } })
+    .to_string()
+}
+
+#[test]
+fn claude_code_listing_what_it_asks_sends_a_lost_answer_again_and_no_other() {
+    let mut sent = Sent::new(&Metadata::new(), 0, Dialect::Claude);
+    assert!(sent.heard(1, &control("a", "can_use_tool"), false));
+    assert!(sent.heard(2, &control("b", "can_use_tool"), false));
+    sent.queue(Write::Line(allowed("a")));
+    sent.wrote();
+    sent.queue(Write::Line(allowed("b")));
+    sent.wrote();
+    sent.resumed(&Metadata::new(), 2);
+    assert!(sent.waiting.is_empty());
+
+    sent.queue(Write::Line(control("init", "initialize")));
+    sent.wrote();
+    // It got a's answer, never b's, and asked c while nothing was connected.
+    let listing = json!({ "type": "control_response", "response": { "subtype": "success",
+        "request_id": "init", "response": {},
+        "pending_permission_requests": [
+            { "type": "control_request", "request_id": "b", "request": { "subtype": "can_use_tool" } },
+            { "type": "control_request", "request_id": "c", "request": { "subtype": "can_use_tool" } },
+        ] } });
+    assert!(sent.heard(3, &listing.to_string(), false));
+    let b = Source::Answer {
+        asked: 2,
+        digest: Some(crate::hold::line_digest(&control("b", "can_use_tool"))),
+    };
+    assert_eq!(sent.waiting, [(b, Write::Line(allowed("b")))]);
+    sent.wrote();
+    sent.queue(Write::Line(allowed("c")));
+    let c = Source::Answer {
+        asked: 3,
+        digest: None,
+    };
+    assert_eq!(sent.waiting, [(c, Write::Line(allowed("c")))]);
+    // An answer to anything else, once it's listed, never goes over another connection.
+    sent.wrote();
+    sent.queue(Write::Line(allowed("a")));
+    assert_eq!(sent.waiting.len(), 0);
+}
+
+#[test]
+fn an_answer_given_after_claude_code_was_asked_what_it_asks_is_not_sent_twice() {
+    let mut sent = Sent::new(&Metadata::new(), 0, Dialect::Claude);
+    assert!(sent.heard(1, &control("a", "can_use_tool"), false));
+    sent.queue(Write::Line(control("init", "initialize")));
+    sent.wrote();
+    sent.queue(Write::Line(allowed("a")));
+    sent.wrote();
+    let listing = json!({ "type": "control_response", "response": { "subtype": "success",
+        "request_id": "init", "response": {},
+        "pending_permission_requests": [{ "type": "control_request", "request_id": "a" }] } });
+    assert!(sent.heard(2, &listing.to_string(), false));
+    assert!(sent.waiting.is_empty(), "its answer is on its way");
 }

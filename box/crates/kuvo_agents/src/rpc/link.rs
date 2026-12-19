@@ -11,7 +11,17 @@
 //! An answer to the agent's own request names only its number, which the agent
 //! may have withdrawn and given to another request meanwhile. So once a
 //! connection was lost, an answer goes out only after the holder said on the new
-//! one that the very request it's for, by its line, is open.
+//! one that the very request it's for, by its line, is open. The adapter says
+//! which request it answers by the line it came on ([`super::Rpc::answer`]): an
+//! answer whose request another took the number of since never goes. Every answer
+//! also names that line's digest, so a holder that has another request open under
+//! the number refuses it.
+//!
+//! Claude Code's connection is carried the same way ([`Dialect::Claude`]). Its
+//! holder never tells a request again, so on the new connection the conversation
+//! asks Claude Code itself what it's still asking (`initialize`, told by the
+//! count [`start`] returns): those requests are open, and an answer kept for any
+//! other never goes.
 
 use super::Write;
 use crate::hold::{
@@ -21,13 +31,13 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, mpsc},
+    sync::{Notify, mpsc, watch},
     time::Instant,
 };
 
@@ -35,14 +45,27 @@ use tokio::{
 const WITHIN: Duration = Duration::from_secs(5);
 /// Writes kept track of. Past it nothing is certain until the agent's next answer.
 const TRACKED: usize = 1000;
+/// How long the socket stays after the last write when that included a signal.
+const LINGER: Duration = Duration::from_secs(1);
 
-/// Carries `frames` and `writes` over `controller`'s socket until it ends for good.
-pub(super) fn start(
+/// Which agent protocol the lines are in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Dialect {
+    /// A request has an `id` and a `method`; its answer the `id` alone.
+    JsonRpc,
+    /// Claude Code's `control_request` lines, by `request_id`, and their `control_response`s.
+    Claude,
+}
+
+/// Carries `frames` and `writes` over `controller`'s socket until it ends for good. The count it
+/// returns goes up each time the same holder is taken up again.
+pub(crate) fn start(
     controller: Controller,
     agent: AgentProcess,
     frames: mpsc::Sender<Output>,
     writes: mpsc::Receiver<Write>,
-) {
+    dialect: Dialect,
+) -> watch::Receiver<u64> {
     let Controller {
         welcome,
         cursor,
@@ -51,15 +74,18 @@ pub(super) fn start(
         attachment,
         ..
     } = controller;
+    let (resumed, resumptions) = watch::channel(0);
     let link = Link {
         frames,
         writes,
         attachment,
         agent,
-        sent: Mutex::new(Sent::new(&welcome.meta, cursor)),
+        sent: Mutex::new(Sent::new(&welcome.meta, cursor, dialect)),
         more: Notify::new(),
+        resumed,
     };
     tokio::spawn(link.run(input, output));
+    resumptions
 }
 
 struct Link {
@@ -70,6 +96,7 @@ struct Link {
     sent: Mutex<Sent>,
     /// An answer waits to be sent again.
     more: Notify,
+    resumed: watch::Sender<u64>,
 }
 
 impl Link {
@@ -95,7 +122,10 @@ impl Link {
             }
             let until = *until.get_or_insert_with(|| Instant::now() + WITHIN);
             match self.resume(until).await {
-                Some(next) => connection = next,
+                Some(next) => {
+                    connection = next;
+                    self.resumed.send_modify(|count| *count += 1);
+                }
                 None => return,
             }
         }
@@ -115,7 +145,11 @@ impl Link {
             while let Ok(frame) = output.next().await {
                 // (Counted only once there's room for it: what isn't passed on comes again.)
                 let Ok(room) = frames.reserve().await else {
+                    // Nothing reads the agent any more. What's still written (a stop, say) goes
+                    // before the socket does, once writing ends too: its output is read on,
+                    // unheard, meanwhile.
                     lock(sent).over = true;
+                    while output.next().await.is_ok() {}
                     return;
                 };
                 let pass = match &frame {
@@ -133,7 +167,8 @@ impl Link {
                             }
                             pass
                         };
-                        if !pass {
+                        // (An answer it held back, or one the agent's list shows lost, may go now.)
+                        if !lock(sent).waiting.is_empty() {
                             more.notify_one();
                         }
                         pass
@@ -152,16 +187,28 @@ impl Link {
         let write = async {
             let mut broken = false;
             loop {
-                let next = lock(sent).waiting.front().map(|(_, write)| write.clone());
-                let Some(next) = next.filter(|_| !broken) else {
+                let next = lock(sent).waiting.front().cloned();
+                let Some((source, next)) = next.filter(|_| !broken) else {
                     tokio::select! {
                         () = more.notified() => {}
                         write = writes.recv() => match write {
                             Some(write) => lock(sent).queue(write),
-                            // Let go of: the agent is the next resident's.
+                            // Let go of: the agent is the next resident's. (Everything written
+                            // went first.) Once nothing reads what it says either, the socket goes.
                             None => {
-                                lock(sent).over = true;
-                                std::future::pending::<()>().await;
+                                let signalled = {
+                                    let mut sent = lock(sent);
+                                    sent.over = true;
+                                    sent.signal.is_some()
+                                };
+                                frames.closed().await;
+                                // A holder writing to a socket that's gone lets go of it, maybe
+                                // before reading a signal still in it: the socket stays a moment,
+                                // unless the holder closes it first.
+                                if signalled {
+                                    tokio::time::sleep(LINGER).await;
+                                }
+                                return;
                             }
                         },
                     }
@@ -171,7 +218,7 @@ impl Link {
                     // From here on the next resident takes it up, never this one again.
                     lock(sent).over = true;
                 }
-                match send(input, next).await {
+                match send(input, &source, next).await {
                     Ok(()) => lock(sent).wrote(),
                     // The holder got no whole line of it, so it still waits. What the holder
                     // said before it closed is read to its end.
@@ -181,7 +228,7 @@ impl Link {
         };
         tokio::select! {
             () = read => {}
-            _ = write => {}
+            () = write => {}
         }
     }
 
@@ -229,9 +276,64 @@ impl Link {
     }
 }
 
-async fn send(input: &mut ControllerInput, write: Write) -> io::Result<()> {
+/// What's written to a holder through a link, in order. Writing fails only once the link ended.
+pub(crate) struct Writer(mpsc::Sender<Write>);
+
+impl Writer {
+    pub fn new(writes: mpsc::Sender<Write>) -> Self {
+        Self(writes)
+    }
+
+    async fn send(&self, write: Write) -> io::Result<()> {
+        self.0
+            .send(write)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+
+    pub async fn write(&mut self, line: impl Into<String>) -> io::Result<()> {
+        self.send(Write::Line(line.into())).await
+    }
+
+    pub async fn acknowledge(&mut self, sequence: u64) -> io::Result<()> {
+        self.send(Write::Ack(sequence)).await
+    }
+
+    pub async fn note(&mut self, meta: Metadata) -> io::Result<()> {
+        self.send(Write::Note(meta)).await
+    }
+
+    pub async fn prepare(&mut self, from: u64) -> io::Result<()> {
+        self.send(Write::Prepare(from)).await
+    }
+
+    pub async fn unpin(&mut self) -> io::Result<()> {
+        self.send(Write::Unpin).await
+    }
+
+    pub async fn end(&mut self) -> io::Result<()> {
+        self.send(Write::End).await
+    }
+
+    pub async fn signal(&mut self, signal: &str) -> io::Result<()> {
+        self.send(Write::Signal(signal.into())).await
+    }
+
+    pub async fn bye(&mut self) -> io::Result<()> {
+        self.send(Write::Bye).await
+    }
+}
+
+async fn send(input: &mut ControllerInput, source: &Source, write: Write) -> io::Result<()> {
     match write {
-        Write::Line(line) => input.write(line).await,
+        Write::Line(line) | Write::Answer(line, _) => match source {
+            Source::Answer {
+                digest: Some(digest),
+                ..
+            } => input.answer(line, digest.clone()).await,
+            _ => input.write(line).await,
+        },
+        Write::End => input.end().await,
         Write::Ack(sequence) => input.acknowledge(sequence).await,
         Write::Note(meta) => input.note(meta).await,
         Write::Prepare(from) => input.prepare(from).await,
@@ -257,18 +359,97 @@ fn digests(meta: &Metadata) -> Vec<(String, Digest)> {
         .collect()
 }
 
-/// What tells a message's kind, without reading the rest of it.
+/// What tells a JSON-RPC message's kind, without reading the rest of it.
 #[derive(Deserialize)]
 struct Head {
     id: Option<Value>,
     method: Option<IgnoredAny>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The same for Claude Code's control lines.
+#[derive(Deserialize)]
+struct ControlHead {
+    #[serde(rename = "type")]
+    kind: String,
+    request_id: Option<Value>,
+    response: Option<ControlReply>,
+}
+
+#[derive(Deserialize)]
+struct ControlReply {
+    request_id: Option<Value>,
+    pending_permission_requests: Option<Vec<Listed>>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    request_id: Option<Value>,
+}
+
+/// What a line is.
+#[derive(Debug, PartialEq)]
+enum Kind {
+    /// A request, by its number.
+    Request(Value),
+    /// The answer to the request with this number, and what the agent says it's still asking, if
+    /// it says.
+    Answer(Value, Option<Vec<Value>>),
+    Other,
+}
+
+impl Dialect {
+    fn kind(self, line: &str) -> Kind {
+        match self {
+            Self::JsonRpc => match serde_json::from_str::<Head>(line) {
+                Ok(Head {
+                    id: Some(id),
+                    method: Some(_),
+                }) => Kind::Request(id),
+                Ok(Head {
+                    id: Some(id),
+                    method: None,
+                }) => Kind::Answer(id, None),
+                _ => Kind::Other,
+            },
+            Self::Claude => {
+                // (Nearly every line is a message of the conversation: only a control line is read.)
+                if !line.contains("\"control_") {
+                    return Kind::Other;
+                }
+                let Ok(head) = serde_json::from_str::<ControlHead>(line) else {
+                    return Kind::Other;
+                };
+                match (head.kind.as_str(), head.request_id, head.response) {
+                    ("control_request", Some(id), _) => Kind::Request(id),
+                    (
+                        "control_response",
+                        _,
+                        Some(ControlReply {
+                            request_id: Some(id),
+                            pending_permission_requests,
+                        }),
+                    ) => Kind::Answer(
+                        id,
+                        pending_permission_requests.map(|asks| {
+                            asks.into_iter().filter_map(|ask| ask.request_id).collect()
+                        }),
+                    ),
+                    _ => Kind::Other,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum Source {
     Adapter,
-    /// The adapter's answer to what the agent asked on this line.
-    Answer(u64),
+    /// The adapter's answer to what the agent asked on line `asked`, whose `line_digest` that is,
+    /// when it was heard.
+    Answer {
+        asked: u64,
+        digest: Option<String>,
+    },
     /// For this connection only. What's sent again is worked out anew for each.
     Again,
 }
@@ -287,7 +468,20 @@ struct Reply {
     at: Option<u64>,
     /// The line of the request it answers.
     asked: u64,
+    /// That request's number, and its line's digest if it was heard.
+    id: String,
+    digest: Option<String>,
     line: String,
+}
+
+impl Reply {
+    fn again(self) -> (Source, Write) {
+        let source = Source::Answer {
+            asked: self.asked,
+            digest: self.digest,
+        };
+        (source, Write::Line(self.line))
+    }
 }
 
 /// A request of the agent's that the adapter hasn't answered.
@@ -295,10 +489,13 @@ struct Ask {
     sequence: u64,
     /// The holder said on this connection that it's open.
     open: bool,
+    /// Its line's `line_digest`, if it was heard (one only listed wasn't).
+    digest: Option<String>,
 }
 
 /// What went to the holder that nothing shows it took, and what came from it.
 struct Sent {
+    dialect: Dialect,
     waiting: VecDeque<(Source, Write)>,
     /// How many writes went, to order `entries` and `replies`.
     count: u64,
@@ -311,6 +508,8 @@ struct Sent {
     acknowledged: Option<u64>,
     unpinned: bool,
     signal: Option<String>,
+    /// The agent's input was closed.
+    ended: bool,
     /// Too much went to keep track of.
     untracked: bool,
     /// Where this side started, and the last line it heard.
@@ -331,8 +530,9 @@ struct Sent {
 }
 
 impl Sent {
-    fn new(meta: &Metadata, cursor: u64) -> Self {
+    fn new(meta: &Metadata, cursor: u64, dialect: Dialect) -> Self {
         Self {
+            dialect,
             waiting: VecDeque::new(),
             count: 0,
             entries: VecDeque::new(),
@@ -342,6 +542,7 @@ impl Sent {
             acknowledged: None,
             unpinned: false,
             signal: None,
+            ended: false,
             untracked: false,
             start: cursor,
             heard: cursor,
@@ -363,20 +564,42 @@ impl Sent {
     /// Takes in a write of the adapter's. An answer is tied to the request it's for, and after a
     /// lost connection kept until the holder says that one is still open.
     fn queue(&mut self, write: Write) {
+        let (write, asked) = match write {
+            Write::Answer(line, asked) => (Write::Line(line), Some(asked)),
+            write => (write, None),
+        };
         if let Write::Line(line) = &write
-            && let Ok(Head {
-                id: Some(id),
-                method: None,
-            }) = serde_json::from_str::<Head>(line)
+            && let Kind::Answer(id, _) = self.dialect.kind(line)
         {
-            match self.unanswered.remove(&id.to_string()) {
+            let id = id.to_string();
+            // Its request is over: answered, or withdrawn and its number another's since. (An
+            // answer that doesn't say which it's for is taken as the last's.)
+            if asked.is_some_and(|asked| {
+                self.unanswered
+                    .get(&id)
+                    .is_none_or(|ask| ask.sequence != asked)
+            }) {
+                return;
+            }
+            match self.unanswered.remove(&id) {
                 Some(Ask {
                     sequence,
                     open: true,
-                }) => self.waiting.push_back((Source::Answer(sequence), write)),
-                Some(Ask { sequence, .. }) => self.replies.push(Reply {
+                    digest,
+                }) => self.waiting.push_back((
+                    Source::Answer {
+                        asked: sequence,
+                        digest,
+                    },
+                    write,
+                )),
+                Some(Ask {
+                    sequence, digest, ..
+                }) => self.replies.push(Reply {
                     at: None,
                     asked: sequence,
+                    id,
+                    digest,
                     line: line.clone(),
                 }),
                 // It answers nothing known to be open: never sent over another connection.
@@ -397,24 +620,20 @@ impl Sent {
         let at = self.count;
         self.moved |= source != Source::Again;
         match write {
-            Write::Line(line) => match serde_json::from_str::<Head>(&line) {
-                Ok(Head {
-                    id: Some(_),
-                    method: None,
-                }) => {
-                    if let Source::Answer(asked) = source {
+            Write::Line(line) | Write::Answer(line, _) => match self.dialect.kind(&line) {
+                Kind::Answer(id, _) => {
+                    if let Source::Answer { asked, digest } = source {
                         self.replies.push(Reply {
                             at: Some(at),
                             asked,
+                            id: id.to_string(),
+                            digest,
                             line,
                         });
                     }
                 }
-                Ok(Head {
-                    id: Some(id),
-                    method: Some(_),
-                }) => self.entries.push_back((at, Entry::Request(id))),
-                _ => self.entries.push_back((at, Entry::Told)),
+                Kind::Request(id) => self.entries.push_back((at, Entry::Request(id))),
+                Kind::Other => self.entries.push_back((at, Entry::Told)),
             },
             Write::Note(meta) => {
                 self.entries.push_back((at, Entry::Note(digests(&meta))));
@@ -423,6 +642,7 @@ impl Sent {
             Write::Ack(sequence) => self.acknowledged = Some(sequence),
             Write::Unpin => self.unpinned = true,
             Write::Signal(signal) => self.signal = Some(signal),
+            Write::End => self.ended = true,
             Write::Prepare(_) | Write::Bye => {}
         }
         if self.entries.len() + self.replies.len() > TRACKED {
@@ -442,43 +662,82 @@ impl Sent {
                 ask.open |= ask.sequence == sequence;
             }
             if let Some(index) = self.replies.iter().position(|r| r.asked == sequence) {
-                let reply = self.replies.swap_remove(index);
-                let answer = (Source::Answer(sequence), Write::Line(reply.line));
+                let answer = self.replies.swap_remove(index).again();
                 self.waiting.push_back(answer);
             }
             return false;
         }
         self.moved |= !again;
-        let Ok(Head {
-            id: Some(id),
-            method,
-        }) = serde_json::from_str::<Head>(line)
-        else {
-            return true;
-        };
-        if method.is_some() {
-            let ask = Ask {
-                sequence,
-                open: true,
-            };
-            let before = self.unanswered.insert(id.to_string(), ask);
-            if let (Some(before), Some((from, through))) = (before, self.gap)
-                && before.sequence <= from
-                && sequence <= through
-            {
-                // Its number was another request's when the connection was lost, and the answer
-                // to that one may still be on its way here: nothing would tell them apart.
-                self.doubtful = true;
-                return false;
+        match self.dialect.kind(line) {
+            Kind::Request(id) => self.asked(sequence, line, id),
+            Kind::Answer(id, listed) => {
+                let at = self.entries.iter().find_map(|(at, entry)| {
+                    matches!(entry, Entry::Request(own) if *own == id).then_some(*at)
+                });
+                if let Some(listed) = listed {
+                    self.listed(sequence, at, listed);
+                }
+                if let Some(at) = at {
+                    // The holder takes lines in order: everything before this one too.
+                    self.taken(at);
+                    self.untracked = false;
+                }
+                true
             }
-        } else if let Some(at) = self.entries.iter().find_map(|(at, entry)| {
-            matches!(entry, Entry::Request(own) if *own == id).then_some(*at)
-        }) {
-            // The holder takes lines in order: everything before this one too.
-            self.taken(at);
-            self.untracked = false;
+            Kind::Other => true,
+        }
+    }
+
+    /// The agent asked `id` on line `sequence`. Whether the adapter is to hear it.
+    fn asked(&mut self, sequence: u64, line: &str, id: Value) -> bool {
+        let ask = Ask {
+            sequence,
+            open: true,
+            digest: Some(crate::hold::line_digest(line)),
+        };
+        let before = self.unanswered.insert(id.to_string(), ask);
+        if let (Some(before), Some((from, through))) = (before, self.gap)
+            && before.sequence <= from
+            && sequence <= through
+        {
+            // Its number was another request's when the connection was lost, and the answer
+            // to that one may still be on its way here: nothing would tell them apart.
+            self.doubtful = true;
+            return false;
         }
         true
+    }
+
+    /// On line `sequence` the agent listed what it's still asking (Claude Code, answering the
+    /// request that went at `before`, if over this connection). Those requests are open, heard or
+    /// not: an answer kept for one goes now, and one an earlier connection may have lost goes
+    /// again. An answer for any other never goes: its request is settled or withdrawn.
+    fn listed(&mut self, sequence: u64, before: Option<u64>, listed: Vec<Value>) {
+        let listed: HashSet<String> = listed.iter().map(Value::to_string).collect();
+        let mut replied = HashSet::new();
+        for reply in std::mem::take(&mut self.replies) {
+            replied.insert(reply.id.clone());
+            if reply
+                .at
+                .is_some_and(|sent| before.is_none_or(|before| sent > before))
+            {
+                // It went after that was asked: still on its way.
+                self.replies.push(reply);
+            } else if listed.contains(&reply.id) {
+                let answer = reply.again();
+                self.waiting.push_back(answer);
+            }
+        }
+        for id in listed.into_iter().filter(|id| !replied.contains(id)) {
+            self.unanswered
+                .entry(id)
+                .and_modify(|ask| ask.open = true)
+                .or_insert(Ask {
+                    sequence,
+                    open: true,
+                    digest: None,
+                });
+        }
     }
 
     /// The holder took every write up to `at`.
@@ -529,12 +788,20 @@ impl Sent {
         self.base = digests(meta).into_iter().collect();
         for (source, write) in std::mem::take(&mut self.waiting) {
             match (source, write) {
-                (Source::Adapter, write) => self.waiting.push_back((source, write)),
-                (Source::Answer(asked), Write::Line(line)) => self.replies.push(Reply {
-                    at: None,
-                    asked,
-                    line,
-                }),
+                (Source::Adapter, write) => self.waiting.push_back((Source::Adapter, write)),
+                (Source::Answer { asked, digest }, Write::Line(line)) => {
+                    let id = match self.dialect.kind(&line) {
+                        Kind::Answer(id, _) => id.to_string(),
+                        _ => String::new(),
+                    };
+                    self.replies.push(Reply {
+                        at: None,
+                        asked,
+                        id,
+                        digest,
+                        line,
+                    });
+                }
                 _ => {}
             }
         }
@@ -545,6 +812,7 @@ impl Sent {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         let first = [
+            self.ended.then_some(Write::End),
             self.signal.clone().map(Write::Signal),
             (!missing.is_empty()).then_some(Write::Note(missing)),
             self.unpinned.then_some(Write::Unpin),
