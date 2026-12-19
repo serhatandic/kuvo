@@ -325,7 +325,7 @@ fn health_answers_while_the_work_queue_is_still_loading() {
     assert_eq!(status, 503, "{unavailable}");
     assert_eq!(
         unavailable["message"],
-        "The Work Queue is still starting. Try again in a moment."
+        "The Work Queue is still starting."
     );
     assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 503);
     assert_eq!(answer(&record, "kuvo/work-queue/events?owner=all").0, 503);

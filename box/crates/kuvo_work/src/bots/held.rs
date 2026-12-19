@@ -748,6 +748,36 @@ impl Bots {
             .is_some_and(|owner| !owner.local)
     }
 
+    /// What Delete is refused with while `bot` is moving: as this computer's own record of the
+    /// move has it, or, for a bot that isn't here, as the computer moving it told this one. It's
+    /// deleted once it's on one computer again, so a delete never goes to the one it's leaving.
+    pub(super) fn deleting_while_moving(&self, bot: &str) -> Option<String> {
+        let view = self.inner.peers.view();
+        let here = BotHere::read_any(&self.inner.bots, bot);
+        let to = kuvo_peers::moves::bot_moving_here(&self.inner.run, bot)
+            .or_else(|| here.as_ref().filter(|here| here.moving()).map(|_| String::new()))
+            .or_else(|| {
+                let elsewhere = here.is_none() && !self.inner.bots.join(bot).exists();
+                elsewhere.then(|| kuvo_peers::moves::bot_moving_elsewhere(&view, bot, self.inner.peers.now())).flatten()
+            })?;
+        let computer = if view.roster.here.is_some_and(|here| encode(&here) == to) {
+            self.inner.computer.clone()
+        } else {
+            view.roster.members.iter()
+                .find(|peer| encode(&peer.key) == to)
+                .map(|peer| plain_name_of(Some(&json!(peer.name))))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "another computer".into())
+        };
+        Some(kuvo_protocol::bot_words::deleting_while_moving(&computer))
+    }
+
+    /// Whether a move this computer takes part in has `bot` now: on its way here, or away.
+    fn moving_here(&self, bot: &str) -> bool {
+        kuvo_peers::moves::bot_moving_here(&self.inner.run, bot).is_some()
+            || BotHere::read_any(&self.inner.bots, bot).is_some_and(|here| here.moving())
+    }
+
     /// Whether a change to `bot` is held for another of your computers rather than made here: one
     /// that isn't here, or whose settings another keeps.
     pub(super) fn lives_elsewhere(&self, bot: &str) -> bool {
@@ -869,6 +899,26 @@ impl Bots {
             if authority == Some(PairingState::Checking) {
                 continue;
             }
+            // (The bot came here meanwhile, its move over: it's deleted here, not sent on.)
+            if held.deletes()
+                && authority != Some(PairingState::Revoked)
+                && !self.lives_elsewhere(&held.bot)
+                && self.deleting_while_moving(&held.bot).is_none()
+            {
+                match self.delete(&held.bot).await {
+                    Ok(_) | Err((404, _)) => self.retire_held(&held, &link).await,
+                    Err((_, why)) => {
+                        eprintln!("Kuvo could not delete a bot as you asked while it was away: {why}");
+                        sooner(&mut next, Duration::from_millis(AGAIN_AFTER as u64));
+                    }
+                }
+                continue;
+            }
+            // (On its way here: it's deleted here once it's arrived, not sent to the one it left.)
+            if held.deletes() && self.moving_here(&held.bot) {
+                sooner(&mut next, Duration::from_millis(SCOPED_AGAIN_AFTER as u64));
+                continue;
+            }
             let lists = |key: &str| {
                 view.announcement(key).is_some_and(|told| {
                     told.list
@@ -980,6 +1030,27 @@ impl Bots {
             sooner(&mut next, again);
         }
         (pending, next)
+    }
+
+    /// A held edit done here: let go, unless it changed meanwhile.
+    async fn retire_held(&self, held: &Held, link: &HeldLink) {
+        let Some(_lock) = self.held_lock().await else { return };
+        match self.read_held(&held.bot, link) {
+            Ok(Some(now)) if now.id == held.id => {}
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("Kuvo could not read a held bot edit: {error}");
+                return;
+            }
+        }
+        if let Err(error) = remove_if_present(&self.held_file(&held.bot)) {
+            eprintln!("Kuvo could not retire a held bot edit: {error}");
+            return;
+        }
+        self.state().not_there.lock().expect("not there").remove(&held.bot);
+        self.state().sent.lock().expect("sent").remove(&held.bot);
+        drop(_lock);
+        self.changed();
     }
 
     /// An overdue round can run before the first edit arrives after a restart.
@@ -1094,6 +1165,15 @@ impl Bots {
         let state = self.state();
         let changed;
         if status == 409 || status >= 500 {
+            state
+                .sent
+                .lock()
+                .expect("sent")
+                .insert(bot.into(), (held.id, Instant::now()));
+            return;
+        }
+        // (Not there because it's come here, or is on its way: it's deleted here.)
+        if status == 404 && held.deletes() && (self.inner.bots.join(bot).exists() || self.moving_here(bot)) {
             state
                 .sent
                 .lock()
@@ -1424,9 +1504,12 @@ impl Bots {
         let admit = || matches!(authority(), PairingState::Allowed);
         let admit: &(dyn Fn() -> bool + Send + Sync) = &admit;
         let mut done = if given["delete"] == true {
-            match self.owned_elsewhere(bot) {
-                true => moved(),
-                false => self.delete(bot).await.map(|value| (200, value)),
+            if let Some(moving) = self.deleting_while_moving(bot) {
+                Err((409, moving))
+            } else if self.owned_elsewhere(bot) {
+                moved()
+            } else {
+                self.delete(bot).await.map(|value| (200, value))
             }
         } else {
             self.take_change(bot, given, scoped.then_some(admit)).await

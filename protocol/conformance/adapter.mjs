@@ -293,7 +293,7 @@ export async function until(check, why, timeout = 10000, interval = 15) {
 
 /** The resident answers health before the Work Queue is loaded (c0b922fd20).
  * Wait for the particular read a scenario needs, not for all routes at startup. */
-const queueOpeningMessage = "The Work Queue is still starting. Try again in a moment.";
+const queueOpeningMessage = "The Work Queue is still starting.";
 export const queueOpening = (answer, message = queueOpeningMessage) =>
   answer.status === 503 && answer.json?.message === message;
 export async function queueReady(call, route = "kuvo/work-queue?owner=all&glance=1&rows=0", message = queueOpeningMessage) {

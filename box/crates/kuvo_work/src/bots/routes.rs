@@ -204,6 +204,9 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;
+            if let Some(moving) = bots.deleting_while_moving(&id) {
+                return Err(refused((409, moving)));
+            }
             if bots.lives_elsewhere(&id) {
                 let (_, held) = hold(&bots, &id, held::Given::Delete, &call).await?;
                 return Ok(RouteReply::json::<202>(typed(held)?));

@@ -191,7 +191,7 @@
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",
-      "description": "Deletes a bot: its conversation, wake-ups and folder (to the trash); one elsewhere is held for it (202)."
+      "description": "Deletes a bot: its conversation, wake-ups and folder (to the trash); one elsewhere is held for it (202); one moving to another computer is refused (409) until the move ends."
     },
     "POST kuvo/bots/:id/arrived": {
       "area": "bots",

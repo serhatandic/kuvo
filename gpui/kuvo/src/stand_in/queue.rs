@@ -419,7 +419,7 @@ impl Queue {
         Some(match (method, rest) {
             ("GET", []) if self.broken => (500, json!({ "message": "Its saved items couldn’t be opened." })),
             ("GET", []) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
-            ("GET", []) if self.starting => (503, json!({ "message": "The Work Queue is still starting. Try again in a moment." })),
+            ("GET", []) if self.starting => (503, json!({ "message": "The Work Queue is still starting." })),
             ("GET", []) => {
                 let words = super::query(path, "q").map(super::decoded).map(|q| q.replace('+', " ")).filter(|q| !q.trim().is_empty());
                 // Its filters, each a list separated by commas (an empty name is this box, among

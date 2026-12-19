@@ -254,7 +254,7 @@ fn register_routes(
             // while the queue opens; never mark an unconfirmed empty queue seen.
             tokio::select! {
                 result = here.store.wait_ready() => result.map_err(storage_refusal)?,
-                () = call.cancel.cancelled() => return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The Work Queue is still starting. Try again in a moment.")),
+                () = call.cancel.cancelled() => return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The Work Queue is still starting.")),
             }
             blocking(move || {
                 super::badge::open(&here.store, &super::badge::needs_you(&here.store.items()?))?;

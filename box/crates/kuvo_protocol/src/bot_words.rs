@@ -13,6 +13,12 @@ use crate::display_words::age;
 pub const NEEDS_NAME: &str = "A bot needs a name.";
 /// What a change to a bot on its way to another computer is refused with.
 pub const MOVING: &str = "It’s moving to another computer. Try again once it’s there.";
+const DELETE_WHILE_MOVING: (&str, &str) = ("This bot is moving to ", ". You can delete it once the move finishes.");
+
+/// What Delete is refused with while a bot is on its way to `computer`.
+pub fn deleting_while_moving(computer: &str) -> String {
+    format!("{}{computer}{}", DELETE_WHILE_MOVING.0, DELETE_WHILE_MOVING.1)
+}
 pub const SHORTEN_JOB: &str = "Shorten Job to 200 characters or fewer.";
 pub const SHORTEN_INSTRUCTIONS: &str = "Shorten Instructions to 8,000 characters or fewer.";
 
@@ -27,6 +33,7 @@ pub const EXPLAINED: &str = "explained";
 /// Whether a refused change's message is the whole of what to show for it.
 pub fn explains(message: &str) -> bool {
     [NEEDS_NAME, MOVING, SHORTEN_JOB, SHORTEN_INSTRUCTIONS].contains(&message)
+        || message.strip_prefix(DELETE_WHILE_MOVING.0).is_some_and(|rest| rest.ends_with(DELETE_WHILE_MOVING.1))
 }
 
 /// What a bot's row says under its name. None: its job.
@@ -360,6 +367,14 @@ mod tests {
         row["now"] = json!({"working": 0, "asking": 0, "state": "idle"});
         word(&mut row, false, AT);
         assert!(row.get("line").is_none() && row.get("mark").is_none(), "{row}");
+    }
+
+    #[test]
+    fn deleting_a_moving_bot_is_refused_in_words_the_app_shows_whole() {
+        let words = deleting_while_moving("Mini");
+        assert_eq!(words, "This bot is moving to Mini. You can delete it once the move finishes.");
+        assert!(explains(&words));
+        assert!(!explains("This bot is moving to Mini."));
     }
 
     #[test]

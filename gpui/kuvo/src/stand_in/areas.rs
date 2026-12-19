@@ -331,7 +331,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         return None;
     }
     if matches!(route, "kuvo/waiting" | "kuvo/setup/waiting/counts") && areas.waiting_starting {
-        return Some((503, json!({ "message": "The Work Queue is still starting. Try again in a moment." })));
+        return Some((503, json!({ "message": "The Work Queue is still starting." })));
     }
     if route == "kuvo/computers" && areas.computers_down {
         return Some((503, json!({ "message": "Kuvo on this computer isn’t answering." })));

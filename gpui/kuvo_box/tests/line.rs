@@ -218,7 +218,7 @@ impl Transport for StandIn {
         let local_waiting = "kuvo/waiting/events";
         let setup_waiting = "kuvo/setup/waiting/counts/events";
         if let Some(name) = state.names.get(setup_waiting).or_else(|| state.names.get(local_waiting)).filter(|_| state.counts_starting) {
-            let refused = json!({ "status": 503, "message": "The Work Queue is still starting. Try again in a moment." });
+            let refused = json!({ "status": 503, "message": "The Work Queue is still starting." });
             let _ = live.send(format!("{}\n", json!({ "t": name, "refused": refused })).into_bytes());
         } else if let Some(name) = state.names.get(setup_waiting).or_else(|| state.names.get(local_waiting)) {
             let sessions = usize::from(state.names.contains_key(setup_waiting));
@@ -605,7 +605,7 @@ fn waiting_counts_say_a_restarted_box_is_still_starting_until_its_next_line() {
     match follow.updates().try_recv().ok() {
         Some(kuvo_box::follow::Followed::Failed(Error::Refused(refusal))) => {
             assert_eq!(refusal.status, 503);
-            assert_eq!(refusal.message, "The Work Queue is still starting. Try again in a moment.");
+            assert_eq!(refusal.message, "The Work Queue is still starting.");
         }
         other => panic!("the counts unconfirmed while it starts, not {other:?}"),
     }

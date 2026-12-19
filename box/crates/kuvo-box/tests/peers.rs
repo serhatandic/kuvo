@@ -1156,7 +1156,7 @@ async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements()
         // The menu includes the Work Queue's waiting count: subscribe once the
         // box can answer it, rather than expecting a count during startup.
         get_after_loading(&record, "kuvo/box/at-work", false,
-            "The Work Queue is still starting. Try again in a moment.").await;
+            "The Work Queue is still starting.").await;
         let (status, mut states) = request_start(&record, "GET", "kuvo/box/at-work/events", None, false).await;
         assert_eq!(status, 200);
         loop {
@@ -5115,7 +5115,7 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         // While recovery cannot commit, a read shows the queue as its pending copy
         // makes it: the whole item, never a partial queue or a refusal.
         let shown = get_after_loading(&a, &item, true,
-            "The Work Queue is still starting. Try again in a moment.").await;
+            "The Work Queue is still starting.").await;
         assert_eq!((&shown["item"]["title"], &shown["item"]["status"]), (&json!("Before restart"), &json!("todo")), "{shown}");
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
