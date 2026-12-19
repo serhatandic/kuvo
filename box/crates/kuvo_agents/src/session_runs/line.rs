@@ -405,7 +405,7 @@ impl Service {
                         let request = Request::Prompt { session: parent, input: Box::new(input), handoff: None, reply };
                         state.passed_on.push_back(Command::Line(request));
                     }
-                    Ok(Some(PassOn::ChildAnswer { parent, input, accepted })) => {
+                    Ok(Some(PassOn::ChildAnswer { parent, mut input, accepted })) => {
                         // Wait off the session actor. Until native acceptance the original
                         // card is the durable retry, so write no transcript receipt yet.
                         let service = self.clone();
@@ -417,8 +417,23 @@ impl Service {
                                 let heard = match accepted.await.map_err(|_| ErrorKind::BrokenPipe)?? {
                                     ChildTook::No => return Err(io::Error::other("The subagent didn't take the answer. Try again.")),
                                     ChildTook::Now => None,
-                                    ChildTook::Before(words) if words == input.text => None,
-                                    ChildTook::Before(words) => Some(Input { text: words, ..input.clone() }),
+                                    ChildTook::Before(words) => {
+                                        // The receipt proves the old words, not the sender of
+                                        // this retry. Never attribute it to whoever retried.
+                                        if let Some(details) = input.metadata.as_mut()
+                                            .and_then(|m| m.get_mut("kuvo"))
+                                            .and_then(|m| m.get_mut("questionAnswer"))
+                                            .and_then(Value::as_object_mut)
+                                        {
+                                            details.remove("by");
+                                            for field in details.get_mut("fields").and_then(Value::as_array_mut)
+                                                .into_iter().flatten().filter_map(Value::as_object_mut)
+                                            {
+                                                field.remove("answer");
+                                            }
+                                        }
+                                        (words != input.text).then(|| Input { text: words, ..input.clone() })
+                                    }
                                 };
                                 let row = service.record(&session, heard.as_ref().unwrap_or(&input)).await?;
                                 crate::subagent::forget_sent_answer(&service.store, &session, &id).await;

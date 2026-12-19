@@ -139,10 +139,7 @@ impl Lane {
         self.block = None;
     }
 
-    fn write(&mut self, kind: TextKind, delta: &str) {
-        if delta.is_empty() {
-            return;
-        }
+    fn block_key(&mut self, kind: TextKind) -> String {
         let key = match self.block {
             Some((current, key)) if current == kind => key,
             _ => {
@@ -151,9 +148,17 @@ impl Lane {
                 self.blocks
             }
         };
+        format!("b{key}")
+    }
+
+    fn write(&mut self, kind: TextKind, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        let key = self.block_key(kind);
         self.out.push(TurnEvent::TextDelta {
             kind,
-            block: Some(format!("b{key}")),
+            block: Some(key),
             delta: delta.to_owned(),
         });
     }
@@ -787,31 +792,16 @@ impl Lane {
                 }
                 let said = citations.end();
                 self.say(said);
-                // Questions it leaves for you, and what it remembered and where from.
-                let questions: Vec<String> = item["questions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|question| {
-                        let options: Vec<&str> = question["options"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect();
-                        let choices = if options.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({})", options.join(" / "))
-                        };
-                        format!(
-                            "- {}{choices}",
-                            question["title"].as_str().unwrap_or_default()
-                        )
-                    })
-                    .collect();
-                if !questions.is_empty() {
-                    self.text(&format!("\n\n{}", questions.join("\n")));
+                // The same item can contain streamed text and a structured copy of the
+                // questions. Tell the writer which block they belong to, even on replay.
+                if let Some((item, questions)) = super::thread::item_questions(item) {
+                    let block = self.block_key(TextKind::Text);
+                    self.out.push(TurnEvent::Questions {
+                        id: format!("codex-question-{item}"),
+                        block,
+                        questions,
+                    });
+                    self.end_block();
                 }
                 let cited: Vec<String> = item["memoryCitation"]["entries"]
                     .as_array()

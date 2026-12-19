@@ -1277,7 +1277,7 @@ pub(crate) fn register(
             }
             let first_page = query.after.is_none();
             let mut page = sessions
-                .message_page(&id, query.after, query.limit, query.order)
+                .conversation_page(&id, query.after, query.limit, query.order)
                 .await
                 .map_err(|error| {
                     eprintln!("Kuvo could not read the coding-agent transcript {id}: {error}");

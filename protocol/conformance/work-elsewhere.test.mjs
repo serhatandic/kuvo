@@ -150,6 +150,15 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
     { text: "Answered \"Docs\".", isError: false });
   await until(() => lab.agents.sent("session/prompt").some(message => message.params.prompt.some(({ text = "" }) => text.includes("Which color?") && text.includes("Blue"))),
     "Docs never heard the answer.", 20000);
+  const cards = await until(async () => {
+    const page = await labCall("GET", "kuvo/agents/api/session/ses_docs/message");
+    const shown = page.json?.data.flatMap(row => row.metadata?.kuvo?.news ?? [])
+      .filter(card => card.title === "Which color?");
+    return shown?.length && shown;
+  }, "Docs never showed its answered question.", 20000);
+  assert.equal(cards.length, 1);
+  assert.ok(cards[0].said.includes("Lead") && cards[0].said.includes("Blue"));
+  assert.ok(!cards[0].said.includes("Red"));
   // Summarized from there, by its agent, once it has run.
   const compacted = await tool("compact_session", { session: "ses_docs" });
   assert.equal(compacted.isError, false, compacted.text);

@@ -861,6 +861,16 @@ impl SessionRuns {
         key: AskKey,
         answer: crate::session::Answer,
     ) -> io::Result<()> {
+        self.reply_question_by(key, answer, None).await
+    }
+
+    /// The lead is supplied by the authenticated tool caller, never by a client form.
+    pub async fn reply_question_by(
+        &self,
+        key: AskKey,
+        answer: crate::session::Answer,
+        lead: Option<&str>,
+    ) -> io::Result<()> {
         use crate::session::{Answer, CardAnswer};
         if matches!(answer, Answer::Queued { .. }) {
             return Err(ErrorKind::InvalidInput.into());
@@ -886,6 +896,21 @@ impl SessionRuns {
         let Some((message, text)) = words else {
             return self.asks.reply(key, AskReply::Question(answer)).await;
         };
+        let mut metadata = serde_json::json!({"kuvo":{"note":"askAnswer"}});
+        // Private/native forms take the direct reply path above. Keep the posted answer
+        // with its original question and author, even after the lead's audit list rolls over.
+        if matches!(answer, Answer::Dismissed { .. }) {
+            metadata["kuvo"]["note"] = "askDismissed".into();
+        } else if let Answer::Submitted(values) = &answer {
+            let fields: Vec<_> = ask.fields.iter().filter_map(|field| {
+                let value = values.get(&field.key)?;
+                let title = field.description.as_deref().or(field.title.as_deref()).unwrap_or(&ask.title);
+                Some(serde_json::json!({"question": title, "answer": field.answer_text(Some(value))}))
+            }).collect();
+            metadata["kuvo"]["questionAnswer"] = serde_json::json!({
+                "turn": key.turn, "id": key.id, "call": ask.tool_call_id, "by": lead, "fields": fields,
+            });
+        }
         if self
             .asks
             .saved_reply(key.clone(), Ask::Question(ask))
@@ -908,12 +933,7 @@ impl SessionRuns {
         if posted {
             input.other.insert("questionTurn".into(), key.turn.clone().into());
         }
-        input.metadata = Some(
-            serde_json::json!({"kuvo":{"note":"askAnswer"}})
-                .as_object()
-                .expect("object")
-                .clone(),
-        );
+        input.metadata = metadata.as_object().cloned();
         // An answer wakes the waiting turn even if the resident is replaced
         // before it can hand the message over. Use the same receipt as Send Now.
         input.send_now = true;

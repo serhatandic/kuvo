@@ -704,7 +704,7 @@ describe("Codex, more of what it does", () => {
 
   test("a question it asks (request_user_input_async) is a card with its choices, and the choice goes into its turn", { timeout: 60000 }, async () => {
     const { id } = await box.begin([
-      item("item/completed", { type: "agentMessage", id: "m1", text: "One thing first.", questions: [{ title: "Which database?", options: ["Postgres", "SQLite"] }] }),
+      item("item/completed", { type: "agentMessage", id: "m1", text: "One thing first.\n\nWhich database?\n- Postgres\n- SQLite", questions: [{ title: "Which database?", options: ["Postgres", "SQLite"] }] }),
       { until: "question-answered" },
       item("item/completed", { type: "agentMessage", id: "m2", text: "SQLite it is." }),
     ]);
@@ -716,7 +716,15 @@ describe("Codex, more of what it does", () => {
     box.codex.go("question-answered");
     const rows = await box.codex.idles(id);
     assert.equal(idles(rows).length, 1);
-    assert.ok(texts(rows).join("\n").includes("- Which database? (Postgres / SQLite)"), JSON.stringify(texts(rows)));
+    const words = texts(rows).join("\n");
+    assert.ok(words.includes("One thing first."));
+    assert.ok(!words.includes("Which database?") && !words.includes("Postgres"));
+    const cards = rows.flatMap(row => row.metadata?.kuvo?.news ?? []);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].title, "Which database?");
+    assert.ok(cards[0].said.includes("SQLite") && !cards[0].said.includes("Postgres"));
+    const answer = rows.find(row => row.metadata?.kuvo?.questionAnswer);
+    assert.equal(answer.metadata.kuvo.questionAnswer.by, null);
   });
 
   for (const [what, after] of [

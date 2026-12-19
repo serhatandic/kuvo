@@ -698,6 +698,7 @@ impl Projection {
                 kind,
                 block,
                 text: String::new(),
+                question: None,
                 created,
                 streamed: time,
                 ended: None,
@@ -918,6 +919,42 @@ impl Projection {
             TurnEvent::TextDelta { delta, .. } if delta.is_empty() => Vec::new(),
             TurnEvent::TextDelta { kind, block, delta } => {
                 vec![self.text(*kind, block.clone(), delta)]
+            }
+            TurnEvent::Questions { id, block, questions } => {
+                let at = self.step();
+                let matches_block = |part: &Part| matches!(part,
+                    Part::Text { kind: TextKind::Text, block: Some(key), .. } if key == block);
+                let existing = self.steps[at].parts.iter().find(|part| matches_block(part));
+                let text = match existing {
+                    Some(Part::Text { text, .. }) => text.as_str(),
+                    _ => "",
+                };
+                let titles = questions.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>().join("\n\n");
+                let full = questions.iter().map(|(title, options)| {
+                    let mut words = title.clone();
+                    for option in options {
+                        words.push_str("\n- ");
+                        words.push_str(option);
+                    }
+                    words
+                }).collect::<Vec<_>>().join("\n\n");
+                // Only the question belongs to the card. Preserve any separate commentary
+                // before it and any citations added to this block afterwards.
+                let (start, append) = if let Some(prefix) = text.trim_end().strip_suffix(&full) {
+                    (prefix.len(), String::new())
+                } else if let Some(prefix) = text.trim_end().strip_suffix(&titles) {
+                    (prefix.len(), String::new())
+                } else {
+                    (text.len(), format!("{}{}", if text.is_empty() { "" } else { "\n\n" }, full))
+                };
+                if !append.is_empty() {
+                    self.text(TextKind::Text, Some(block.clone()), &append);
+                }
+                let step = &mut self.steps[at];
+                if let Some(Part::Text { question, .. }) = step.parts.iter_mut().find(|part| matches_block(part)) {
+                    *question = Some((id.clone(), start));
+                }
+                vec![step.render(&self.agent)]
             }
             TurnEvent::Tool {
                 id,
@@ -1467,6 +1504,7 @@ enum Part {
         kind: TextKind,
         block: Option<String>,
         text: String,
+        question: Option<(String, usize)>,
         created: u64,
         streamed: u64,
         /// When it ended (`None` while it's still being written); thinking says it as its
@@ -1527,6 +1565,7 @@ impl Part {
             Self::Text {
                 kind,
                 text,
+                question,
                 created,
                 streamed,
                 ended,
@@ -1536,6 +1575,10 @@ impl Part {
                     "type":match kind { TextKind::Text => "text", TextKind::Reasoning => "reasoning" },
                     "text":text, "time":{"created":created,"streamed":streamed}
                 });
+                if let Some((id, start)) = question {
+                    part["questionID"] = json!(id);
+                    part["questionStart"] = json!(start);
+                }
                 if let (TextKind::Reasoning, Some(ended)) = (kind, ended) {
                     part["time"]["completed"] = json!(ended);
                 }
@@ -1970,6 +2013,31 @@ mod tests {
         projection.apply(&words("Before ")).await.unwrap();
         projection.save().await.unwrap();
         (store, projection, stop)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_question_keeps_its_identity_and_choices_once() {
+        let home = tempfile::tempdir().unwrap();
+        let session = "ses_cards";
+        let (store, mut projection, _stop) = under_way(home.path(), session).await;
+        let mut lane = crate::codex::projection::Lane::new("turn_held", "test", false);
+        let words = "Which size?\n- Small\n- Large";
+        lane.notification("item/agentMessage/delta", &json!({"itemId":"one","delta":words}));
+        lane.notification("item/completed", &json!({"item":{
+            "type":"agentMessage","id":"one","text":words,
+            "questions":[{"title":"Which size?","options":["Small","Large"]}]
+        }}));
+        for event in lane.take() {
+            projection.apply(&live(event)).await.unwrap();
+        }
+        projection.save().await.unwrap();
+        let rows = store.message_page(session, None, 5, crate::session_store::MessageOrder::NewestFirst)
+            .await.unwrap().unwrap().messages;
+        let parts = rows[0]["content"].as_array().unwrap();
+        let text: String = parts.iter().filter_map(|part| part["text"].as_str()).collect();
+        assert_eq!(text.matches("Which size?").count(), 1);
+        assert_eq!(text.matches("Small").count(), 1);
+        assert_eq!(parts.last().unwrap()["questionID"], "codex-question-one");
     }
 
     fn live(event: TurnEvent) -> EventEnvelope {
