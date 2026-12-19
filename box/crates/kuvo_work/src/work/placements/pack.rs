@@ -108,7 +108,7 @@ pub fn safe_path(path: &str) -> bool {
 }
 
 fn digest_of(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    let mut file = kuvo_os::files::open_plain(path)?;
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash)?;
     Ok(hex::encode(hash.finalize()))
@@ -242,7 +242,10 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
     if copy_env {
         let env = if facts.git { facts.env.clone() } else { plain_env(&folder) };
         for path in env.into_iter().filter(|path| safe_path(path)) {
-            if let Ok(digest) = digest_of(&folder.join(&path)) {
+            let at = folder.join(&path);
+            if std::fs::symlink_metadata(&at).is_ok_and(|info| kuvo_os::files::plain_file(&at, &info))
+                && let Ok(digest) = digest_of(&at)
+            {
                 files.insert(path, Entry { digest, sent: true, exec: false, env: true });
             }
         }
@@ -331,7 +334,8 @@ fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &
         tar.append_data(&mut header(size, 0o644), "bundle", file)?;
     }
     for (path, entry) in manifest.files.iter().filter(|(_, entry)| entry.sent) {
-        let file = File::open(folder.join(path))?;
+        // Reopen without following a link if it changed since we gathered the files.
+        let file = kuvo_os::files::open_plain(&folder.join(path))?;
         let size = file.metadata()?.len();
         let mode = if entry.exec { 0o755 } else { 0o644 };
         // (Read only as far as it was when its size was taken: a file that grows meanwhile can't
@@ -456,7 +460,7 @@ type ApplyHold = (tokio::sync::mpsc::UnboundedSender<()>, tokio::sync::oneshot::
 #[cfg(test)]
 type Holds = std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>>;
 #[cfg(test)]
-static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
+pub(super) static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 #[cfg(test)]
 static FETCHED_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 
@@ -477,7 +481,7 @@ fn hold_at(holds: &Holds, folder: &Path) -> (tokio::sync::mpsc::UnboundedReceive
 }
 
 #[cfg(test)]
-async fn held(holds: &Holds, folder: &Path) {
+pub(super) async fn held(holds: &Holds, folder: &Path) {
     let hold = holds.lock().ok().and_then(|mut slot| slot.remove(folder));
     if let Some((reached, release)) = hold {
         let _ = reached.send(());
@@ -493,7 +497,12 @@ async fn held(holds: &Holds, folder: &Path) {
 pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
-    let unpacked = staging.join("unpacked");
+    // A cancelled blocking unpack can outlive its task. Its cleanup must only ever touch
+    // that unpack, even if the same pack is immediately requested again.
+    std::fs::create_dir_all(staging).map_err(|error| error.to_string())?;
+    let scratch = tempfile::Builder::new().prefix("unpacked-").tempdir_in(staging)
+        .map_err(|error| error.to_string())?;
+    let unpacked = scratch.path().to_owned();
     let (pack_, unpacked_, unpack_cancel) = (pack.to_owned(), unpacked.clone(), cancel.clone());
     let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
@@ -518,11 +527,6 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     }
     #[cfg(test)]
     held(&FETCHED_HOLD, folder).await;
-    // (Looked at again just before anything here is written: a session's edits since stay.)
-    if let Some(placed) = placed && own_changes(folder, placed).await {
-        let _ = std::fs::remove_dir_all(&unpacked);
-        return Ok(None);
-    }
     if cancelled(&cancel) {
         let _ = std::fs::remove_dir_all(&unpacked);
         return Err("The placement was cancelled.".into());
@@ -537,6 +541,12 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
             return Err("The placement was cancelled.".into());
         }
         put_file(&folder.join(path), &keep.join(path), entry.exec).map_err(|_| format!("{path} isn't here as it was: copy it again."))?;
+    }
+    // (Looked at again just before anything here is written: a session's edits since stay.)
+    if let Some(placed) = placed && own_changes(folder, placed).await {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        let _ = std::fs::remove_dir_all(&keep);
+        return Ok(None);
     }
     if !staged_target && let Some(writing) = &writing {
         writing.store(true, Ordering::SeqCst);
@@ -588,19 +598,32 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         }
     }
     let (folder_, keep_, unpacked_, files) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone());
-    tokio::task::spawn_blocking(move || -> io::Result<()> {
+    let env_copied = tokio::task::spawn_blocking(move || -> io::Result<bool> {
+        let mut copied = false;
         for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
             let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
-            put_file(&from, &folder_.join(path), entry.exec)?;
+            let to = folder_.join(path);
+            if entry.env {
+                // Untracked configuration has no saved baseline. Install it once, never
+                // replace an existing file (including one created during this refresh).
+                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
+                match kuvo_os::files::publish_new_alone(&from, &to) {
+                    Ok(()) => copied = true,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            } else {
+                put_file(&from, &to, entry.exec)?;
+            }
         }
-        Ok(())
+        Ok(copied)
     }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
     let _ = std::fs::remove_dir_all(&unpacked);
     let _ = std::fs::remove_dir_all(&keep);
     Ok(Some(Applied {
         head: manifest.head.clone(),
         files: manifest.files.iter().filter(|(_, entry)| !entry.env).map(|(path, entry)| (path.clone(), entry.digest.clone())).collect(),
-        env_copied: manifest.files.values().any(|entry| entry.env && entry.digest != DELETED),
+        env_copied,
     }))
 }
 
@@ -646,6 +669,50 @@ mod tests {
         let manifest = unpack(&pack_path(&home, &built.id), &test.path().join("unpacked"), Arc::new(AtomicBool::new(false))).unwrap();
         assert!(manifest.files.contains_key("notes.txt"));
         assert!(!manifest.files.contains_key(".env"), "{:?}", manifest.files.keys().collect::<Vec<_>>());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sharing_env_files_never_reads_a_link_outside_the_project() {
+        let test = tempfile::tempdir().unwrap();
+        let home = test.path();
+        let folder = home.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&folder).status().unwrap().success());
+        std::fs::write(home.join("outside"), "private").unwrap();
+        std::os::unix::fs::symlink("../outside", folder.join(".env")).unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version":1,"projects":[{"directory":folder, "name":"app","copyEnv":true}]});
+        std::fs::write(home.join("box/projects.json"), projects.to_string()).unwrap();
+        let built = build(home, folder.to_str().unwrap(), "x", &Ask::default()).await.unwrap();
+        let manifest = unpack(&pack_path(home, &built.id), &home.join("unpacked"), Arc::default()).unwrap();
+        assert!(!manifest.files.contains_key(".env"));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_keeps_the_local_env_and_copies_new_files() {
+        let test = tempfile::tempdir().unwrap();
+        let home = test.path();
+        let source = home.join("source");
+        let folder = home.join("copy");
+        let staging = home.join("staging");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version":1,"projects":[{"directory":source, "name":"app","copyEnv":true}]});
+        std::fs::write(home.join("box/projects.json"), projects.to_string()).unwrap();
+        std::fs::write(source.join(".env"), "source").unwrap();
+        let ask = Ask::default();
+        let build_copy = || build(home, source.to_str().unwrap(), "x", &ask);
+        let first = build_copy().await.unwrap();
+        let applied = apply(&pack_path(home, &first.id), &staging, &folder, None, None, Arc::default(), None).await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "source");
+        let placed = super::super::model::Placed { head: applied.head, files: applied.files };
+        std::fs::write(folder.join(".env"), "local").unwrap();
+        std::fs::write(source.join("README"), "new").unwrap();
+        let refresh = build_copy().await.unwrap();
+        apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&placed), None, Arc::default(), None).await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
+        assert_eq!(std::fs::read_to_string(folder.join("README")).unwrap(), "new");
     }
 
     /// A refresh pulled while a session here edits the project: the edit made meanwhile stays,
