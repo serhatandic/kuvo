@@ -14,6 +14,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Computers running older versions of Kuvo can see their integration sign-ins when another computer adds a larger skill.
 
 - You can add a Vault item just after linking a computer. Kuvo finishes bringing over older items before saving, so you won’t be asked to retry an item that was already saved.
+- If an update interrupts a turn, waiting messages keep the order you chose.
+
+- When you hold a queue, waiting messages stay put as the current turn ends. A saved draft you choose to send next goes first.
 
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.
 

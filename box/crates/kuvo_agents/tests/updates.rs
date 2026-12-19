@@ -8,7 +8,7 @@ use kuvo_agents::{
     accounts::{Account, AgentKind, Provider},
     catalog::Models,
     hold::{Controller, Record, TurnNote},
-    inbox::{Delivery, Input},
+    inbox::{Delivery, InboxEvent, Input},
     live_asks::AskKey,
     permissions::{Allowance, ConfigLocation},
     resident::ResidentAgents,
@@ -596,6 +596,48 @@ async fn what_waits_behind_a_turn_that_wont_go_on_goes_once_in_order_after_the_u
             (json!("succeeded"), Value::Null),
         ]
     );
+}
+
+// The resident queue owns the chosen order. The agent must leave those messages
+// queued until the new resident advances each one, even a late arrival during shutdown.
+#[tokio::test]
+async fn a_queue_reordered_before_an_update_waits_for_the_residents_selection() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let session = "ses_held";
+    let runs = case.next(Vec::new(), None).await;
+    case.ended().await;
+    let send = |id: &str, words: &str, delivery| {
+        let input = Input::new(id.into(), words.into(), Vec::new(), delivery);
+        runs.prompt(session.into(), input, None)
+    };
+    send("msg_busy", "wait", Delivery::Steer).await.unwrap();
+    until("the turn under way", || case.script.lock().unwrap().prompts.len() == 1).await;
+    send("msg_a", "a", Delivery::Queue).await.unwrap();
+    send("msg_b", "b", Delivery::Queue).await.unwrap();
+    let order = ["msg_b", "msg_a"];
+    std::fs::create_dir_all(case.root.join("run")).unwrap();
+    std::fs::write(
+        case.root.join("run/queues.json"),
+        json!({(session): {"formatVersion": 1, "order": order}}).to_string(),
+    ).unwrap();
+    let handover = runs.hand_over(Default::default()).await.unwrap();
+    assert!(handover.sessions.is_empty());
+    send("msg_c", "c", Delivery::Queue).await.unwrap();
+    drop(runs);
+
+    let next = case.next(Vec::new(), Some(handover)).await;
+    let waiting = next.inbox(session).await.unwrap().unwrap();
+    assert_eq!(waiting.len(), 3);
+    assert!(waiting.iter().all(|input| input.delivery == Delivery::Queue));
+    for id in order.into_iter().chain(["msg_c"]) {
+        let mut events = next.events();
+        next.advance_line(session.into(), id.into(), true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(events.recv().await.unwrap(), InboxEvent::Ended { outcome: Some(Outcome::Succeeded), .. }) {}
+        }).await.unwrap();
+    }
+    assert_eq!(case.script.lock().unwrap().prompts, ["wait", "b", "a", "c"]);
+    assert!(next.inbox(session).await.unwrap().unwrap().is_empty());
 }
 
 async fn legacy_multi_maker_turn() -> Case {

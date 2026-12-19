@@ -798,10 +798,10 @@ impl Queue {
             || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
     }
 
-    /// The agent must leave queued messages for this queue to select whenever it
-    /// owns a message or an ordering that the agent's inbox alone cannot see.
+    /// A pause alone also owns selection, even when every message is in the
+    /// agent's inbox and none was individually held.
     fn in_turn(&self) -> bool {
-        !self.waiting.is_empty() || !self.held.is_empty() || !self.order.is_empty()
+        self.paused || !self.waiting.is_empty() || !self.held.is_empty() || !self.order.is_empty()
     }
 
     fn shown_in_overview(&self) -> bool {
@@ -946,9 +946,13 @@ impl Queue {
         };
         let fixed = |id: &str| {
             !self.held.iter().any(|held| held == id)
-                && inbox
-                    .iter()
-                    .any(|row| row.id == id && row.delivery == Delivery::Steer)
+                // The startup scan can run before the agent restores an older
+                // handover's ranked messages to queued delivery.
+                && inbox.iter().any(|row| {
+                    row.id == id && row.delivery == Delivery::Steer
+                        && (row.send_now || row.preparing || row.unconfirmed
+                            || !self.order.iter().any(|ranked| ranked == id))
+                })
         };
         let mut available = base
             .iter()

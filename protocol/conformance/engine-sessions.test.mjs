@@ -906,6 +906,36 @@ test("a queue reordered during a turn drains in the displayed order without a St
   assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", ...expected]);
 });
 
+test("a reordered queue survives an older resident handing every waiting message over as a steer", { timeout: 60000 }, async t => {
+  const session = "ses_reorderUpdate";
+  const { here, record, box } = await busyOnAgents(t, "reorder-update", session);
+  const base = `kuvo/sessions/${session}`;
+  for (const id of ["msg_a", "msg_b", "msg_c"]) {
+    const sent = await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop);
+    assert.equal(sent.status, 200, sent.text);
+  }
+  const ordered = await request(record, "POST", base + "/queue/reorder", { item: "msg_c", anchor: "msg_a", before: true }, desktop);
+  assert.equal(ordered.status, 200, ordered.text);
+  const expected = ["msg_c", "msg_a", "msg_b"];
+  assert.deepEqual(ordered.json.items.map(item => item.id), expected);
+  await box.stop();
+  // The interrupted request can appear in the next prompt's context.
+  here.agents.forget("Keep busy");
+  // Reproduce the earlier resident's handover when the turn can't be carried over.
+  const file = path.join(here.home, "agents/sessions", session, "agent.json");
+  const saved = readJSON(file);
+  assert.deepEqual(saved.inbox.map(item => item.id), ["msg_a", "msg_b", "msg_c"]);
+  for (const item of saved.inbox) Object.assign(item, { held: true, delivery: "steer" });
+  write(file, JSON.stringify(saved));
+  const after = await here.start().ready();
+  await until(() => here.agents.prompts().length >= 4,
+    () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
+  // The first prompt after restart can include the previous turn's context.
+  assert.deepEqual(here.agents.prompts().map(text => text.split("\n").at(-1)), ["Keep busy", ...expected]);
+  await until(async () => (await queueItems(after, session)).length === 0, "The queue did not empty.", 20000);
+  assert.deepEqual(await here.agents.users(after, session), ["msg_keepBusy", ...expected]);
+});
+
 test("the global queue line starts with a snapshot and reports holds and resumes", { timeout: 45000 }, async t => {
   const session = "ses_queueLine";
   // (A Hold holds what waits for a conversation at work.)
@@ -1047,6 +1077,7 @@ test("Steer on a held queue sends only that message into the running turn and st
   await until(async () => (await here.agents.rows(record, session)).some(row => row.type === "idle"),
     "The busy turn never ended.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
+  assert.deepEqual((await queueItems(record, session)).map(row => row.id), ["msg_one"]);
   // A draft saved while held waits until selected, then goes. Once the queue has resumed, what it
   // held goes too, once.
   here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
@@ -1060,9 +1091,8 @@ test("Steer on a held queue sends only that message into the running turn and st
   here.agents.go("saved-done");
   await until(() => here.agents.prompts().includes("msg_one"), "The held message never went once resumed.", 20000);
   assert.deepEqual(here.agents.sent("_x.ai/interject").map(message => message.params.interjectionId), ["msg_two"]);
-  const prompts = here.agents.prompts();
-  assert.ok(firstTold(prompts[0], "Keep busy"), JSON.stringify(prompts));
-  assert.deepEqual(prompts.slice(1).sort(), ["Take this next.", "msg_one"].sort());
+  assertPrompts(here.agents.prompts(), ["Keep busy", "Take this next.", "msg_one"]);
+  assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", "msg_two", "msg_saved", "msg_one"]);
 });
 
 test("the composer saves a queued prompt while stopped and Send Now interrupts for its accepted prompt", { timeout: 45000 }, async t => {
