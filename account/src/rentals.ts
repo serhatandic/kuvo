@@ -582,7 +582,7 @@ export class Rentals {
           }
         }
         this.update(id, "phase='export'");
-      } else this.update(id, "phase='export'");
+      } else if (!neverMade) this.update(id, "phase='export'");
       return;
     }
     if (!row.machine_id) {

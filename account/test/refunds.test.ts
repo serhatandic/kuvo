@@ -258,6 +258,8 @@ it("a failed machine on a shared plan survives a renewal arriving after expiry",
   await minute();
   await deliver(creem().renew(id));
   boat().refuseCreates = null;
+  await minute();
+  assert.equal(creates(), 1);
   await restart();
   await minute();
   assert.deepEqual([...boat().machines.values()].map(m => m.env.KUVO_RENTAL_ID), [sandbox.id]);
