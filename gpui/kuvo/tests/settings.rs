@@ -3601,6 +3601,23 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
     }
 }
 
+/// The integration tokens' folded line has its chevron at its end, after "Managed in Integrations",
+/// folded or open (#6319).
+#[gpui::test]
+fn the_vault_tokens_folded_line_has_its_chevron_at_its_end(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, _view) = vault_page(cx, "three");
+    for open in [false, true] {
+        let row = bounds(cx, "row-integration-tokens").expect("the folded line");
+        let fold = bounds(cx, "row-integration-tokens-fold").expect("its chevron");
+        let aside = bounds(cx, "row-integration-tokens-aside").expect("where they're managed");
+        assert!(fold.left() >= aside.right(), "open {open}: the chevron comes after its aside: fold={fold:?}, aside={aside:?}");
+        assert!(fold.left() > row.center().x, "open {open}: the chevron is at the row's end: fold={fold:?}, row={row:?}");
+        if !open {
+            click(cx, "row-integration-tokens");
+        }
+    }
+}
+
 /// Every card on the Vault page is under a heading (#5799): the integration tokens are the Items
 /// card's last row, Pause Agents' Use is under Agents' Access, Export under its own.
 #[gpui::test]

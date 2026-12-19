@@ -566,11 +566,11 @@ pub enum RowSpacing {
 /// One row of a list, the one way a list's row is drawn: what's at its start (a tile, a mark),
 /// its title (and what's beside it) over its description, what's under that (a notice, a reason),
 /// then its end slot (a value, a control, buttons at [`crate::ButtonSize::Row`]), which what's
-/// shown under the pointer can take the place of. A row that folds has its chevron in the gutter
-/// before it, so its title lines up with the rest. One that opens what it names is pressed whole,
-/// its › at the end. In a card drawn a row at a time ([`ListRow::in_card`]), it draws its piece of
-/// the card's edge and a hairline under it, but under the last. Titles stay on one line unless
-/// [`ListRow::wrap_title`] is set. Descriptions always wrap.
+/// shown under the pointer can take the place of. A row that folds has its chevron at its end (⌄
+/// while folded, ⌃ while open), its title flush with the rest. One that opens what it names is
+/// pressed whole, its › at the end. In a card drawn a row at a time ([`ListRow::in_card`]), it
+/// draws its piece of the card's edge and a hairline under it, but under the last. Titles stay on
+/// one line unless [`ListRow::wrap_title`] is set. Descriptions always wrap.
 #[derive(IntoElement)]
 pub struct ListRow {
     id: ElementId,
@@ -705,7 +705,8 @@ impl ListRow {
         self
     }
 
-    /// It folds: its chevron, open or not, in the gutter before it. Give it [`ListRow::on_click`].
+    /// It folds: its chevron at its end, after everything else there (⌄ folded, ⌃ open). Give it
+    /// [`ListRow::on_click`].
     pub fn toggle(mut self, open: impl Into<Option<bool>>) -> Self {
         self.toggle = open.into();
         self
@@ -822,9 +823,10 @@ impl RenderOnce for ListRow {
             ),
         };
         let pressable = self.on_click.is_some();
-        // (A folded line's chevron, in the gutter before it.)
+        // (A folded line's chevron, last at its end.)
         let toggle = self.toggle.map(|open| {
-            div().absolute().left(px(-18.)).top_0().bottom_0().flex().items_center().child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.icon))
+            let selector = format!("{selector}-fold");
+            div().debug_selector(move || selector).flex().flex_none().items_center().child(crate::Disclosure::new(open).vertical().nav().strong())
         });
         let inner = div()
             .relative()
@@ -836,10 +838,10 @@ impl RenderOnce for ListRow {
                 RowSpacing::Dense => space::S3,
             })
             .when(self.card.is_some() && !last, |d| d.border_b_1().border_color(c.border))
-            .children(toggle)
             .children(self.start_slot.map(|start| div().flex().flex_none().items_center().child(start)))
             .child(words)
             .children(end)
+            .children(toggle)
             .when(self.opens, |d| d.child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon)));
         let row = match self.card {
             Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
