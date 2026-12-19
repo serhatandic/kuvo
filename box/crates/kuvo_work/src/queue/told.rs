@@ -587,8 +587,15 @@ pub(super) fn items_elsewhere(
         }
     }
     merged.owners.retain(|row| row["owner"].as_str().is_some_and(|id| named.contains(id)));
+    // Waited for: an older computer that tells its items and hasn't yet, and the main while this
+    // computer has no copy of it. Any other computer keeps its items on the main and tells none,
+    // so there's nothing of its to wait for (it isn't one that "didn't answer").
+    let main = view.roster.main;
+    let tells = |key: &ComputerKey| {
+        Some(*key) == main || (view.advertises(key, FEATURE) && !view.advertises(key, super::copies::FEATURE))
+    };
     merged.pending = view
-        .pending(FEATURE, |key| seen.contains(key))
+        .pending(FEATURE, |key| seen.contains(key) || !tells(key))
         .into_iter()
         .map(|entry| json!(entry))
         .collect();

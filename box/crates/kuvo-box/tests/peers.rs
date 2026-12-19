@@ -2409,6 +2409,33 @@ async fn survey_a_busy_computers_start_and_answers() {
     eprintln!("memory {} MB", memory_megabytes(resident.id().unwrap()));
 }
 
+/// The Work Queue waits only on a computer that has items to tell it: an older one that tells
+/// its own and hasn't yet. One on this version keeps its items on the main and tells none, so it's
+/// never one that "didn't answer" (it was, forever, and every bot page said the queue was partial).
+#[tokio::test]
+async fn the_work_queue_waits_only_on_an_older_computer_that_tells_its_items() {
+    time::timeout(Duration::from_secs(20), async {
+        let home = tempfile::tempdir().unwrap();
+        fixture_roster(home.path(), "", 1, &[1, 2, 3]);
+        let heard = kuvo_peers::setup_lists::system_clock();
+        let told = |features: Vec<&str>, n: u8| json!({
+            "at":heard,"heard":heard,"list":[],"features":features,
+            "computer":{"name":format!("Computer {n}"),"working":0,"atWork":[],"waiting":0,"asking":[]},
+        });
+        let (current, older) = (encode(&public(2)), encode(&public(3)));
+        write(home.path(), "run/peer-agents.json", json!({
+            (&current): told(vec![kuvo_peers::WORK_QUEUE_SNAPSHOTS, kuvo_peers::WORK_QUEUE_MAIN], 2),
+            (&older): told(vec![kuvo_peers::WORK_QUEUE_SNAPSHOTS], 3),
+        }));
+        let (_child, record) = start(home.path()).await;
+        let queue = get_after_loading(&record, "kuvo/work-queue?owner=all&glance=1&counts=1", true,
+            "The Work Queue is still starting.").await;
+        assert_eq!(queue["pendingComputers"], json!([{"id":older,"name":"Computer 3"}]), "{queue}");
+    })
+    .await
+    .expect("the Work Queue answers");
+}
+
 #[tokio::test]
 async fn an_away_worktree_pages_under_its_own_computers_project() {
     time::timeout(Duration::from_secs(12), async {

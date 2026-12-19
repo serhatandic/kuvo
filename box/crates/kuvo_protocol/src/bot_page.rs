@@ -16,9 +16,37 @@ fn section(id: &str, title: &str, list: Vec<Value>, empty: &str, limit: usize) -
     value
 }
 
-fn incomplete(section: &mut Value, note: &str) {
+/// Its read failed: nothing of it is known, so it isn't empty either. `failed` is what the app
+/// draws as its error state, with Try Again; `note` says the same to an older app.
+pub fn failed(section: &mut Value, words: &str) {
+    let fields = section.as_object_mut().unwrap();
+    fields.remove("empty");
+    fields.remove("more");
+    section["failed"] = json!(words);
+    section["note"] = json!(words);
+}
+
+/// Some computers didn't answer: what they did shows, counted as ever, with one quiet line naming
+/// the ones that didn't (`partial`; `note` for an older app). Never "empty": theirs may not be.
+pub fn partial<'a>(section: &mut Value, names: impl IntoIterator<Item = &'a str>) {
+    let mut named: Vec<&str> = vec![];
+    for name in names.into_iter().filter(|name| !name.is_empty()) {
+        if !named.contains(&name) {
+            named.push(name);
+        }
+    }
+    let words = match named.as_slice() {
+        [] => "Some computers didn’t answer.".to_owned(),
+        [one] => format!("{one} didn’t answer."),
+        [first @ .., last] => format!("{} and {last} didn’t answer.", first.join(", ")),
+    };
     section.as_object_mut().unwrap().remove("empty");
-    section["note"] = json!(note);
+    section["partial"] = json!(words);
+    section["note"] = json!(words);
+}
+
+pub fn names(computers: &Value) -> impl Iterator<Item = &str> {
+    rows(computers).map(|computer| computer["name"].as_str().unwrap_or_default())
 }
 
 fn schedule(every: &Value) -> String {
@@ -90,11 +118,14 @@ pub fn page(bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now
         "No sessions yet. Open its chat to give it a first task.",
         4,
     );
-    if !work["sessions"].is_array()
-        || rows(&work["activity"]["pendingComputers"]).next().is_some()
+    // (A computer that's away is named too: its sessions, last seen at work, aren't listed here.)
+    let away = rows(&work["activity"]["lastSeenSessions"]).map(|session| session["computer"].as_str().unwrap_or_default());
+    if !work["sessions"].is_array() {
+        failed(&mut work_section, "Couldn’t load sessions.");
+    } else if rows(&work["activity"]["pendingComputers"]).next().is_some()
         || rows(&work["activity"]["lastSeenSessions"]).next().is_some()
     {
-        incomplete(&mut work_section, "Couldn’t check all sessions.");
+        partial(&mut work_section, names(&work["activity"]["pendingComputers"]).chain(away));
     } else {
         for field in ["status", "oldStatus"] {
             let words = [(counts[1], "waiting on you"), (counts[0], "working")]
@@ -138,7 +169,7 @@ pub fn page(bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now
         usize::MAX,
     );
     if !schedule_read["wakes"].is_array() || !schedule_read["watches"].is_array() {
-        incomplete(&mut wakes, "Couldn’t check wake-ups and watches.");
+        failed(&mut wakes, "Couldn’t load wake-ups and watches.");
     }
     let mut items = vec![];
     for item in rows(&queue["items"]) {
@@ -155,9 +186,70 @@ pub fn page(bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now
         "No open items yet. Items you hand it show here.",
         3,
     );
-    if !queue["items"].is_array() || rows(&queue["pendingComputers"]).next().is_some() {
-        incomplete(&mut tasks, "Couldn’t check the whole Work Queue.");
+    if !queue["items"].is_array() {
+        failed(&mut tasks, "Couldn’t load the Work Queue.");
+    } else if rows(&queue["pendingComputers"]).next().is_some() {
+        partial(&mut tasks, names(&queue["pendingComputers"]));
     }
     page["sections"] = json!([work_section, wakes, tasks]);
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sections(work: Value, schedule: Value, queue: Value) -> Vec<Value> {
+        page(&json!({"id":"bot_a"}), &work, &schedule, &queue, 10_000.)["sections"].as_array().unwrap().clone()
+    }
+
+    fn items(n: usize) -> Value {
+        json!((0..n).map(|i| json!({"id":format!("i{i}"),"title":"Item","status":"todo"})).collect::<Vec<_>>())
+    }
+
+    const OPEN: &str = "todo";
+
+    #[test]
+    fn a_read_that_failed_is_an_error_not_a_note_or_an_empty_list() {
+        for section in sections(Value::Null, Value::Null, Value::Null) {
+            assert!(section["failed"].as_str().is_some_and(|words| words.starts_with("Couldn’t")), "{section}");
+            assert_eq!(section["note"], section["failed"], "an older app still says it");
+            assert!(section.get("empty").is_none() && section.get("partial").is_none() && section.get("more").is_none(), "{section}");
+        }
+        let queue = &sections(json!({"sessions":[]}), json!({"wakes":[],"watches":[]}), json!({"pendingComputers":[{"id":"k","name":"Windows PC"}]}))[2];
+        assert_eq!(queue["failed"], "Couldn’t load the Work Queue.", "no items read at all fails, whoever is pending");
+    }
+
+    #[test]
+    fn a_partial_list_shows_what_came_and_names_who_didnt_answer() {
+        let queue = json!({"items":items(303),"statuses":[{"id":OPEN,"name":"Todo","closed":false}],
+            "pendingComputers":[{"id":"k1","name":"Windows PC"},{"id":"k2","name":"lokum"},{"id":"k3","name":"Windows PC"}]});
+        let work = json!({"sessions":[{"session":"ses_a","state":"working"}],"activity":{"pendingComputers":[],
+            "lastSeenSessions":[{"session":"ses_b","computer":"Studio"}]}});
+        let [sessions, _, tasks] = <[Value; 3]>::try_from(sections(work, json!({"wakes":[],"watches":[]}), queue)).unwrap();
+        assert_eq!(tasks["partial"], "Windows PC and lokum didn’t answer.");
+        assert_eq!(tasks["rows"].as_array().unwrap().len(), 303);
+        assert_eq!(tasks["more"], "Show all 303", "the count of what's shown");
+        assert!(tasks.get("failed").is_none() && tasks.get("empty").is_none(), "{tasks}");
+        assert_eq!(sessions["partial"], "Studio didn’t answer.", "an away computer's sessions aren't listed");
+        assert_eq!(sessions["rows"][0]["id"], "ses_a");
+
+        let none = json!({"items":[],"statuses":[],"pendingComputers":[{"id":"k","name":"A"},{"id":"l","name":"B"},{"id":"m","name":"C"}]});
+        let tasks = &sections(json!({"sessions":[]}), json!({"wakes":[],"watches":[]}), none)[2];
+        assert_eq!(tasks["partial"], "A, B and C didn’t answer.");
+        assert!(tasks.get("empty").is_none(), "theirs may not be empty: {tasks}");
+    }
+
+    #[test]
+    fn a_whole_answer_has_no_note() {
+        let queue = json!({"items":items(2),"statuses":[{"id":OPEN,"name":"Todo","closed":false}],"pendingComputers":[]});
+        for section in sections(json!({"sessions":[],"activity":{"pendingComputers":[]}}), json!({"wakes":[],"watches":[]}), queue) {
+            for field in ["note", "failed", "partial"] {
+                assert!(section.get(field).is_none(), "{field}: {section}");
+            }
+            if section["id"] != "queue" {
+                assert!(section["empty"].is_string(), "{section}");
+            }
+        }
+    }
 }

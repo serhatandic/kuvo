@@ -1326,6 +1326,36 @@ fn bots_that_cant_be_read_and_a_box_with_none_say_so(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_page_section_that_failed_has_try_again_and_a_partial_one_says_who_didnt_answer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_page_queue(Some(Value::Null));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    bot(&workspace, cx, "bot_mira");
+    // Its read failed: the error state with Try Again, never an empty list or a plain note.
+    assert!(shown(cx, "bot-section-queue") && shown(cx, "queue-failed") && shown(cx, "queue-failed-retry"));
+    assert!(!shown(cx, "queue-empty") && !shown(cx, "bot-section-queue-meta"));
+
+    // Try Again reads the page again. Now one computer didn't answer: what came shows, counted,
+    // with one quiet line naming it.
+    let items: Vec<Value> = (0..5).map(|i| json!({"id":format!("i{i}"),"title":format!("Item {i}"),"status":"todo"})).collect();
+    stand_in.bot_page_queue(Some(json!({"items":items,"statuses":[{"id":"todo","name":"Todo","closed":false}],
+        "pendingComputers":[{"id":"key_windows","name":"Windows PC"}]})));
+    let reads = stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len();
+    click(cx, "queue-failed-retry");
+    assert!(stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len() > reads);
+    assert!(!shown(cx, "queue-failed"));
+    assert!(shown(cx, "bot-section-queue-meta") && shown(cx, "bot-section-queue-count"));
+    assert!(shown(cx, "work-i0") && shown(cx, "more-queue"));
+    let said = page(&workspace, cx).read_with(cx, |page, _| page.section_line("queue"));
+    assert_eq!(said.as_deref(), Some("Windows PC didn’t answer."));
+
+    // Every computer answered: no line at all.
+    stand_in.bot_page_queue(Some(json!({"items":[],"statuses":[],"pendingComputers":[]})));
+    bot(&workspace, cx, "bot_mira");
+    assert!(shown(cx, "queue-empty") && !shown(cx, "bot-section-queue-meta") && !shown(cx, "queue-failed"));
+}
+
+#[gpui::test]
 fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::empty(Replies::Never));
     click(cx, "rail-bots");

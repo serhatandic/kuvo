@@ -45,6 +45,8 @@ pub struct Bots {
     /// Your other computers whose first copy of their bots is still coming (`pendingComputers`),
     /// by name: their bots aren't listed until it comes.
     pub pending: Vec<String>,
+    /// The Work Queue as a bot's page reads it (`Null`: the read failed); none, an empty list.
+    pub page_queue: Option<Value>,
     /// It can't check what it holds now: `held` and `refused` are left out of its list.
     pub unsealed: bool,
     /// Nothing can be made or changed now (503, as with its engine stopped).
@@ -183,6 +185,7 @@ impl Bots {
             next: 1,
             down: false,
             pending: Vec::new(),
+            page_queue: None,
             unsealed: false,
             stopped: false,
             keeps_job: true,
@@ -335,7 +338,7 @@ impl Bots {
                     return Some((404,json!({"message":"Gone"})));
                 };
                 let (sessions,activity)=self.work(id,now);
-                let mut answer=kuvo_protocol::bot_page::page(&bot,&json!({"sessions":sessions,"activity":activity}),&json!({"wakes":[],"watches":[],"paused":false}),&json!({"items":[]}),now);
+                let mut answer=kuvo_protocol::bot_page::page(&bot,&json!({"sessions":sessions,"activity":activity}),&json!({"wakes":[],"watches":[],"paused":false}),self.page_queue.as_ref().unwrap_or(&json!({"items":[]})),now);
                 let choices: Vec<Value> = self.listed().into_iter().chain(self.elsewhere_said()).filter(|row| {
                     row["id"].as_str() != Some(*id)
                         && row["unfinished"] != true
