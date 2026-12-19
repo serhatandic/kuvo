@@ -288,7 +288,7 @@ impl Cloud {
             _ if granted => {}
             "renewal_failed" => rental["notice"] = billing("Its renewal didn’t go through", "Update your payment method before it’s paused."),
             "paused" => rental["notice"] = billing("It’s paused", "Its renewal wasn’t paid. Pay it to start it again."),
-            "failed" => rental["notice"] = json!({ "title": "It couldn’t be made", "words": "" }),
+            "failed" => rental["notice"] = json!({ "title": "It couldn’t be made", "words": "Kuvo has been told about it." }),
             _ => {}
         }
         let computer = sandbox.row.get("name").and_then(Value::as_str).unwrap_or(&sandbox.name).to_owned();

@@ -28,6 +28,11 @@ pub fn needs_newer_kuvo(name: &str, action: &str) -> String {
 
 const HANDOVER: &str = "setup.handover";
 const GETTING_READY: &str = "Getting ready…";
+/// A rented computer getting ready for longer than it ever should (the service says when): it's
+/// still being made.
+const SLOW: &str = "Taking longer than expected…";
+/// A rented computer that couldn't be made: the service stopped trying and told Kuvo.
+const NOT_MADE: &str = "Couldn’t be made";
 
 /// Says it all, once everything else of the list is known (a rented computer's standing and how
 /// long ago each was heard from change what a row says). `here`: this computer's name.
@@ -136,8 +141,8 @@ fn status(row: &Row, behind: bool) -> Value {
     }
     if let Some(rental) = &row.sandbox {
         match rental.state {
-            RentalState::Starting => return said("busy", GETTING_READY),
-            RentalState::Failed => return said("plain", "Couldn’t be made"),
+            RentalState::Starting => return said("busy", if slow(rental) { SLOW } else { GETTING_READY }),
+            RentalState::Failed => return said("plain", NOT_MADE),
             RentalState::RenewalFailed => return said("plain", "Payment didn’t go through"),
             RentalState::Paused => return said("plain", "Paused"),
             RentalState::Ready | RentalState::Live | RentalState::Ended => {}
@@ -166,8 +171,10 @@ fn status(row: &Row, behind: bool) -> Value {
 /// A computer's one line under its name on its page.
 fn line(row: &Row) -> String {
     if let Some(rental) = &row.sandbox {
-        if rental.state == RentalState::Starting {
-            return GETTING_READY.into();
+        match rental.state {
+            RentalState::Starting => return if slow(rental) { SLOW } else { GETTING_READY }.into(),
+            RentalState::Failed => return format!("{NOT_MADE} · Kuvo has been told"),
+            _ => {}
         }
         // (Once its plan ended its banner says it: only the banner's heading, its last days.)
         if let Some(banner) = &rental.banner {
@@ -192,6 +199,11 @@ fn line(row: &Row) -> String {
         (Reach::Away, Some(seen)) => format!("{} · last seen {seen}", row.title),
         _ => row.title.clone(),
     }
+}
+
+/// Getting ready for longer than setup ever takes, as the service says (a service before it never does).
+fn slow(rental: &kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemSandbox) -> bool {
+    rental.slow == Some(true)
 }
 
 fn older(row: &Row) -> Option<Older> {
@@ -372,7 +384,11 @@ mod tests {
         };
         let is = |tone: &str, words: &str, line: &str| (tone.to_owned(), words.to_owned(), line.to_owned());
         assert_eq!(stands(rented("s", "starting", json!({}))), is("busy", "Getting ready…", "Getting ready…"));
-        assert_eq!(stands(rented("s", "failed", json!({}))), is("plain", "Couldn’t be made", "Connected"));
+        assert_eq!(stands(rented("s", "starting", json!({ "slow": false }))), is("busy", "Getting ready…", "Getting ready…"));
+        // Longer than setup ever takes: still being made, and said so.
+        assert_eq!(stands(rented("s", "starting", json!({ "slow": true }))), is("busy", "Taking longer than expected…", "Taking longer than expected…"));
+        // It couldn't be made: never "Getting ready…" again, and Kuvo knows.
+        assert_eq!(stands(rented("s", "failed", json!({}))), is("plain", "Couldn’t be made", "Couldn’t be made · Kuvo has been told"));
         assert_eq!(stands(rented("s", "renewal_failed", json!({}))), is("plain", "Payment didn’t go through", "Connected"));
         assert_eq!(stands(rented("s", "ready", json!({ "standby": { "words": "Standby" } }))), is("quiet", "", "Standby"));
         assert_eq!(stands(rented("s", "ended", json!({ "line": { "words": "Deletes in 2 days", "tone": "urgent" } }))), is("quiet", "", "Deletes in 2 days"));

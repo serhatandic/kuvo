@@ -307,7 +307,7 @@ fn say_plan(rental: &mut Rental, name: &str, said: &Said) {
     rental.notice = match text("state").as_deref() {
         Some("renewal_failed") => Some(Notice { title: "Its renewal didn’t go through".into(), words: "Update your payment method before it’s paused.".into(), billing_label: Some("Open Billing".into()) }),
         Some("paused") => Some(Notice { title: "It’s paused".into(), words: "Its renewal wasn’t paid. Pay it to start it again.".into(), billing_label: Some("Open Billing".into()) }),
-        Some("failed") => Some(Notice { title: "It couldn’t be made".into(), words: String::new(), billing_label: None }),
+        Some("failed") => Some(Notice { title: "It couldn’t be made".into(), words: "Kuvo has been told about it.".into(), billing_label: None }),
         _ => None,
     }
     // (A grant has nothing to pay.)
@@ -385,6 +385,12 @@ mod tests {
         say(&mut granted, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
         assert!(granted.plan_line.is_none(), "a grant says its own line");
         assert_eq!(granted.cancel.as_ref().map(|cancel| cancel.label.as_str()), Some("Cancel Sandbox"), "a grant is cancelled as a paid plan is");
+
+        // One that couldn't be made says so, and that Kuvo knows, granted or paid.
+        let mut failed = rental("failed", None);
+        say(&mut failed, &said("2026-12-08T10:00:00Z", true, true, &listed, &|_| true));
+        let notice = failed.notice.as_ref().expect("a failed rental says so");
+        assert_eq!((notice.title.as_str(), notice.words.as_str(), notice.billing_label.as_deref()), ("It couldn’t be made", "Kuvo has been told about it.", None));
     }
 
     #[test]
