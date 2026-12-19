@@ -167,7 +167,16 @@ impl InstallationsStore {
     // a joining setup or an unfinished transfer may still own other bytes.
     pub(super) fn retire_files(&self, previous: Option<&Value>, current: &Installations) {
         let Some(doc) = previous else { return };
-        let kept: HashSet<_> = current.skills.iter().flat_map(|s| &s.files).map(|f| &f.sha256).collect();
+        let mut kept: HashSet<_> = current.skills.iter().flat_map(|s| &s.files).map(|f| f.sha256.clone()).collect();
+        // Enrollment may leave the standalone list here. Its files still
+        // belong to it even after this setup edits or removes its copy.
+        if self.setup.is_some() {
+            let Ok(standalone) = kuvo_store::files::read_json::<Value>(&self.standalone_file) else { return };
+            if let Some(local) = standalone {
+                let Ok(state) = parse_installations(Some(&local)) else { return };
+                kept.extend(state.skills.into_iter().flat_map(|s| s.files).map(|f| f.sha256));
+            }
+        }
         for hash in blobs::references(doc).keys() {
             if !kept.contains(hash) && blobs::valid_digest(hash) {
                 let _ = kuvo_store::files::remove_file_synced(&blobs::directory(&self.home).join(hash));

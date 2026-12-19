@@ -138,6 +138,37 @@ pub fn references(doc: &Value) -> BTreeMap<String, usize> {
         .collect()
 }
 
+/// Run only at resident startup with both installation lists locked. Keep
+/// inline digests too, so a version change can reuse their stored bytes.
+pub(crate) fn reclaim_unused(home: &Path, shared: Option<&Value>, standalone: Option<&Value>) {
+    use kuvo_os::files::{EntryKind, PinnedDirectory};
+
+    let mut live = HashSet::new();
+    for doc in [shared, standalone].into_iter().flatten() {
+        if lacks_skills(doc) || doc.get("skillFiles").is_some_and(|v| v != 1) {
+            return;
+        }
+        let Ok(list) = parse_installations(Some(doc)) else { return };
+        for skill in list.skills {
+            live.extend(skill.files.into_iter().map(|file| file.sha256));
+        }
+    }
+    let Ok(root) = PinnedDirectory::open(home) else { return };
+    let Ok(data) = root.open_dir("box") else { return };
+    let Ok(marketplace) = data.open_dir("marketplace") else { return };
+    let Ok(dir) = marketplace.open_dir("skill-files-v1") else { return };
+    let Ok(entries) = dir.entries() else { return };
+    for (name, kind) in entries {
+        if kind == EntryKind::File
+            && let Some(hash) = name.to_str()
+            && valid_digest(hash)
+            && !live.contains(hash)
+        {
+            let _ = dir.remove_file(hash);
+        }
+    }
+}
+
 /// Recreate a bounded inline copy only for a reader that needs it. If even
 /// that copy would overflow, leave out whole packages, never partial files.
 pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {

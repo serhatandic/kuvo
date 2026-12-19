@@ -4141,3 +4141,45 @@ async fn import_from_a_member_cannot_erase_an_unseen_deletion() {
     a.stop().await;
     b.stop().await;
 }
+
+#[tokio::test]
+async fn restart_reclaims_an_interrupted_skill_upload_but_keeps_both_saved_lists() {
+    use kuvo_setup::marketplace_data::{blobs, sha256_hex};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("Studio");
+    let main = start_setup(&home, "Studio").await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network(false), reqwest::Client::new(), Some(main.handle())).await;
+    let skill = one_file("installed");
+    assert_eq!(studio.save_skill_with_id(skill.clone(), None).await.0, 200);
+    let shared = one_file("both");
+    assert_eq!(studio.save_skill_with_id(shared.clone(), None).await.0, 200);
+    let local = Installations { skills: vec![one_file("local"), shared.clone()], ..Default::default() };
+    let standalone = blobs::store(&home, &local).unwrap();
+    std::fs::write(home.join("box/marketplace/standalone-v1.json"), standalone.to_string()).unwrap();
+    let removed = studio.shared_mutation("remove-skill", &json!({"id":"both","was":skill_revision(&shared)})).await;
+    assert_eq!(removed.0, 200);
+    assert_eq!(blobs::load(&home, Some(&standalone)).unwrap(), local);
+    let bytes = b"pending upload";
+    let hash = sha256_hex(bytes);
+    let (status, _) = studio.marketplace_for_peer(PeerAct {
+        method: "POST".into(), item: "skill-files".into(),
+        body: json!({"files":{(hash.clone()):bytes.len()},"offset":0,"digest":hash,"data":STANDARD.encode(bytes)}),
+    }).await;
+    assert_eq!(status, 200);
+    assert_eq!(blobs::read(&home, &hash, bytes.len()).unwrap(), bytes);
+    relay.stop().await;
+    drop((studio, main));
+    let file = home.join("run/link.json");
+    let mut link: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    link["joinWork"] = json!({});
+    std::fs::write(&file, link.to_string()).unwrap();
+    drop(start_setup(&home, "Studio").await);
+    assert!(blobs::directory(&home).join(&hash).exists());
+    link.as_object_mut().unwrap().remove("joinWork");
+    std::fs::write(&file, link.to_string()).unwrap();
+    let restarted = start_setup(&home, "Studio").await;
+    let saved = restarted.handle().marketplace_setup().unwrap().value.unwrap();
+    assert_eq!(blobs::load(&home, Some(&saved)).unwrap().skills, [skill]);
+    assert_eq!(blobs::load(&home, Some(&standalone)).unwrap(), local);
+    assert!(!blobs::directory(&home).join(&hash).exists());
+}

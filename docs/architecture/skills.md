@@ -36,8 +36,12 @@ check or next save. Each blob is verified and written atomically before the
 revision changes. Readers accept both representations. A member that already
 has the inline package can populate its own files without downloading them.
 After a successful commit each side retires digests absent from the new list.
-The existing Recently Deleted archive remains available for restore. Interrupted
-transfers can leave unreferenced files. A missing or corrupt file blocks acceptance
+The existing Recently Deleted archive remains available for restore.
+At startup, before accepting transfers, the resident locks the shared
+and standalone installation lists and removes unused files from interrupted
+transfers. It keeps digests in either list, including skills held for later
+adoption. It skips the pass during enrollment and when the lists are
+incomplete or unreadable. A missing or corrupt file blocks acceptance
 of the new snapshot, so the prior installation stays available.
 
 Ordinary signed replicas announce only `marketplaceHead` for these revisions.

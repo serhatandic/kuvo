@@ -31,6 +31,11 @@ impl SetupRuntime {
             let (home, files, name) = (home.to_owned(), files.clone(), name.clone());
             move || {
                 let (link, identity) = open(&home, &files, &name, kind, relay, overlay)?;
+                // Only the resident starts here, before uploads or downloads can run.
+                // A live actor reloads through open() and must never run this pass.
+                if identity.is_some() {
+                    recover_skill_files(&files, &link);
+                }
                 if kind == ComputerKind::Machine {
                     preferences::follow_carried_zone(
                         &files,
@@ -64,6 +69,31 @@ impl SetupRuntime {
     }
 }
 
+
+/// Recheck both saved lists under their writer locks. During enrollment,
+/// omitted packages can still belong to the computer's previous setup.
+fn recover_skill_files(files: &Files, opened: &Link) {
+    use crate::marketplace_data::blobs;
+    if !blobs::directory(files.root()).is_dir() { return; }
+    let Ok(_link) = files.lock_link() else { return };
+    let Ok(Some(saved)) = files.read::<Link>(LINK) else { return };
+    let Ok(setup) = saved.setup() else { return };
+    let kind = SharedKind::MarketplaceInstallations;
+    if saved.shared_setup.as_ref() != Some(&setup.position.id)
+        || !opened.setup().is_ok_and(|s| s.position == setup.position)
+        || saved.value(kind) != opened.value(kind)
+        || saved.marketplace_head() > saved.marketplace_reported()
+        || installer_pending(&saved)
+        || ["joinWork", "setupMerge", "releasedSetup", "localWipe", "localUnlink", "removalSource"]
+            .iter().any(|key| saved.extra.contains_key(*key))
+    {
+        return;
+    }
+    let lock = files.path("box/marketplace/installations.lock");
+    let Ok(_standalone) = kuvo_store::locks::OwnedLock::acquire(&lock, Duration::ZERO) else { return };
+    let Ok(standalone) = files.read::<Value>("box/marketplace/standalone-v1.json") else { return };
+    blobs::reclaim_unused(files.root(), saved.value(kind), standalone.as_ref());
+}
 
 impl PreparedSetup {
     pub fn has_mac_identity(&self) -> bool {
