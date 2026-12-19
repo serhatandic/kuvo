@@ -2491,6 +2491,13 @@ fn provider_of(model: &Value) -> Option<String> {
     crate::session_provider::model_provider(model)
 }
 
+fn unfollowed(session: &Session, kind: Kind) -> bool {
+    matches!(kind, Kind::Project | Kind::Chat)
+        && session.notes().and_then(|notes| notes.get("startedBy"))
+            .and_then(Value::as_str).is_some_and(|starter| !starter.is_empty())
+        && session.extra.get("userFollows") != Some(&Value::Bool(true))
+}
+
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
@@ -2623,7 +2630,9 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     if session.archived() {
         set("archived", json!(true));
     }
-    if let Some(idle) = session
+    // Decide before publishing the row, including on restart. A pending request for
+    // the user is added with the other ask facts in derive.
+    if !unfollowed(session, kind) && let Some(idle) = session
         .time
         .idle
         .filter(|idle| *idle > session.time.viewed.unwrap_or_default())

@@ -4121,6 +4121,85 @@ fn seed_read_session(
 }
 
 #[tokio::test]
+async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_computers() {
+    time::timeout(Duration::from_secs(75), async {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_relay(listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let ids = ["ses_mine", "ses_by_bot", "ses_by_session", "ses_asking", "ses_opened", "ses_written", "ses_helper"];
+        for id in ids {
+            if id == "ses_helper" {
+                seed_read_session(&b, id, Some("ses_by_bot"), "/scratch/project", None);
+                continue;
+            }
+            seed_read_session(&b, id, None, "/scratch/project", None);
+            if id == "ses_mine" { continue; }
+            let path = format!("agents/sessions/{id}/session.json");
+            let mut header = read(&b, &path);
+            header["metadata"]["kuvo"] = if id == "ses_by_session" {
+                json!({"startedBy":"ses_mine"})
+            } else {
+                json!({"startedBy":"ses_lead","by":{"bot":"bot_lead","name":"Lead"},"wake":["finished"]})
+            };
+            if matches!(id, "ses_opened" | "ses_asking") {
+                header["time"].as_object_mut().unwrap().remove("idle");
+            }
+            write(&b, &path, header);
+        }
+        let store = kuvo_agents::session_store::SessionStore::new(b.join("agents/sessions"));
+        for (id, text) in [("ses_by_bot", "[Message from Lead · ses_lead] Check"), ("ses_written", "Check")] {
+            assert!(store.write_messages(id, vec![
+                json!({"type":"user","id":"msg_task","time":{"created":12},"text":text}),
+                json!({"type":"idle","id":"msg_done","time":{"created":20},"outcome":"succeeded"}),
+            ]).await.unwrap());
+        }
+        // Open before the first turn ends. The next reply must still count after a restart.
+        let (mut process, owner) = start(&b).await;
+        assert_eq!(request(&owner, "POST", "kuvo/sessions/ses_opened/read", Some(json!({})), true).await.0, 200);
+        process.kill().await.unwrap();
+        let path = "agents/sessions/ses_opened/session.json";
+        let mut opened = read(&b, path);
+        opened["time"]["idle"] = json!(20);
+        write(&b, path, opened);
+        write(&b, "run/vault-asks.json", json!({"version":1,"entries":[{"question":{
+            "id":"q_abcdefghij","at":25,"kind":"item","session":"ses_asking","bot":"bot_lead","always":false
+        }}]}));
+        let (_a, app) = start(&a).await;
+        let (_b, owner) = start(&b).await;
+        for (computer, route) in [(&owner, "kuvo/sessions/list/events"), (&app, "kuvo/setup/sessions/list/events")] {
+            let (status, mut states) = request_start(computer, "GET", route, None, true).await;
+            assert_eq!(status, 200);
+            let mut rows = HashMap::new();
+            loop {
+                let state = next_line(&mut states).await;
+                if state["full"] == true { rows.clear(); }
+                if let Some(changes) = state["sessions"].as_object() {
+                    rows.extend(changes.iter().map(|(id, row)| (id.clone(), row.clone())));
+                }
+                if !ids.iter().all(|id| rows.contains_key(*id)) || rows["ses_asking"]["asked"] != 25 { continue; }
+                for id in ["ses_by_bot", "ses_by_session", "ses_helper"] {
+                    assert!(rows[id]["unread"].is_null(), "{route} {id}");
+                }
+                assert_eq!(rows["ses_asking"]["unread"], 25, "{route}");
+                for id in ["ses_mine", "ses_opened", "ses_written"] {
+                    assert_eq!(rows[id]["unread"], 20, "{route} {id}");
+                }
+                let mut targets = state["unreadSessions"].as_array().unwrap().iter()
+                    .map(|row| row["session"].as_str().unwrap()).collect::<Vec<_>>();
+                targets.sort_unstable();
+                assert_eq!(targets, ["ses_asking", "ses_mine", "ses_opened", "ses_written"], "{route}");
+                break;
+            }
+        }
+    }).await.expect("both lists show the same replies and pending question");
+}
+
+#[tokio::test]
 async fn read_marks_opened_subagents_stay_read_across_computers_and_restart() {
     time::timeout(Duration::from_secs(75), async {
         let root = tempfile::tempdir().unwrap();

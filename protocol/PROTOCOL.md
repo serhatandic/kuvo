@@ -857,12 +857,13 @@ words.
   neither reads nor shows them; the file stays for a box from before, which still answers them.
   A client with a conversation open follows `kuvo.carriedTo` when it's archived: the new
   conversation takes its place, draft and all.
-- **Read state is the box's.** A session is unread while `time.idle` is later than `time.viewed`.
-  Clients use `POST kuvo/sessions/<id>/read` (returns `{"read":bool}`) to mark the latest
-  turn read. The older engine's `POST …/view {idle}` keeps the later value; a read tells
-  every client `session.viewed`. A session that another conversation started and leads
-  is read for you as each turn ends, unless the turn
-  has news for you or asks you something. `POST kuvo/sessions/read` marks one computer's sessions,
+- **Read state is the box's.** A session normally becomes unread when `time.idle` passes
+  `time.viewed`. Clients call `POST kuvo/sessions/<id>/read` (returns `{"read":bool}`) on
+  opening a conversation, even before its first reply, and as new replies arrive while open.
+  A session another conversation started only marks requests for the user unread until the
+  user opens it or writes in it. The older engine's `POST …/view {idle}` keeps the later
+  value. A read tells every client `session.viewed`.
+  `POST kuvo/sessions/read` marks one computer's sessions,
   subagents, bots and group chats read, returning `{"read":number}`; asks still wait.
   With `sessions.read.project`, `?project=<local directory key>` scopes the read to a single
   project, including its bots and descendants. Group chats aren't filed under projects; they

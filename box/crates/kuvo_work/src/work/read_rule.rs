@@ -1,7 +1,7 @@
 //! READ_RULE: a conversation's turns that hold nothing for you are read for you as they end, so no
-//! client marks them new. It's a bot's own conversation (its wake-ups, its letters, its work coming
-//! back), and work another conversation started and leads (a bot's, or one whose starter hears as
-//! it finishes), which that conversation hears of itself. News for you, as its notification is,
+//! client marks them new. This covers a bot's own conversation (its wake-ups, its letters, its
+//! work coming back). The session list handles delegated work as it is published, so a late
+//! automatic read cannot clear a reply the user follows. News for you, as its notification is,
 //! leaves it unread: a turn that answers you (NOTIFY_RULE), a turn that failed, what its agent sent
 //! you with notify_user since, and what it still asks you.
 
@@ -10,14 +10,12 @@ use serde_json::Value;
 use kuvo_engine::BotEngine;
 
 use crate::notices::news::{answers_you, hidden_run, is_bot, turn_for};
-use crate::work::watch::{started_by, turns, wakes_of, works_for};
+use crate::work::watch::turns;
 
 /// Whether the session is one whose turns are read for you when they hold nothing for you.
 pub(crate) fn read_for_you(session: &Value) -> bool {
     let top = session["parentID"].as_str().is_none_or(str::is_empty);
-    let work = started_by(session).is_some()
-        && (works_for(session).is_some() || wakes_of(session).contains(&"finished"));
-    top && !hidden_run(session) && (is_bot(session) || work)
+    top && !hidden_run(session) && is_bot(session)
 }
 
 fn created(row: &Value) -> Option<f64> {
@@ -145,11 +143,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_bots_own_conversation_and_work_another_leads_are_read_for_you() {
+    fn only_a_bots_own_conversation_is_read_automatically() {
         let yours = json!({ "id": "ses_mine", "location": { "directory": "/home/me/project" } });
         assert!(!read_for_you(&yours));
         let work = json!({ "id": "ses_work", "metadata": { "kuvo": { "startedBy": "ses_bot", "by": { "bot": "bot_ada", "name": "Ada" } } } });
-        assert!(read_for_you(&work));
+        assert!(!read_for_you(&work));
         let subagent = json!({ "id": "ses_sub", "parentID": "ses_bot", "metadata": { "kuvo": { "bot": true } } });
         assert!(!read_for_you(&subagent));
     }

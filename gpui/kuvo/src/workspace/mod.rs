@@ -327,8 +327,8 @@ pub struct Workspace {
     box_state: BoxState,
     listing: Listing,
     /// The conversation open in Sessions as last told read on its computer, and up to which
-    /// turn end (`tell_read`).
-    read_told: Option<(Option<String>, String, f64)>,
+    /// turn end, if any (`tell_read`).
+    read_told: Option<(Option<String>, String, Option<f64>)>,
     lists: Lists,
     open: Open,
     landing: Entity<Composer>,

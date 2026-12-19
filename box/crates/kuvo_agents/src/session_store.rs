@@ -69,6 +69,14 @@ pub struct SessionHeader {
 }
 
 impl SessionHeader {
+    // Only an individual open or the person's own message starts following delegated
+    // work. The viewed timestamp also advances on automatic and bulk reads.
+    fn needs_follow(&self) -> bool {
+        self.fields.get("userFollows") != Some(&Value::Bool(true))
+            && self.fields.get("metadata").and_then(|metadata| metadata["kuvo"]["startedBy"].as_str())
+                .is_some_and(|id| !id.is_empty())
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -940,7 +948,17 @@ impl SessionStore {
     ) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
-        let written = self.mutate_existing(id, move |folder| {
+        let written = self.mutate_existing_with_access(id, false, move |folder, header| {
+            if header.needs_follow() && rows.iter().any(|row| {
+                row["type"] == "user" && snapshot_notes::written_by_you(
+                    &snapshot_notes::Marks::of(row.pointer("/metadata/kuvo")),
+                    row["text"].as_str().unwrap_or_default(),
+                )
+            }) {
+                let mut fields = header.into_fields();
+                fields.insert("userFollows".into(), true.into());
+                files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(fields))?)?;
+            }
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
@@ -968,6 +986,7 @@ impl SessionStore {
             )
         })
         .await?;
+        let written = written.is_some();
         if written && self.messages.receiver_count() > 0 {
             self.messages.send_modify(|revision| *revision = revision.wrapping_add(1));
         }
@@ -1162,7 +1181,7 @@ impl SessionStore {
         id: &str,
         change: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
     ) -> io::Result<Option<T>> {
-        self.mutate_existing_with_access(id, false, change).await
+        self.mutate_existing_with_access(id, false, move |folder, _| change(folder)).await
     }
 
     /// Only the edit transaction and its recovery can write while its journal exists.
@@ -1172,7 +1191,7 @@ impl SessionStore {
         change: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
     ) -> io::Result<bool> {
         Ok(self
-            .mutate_existing_with_access(id, true, change)
+            .mutate_existing_with_access(id, true, move |folder, _| change(folder))
             .await?
             .is_some())
     }
@@ -1181,7 +1200,7 @@ impl SessionStore {
         &self,
         id: &str,
         editing: bool,
-        change: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+        change: impl FnOnce(&Path, SessionHeader) -> io::Result<T> + Send + 'static,
     ) -> io::Result<Option<T>> {
         let Some(folder) = self.folder(id) else {
             return Ok(None);
@@ -1191,16 +1210,16 @@ impl SessionStore {
         let listed = self.listed.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock_conversation(&lock, &folder)?;
-            if read_header(&folder, &id)?.is_none() {
+            let Some(header) = read_header(&folder, &id)? else {
                 return Ok(None);
-            }
+            };
             if !editing && edit_resend::pending(&folder) {
                 return Err(io::Error::new(
                     ErrorKind::WouldBlock,
                     "A message edit is being settled.",
                 ));
             }
-            let changed = change(&folder).map(Some);
+            let changed = change(&folder, header).map(Some);
             listed.written(&id);
             changed
         })
