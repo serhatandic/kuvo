@@ -344,7 +344,7 @@ impl Shared {
             return Err(stopped());
         }
         let compaction = self.program.compaction();
-        let identity = self.program.identity().await;
+        let identity = self.program.server_sign_in().await;
         self.retire_active(|server| *lock(&server.signed_in_as) != identity)
             .await;
         let stops = {
@@ -387,7 +387,7 @@ impl Shared {
             let server = self
                 .start(&compaction, identity.clone(), shutdowns, cancel)
                 .await?;
-            let current = self.program.identity().await;
+            let current = self.program.server_sign_in().await;
             if current == identity {
                 break server;
             }
@@ -558,7 +558,7 @@ impl Shared {
             .and_then(Value::as_str)
             .unwrap_or("400000")
             .to_owned();
-        let identity = self.program.identity().await.filter(|identity| {
+        let identity = self.program.server_sign_in().await.filter(|identity| {
             // Holders from before this proof was recorded have no known identity.
             meta.get("signInIdentity").and_then(Value::as_str)
                 == Some(fingerprint(identity).as_str())
@@ -624,6 +624,31 @@ impl Shared {
         self.watch_idle();
         self.note_activity();
         Ok(server)
+    }
+
+    /// A running app-server can keep the old catalog in memory. Have Codex
+    /// refresh its cache before listing on a fresh server. Existing turns
+    /// finish on the retired one. Never start a server after shutdown.
+    pub(super) fn refresh_plan_models(self: &Arc<Self>) {
+        let shared = self.clone();
+        let stopped = self.shutdowns.subscribe();
+        tokio::spawn(async move {
+            let Some((mark, _)) = shared.program.plan_proof().await else { return };
+            if let Err(error) = shared.program.refresh_catalog().await {
+                eprintln!("Could not refresh Codex's model catalog: {error}");
+            }
+            if stopped.has_changed().unwrap_or(true)
+                || shared.program.server_sign_in().await.as_ref() != Some(&mark)
+            {
+                return;
+            }
+            shared.retire_server().await;
+            shared.account.clear_catalog(&shared).await;
+            let _used = shared.using();
+            if !stopped.has_changed().unwrap_or(true) {
+                let _ = shared.server().await;
+            }
+        });
     }
 
     fn refresh_catalog(self: &Arc<Self>, server: Arc<Server>) {
@@ -1105,7 +1130,7 @@ impl Shared {
     /// that has already started with the new sign-in.
     pub(crate) async fn reconcile_sign_in(&self) {
         let _starting = self.starting.lock().await;
-        let identity = self.program.identity().await;
+        let identity = self.program.server_sign_in().await;
         self.retire_active(|server| *lock(&server.signed_in_as) != identity)
             .await;
     }

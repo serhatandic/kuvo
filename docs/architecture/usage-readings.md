@@ -13,7 +13,11 @@ reading comes from see [agent accounts](agent-accounts.md).
   Where the profile fields lag an upgrade, the native CLI's plan is the fallback.
 - **Codex:** native `account/rateLimits/read` for CLI sign-ins, WHAM for OpenCode OAuth. Never
   refresh a CLI's rotating token independently. Use a window's actual duration, not its
-  primary/secondary position (a weekly-only answer is still weekly).
+  primary/secondary position (a weekly-only answer is still weekly). A complete native reading
+  replaces earlier windows, including ones heard during turns. If it omits the plan, ask
+  `account/read` on the same server. A changed sign-in triggers a new reading even for the same
+  member. On a changed sign-in, plan or set of windows, Codex refreshes its own model cache
+  with `debug models` before a new app-server lists the models.
 - **Cursor:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
   fail without undoing a successful usage read. A failed exchange, deadline, connection and
   unexpected response stay distinguishable.

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { bench } from './bench.mjs';
 import { boxBinary, isolatedEnv, request, until, write } from './adapter.mjs';
-import { scriptedCodex, standInCodex } from './codex.mjs';
+import { scriptedCodex, seedCodexAuth, standInCodex } from './codex.mjs';
 
 const base = 'kuvo/agents/api/kuvo/limits';
 const identity = account => createHash('sha256').update('kuvo-code plan limits account v1\nchatgpt:'+account+'/fixture-user').digest('hex').slice(0,16);
@@ -21,6 +21,113 @@ const read = async call => {
   assert.equal(answer.status,200,answer.text);
   return answer.json.data;
 };
+
+test('a Codex renewal replaces the free monthly limit and cached models without a manual refresh', async t => {
+  const codex = await scriptedCodex({signedIn:false});
+  t.after(() => codex.close());
+  const home = path.join(codex.root, '.codex');
+  const signIn = planType => seedCodexAuth(home, {type:'chatgpt', email:'member@example.test', planType});
+  const catalog = slug => JSON.stringify({models:[{slug, display_name:slug, visibility:'list'}]});
+  const window = minutes => ({usedPercent:7, windowDurationMins:minutes, resetsAt:Math.floor(Date.now()/1000)+minutes*60});
+  const report = snapshot => write(path.join(home, 'codex-limits.json'), JSON.stringify({rateLimits:snapshot}));
+  signIn('free');
+  write(path.join(home, 'models_cache.json'), catalog('free-model'));
+  write(path.join(home, 'fixture-catalog.json'), catalog('free-model'));
+  report({planType:'free', primary:window(43200)});
+  const listener = await codex.start();
+  const call = (method, route, body) => request(listener, method, route, body);
+  const models = async () => {
+    const answer = await request(listener, 'GET', 'kuvo/models/offered', undefined, {'x-kuvo-from':'app'});
+    return answer.json.models.filter(m => m.providerID === 'codex-cli').map(m => m.id);
+  };
+  assert.equal((await call('POST', base+'/refresh', {})).status, 200);
+  const free = await until(async () => {
+    const row = rows(await read(call))[0];
+    return row?.currentPlan === 'Free' && row;
+  }, 'No free plan');
+  assert.deepEqual(free.windows.map(w => w.minutes), [43200]);
+  assert.deepEqual(await models(), ['free-model']);
+
+  write(path.join(home, 'fixture-catalog.json'), catalog('paid-model'));
+  report({primary:window(300), secondary:window(10080)}); // planType is optional here, account/read supplies it.
+  signIn('plus');
+  await until(() => codex.sent('account/rateLimits/read').length > 1, 'The sign-in did not trigger a limits read');
+  const paid = await until(async () => {
+    const row = rows(await read(call))[0];
+    return row?.currentPlan === 'Plus' && row;
+  }, 'The plan was not checked again');
+  assert.deepEqual(paid.windows.map(w => w.minutes), [300, 10080]);
+  assert.equal(paid.card.title, 'Codex · Plus · member@example.test');
+  const tool = await call('POST', 'kuvo/agent-tools', {name:'plan_limits', arguments:{}});
+  assert.match(tool.json.text, /weekly limit: 7% used/);
+  assert.match(tool.json.text, /5-hour window: 7% used/);
+  assert.doesNotMatch(tool.json.text, /monthly/i);
+  await until(async () => (await models()).includes('paid-model'), 'The picker kept the free catalog');
+  assert.deepEqual(await models(), ['paid-model']);
+
+  // A new sign-in can have the same member and plan labels.
+  const auth = path.join(home, 'auth.json');
+  const next = JSON.parse(fs.readFileSync(auth));
+  next.tokens.access_token += '2';
+  write(path.join(home, 'fixture-catalog.json'), catalog('renewed-model'));
+  write(auth, JSON.stringify(next));
+  await until(async () => (await models()).includes('renewed-model'), 'The unchanged account label hid a new sign-in');
+  assert.deepEqual(await models(), ['renewed-model']);
+});
+
+test('a complete Codex plan read replaces monthly turn data and refreshes models with unchanged credentials', async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
+  const home = path.join(codex.root, '.codex');
+  const catalog = slug => JSON.stringify({models:[{slug, display_name:slug, visibility:'list'}]});
+  write(path.join(home, 'fixture-catalog.json'), catalog('gpt-test'));
+  write(path.join(home, 'models_cache.json'), catalog('gpt-test'));
+  const reset = Math.floor(Date.now()/1000)+86400;
+  const report = rateLimits => write(path.join(home, 'codex-limits.json'), JSON.stringify({rateLimits}));
+  const free = {planType:'free', primary:{usedPercent:2, windowDurationMins:43200, resetsAt:reset}};
+  report(free);
+  const listener = await codex.start();
+  const call = (method, route, body) => request(listener, method, route, body);
+  const refresh = async plan => {
+    assert.equal((await call('POST', base+'/refresh', {})).status, 200);
+    return until(async () => {
+      const data = await read(call);
+      const row = rows(data)[0];
+      return !data.refreshPending && row?.currentPlan === plan && row;
+    }, 'No reading for '+plan);
+  };
+  await refresh('Free');
+  // A native log can be the last source for a window when a plan changes.
+  const log = async () => {
+    const timestamp = new Date().toISOString();
+    write(path.join(home, 'sessions', 'quota.jsonl'), [
+      {type:'session_meta', timestamp, payload:{id:'fixture-month'}},
+      {type:'turn_context', timestamp, payload:{model:'gpt-test'}},
+      {type:'event_msg', timestamp, payload:{type:'token_count', info:{last_token_usage:{input_tokens:10,output_tokens:1,total_tokens:11}},
+        rate_limits:{primary:{used_percent:3,window_minutes:43200,resets_at:reset}}}},
+    ].map(JSON.stringify).join('\n')+'\n');
+    assert.equal((await call('POST', 'kuvo/agents/api/kuvo/usage/refresh?zone=UTC', {})).status, 200);
+    return rows(await read(call))[0].windows;
+  };
+  assert.equal((await log())[0].source, 'turn');
+  write(path.join(home, 'fixture-catalog.json'), catalog('new-model'));
+  report({planType:'pro', primary:{usedPercent:8, windowDurationMins:10080, resetsAt:reset}});
+  const paid = await refresh('Pro');
+  assert.deepEqual(paid.windows.map(w => w.minutes), [10080]);
+  assert.deepEqual((await log()).map(w => w.minutes), [10080]);
+  const offers = async id => {
+    const reply = await request(listener, 'GET', 'kuvo/models/offered', undefined, {'x-kuvo-from':'app'});
+    return reply.json.models.some(m => m.providerID === 'codex-cli' && m.id === id);
+  };
+  await until(() => offers('new-model'), 'The plan changed but the catalog did not');
+
+  // The same plan can gain a window, without a new token or a new plan name.
+  write(path.join(home, 'fixture-catalog.json'), catalog('expanded-model'));
+  report({planType:'pro', primary:{usedPercent:4, windowDurationMins:300, resetsAt:reset},
+    secondary:{usedPercent:8, windowDurationMins:10080, resetsAt:reset}});
+  assert.deepEqual((await refresh('Pro')).windows.map(w => w.minutes), [300, 10080]);
+  await until(() => offers('expanded-model'), 'The window set changed but the catalog did not');
+});
 
 test('Codex provenance: two accounts cannot share an unattributed native quota log', {timeout:60000}, async t => {
   const codex = await scriptedCodex({signedIn:false});

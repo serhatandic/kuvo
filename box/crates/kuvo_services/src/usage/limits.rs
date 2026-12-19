@@ -548,6 +548,9 @@ fn same_account(a: &Account, b: &Account) -> bool {
             .is_some_and(|id| b.identity.as_ref() == Some(id))
 }
 fn same_sign_in(a: &Account, b: &Account) -> bool {
+    if a.service == Provider::Codex && a.account.is_some() && a.sign_in != b.sign_in {
+        return false;
+    }
     if a.identity.is_some() && b.identity.is_some() {
         same_account(a, b)
     } else {
@@ -614,6 +617,8 @@ pub struct Service {
     remote_refresh: tokio::sync::broadcast::Sender<bool>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
     turn_refresh: tokio::sync::broadcast::Sender<String>,
+    /// Replacements found before the refresh reader starts must survive startup.
+    codex_changes: Arc<Mutex<BTreeSet<String>>>,
     peer_passive_refresh: tokio::sync::watch::Sender<u64>,
     /// Isolated scenarios opt in to Antigravity readings.
     antigravity: bool,
@@ -713,6 +718,7 @@ impl Service {
             remote_refresh: tokio::sync::broadcast::channel(8).0,
             local_refresh: tokio::sync::broadcast::channel(8).0,
             turn_refresh: tokio::sync::broadcast::channel(128).0,
+            codex_changes: Arc::default(),
             peer_passive_refresh: tokio::sync::watch::channel(0).0,
             antigravity: antigravity_plan_limits(),
         };

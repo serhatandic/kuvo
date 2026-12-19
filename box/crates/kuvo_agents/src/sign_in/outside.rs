@@ -67,6 +67,14 @@ async fn account(
     watched.set_files(files);
     let provider = entry.account.provider();
     let initial = entry.status(false).await.ok();
+    let codex_mark = || async {
+        if provider.kind == crate::accounts::AgentKind::Codex {
+            entry.agent.plan_sign_in().await.map(|sign_in| sign_in.mark)
+        } else {
+            None
+        }
+    };
+    let mut mark = codex_mark().await;
     let mut seen = initial.and_then(Seen::of);
     loop {
         watched.changed().await;
@@ -75,7 +83,8 @@ async fn account(
         let Some(now) = status.clone().and_then(Seen::of) else {
             continue;
         };
-        if seen.as_ref() == Some(&now) {
+        let current = codex_mark().await;
+        if seen.as_ref() == Some(&now) && mark == current {
             continue;
         }
         // Only a confirmed new sign-in, never a changed plan label or token refresh.
@@ -90,6 +99,7 @@ async fn account(
         {
             crate::turn_facts::provider_changed(provider.kind, false);
         }
+        mark = current;
         seen = Some(now);
         entry.credentials_changed().await;
         if let Err(error) = entry.agent.sign_in_changed().await {

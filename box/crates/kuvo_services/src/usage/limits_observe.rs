@@ -335,9 +335,21 @@ impl Service {
             }
         }
         entry.account = account;
-        let complete_read = !windows.is_empty()
+        // A complete native Codex answer is an inventory, including when
+        // there are no windows. A rolling turn or a log is only a sample.
+        let native_codex = entry.account.service == Provider::Codex && entry.account.account.is_some();
+        let complete_read = (!windows.is_empty() || native_codex && !only_resets)
             && windows.iter().all(|w| w.source == super::super::readings::Source::Usage)
             && facts.as_ref().is_some_and(|facts| !facts.partial && facts.problem.is_none());
+        if native_codex && heard && let Some(checked) = entry.facts.window_set_read {
+            // A delayed scan or another process still using the previous
+            // sign-in must not add a window to a current full inventory.
+            windows.retain(|window| {
+                equivalent_trail(&entry.trails, window).is_some()
+                    || window.read > checked
+                        && now.saturating_sub(checked) >= super::super::readings::FRESH_WINDOW_MS
+            });
+        }
         if let Some(started) = maker_started {
             // A turn can hear a new quota while a maker request is in flight.
             // An answer to the earlier request cannot supersede that window.
@@ -466,8 +478,8 @@ impl Service {
                 if facts.cursor_merged == Some(true) {
                     entry.trails.retain(|_, trail| !matches!(trail.current.id.as_str(), "auto" | "api"));
                 }
-                // A successful reading replaces its old maker windows. A turn-only
-                // window stays, and a partial read keeps missing windows, even once
+                // Complete Claude and native Codex inventories replace older turn
+                // windows too. A partial read keeps missing windows, even once
                 // they reset, unless the maker ruled them out above. (A reset-less
                 // one stays for just one read, even across restart.)
                 let present = windows
@@ -481,10 +493,12 @@ impl Service {
                     .map(|(id, _)| id.clone())
                     .collect::<BTreeSet<_>>();
                 let before = &entry.partial_missing;
+                let authoritative = entry.account.service == Provider::Claude
+                    || native_codex && complete_read;
                 entry.trails.retain(|id, trail| {
                     present.contains(&trail.current.limit_key())
                         || trail.current.source == super::super::readings::Source::Turn
-                            && (entry.account.service != Provider::Claude
+                            && (!authoritative
                                 || maker_started.is_some_and(|started| trail.current.read >= started))
                         || facts.partial
                             && (trail.current.resets_at.is_some() || !before.contains(id))

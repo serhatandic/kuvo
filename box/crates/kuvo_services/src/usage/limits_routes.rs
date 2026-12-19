@@ -113,6 +113,9 @@ pub fn register_refresh<F, Fut, V, Checked>(
         }
     });
     let mut turns = service.turn_refresh.subscribe();
+    for provider in service.codex_changes.lock().expect("Codex changes").iter() {
+        service.refresh_after_turn(provider);
+    }
     let turn_service = service.clone();
     let turn_reader = read.clone();
     tokio::spawn(async move {

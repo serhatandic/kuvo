@@ -321,7 +321,7 @@ impl Service {
                 // A complete maker inventory establishes which scoped
                 // meters exist, even after its next attempt fails. Older
                 // peer-only meters cannot reappear as it gets stale.
-                let claude = group.entry.account.service == Provider::Claude;
+                let authoritative = matches!(group.entry.account.service, Provider::Claude | Provider::Codex);
                 let members = &group.members;
                 let inventory = |member: &view::Member| {
                     let entry = &member.entry;
@@ -354,7 +354,7 @@ impl Service {
                         if keys.contains(id) {
                             return true;
                         }
-                        if !claude {
+                        if !authoritative {
                             return !only_remembered(id, trails);
                         }
                         trails.iter().any(|trail| {

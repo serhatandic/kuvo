@@ -61,6 +61,14 @@ if (args[0] === "update") {
   }
   process.exit(0);
 }
+if (args[0] === "debug" && args[1] === "models") {
+  const catalog = path.join(home, "fixture-catalog.json");
+  if (fs.existsSync(catalog)) {
+    fs.copyFileSync(catalog, path.join(home, "models_cache.json"));
+    process.stdout.write(fs.readFileSync(catalog));
+  }
+  process.exit(0);
+}
 if (args[0] !== "app-server") process.exit(2);
 const startedVersion = fs.existsSync(own("codex-version")) ? fs.readFileSync(own("codex-version"), "utf8").trim() : "0.1.0";
 heard({ argv: args, script: process.argv[1], startedVersion, env: { CODEX_HOME: process.env.CODEX_HOME ?? null, originator: process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE ?? null } });
@@ -69,6 +77,10 @@ heard({ argv: args, script: process.argv[1], startedVersion, env: { CODEX_HOME: 
 let startedAccount;
 try { startedAccount = JSON.parse(fs.readFileSync(nativeAuth, "utf8")).tokens?.account_id; } catch {}
 const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(root, file), "utf8")); } catch { return fallback; } };
+// In catalog scenarios the app-server keeps the list it loaded at launch.
+const catalog = fs.existsSync(path.join(home, "fixture-catalog.json"))
+  ? JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"))).models : null;
+const catalogSignIn = catalog && fs.readFileSync(nativeAuth, "utf8");
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const waiting = new Map();
 const threads = new Map();
@@ -237,6 +249,11 @@ process.stdin.on("data", (chunk) => {
           return;
         }
         const own = path.join(home, "codex-limits.json");
+        // A server kept across renewal can still be using the expired sign-in.
+        if (catalogSignIn && catalogSignIn !== fs.readFileSync(nativeAuth, "utf8")) {
+          refuse(-32000, "The previous sign-in expired");
+          return;
+        }
         if (fs.existsSync(path.join(home, "codex-limits-refused"))) refuse(-32000, "Fixture maker unavailable");
         else {
           const byAccount = read("codex-limits-by-account.json", null);
@@ -280,6 +297,10 @@ process.stdin.on("data", (chunk) => {
       });
     } else if (method === "model/list") {
       if (fs.existsSync(own("codex-refuses-models"))) { refuse(-32603, "Models temporarily unavailable"); continue; }
+      if (catalog) {
+        answer({data: catalog.map(m => ({model:m.slug, displayName:m.display_name}))});
+        continue;
+      }
       const pages = read("codex-models.json", [[
         { id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true, hidden: false,
           supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
