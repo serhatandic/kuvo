@@ -23,9 +23,9 @@ async function warmCatalog(listener) {
 }
 const seedWarm = home => seedSession(home,warmSession);
 
-test("reading the Claude Code account and picker does not start Claude", {timeout:60000}, async t => {
+test("passive account and model reads do not start Claude", {timeout:60000}, async t => {
   await withClaude(t, {}, async (listener,_home,env) => {
-    const pickerAnswer = await request(listener,"GET",picker,undefined,headers);
+    const pickerAnswer = await request(listener,"GET","kuvo/models/offered",undefined,headers);
     assert.equal(pickerAnswer.status,200,pickerAnswer.text);
     assert.ok(pickerAnswer.json.models.some(model=>model.providerID===provider&&model.id==="opus"));
     const accounts=await request(listener,"GET","kuvo/agents/api/integration",undefined,headers);
@@ -117,7 +117,78 @@ test("Claude's definitive model and window catalog is kept through a restart", {
 const opus = { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5" };
 const haiku = { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5" };
 const defaultFor = model => ({ ...model, value: "default", displayName: "Default (recommended)" });
+
+test("opening the picker refreshes an old Claude list for the same sign-in", { timeout: 60000 }, async t => {
+  await withClaude(t, { turns: true, catalog: [opus] }, async (listener, home, env, restart) => {
+    await warmCatalog(listener);
+    // The turn also launches a usage read. Let it initialize before changing the CLI's list.
+    const heard = path.join(env.HOME, "claude-heard.jsonl");
+    await until(() => fs.readFileSync(heard, "utf8").trim().split("\n").map(JSON.parse)
+      .some(row => row.request?.subtype === "get_usage"), "The completed turn did not request its plan usage.");
+    const saved = path.join(home, "run/agents/claude/catalogs/default.json");
+    const yesterday = new Date(Date.now() - 86_400_000);
+    fs.utimesSync(saved, yesterday, yesterday);
+    const models = [opus, { value: "fable", displayName: "Fable 5.2" }];
+    write(path.join(env.HOME, "claude-catalog.json"), JSON.stringify({ models, until: "list-goes" }));
+    const box = await restart();
+    const names = async route => {
+      const answer = await request(box, "GET", route, undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.models.filter(row => row.providerID === provider).map(row => row.name).sort();
+    };
+    try {
+      assert.deepEqual(await names(picker), ["Opus 5.5"]);
+      await until(() => fs.existsSync(path.join(env.HOME, "claude-catalog-waiting")), "The picker reused an old list without checking Claude.", 5000);
+    } finally {
+      write(path.join(env.HOME, "list-goes"), "");
+    }
+    const updated = await until(async () => {
+      const list = await names("kuvo/models/offered");
+      return list.includes("Fable 5.2") && list;
+    }, "The refreshed list never appeared.");
+    assert.deepEqual(updated, ["Fable 5.2", "Opus 5.5"]);
+  }, seedWarm);
+});
+
+test("opening the picker discovers the default Claude account's versioned models before its first turn", { timeout: 60000 }, async t => {
+  await withClaude(t, {}, async (listener, _home, env) => {
+    const file = name => path.join(env.HOME, name);
+    const fable = { value: "fable", resolvedModel: "claude-fable-5-2", displayName: "Fable 5.2" };
+    const older = { value: "claude-fable-5-1", displayName: "Fable 5.1", overflow: true };
+    write(file("claude-catalog.json"), JSON.stringify({ models: [defaultFor(opus), opus, fable, haiku, older], until: "list-goes" }));
+    const offered = async route => {
+      const answer = await request(listener, "GET", route, undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json;
+    };
+    const rows = answer => answer.models.filter(row => row.providerID === provider);
+    try {
+      const opening = await offered(picker);
+      assert.deepEqual(rows(opening).map(row => row.name).sort(), ["Haiku", "Opus", "Sonnet"]);
+      assert.equal(opening.unavailable?.find(row => row.id === provider)?.state, "reading");
+      await until(() => fs.existsSync(file("claude-catalog-waiting")), "The picker never asked Claude for its models.");
+    } finally {
+      write(file("list-goes"), "");
+    }
+    const ready = await until(async () => {
+      const answer = await offered("kuvo/models/offered");
+      return rows(answer).some(row => row.id === "fable") && answer;
+    }, "The open picker never received the account's models.");
+    assert.deepEqual(rows(ready).map(row => [row.id, row.name]).sort(), [
+      ["claude-fable-5-1", "Fable 5.1"], ["fable", "Fable 5.2"], ["haiku", "Haiku 5.5"], ["opus", "Opus 5.5"],
+    ]);
+    assert.ok(!ready.unavailable?.some(row => row.id === provider));
+    assert.ok(!ready.listing?.includes(provider));
+  });
+});
+
 const scenarios = [
+  ["a plain Claude alias takes its version from the resolved model", {
+    catalog: [defaultFor(opus), { ...opus, displayName: "Opus" },
+      { value: "fable", displayName: "Fable", resolvedModel: "claude-fable-5-2" }],
+  }, [
+    ["fable", "Fable 5.2", []], ["opus", "Opus 5.5", ["default"]],
+  ]],
   ["account default is an alias of the model Claude names", { stands: "sonnet" }, [
     ["opus", "Opus 5.5", []], ["sonnet", "Sonnet 5.5", ["default"]],
   ]],
@@ -379,6 +450,11 @@ for (const interrupted of [false, true]) test(
     : "a second Claude account shows plain aliases with a state until its own list arrives",
   { timeout: 60000 }, async t => {
     await withClaude(t, {}, async (listener, _home, env, restart) => {
+      // The CLI fixture serves one list at a time. Finish the default account's
+      // discovery before switching the fixture to Work's different catalog.
+      await request(listener, "GET", picker, undefined, headers);
+      await until(() => fs.existsSync(path.join(_home, "run/agents/claude/catalogs/default.json")),
+        "The default account never saved its list.");
       const add = await request(listener, "POST", "kuvo/agents/api/kuvo/accounts", { provider, label: "Work" }, headers);
       assert.equal(add.status, 200, add.text);
       const work = add.json.data.providerID;
@@ -434,7 +510,7 @@ for (const interrupted of [false, true]) test(
       assert.deepEqual(rows(ready).map(row => row.name), ["Fable 5.2"]);
       assert.ok(!ready.unavailable?.some(row => row.id === work));
       assert.ok(!ready.listing?.includes(work));
-      assert.ok(ready.models.some(row => row.providerID === provider && row.id === "opus"));
+      assert.deepEqual(ready.models.filter(row => row.providerID === provider).map(row => row.name).sort(), ["Opus 5.5", "Sonnet 5.5"]);
       assert.deepEqual(rows(await offered(true)), rows(ready));
     }, seedWarm);
   }

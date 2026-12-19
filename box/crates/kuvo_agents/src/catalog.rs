@@ -135,10 +135,18 @@ impl Entry {
             let runnable = !self.account.pending_sign_in && status
                 .as_ref()
                 .is_ok_and(|status| status.installed && status.signed_in);
-            let answer = if runnable {
-                Some(self.agent.models(refresh).await)
-            } else {
+            let answer = if !runnable {
                 None
+            } else if refresh && self.account.kind == AgentKind::Claude {
+                // A picker refresh can start a probe, even for a default account
+                // signed in outside Kuvo. Reserve it under the same gate as sign-in.
+                let gate = self.admission().ok();
+                if self.model_cache.lock().await.epoch != epoch {
+                    continue;
+                }
+                Some(self.agent.models(gate.is_some()).await)
+            } else {
+                Some(self.agent.models(refresh).await)
             };
             let mut cache = self.model_cache.lock().await;
             if cache.epoch != epoch {
@@ -166,14 +174,16 @@ impl Entry {
             }
             // A failed current read is not confirmation of the previous list.
             let models = (runnable && !unavailable).then(|| cache.last.clone()).flatten();
-            // An added Claude account was signed in here. Resume that sign-in's probe
-            // if a restart or a failed attempt left it without a list. Never launch the
-            // user's Terminal account just because a client read the picker.
+            // Passive reads follow the default account's probe without starting it.
+            // Added accounts also resume an interrupted sign-in probe after restart.
+            let added = self.account.id != "default";
             let pending = self.account.kind == AgentKind::Claude
-                && self.account.id != "default"
-                && models.as_ref().is_some_and(|list| list.models.iter().any(|m| m.provisional));
-            if pending
-                && (refresh || cache.next_discovery.is_none_or(|at| Instant::now() >= at))
+                && models.as_ref().is_some_and(|list| {
+                    (added || refresh || list.state != Some(ModelsState::NotRead))
+                        && list.models.iter().any(|m| m.provisional)
+                });
+            if pending && added && !refresh
+                && cache.next_discovery.is_none_or(|at| Instant::now() >= at)
                 && let Ok(_gate) = self.admission()
             {
                 cache.next_discovery = Some(Instant::now() + Duration::from_secs(30));

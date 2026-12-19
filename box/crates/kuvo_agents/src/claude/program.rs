@@ -391,7 +391,7 @@ impl Program {
         )
     }
 
-    /// Each account keeps the list from its own sign-in or turn across restarts.
+    /// Each account keeps its own discovered models across restarts.
     pub fn catalog_file(&self) -> PathBuf {
         self.home
             .run()
