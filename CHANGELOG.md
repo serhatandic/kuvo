@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each computer’s Overview in Settings groups permission warnings together and puts Kuvo’s update status above Details. Sandbox billing notices now sit with the plan.
 - A Mac's Details in Settings now name the Kuvo it runs, instead of an old version from before the app updated (beta.12 on beta.67).
 - A bot can't be deleted while it's moving to another computer: Delete says “This bot is moving to <computer>. You can delete it once the move finishes.”, on every computer. A delete you made on another computer before the move started waits for the move to end, and is done on the computer that has the bot then.
 - A computer's Work Queue that's still starting no longer asks you to try again: the app retries by itself.

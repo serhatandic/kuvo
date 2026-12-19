@@ -76,7 +76,7 @@ fn only_this_mac_is_listed_with_a_way_to_add_a_machine(cx: &mut TestAppContext) 
     assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the Mac you’re on"));
     assert!(!shown(cx, "fact-system"), "Details is folded");
     // (Its Kuvo is the one installed, never an older app's version it once said: beta.12 on beta.67.)
-    assert_eq!(said(&page, cx, "computer-details").map(|(_, line)| line), Some(format!("macOS 15.1 · Kuvo {}", kuvo::stand_in::areas::HERE_KUVO)));
+    assert_eq!(said(&page, cx, "computer-version").map(|(title, _)| title), Some(format!("Kuvo {}", kuvo::stand_in::areas::HERE_KUVO)));
     click(cx, "computer-details");
     assert_eq!(said(&page, cx, "fact-system").map(|(_, value)| value).as_deref(), Some("macOS 15.1"));
     assert!(said(&page, cx, "fact-version").is_none() && said(&page, cx, "fact-kind").is_none());
@@ -84,6 +84,25 @@ fn only_this_mac_is_listed_with_a_way_to_add_a_machine(cx: &mut TestAppContext) 
     assert_eq!(said(&page, cx, "work-ses_limits").map(|(title, _)| title).as_deref(), Some("Plan limits"));
     click(cx, "work-ses_limits");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
+}
+
+#[gpui::test]
+fn overview_groups_the_update_with_details_after_running_here(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.setup_update(serde_json::json!({
+        "state": "up-to-date", "version": kuvo::stand_in::areas::HERE_KUVO, "away": [], "behind": []
+    }));
+    let (_, page, cx) = open(cx, stand_in);
+    let update = bounds(cx, "setup-update").unwrap();
+    assert!(bounds(cx, "work-ses_limits").unwrap().bottom() < update.top());
+    assert_eq!(update.bottom(), bounds(cx, "computer-details").unwrap().top());
+    assert_eq!(said(&page, cx, "computer-details").unwrap().1, "macOS 15.1");
+    assert!(!shown(cx, "computer-version"));
+    click(cx, "settings-computer-key_devbox");
+    assert!(!shown(cx, "setup-update"));
+    let version = bounds(cx, "computer-version").unwrap();
+    assert!(bounds(cx, "running-summary").unwrap().bottom() < version.top());
+    assert_eq!(version.bottom(), bounds(cx, "computer-details").unwrap().top());
 }
 
 /// A Linux server's box, asked from this computer: the stand-in, its own row a server's.

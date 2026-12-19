@@ -121,11 +121,13 @@ enum Tone {
 enum Item {
     Title { title: String, line: String, add: bool },
     Group(String),
-    /// Room at the page's top, where nothing else starts it.
+    /// Space before an untitled card or at the page's top.
     Top,
     /// The setup's one update, said once over all your computers: its title, its words, whether it's
     /// under way, and Update All where it's ready.
     Update { title: String, words: String, busy: bool, update_all: bool },
+    /// Installed version when there is no update message for the card.
+    Version(String),
     /// One of your computers in the list: a quiet tag after its name ("This Mac", a sandbox's plan),
     /// and how it stands at the right.
     Row { computer: Box<Computer>, tag: Option<String>, status: Status, first: bool, last: bool, line: Option<crate::stale::Line> },
@@ -549,6 +551,7 @@ impl ComputersView {
             Item::Work { key: at, title, line, .. } if at == key => Some((title.clone(), line.clone())),
             Item::Head { line, .. } if key == "computer-head-line" => Some((line.clone(), String::new())),
             Item::Update { title, words, .. } if key == "setup-update" => Some((title.clone(), words.clone())),
+            Item::Version(title) if key == "computer-version" => Some((title.clone(), String::new())),
             Item::Plan { title, words, .. } if key == "sandbox-plan" => Some((title.clone(), words.clone())),
             Item::Offer { words } if key == "sandbox-offer" => Some((words.clone(), String::new())),
             Item::Row { computer, tag, status, .. } if key == format!("computers-row-{}", computer.key) => Some((tag.clone().unwrap_or_default(), format!("{status:?}"))),
@@ -1134,11 +1137,11 @@ impl ComputersView {
         items
     }
 
-    /// What's about all your computers, said on the window's own computer's Overview: the setup's
-    /// one update, what this box did with a machine no longer listed, what the box said of a
+    /// Notices about all your computers on the window's own computer's Overview:
+    /// what this box did with a machine no longer listed, what the box said of a
     /// removal just asked, and where the main computer can't do its part.
     fn setup_items(&self) -> Vec<Item> {
-        let mut items: Vec<Item> = self.update_item().into_iter().collect();
+        let mut items = Vec::new();
         if let (Reading::Ready(adding), Reading::Ready(computers)) = (&self.adding, &self.computers) {
             let gone = adding.tries.iter().filter(|tried| tried.kind != "add" && !tried.under_way() && !computers.iter().any(|computer| !computer.here && Self::about(tried, computer)));
             items.extend(gone.map(|tried| Item::Try(Box::new(tried.clone()))));
@@ -1343,6 +1346,10 @@ impl ComputersView {
         if let Some(line) = stale.clone() {
             items.push(Item::Stale { key: computer.key.clone(), line });
         }
+        // Only this computer shows the setup-wide update. Other computers have their own
+        // update messages. Keep both kinds with Details, below work and any plan.
+        let setup = if self.shown == Shown::This { self.update_item() } else { None };
+        let mut status: Vec<Item> = setup.into_iter().collect();
         let behind = self.behind(&computer) && computer.reach != "away";
         // One card for how it stands: what this box is doing with it over SSH now (set up again,
         // updated, uninstalled), with how far it's got; else its update in the box's words, with
@@ -1357,16 +1364,20 @@ impl ComputersView {
             if let Some(Item::Notice { action: Some(action), .. }) = &notice {
                 card_row = Some(action.row);
             }
-            items.extend(notice.filter(|_| !(behind && !updating)));
+            if let Some(notice) = notice.filter(|_| !behind || updating) {
+                if matches!(&notice, Item::Notice { key, .. } if matches!(key.as_str(), "notice-update" | "notice-older" | "notice-behind")) {
+                    status.push(notice);
+                } else {
+                    items.push(notice);
+                }
+            }
         } else if let Some(last) = tries.into_iter().next() {
             items.push(Item::Try(Box::new(last)));
         }
         // Behind: said plainly, with how its update stands and Try Again where the box offers it.
         if behind && !updating {
-            items.push(self.behind_notice(&computer));
+            status.push(self.behind_notice(&computer));
         }
-        items.extend(self.sandbox_notice(&computer));
-        items.extend(self.ended_item(&computer));
         if let Some((on, problem)) = &self.problem
             && *on == self.shown
         {
@@ -1413,19 +1424,34 @@ impl ComputersView {
             };
             items.push(Item::Summary { words, busy: working > 0, open: computer.here && working > 0, last: true });
         }
-        // A rented sandbox's plan.
-        if let Some(plan) = self.plan_item(&computer) {
+        // Keep a sandbox's billing warning with its plan. An ended plan has its own
+        // export and resubscribe actions in place of the renewal row.
+        let warning = self.sandbox_notice(&computer);
+        let plan = self.ended_item(&computer).or_else(|| self.plan_item(&computer));
+        if warning.is_some() || plan.is_some() {
             items.push(Item::Group("Plan".into()));
-            items.push(plan);
+            items.extend(warning);
+            items.extend(plan);
         }
         // Its settings, kept on it (not yet where it's a sandbox still being made), and Details.
         let key = if computer.here { String::new() } else { computer.key.clone() };
-        items.push(Item::Top);
         if !computer.key.starts_with("sandbox:") {
             items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
         }
+        items.push(Item::Top);
+        // Without an update report we can name the installed version, but can't say
+        // it's current. Keep it in Details when the update is about another version.
+        let mut version = computer.kuvo_version().map(|version| format!("Kuvo {version}"));
+        if status.is_empty() {
+            items.extend(version.take().map(Item::Version));
+        } else if matches!(status.first(), Some(Item::Update { .. }))
+            && self.setup_update.as_ref().is_some_and(|update| update.state == "up-to-date" && update.version.as_deref() == computer.kuvo_version())
+        {
+            version = None;
+        }
+        items.extend(status);
         let facts = self.details_facts(&computer, cx);
-        let line = facts.iter().filter(|(key, ..)| matches!(*key, "fact-system" | "fact-region" | "fact-size")).map(|(_, _, value)| value.clone()).chain(computer.kuvo_version().map(|version| format!("Kuvo {version}"))).collect::<Vec<_>>().join(" · ");
+        let line = facts.iter().filter(|(key, ..)| matches!(*key, "fact-system" | "fact-region" | "fact-size")).map(|(_, _, value)| value.clone()).chain(version).collect::<Vec<_>>().join(" · ");
         items.push(Item::Details { open: self.details, line });
         if self.details {
             let count = facts.len();
@@ -1824,6 +1850,16 @@ impl ComputersView {
     fn item_body(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
+        let overview = matches!(self.shown, Shown::This | Shown::Computer(_));
+        // A header or space separates Overview cards. Adjacent notices share their edges
+        // with one another and the plan or Details row that follows.
+        let continues = |item: &Item| matches!(item,
+            Item::Notice { .. } | Item::Update { .. } | Item::Version(_) |
+            Item::Plan { .. } | Item::Ended { .. } | Item::Details { .. }
+        );
+        let previous = ix.checked_sub(1).and_then(|i| self.items.get(i));
+        let first = !previous.is_some_and(continues);
+        let last = !self.items.get(ix + 1).is_some_and(continues);
         match item {
             Item::Title { title, line, add } => div()
                 .debug_selector(|| "computers-title".into())
@@ -1836,15 +1872,32 @@ impl ComputersView {
                 .when(add, |d| d.child(div().flex_none().child(Button::new("computers-add", "Add a Computer…").icon(IconName::Plus).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("add".into()))))))))
                 .into_any_element(),
             Item::Group(label) => ListHeader::new(("computers-group", ix), label).selector(format!("computers-group-{ix}")).into_any_element(),
-            Item::Top => div().h(space::S8).into_any_element(),
+            Item::Top => div().h(if overview { space::S6 } else { space::S8 }).into_any_element(),
+            Item::Version(title) => ListRow::new("computer-version", title)
+                .status_mark(Icon::new(IconName::Info).size(IconSize::Nav).color(c.icon))
+                .in_card(true, false)
+                .into_any_element(),
             Item::Update { title, words, busy, update_all } => {
                 let pressed = self.busy.contains_key(&(String::new(), What::UpdateAll.row()));
                 let button = update_all.then(|| {
                     let act = Manage { what: What::UpdateAll, key: String::new(), confirm: None, does: None };
                     div().debug_selector(|| "update-all".into()).flex_none().child(
-                        Button::new("update-all", if pressed { "Updating…" } else { "Update All" }).primary().disabled(pressed).loading(pressed).on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
+                        Button::new("update-all", if pressed { "Updating…" } else { "Update All" })
+                            .when(overview, |b| b.size(ButtonSize::Row)).primary().disabled(pressed).loading(pressed).on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
                     )
                 });
+                if overview {
+                    let row = ListRow::new("setup-update", title).wrap_title().description(words).in_card(first, last);
+                    let row = match self.setup_update.as_ref() {
+                        Some(update) if update.state == "up-to-date" && update.behind.is_empty() =>
+                            row.status_mark(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success)),
+                        Some(update) if update.state == "needs-attention" => row.status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning)),
+                        _ if update_all => row.status_mark(Icon::new(IconName::Download).size(IconSize::Nav).color(c.icon)),
+                        _ if busy => row.status_mark(spinner("setup-update-spin", IconSize::Nav, c.text_muted)),
+                        _ => row.status_mark(Icon::new(IconName::Info).size(IconSize::Nav).color(c.icon)),
+                    };
+                    return row.when_some(button, |row, button| row.end_slot(button)).into_any_element();
+                }
                 div()
                     .debug_selector(|| "setup-update".into())
                     .pt(space::S8)
@@ -1889,6 +1942,7 @@ impl ComputersView {
                     let id = SharedString::from(format!("{key}-button"));
                     let busy = action.busy.is_some();
                     let button = Button::new(id, action.busy.clone().unwrap_or(action.label)).size(ButtonSize::Small);
+                    let button = if overview { button.outlined().size(ButtonSize::Row) } else { button };
                     let button = match action.act {
                         Ok(act) if !busy => button.on_click(cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx))),
                         Ok(_) => button.disabled(true).loading(true),
@@ -1897,6 +1951,22 @@ impl ComputersView {
                     let selector = format!("{key}-action");
                     div().debug_selector(move || selector).flex_none().child(button)
                 });
+                if overview {
+                    let row = ListRow::new(SharedString::from(key.clone()), title)
+                        .wrap_title().description(words).in_card(first, last)
+                        .when_some(button, |row, button| row.end_slot(button));
+                    let row = match tone {
+                        _ if plain => row,
+                        Tone::Attention => row.status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning)),
+                        Tone::Info => row.status_mark(Icon::new(IconName::Info).size(IconSize::Nav).color(c.icon)),
+                        Tone::Waiting => row.status_mark(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)),
+                        Tone::Busy => row.status_mark(spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted)),
+                    };
+                    if first && !matches!(previous, Some(Item::Top | Item::Group(_))) {
+                        return div().pt(space::S4).child(row).into_any_element();
+                    }
+                    return row.into_any_element();
+                }
                 let drawn: AnyElement = if plain {
                     let title_selector = format!("{key}-title");
                     Card::new()
@@ -1947,7 +2017,7 @@ impl ComputersView {
                 ListRow::new(SharedString::from(key.clone()), title)
                     .selector(key)
                     .in_card(first, last)
-                    .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(mark))
+                    .status_mark(mark)
                     .description(line)
                     .when(!waiting, |row| row.opens(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Open(session.clone())))))
                     .into_any_element()
@@ -2015,18 +2085,19 @@ impl ComputersView {
             Item::Summary { words, busy, open, last } => ListRow::new("running-summary", words)
                 .selector("running-summary")
                 .in_card(true, last)
-                .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(kuvo_ui::StatusDot::new(if busy { c.success } else { c.text_faint }).size(kuvo_ui::DotSize::Medium)))
+                .status_mark(kuvo_ui::StatusDot::new(if busy { c.success } else { c.text_faint }).size(kuvo_ui::DotSize::Medium))
                 .when(open, |row| row.end_slot(div().debug_selector(|| "at-work-show".into()).child(Button::new("at-work-show", "Show in Sessions").outlined().size(ButtonSize::Row).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Sessions))))))
                 .into_any_element(),
             Item::Plan { title, words, change } => ListRow::new("sandbox-plan", title)
                 .selector("sandbox-plan")
-                .in_card(true, true)
+                .wrap_title()
+                .in_card(first, true)
                 .description(words)
                 .when_some(change, |row, subscription| {
                     row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").outlined().size(ButtonSize::Row).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
                 })
                 .into_any_element(),
-            Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, cx),
+            Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, first, cx),
             // Manage: a row for each, its button at the end; those that take it away last, apart.
             Item::Foot(quiet) => {
                 let (removing, kept): (Vec<Quiet>, Vec<Quiet>) = quiet.into_iter().partition(|quiet| quiet.removes);
@@ -2070,7 +2141,7 @@ impl ComputersView {
                 ListRow::new("computer-details", "Details")
                     .selector("computer-details")
                     .when(!line.is_empty(), |row| row.description(line))
-                    .in_card(true, !open)
+                    .in_card(first, !open)
                     .end_slot(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.details = !this.details;

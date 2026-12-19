@@ -532,6 +532,22 @@ fn sandbox_saying(said: serde_json::Value, row: serde_json::Value, state: &'stat
     vec![Sandbox::new("Sandbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, row)]
 }
 
+#[gpui::test]
+fn overview_groups_a_failed_renewal_with_the_plan(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rentals = sandbox_saying(serde_json::json!({}), serde_json::json!({}), "renewal_failed");
+    stand_in.cloud(Cloud::signed_in(rentals, Licence::Included));
+    let (_, _, cx) = open(cx, stand_in);
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_Sandbox");
+    let warning = bounds(cx, "notice-sandbox-renewal_failed").unwrap();
+    let plan = bounds(cx, "sandbox-plan").unwrap();
+    assert!(bounds(cx, "running-summary").unwrap().bottom() < warning.top());
+    assert_eq!(warning.bottom(), plan.top());
+    assert!(plan.bottom() < bounds(cx, "computer-details").unwrap().top());
+    assert!(shown(cx, "notice-sandbox-renewal_failed-action") && shown(cx, "sandbox-change-plan"));
+}
+
 /// A granted plan draws no button whose only behaviour is an error: no Change Plan, only its one
 /// plain line. It's cancelled as a paid one is, from its page.
 #[gpui::test]

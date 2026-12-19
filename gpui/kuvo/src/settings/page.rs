@@ -165,13 +165,27 @@ impl SettingsView {
                 if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
             }
             Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
-            Item::Permission { key, effect, fix, button } => {
-                let open = Button::new(SharedString::from(format!("{key}-action")), button.label).primary().size(ButtonSize::Small);
-                let open = match button.act {
-                    Some(act) => open.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
-                    None => open.disabled(true),
-                };
-                div().pt(space::S3).child(kuvo_ui::Notice::inline(key, kuvo_ui::Tone::Warning, effect).detail(fix).callout().trailing(open)).into_any_element()
+            Item::Permissions(warnings) => {
+                let count = warnings.len();
+                div().flex().flex_col()
+                    .child(ListHeader::new("overview-permissions", "Permissions").selector("overview-permissions"))
+                    .children(warnings.into_iter().enumerate().map(|(ix, warning)| {
+                        let button = warning.button;
+                        let open = Button::new(SharedString::from(format!("{}-action", warning.key)), button.label)
+                            .outlined().size(ButtonSize::Row);
+                        let open = match button.act {
+                            Some(act) => open.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
+                            None => open.disabled(true),
+                        };
+                        ListRow::new(SharedString::from(warning.key.clone()), warning.effect)
+                            .selector(warning.key)
+                            .wrap_title()
+                            .description(warning.fix)
+                            .status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
+                            .end_slot(open)
+                            .in_card(ix == 0, ix + 1 == count)
+                    }))
+                    .into_any_element()
             }
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
