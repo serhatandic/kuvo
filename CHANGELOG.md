@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
+- Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.
+
 - Send Feedback in Help now opens a private form and keeps your draft until you send it. Report an Issue on GitHub opens a public issue separately.
 - Sessions a bot or another session starts stay quiet unless they need your answer. Once you open one or write in it, new replies get the usual unread dot.
 - On Windows and Linux, open the menu above the sidebar with Alt or F10. It leaves the conversation visible and includes Settings, Check for Updates, Help and Quit. Linux window buttons follow your desktop’s layout.

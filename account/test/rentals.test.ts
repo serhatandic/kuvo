@@ -9,7 +9,7 @@ import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, de
 
 useService({}, true);
 
-it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and expires", async () => {
+it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and expires", async t => {
   await setCapacity(4);
   const token = await signIn("renter@example.com");
   const { sandboxId, subscriptionId } = await buy(token, "pro");
@@ -40,8 +40,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   const key = diffieHellman({ privateKey: guest.privateKey, publicKey: brokerKey }).toString("hex");
   let nonce = 0;
   let demandRevision = 0;
-  const heartbeat = async (drained: boolean, revision = 0, deadline: number | null = null) => {
-    const at = clock.now();
+  const heartbeat = async (drained: boolean, revision = 0, deadline: number | null = null, at = clock.now()) => {
     nonce++;
     const proof = createHmac("sha256", key).update(JSON.stringify(["rental-heartbeat-v1", sandboxId, nonce, at, revision, deadline, drained, true, demandRevision])).digest("hex");
     const answer = await call("POST", `${path}/heartbeat`, { body: { nonce, at, revision, deadline, drained, joined: true, demandRevision, proof } });
@@ -49,7 +48,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
     demandRevision = answer.json.demandRevision;
     return answer.json;
   };
+  const log = t.mock.method(console, "error", () => {});
   const first = await heartbeat(false);
+  await heartbeat(true);
   assert.equal(first.invitation, "opaque-encrypted-invitation");
   assert.equal(first.idleSleepSeconds, 3600, "boat's machines sleep after an idle hour");
   assert.equal((await subscription()).state, "starting");
@@ -62,6 +63,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal((await subscription()).computerKey, computerKey);
   assert.equal("lifecycle" in await subscription(), false);
   assert.equal(machine.ttlSeconds, 7200);
+  await heartbeat(true, 0, null, clock.now() - 30_001);
+  demandRevision++;
+  await heartbeat(true);
   // A wake received in the middle of the stop must not reopen the still-running guest.
   const stopGate=boat().pauseNextStop();
   await heartbeat(true);
@@ -106,14 +110,21 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   await heartbeat(false, 2, null);
   await heartbeat(false, 2, null); // acknowledge the newly authorized scheduled wake generation
   clock.advance(15 * MINUTE);
-  await heartbeat(true, 2, null);
+  await heartbeat(true, 1);
+  await heartbeat(true, 3, clock.now() + 2 * MINUTE);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    "membership unconfirmed", "clock skew", "demand revision mismatch", "work not authorized", "work not authorized",
+    "demand pending", "stale deadline revision", "deadline due soon",
+  ].map(reason => [`Rental ${sandboxId} refused drained heartbeat (${reason})`]));
+  log.mock.restore();
+  await heartbeat(true, 4, null);
   await minuteJob();
   await minuteJob();
   assert.equal(machine.state, "archived");
   clock.advance(7 * DAY);
   await minuteJob();
   assert.equal(machine.state, "ready");
-  assert.equal((await heartbeat(false, 2, null)).mayWork,false,"retention-only boot must stay fenced");
+  assert.equal((await heartbeat(false, 4, null)).mayWork,false,"retention-only boot must stay fenced");
   await minuteJob();
   assert.equal(machine.state, "archived");
   await minuteJob();

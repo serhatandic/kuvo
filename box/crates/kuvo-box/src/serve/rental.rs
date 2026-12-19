@@ -327,6 +327,7 @@ pub(super) fn start(
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last = None;
         let mut was_drained = false;
+        let mut last_reason = None;
         let mut revoked = false;
         let mut last_handover = None;
         let mut said_main = None;
@@ -379,19 +380,28 @@ pub(super) fn start(
             let ending = gate.blocked() == Some(Blocked::Unpaid)
                 || ends_at.is_some_and(|at| at <= (wakes::now() as u64 + HAND_BACK_BEFORE.as_secs()) * 1000);
             let near = deadline.is_some_and(|at| at <= (wakes::now() as u64 + 120) * 1000);
-            let busy = near || terminals.has_live() || !engine.running_sessions().is_empty()
-                || engine.rental_delivery_pending().await || match &runs {
-                    Some(runs) => tokio::time::timeout(Duration::from_secs(3), runs.rental_busy()).await.map_or(true, |v| v.unwrap_or(true)),
-                    None => true,
-                };
+            let mut busy = if near { Some("wake or watch due soon") }
+            else if terminals.has_live() { Some("running terminal") }
+            else if !engine.running_sessions().is_empty() { Some("running agent turn") }
+            else if engine.rental_delivery_pending().await { Some("message delivery pending or unreadable") }
+            else if let Some(runs) = &runs {
+                match tokio::time::timeout(Duration::from_secs(3), runs.rental_busy()).await {
+                    Ok(Ok(false)) => None,
+                    Ok(Ok(true)) => Some("agent work, command or queued input"),
+                    Ok(Err(_)) => Some("agent state unreadable"),
+                    Err(_) => Some("agent check timed out"),
+                }
+            } else { Some("agent service unavailable") };
             let again = Duration::from_secs(if ending { 10 } else { 60 });
-            if main && (!busy || ending) && last_handover.is_none_or(|at: std::time::Instant| at.elapsed() >= again) {
+            if main && (busy.is_none() || ending) && last_handover.is_none_or(|at: std::time::Instant| at.elapsed() >= again) {
                 last_handover = Some(std::time::Instant::now());
                 let _ = setup.rental_handover(&peers).await;
             }
             // (And awake until its broker has heard that it's no longer main, once it has handed main
             // over: a sandbox asleep that last said it's main is kept past its plan.)
-            let busy = busy || main && successor || said_main.is_some_and(|said| said != main);
+            if main && successor || said_main.is_some_and(|said| said != main) {
+                busy.get_or_insert("main handover");
+            }
             #[cfg(debug_assertions)]
             let census = {
                 if let Some(idle) = fixture_idle { gate.set_idle(Some(idle)); }
@@ -399,16 +409,22 @@ pub(super) fn start(
             };
             #[cfg(not(debug_assertions))]
             let census = true;
-            let busy = busy || census && {
+            if busy.is_none() && census {
                 let home = updates.as_ref().map(crate::updates::RentalWake::home);
-                tokio::task::spawn_blocking(move || {
+                busy = match tokio::task::spawn_blocking(move || {
                     let updater = home.as_ref().and_then(kuvo_keeper::rental_updater);
                     kuvo_os::rental::service_has_other_processes(updater)
-                }).await.unwrap_or(true)
-            };
-            let drained = gate.drain(busy, |overdue| {
+                }).await {
+                    Ok(Ok(false)) => None,
+                    Ok(Ok(true)) => Some("running service process"),
+                    Ok(Err(reason)) => Some(reason),
+                    Err(_) => Some("process check failed"),
+                };
+            }
+            let decision = gate.drain(busy, |overdue| {
                 updates.as_mut().is_none_or(|worker| worker.can_sleep(overdue))
             });
+            let drained = decision.is_ok();
             if gate.blocked() == Some(Blocked::Unpaid) && !revoked {
                 revoked = true;
                 terminals.stop_all();
@@ -430,6 +446,12 @@ pub(super) fn start(
             }
             let started = std::time::Instant::now();
             if let Some(answer) = guest.heartbeat(&mut state, deadline, accepted.clone(), drained, Some(gate.demand_generation()), main).await {
+                // Fixed reasons only. No request paths, process arguments or heartbeat contents.
+                if drained != was_drained || last_reason != decision.err() {
+                    let reason = decision.err().unwrap_or("idle window complete");
+                    eprintln!("Rental heartbeat drained={drained} ({reason})");
+                    last_reason = decision.err();
+                }
                 // A drained guest whose lease lapsed reports Unpaid until the
                 // next grant. It must release the same standby locks on wake.
                 let was_blocked = gate.blocked().is_some();

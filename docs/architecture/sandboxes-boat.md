@@ -13,10 +13,13 @@ with its plan (“Getting ready…” until joined). The service owns provider s
 account ownership to exclude rentals: the eligible non-rental peer holds the account
 bearer, with existing safe handover rules.
 
-**Sleep and work.** Idle means 15 continuous minutes without a running turn, queued
+**Sleep and work.** The broker sets the idle window (60 minutes on boat). Idle means
+that whole time without a running turn, queued
 ready work, agent-started command or background job (including detached processes),
-open terminal, active user view or wake/check due within two minutes. Passive lists
-don't count; view leases expire after 60 seconds. The box tracks jobs until exit,
+open terminal, active user view or wake/check due within two minutes. Passive lists,
+including Work Queue copies and list subscriptions, leave the clock alone. An internal
+read can delay a stop until it finishes. Live conversation views hold a renewable
+lease. The box tracks jobs until exit,
 drains and flushes state and fences new work before normal snapshot stop. The service
 serializes stops and starts: new demand cancels an ongoing stop or resumes afterward.
 Hand over the main lease before stopping if a peer is available; rentals aren't

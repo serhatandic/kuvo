@@ -682,17 +682,30 @@ impl hyper::body::Body for RentalBody {
     fn size_hint(&self) -> hyper::body::SizeHint { self.body.size_hint() }
 }
 
-// Lists and health checks must not keep a rented computer awake. Unknown operations are
-// conservatively work; editing, live conversation/file reads and terminals all take a permit.
+// The line dispatches each topic separately and keeps its response open. A list
+// topic that takes a permit here keeps it as long as the client stays connected.
+// Unknown operations, editing, live conversation/file reads and terminals take a permit.
 fn rental_passive(request: &DispatchRequest) -> bool {
     let Some(canonical) = path::canonical(&request.path) else { return false; };
-    let path = canonical.split('?').next().unwrap_or_default();
+    let (path, query) = canonical.split_once('?').unwrap_or((&canonical, ""));
     if request.method == Method::POST && path == "kuvo/line/watch" { return true; }
     if !matches!(request.method, Method::GET | Method::HEAD) { return false; }
     if path.starts_with("kuvo/setup/") { return true; }
+    if matches!(path, "kuvo/work-queue" | "kuvo/work-queue/events") {
+        // Only a glance uses the saved copy. A full view can run the GitHub CLI.
+        // As in the queue's Query::read, the first value wins.
+        return form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == "glance")
+            .is_some_and(|(_, value)| value == "1");
+    }
     matches!(path,
         "kuvo/info" | "kuvo/setup" | "kuvo/computers" | "kuvo/sessions/list" |
         "kuvo/line" | "kuvo/computers/events" | "kuvo/sessions/list/events" |
+        "kuvo/work/events" |
+        "kuvo/work/background" | "kuvo/work/background/events" | "kuvo/work/oversight" | "kuvo/work/oversight/events" |
+        "kuvo/work/asks" | "kuvo/work/asks/events" | "kuvo/groups" | "kuvo/groups/events" | "kuvo/waiting" | "kuvo/waiting/events" |
+        "kuvo/asks" | "kuvo/asks/events" | "kuvo/wakes" | "kuvo/wakes/events" |
+        "kuvo/box/at-work" | "kuvo/box/at-work/events" |
         "kuvo/sessions/glance/events" | "kuvo/sessions/queues/events" | "kuvo/sessions/page" |
         "kuvo/projects" | "kuvo/bots" | "kuvo/bots/events" | "api/session" | "kuvo/agents/api/session" | "kuvo/notices" |
         "kuvo/notices/events" | "kuvo/events" | "kuvo/account/me" | "kuvo/account/subscriptions")
