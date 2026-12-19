@@ -336,16 +336,27 @@ test("a computer deletes its own bot whatever another says of a move to or from 
   await deleted(ask, "bot_arrived1", lab.home);
 });
 
-// A delete held for a bot's computer, when the bot comes to the computer holding it: done there.
+// A delete held for a bot's computer, when the bot moves to the computer holding it: kept while
+// it's on its way (its old computer, with it gone, says it isn't there), then done where it is.
 test("a delete held for a bot is done where it is once its move there is over", { timeout: 180000 }, async t => {
   const { studio, lab, labBox, ask } = await heldPair(t);
   const deleting = await ask("DELETE", "kuvo/bots/bot_far1");
   assert.equal(deleting.status, 202, deleting.text);
   await labBox.stop();
-  // Its move to Lab over, it's in Lab's bots and no longer in Studio's.
-  fs.cpSync(path.join(studio.home, "bots", "bot_far1"), path.join(lab.home, "bots", "bot_far1"), { recursive: true });
+  // Its move to Lab placed it in Lab's bots, still held by the move, and it's gone from Studio's.
+  const placed = path.join(lab.home, "bots", "bot_far1");
+  fs.cpSync(path.join(studio.home, "bots", "bot_far1"), placed, { recursive: true });
+  write(path.join(placed, "paused"), "moving:mov_toLab");
   fs.rmSync(path.join(studio.home, "bots", "bot_far1"), { recursive: true });
   const again = asApp(lab.connect(await lab.start().ready()));
-  await until(() => !fs.existsSync(path.join(lab.home, "bots", "bot_far1")), "Lab never deleted the bot it held a delete for.", 60000, 500);
+  await studio.start().ready();
+  // (Studio would answer that it isn't there, once asked.)
+  const asked = path.join(studio.home, "run", "bots-held-taken.json");
+  await until(() => fs.existsSync(asked), "", 12000, 200).catch(() => {});
+  assert.deepEqual((await listed(again)).held.map(each => each.bot), ["bot_far1"], "the delete is kept while the bot is on its way here");
+  assert.ok(fs.existsSync(path.join(placed, "bot.json")));
+  // The move over here, the delete is done here.
+  fs.unlinkSync(path.join(placed, "paused"));
+  await until(() => !fs.existsSync(placed), "Lab never deleted the bot it held a delete for.", 60000, 500);
   await until(async () => !(await listed(again)).held?.length, "Lab still held the delete.", 30000, 500);
 });

@@ -772,6 +772,12 @@ impl Bots {
         Some(kuvo_protocol::bot_words::deleting_while_moving(&computer))
     }
 
+    /// Whether a move this computer takes part in has `bot` now: on its way here, or away.
+    fn moving_here(&self, bot: &str) -> bool {
+        kuvo_peers::moves::bot_moving_here(&self.inner.run, bot).is_some()
+            || BotHere::read_any(&self.inner.bots, bot).is_some_and(|here| here.moving())
+    }
+
     /// Whether a change to `bot` is held for another of your computers rather than made here: one
     /// that isn't here, or whose settings another keeps.
     pub(super) fn lives_elsewhere(&self, bot: &str) -> bool {
@@ -906,6 +912,11 @@ impl Bots {
                         sooner(&mut next, Duration::from_millis(AGAIN_AFTER as u64));
                     }
                 }
+                continue;
+            }
+            // (On its way here: it's deleted here once it's arrived, not sent to the one it left.)
+            if held.deletes() && self.moving_here(&held.bot) {
+                sooner(&mut next, Duration::from_millis(SCOPED_AGAIN_AFTER as u64));
                 continue;
             }
             let lists = |key: &str| {
@@ -1154,6 +1165,15 @@ impl Bots {
         let state = self.state();
         let changed;
         if status == 409 || status >= 500 {
+            state
+                .sent
+                .lock()
+                .expect("sent")
+                .insert(bot.into(), (held.id, Instant::now()));
+            return;
+        }
+        // (Not there because it's come here, or is on its way: it's deleted here.)
+        if status == 404 && held.deletes() && (self.inner.bots.join(bot).exists() || self.moving_here(bot)) {
             state
                 .sent
                 .lock()
