@@ -377,6 +377,14 @@ fn tabs(cx: &App) -> impl IntoElement {
             )
             .into_any_element(),
         line()
+            .child(label("Tab preview", cx))
+            .child(div().w(px(160.)).child(
+                kuvo_ui::tabs::tab_preview("g-new-tab", cx)
+                    .flex().items_center().justify_center()
+                    .child(kuvo_ui::Icon::new(IconName::Plus).size(IconSize::Rail).color(c.icon_on)),
+            ))
+            .into_any_element(),
+        line()
             .child(label("Scroll fades", cx))
             .child(faded(ScrollFade::bottom(c.sunken), c.sunken, true))
             .child(faded(ScrollFade::right(c.card), c.card, false))

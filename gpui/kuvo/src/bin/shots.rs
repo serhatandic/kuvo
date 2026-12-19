@@ -827,6 +827,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-tabs", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-new", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-passkey", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     // Your own password prompts, under the address bar (#966).
     Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
@@ -6499,6 +6501,9 @@ fn main() -> anyhow::Result<()> {
             "bot-waiting" => stand_in.refuse_bot_edit("bot_scout", "studio-mini", "studio-mini has no personality “Ship’s Cook”."),
             _ if screen.slug.starts_with("panel-browser") => {
                 stand_in.set_elsewhere(true);
+                if matches!(screen.slug, "panel-browser-tabs" | "panel-browser-new") {
+                    stand_in.browser_overview();
+                }
                 if screen.slug == "panel-browser-passkey" {
                     let card = kuvo_protocol::browser::passkey_card(&serde_json::json!({
                         "id":"browser_fixture", "session":"ses_signup", "host":"http://localhost",
@@ -7305,7 +7310,29 @@ fn main() -> anyhow::Result<()> {
                     read_again(&mut cx)?;
                 }
             }
-            if screen.slug.starts_with("panel-browser") {
+            if screen.slug == "panel-browser-tabs" {
+                use base64::Engine as _;
+                let page = image::load_from_memory(&side_chat_png(false))?.to_rgb8();
+                let mut jpeg = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&page)?;
+                shell.browser_says("Kuvo.preview", serde_json::json!({
+                    "targetId":"P", "url":"http://localhost:3000/signup",
+                    "data":base64::engine::general_purpose::STANDARD.encode(jpeg)
+                }));
+                cx.run_until_parked();
+            } else if screen.slug == "panel-browser-new" {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let browser = workspace.read(cx).panel().read(cx).browser().expect("the browser");
+                    browser.update(cx, |view, cx| view.new_tab(window, cx));
+                })?;
+                let created = shell.browser_sent_of("Kuvo.newPanelTab");
+                shell.browser_pages(serde_json::json!({"active":"N","pages":[
+                    {"targetId":"P","url":"http://localhost:3000/signup"},
+                    {"targetId":"N","panelTab":created[0]["tab"],"url":"about:blank"}
+                ]}));
+                cx.run_until_parked();
+            } else if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
                 let picture = image::RgbImage::from_pixel(960, 1200, image::Rgb([250, 250, 250]));
                 let mut jpeg = Vec::new();

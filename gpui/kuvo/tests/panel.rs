@@ -1778,6 +1778,75 @@ fn a_wide_table_reports_its_preview_limit_but_not_when_full_source_is_visible(cx
 }
 
 #[gpui::test]
+fn browser_plus_opens_a_blank_tab_ready_to_type_without_a_thumbnail(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    let inbox = page_at("P", "one", "https://example.test/", "Inbox");
+    stand_in.browser_pages(json!({"active":"P","pages":[inbox]}));
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Browser(0), cx));
+    cx.run_until_parked();
+    let plus = bounds(cx, "browser-new-tab").expect("a + after the last preview");
+    let preview = bounds(cx, "browser-preview-P").expect("the existing page");
+    assert_eq!(plus.size, preview.size);
+    assert_eq!(plus.left(), preview.left());
+    assert!(plus.top() >= bounds(cx, "caption-P").unwrap().bottom());
+    click(cx, "browser-new-tab");
+    let created = stand_in.browser_sent_of("Kuvo.newPanelTab");
+    assert_eq!(created.len(), 1, "the + creates a browser tab directly");
+    let tab = created[0]["tab"].as_str().unwrap();
+    let browser = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser().unwrap());
+    let address = browser.read_with(cx, |view, _| view.address().clone());
+    for ready in [false, true] {
+        if ready {
+            stand_in.browser_pages(json!({"active":"N","pages":[inbox, blank_page("N", Some(tab))]}));
+            cx.run_until_parked();
+            assert_eq!(browser.read_with(cx, |view, _| view.page().unwrap().target_id.clone()), "N");
+        }
+        assert!(bounds(cx, "browser-bar").is_some());
+        assert!(bounds(cx, "browser-overview").is_none());
+        assert!(bounds(cx, "browser-tab-N").is_none());
+        assert!(cx.update(|window, cx| address.focus_handle(cx).is_focused(window)));
+        assert!(address.read_with(cx, |field, _| field.text().is_empty()));
+    }
+    cx.simulate_input("example.test/new");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = stand_in.browser_sent_of("Kuvo.go");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["targetId"], "N");
+    assert_eq!(sent[0]["input"], "example.test/new");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.newPanelTab").len(), 1);
+}
+
+#[gpui::test]
+fn browser_plus_keeps_an_early_search_for_its_own_tab(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.browser_overview();
+    let placeholder = json!({"targetId":"P","url":"about:blank","placeholder":true});
+    stand_in.browser_pages(json!({"active":"P","pages":[placeholder]}));
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Browser(0), cx));
+    cx.run_until_parked();
+    click(cx, "browser-new-tab");
+    cx.simulate_input("weather tomorrow");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    let created = stand_in.browser_sent_of("Kuvo.newPanelTab");
+    assert_eq!(created.len(), 1);
+    let tab = created[0]["tab"].as_str().unwrap();
+    stand_in.browser_pages(json!({"active":"P","pages":[placeholder, blank_page("N", Some(tab))]}));
+    cx.run_until_parked();
+    let sent = stand_in.browser_sent_of("Kuvo.go");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["targetId"], "N");
+    assert_eq!(sent[0]["input"], "weather tomorrow");
+}
+
+#[gpui::test]
 fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);

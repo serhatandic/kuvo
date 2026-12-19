@@ -11,7 +11,30 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::theme::{ActiveTheme, StyledType, TypeSize, space};
+use crate::theme::{ActiveTheme, StyledType, TypeSize, radius, space};
+
+/// A tab shown by its page preview. The last tile can hold an action instead.
+pub fn tab_preview(id: impl Into<SharedString>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    let c = &cx.theme().colors;
+    let (hover, focus) = (c.border_strong, c.accent);
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .relative()
+        .w_full()
+        .aspect_ratio(1.6)
+        .flex_none()
+        .overflow_hidden()
+        .rounded(radius::SMALL)
+        .bg(c.sunken)
+        .border_1()
+        .border_color(c.border)
+        .cursor_pointer()
+        .hover(move |s| s.border_color(hover))
+        .focus_visible(move |s| s.border_color(focus))
+}
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 

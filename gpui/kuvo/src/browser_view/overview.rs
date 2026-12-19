@@ -2,7 +2,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{Image, ImageFormat, ObjectFit, StyledImage as _};
 use kuvo_box::browser_view::overview as words;
-use kuvo_ui::{Button, ButtonSize, CouldntLoad, LoadingLabel, menu::ContextMenuArea};
+use kuvo_ui::{Button, ButtonSize, CouldntLoad, LoadingLabel, menu::ContextMenuArea, tabs::tab_preview};
 
 #[derive(Clone)]
 pub(super) struct Creating {
@@ -56,6 +56,34 @@ impl BrowserView {
             .ghost()
             .tooltip(words::TABS)
             .on_click(cx.listener(|this, _, _, cx| this.show_tabs(cx)))
+    }
+
+    /// Both + and a search from the overview wait for their own target. A search
+    /// submitted while + is opening uses that same request.
+    pub(super) fn create_tab(&mut self) {
+        let (Some(tabs), Some(connection)) = (&mut self.overview, &self.connection) else { return };
+        if tabs.creating.is_some() {
+            return;
+        }
+        let tab = kuvo_box::ids::browser_tab();
+        match connection.ask(&Command::NewPanelTab { panel: String::new(), tab: tab.clone() }) {
+            Ok(request) => {
+                self.refused = None;
+                tabs.creating = Some(Creating { request, tab, preview: None });
+            }
+            Err(_) => {
+                self.initial_address = None;
+                self.refused = Some(self.cant_be_shown());
+            }
+        }
+    }
+
+    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_tab();
+        self.editing = false;
+        self.show_address(cx);
+        window.focus(&self.address.focus_handle(cx), cx);
+        cx.notify();
     }
 
     pub(super) fn request_preview(&mut self) {
@@ -120,9 +148,6 @@ impl BrowserView {
             .flex_1()
             .overflow_y_scroll()
             .p(space::S4);
-        if pages.clone().next().is_none() {
-            return list.child(kuvo_ui::Empty::new("browser-start", words::EMPTY).quiet());
-        }
         for page in pages {
             let target = page.target_id.clone();
             let selector = format!("browser-tab-{target}");
@@ -153,7 +178,8 @@ impl BrowserView {
                 cx.stop_propagation();
                 this.tab_command(Command::CloseTab(close.clone()));
             }));
-            let caption = Button::new(SharedString::from(format!("caption-{target}")), page.name())
+            let name = if page.name() == "about:blank" { "New tab".to_owned() } else { page.name() };
+            let caption = Button::new(SharedString::from(format!("caption-{target}")), name.clone())
                 .ghost()
                 .regular()
                 .selected(self.pages.active.as_ref() == Some(&target))
@@ -171,7 +197,7 @@ impl BrowserView {
                 .flex_col()
                 .gap(space::S1)
                 .cursor_pointer()
-                .on_drag(Dragged(target.clone(), page.name()), |drag, _, _, cx| {
+                .on_drag(Dragged(target.clone(), name), |drag, _, _, cx| {
                     cx.new(|_| drag.clone())
                 })
                 .on_drop(cx.listener(move |this, drag: &Dragged, _, _| {
@@ -182,14 +208,7 @@ impl BrowserView {
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(select.clone(), cx)))
                 .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .aspect_ratio(1.6)
-                        .overflow_hidden()
-                        .rounded(radius::SMALL)
-                        .border_1()
-                        .border_color(cx.theme().colors.border)
+                    tab_preview(format!("browser-preview-{target}"), cx)
                         .child(tile)
                         .child(
                             div()
@@ -237,13 +256,18 @@ impl BrowserView {
                 },
             ));
         }
-        list.child(div().id("after-last-tab").h(space::S6).w_full().on_drop(cx.listener(
-            |this, drag: &Dragged, _, _| {
-                this.tab_command(Command::MoveTab {
-                    target_id: drag.0.clone(),
-                    before: None,
-                })
-            },
-        )))
+        list.child(
+            tab_preview("browser-new-tab", cx)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(|_, cx| Tooltip::new("New tab").build(cx))
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
+                .on_drop(cx.listener(|this, drag: &Dragged, _, _| {
+                    this.tab_command(Command::MoveTab { target_id: drag.0.clone(), before: None })
+                }))
+                .child(Icon::new(IconName::Plus).size(IconSize::Rail).color(cx.theme().colors.icon_on)),
+        )
     }
 }

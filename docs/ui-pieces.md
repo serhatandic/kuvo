@@ -24,6 +24,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `SearchField`: a field that searches, with its glass and clear button.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
+- `tabs::tab_preview` frames a browser tab preview or the action to open another tab.
 
 ## Rows and lists
 
