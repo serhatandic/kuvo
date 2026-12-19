@@ -152,6 +152,7 @@ pub struct Button {
     quiet: bool,
     shown: Option<ShownState>,
     tooltip: Option<SharedString>,
+    accessible_name: Option<SharedString>,
     /// The keys that do the same, shown in its tooltip.
     tooltip_keys: Option<SharedString>,
     /// A mark of the screen's in the icon's place (a provider's mark, a face, a spinner that
@@ -200,6 +201,7 @@ impl Button {
             quiet: false,
             shown: None,
             tooltip: None,
+            accessible_name: None,
             tooltip_keys: None,
             leading: None,
             detail: None,
@@ -373,6 +375,12 @@ impl Button {
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Name a graphical control for assistive technology.
+    pub fn accessible_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible_name = Some(name.into());
         self
     }
 
@@ -598,6 +606,7 @@ impl RenderOnce for Button {
         let mut button = div()
             .id(self.id)
             .debug_selector(move || selector)
+            .when_some(self.accessible_name, |button, name| button.aria_label(name))
             .when_some(self.focus.as_ref(), |button, focus| button.track_focus(focus))
             .flex()
             .flex_none()

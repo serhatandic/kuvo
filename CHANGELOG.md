@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Windows and Linux, open the menu above the sidebar with Alt or F10. It leaves the conversation visible and includes Settings, Check for Updates, Help and Quit. Linux window buttons follow your desktop’s layout.
+
 - Each computer’s Overview in Settings groups permission warnings together and puts Kuvo’s update status above Details. Sandbox billing notices now sit with the plan.
 - New sandboxes install coding agents for the sandbox user and get a compatible OpenCode automatically. If an update fails, Accounts explains what happened and what to do next. If Codex declines browser sign-in on a sandbox, Kuvo asks it for a device code.
 

@@ -33,8 +33,6 @@ const PATTERNS: &[(&str, &str)] = &[
 /// (so one that's gone is taken off).
 const ALLOWED: &[(&str, &str, &str)] = &[
     ("kuvo_ui/src/icon.rs", "rgb(0xD97757)", "the Claude mark is drawn in Anthropic's own orange, in every theme (brand)"),
-    ("kuvo/src/chrome.rs", "0xC42B1C", "Windows' own red under the pointer on a window's close button"),
-    ("kuvo/src/chrome.rs", "gpui::white()", "the × on Windows' close red, as Windows draws it"),
     ("kuvo_ui/src/text_field/layout.rs", "gpui::black()", "text shaped only to be measured: never drawn"),
     ("kuvo_ui/src/bot/look.rs", "Rgba { r: enc(r)", "OKLCH turned into a colour: a conversion, not a colour of its own"),
     ("kuvo/src/terminal/palette.rs", "Rgba { r: rgb.r", "a colour a terminal program set itself, turned into one to draw"),

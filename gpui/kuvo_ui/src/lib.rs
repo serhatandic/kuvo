@@ -8,6 +8,7 @@ pub mod backdrop;
 pub mod bot;
 pub mod button;
 pub mod card;
+pub mod caption;
 pub mod chat_list;
 pub mod code_block;
 pub mod dialog;

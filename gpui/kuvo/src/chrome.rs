@@ -1,204 +1,219 @@
-//! The window's own controls, where the system draws none around the app's title bar.
-//!
-//! macOS draws the window's buttons (its traffic lights) over the title bar's left end, and the
-//! app moves the window when the bar is dragged. Windows draws nothing there: the app's title bar
-//! is the window's caption, as the system knows it (dragged, double-clicked, snapped), with its
-//! minimize, maximize and close at the right end, drawn as Windows 11 draws them, and the app's
-//! menu behind a button at the left end, where a Mac has the lights and its menu bar.
+//! The title bar's window operations. The desktop chooses the Linux button
+//! order and owns the frame entirely when it supplies server decorations.
 
-use gpui::{AnyElement, Div, InteractiveElement as _, IntoElement, ParentElement as _, Stateful, Styled as _, div, px};
+use gpui::{
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce, Stateful, Styled as _, Window,
+    WindowButton, WindowButtonLayout, div, px,
+};
+use kuvo_ui::caption;
 
-/// The bar `strip` as the window's mover: what dragging it, or double-clicking it, does to the
-/// window. Its own controls take their presses ([`control`]).
-#[cfg(not(windows))]
-pub fn mover(strip: Stateful<Div>) -> Stateful<Div> {
-    strip.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
-        if event.click_count == 1 {
-            window.start_window_move();
-        } else if event.click_count == 2 {
-            window.titlebar_double_click();
+#[derive(Clone, Copy)]
+pub enum Frame {
+    Mac,
+    Windows { maximized: bool },
+    Linux { layout: WindowButtonLayout, maximized: bool },
+    System,
+}
+
+#[cfg(feature = "stand-in")]
+impl gpui::Global for Frame {}
+
+impl Frame {
+    pub fn current(window: &Window, cx: &App) -> Self {
+        #[cfg(feature = "stand-in")]
+        if let Some(frame) = cx.try_global::<Self>() {
+            return *frame;
         }
-    })
+        if cfg!(target_os = "macos") {
+            return Self::Mac;
+        }
+        if window.is_fullscreen() {
+            return Self::System;
+        }
+        let maximized = window.is_maximized();
+        if cfg!(windows) {
+            return Self::Windows { maximized };
+        }
+        if let gpui::Decorations::Client { .. } = window.window_decorations()
+            && let Some(mut layout) = cx.button_layout()
+        {
+            let controls = window.window_controls();
+            for slot in layout.left.iter_mut().chain(&mut layout.right) {
+                if matches!(slot, Some(WindowButton::Minimize)) && (!controls.minimize || !window.is_minimizable())
+                    || matches!(slot, Some(WindowButton::Maximize)) && (!controls.maximize || !window.is_resizable())
+                {
+                    *slot = None;
+                }
+            }
+            return Self::Linux { layout, maximized };
+        }
+        Self::System
+    }
+
+    pub fn left(self, cx: &App) -> Option<AnyElement> {
+        let Self::Linux { layout, maximized } = self else { return None };
+        caption::linux(&layout.left.into_iter().flatten().collect::<Vec<_>>(), maximized, cx)
+    }
+
+    pub fn right(self, height: f32, cx: &App) -> Option<AnyElement> {
+        match self {
+            Self::Windows { maximized } => Some(caption::windows(px(height), maximized, cx)),
+            Self::Linux { layout, maximized } => caption::linux(&layout.right.into_iter().flatten().collect::<Vec<_>>(), maximized, cx),
+            _ => None,
+        }
+    }
 }
 
-/// Windows: the bar is the window's caption to the system, which moves the window, maximizes it
-/// on a double click and snaps it, as it does any window's.
-#[cfg(windows)]
-pub fn mover(strip: Stateful<Div>) -> Stateful<Div> {
-    strip.window_control_area(gpui::WindowControlArea::Drag)
+/// GPUI maps Drag to the Windows caption, including double-click and snapping.
+#[derive(IntoElement)]
+pub struct Mover(pub Stateful<Div>);
+
+impl RenderOnce for Mover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let strip = self.0;
+        if cfg!(windows) {
+            return strip.window_control_area(gpui::WindowControlArea::Drag);
+        }
+        if cfg!(target_os = "macos") {
+            return strip.on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 1 {
+                    window.start_window_move();
+                } else if event.click_count == 2 {
+                    window.titlebar_double_click();
+                }
+            });
+        }
+        // Let a second click reach us before handing a drag to the compositor.
+        let pressed = window.use_state(cx, |_, _| std::rc::Rc::new(std::cell::Cell::new(false))).read(cx).clone();
+        let outside = pressed.clone();
+        let down = pressed.clone();
+        let up = pressed.clone();
+        strip
+            .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                down.set(event.click_count == 1);
+                if event.click_count == 2 && window.is_resizable() && window.window_controls().maximize {
+                    window.zoom_window();
+                }
+            })
+            .on_mouse_down_out(move |_, _, _| outside.set(false))
+            .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
+            .on_mouse_move(move |event, window, _| {
+                if pressed.replace(false) && event.pressed_button == Some(MouseButton::Left) {
+                    window.start_window_move();
+                }
+            })
+    }
 }
 
-/// A control in the mover. On Windows it takes its presses itself, which the system's caption
-/// would take otherwise; elsewhere it's as it is.
+/// Exclude interactive children from the native caption.
 pub fn control(child: impl IntoElement) -> AnyElement {
     if cfg!(windows) { div().flex_none().occlude().child(child).into_any_element() } else { child.into_any_element() }
 }
 
-/// The plain bar of a window with nothing else in its title bar (setting up, starting, the first
-/// run): the mover, and off a Mac the app's menu at its start (on Windows the window's buttons at
-/// its end; Linux's window manager draws its own).
-pub fn plain_bar(id: &'static str, height: f32) -> Stateful<Div> {
-    let bar = mover(div().id(id).h(px(height)).flex_none());
-    if cfg!(target_os = "macos") { bar } else { bar.flex().items_center().justify_between().children(menu_button()).children(window_buttons(height)) }
+pub fn plain_bar(id: &'static str, height: f32) -> Mover {
+    let bar = div().id(id).h(px(height)).flex_none();
+    Mover(if cfg!(target_os = "macos") { bar } else { bar.flex().items_center().child(PlainControls { height, menu: true }) })
 }
 
-/// The app menu's button, at the title bar's left end (none on macOS, which has its menu bar).
-pub fn menu_button() -> Option<AnyElement> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        Some(menu::MenuButton.into_any_element())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        None
-    }
+#[derive(IntoElement)]
+pub struct PlainControls {
+    pub height: f32,
+    pub menu: bool,
 }
 
-/// The window's minimize, maximize (or restore) and close, at the title bar's right end, as
-/// tall as it (none on macOS, whose own buttons are at the left).
-pub fn window_buttons(height: f32) -> Option<AnyElement> {
-    #[cfg(windows)]
-    {
-        Some(windows::CaptionButtons { height }.into_any_element())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = height;
-        None
+impl RenderOnce for PlainControls {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let frame = Frame::current(window, cx);
+        div()
+            .flex()
+            .w_full()
+            .items_center()
+            .children(frame.left(cx))
+            .children(self.menu.then(menu_button))
+            .child(div().flex_1())
+            .children(frame.right(self.height, cx))
     }
 }
 
-#[cfg(windows)]
-mod windows {
-    use gpui::{AnyElement, App, Hsla, RenderOnce, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, px, rgb};
-    use kuvo_ui::ActiveTheme as _;
-
-    /// Windows 11's caption buttons: 46 wide, their glyphs from its own icon font at 10.
-    const BUTTON_WIDTH: f32 = 46.;
-    const GLYPH_SIZE: f32 = 10.;
-    const GLYPHS: &str = "Segoe Fluent Icons";
-    /// Close's hover, as Windows 11 draws it, its glyph white.
-    const CLOSE_HOVER: u32 = 0xC42B1C;
-
-    #[derive(Clone, Copy)]
-    enum Caption {
-        Minimize,
-        Maximize,
-        Restore,
-        Close,
-    }
-
-    impl Caption {
-        fn id(self) -> &'static str {
-            match self {
-                Caption::Minimize => "window-minimize",
-                Caption::Maximize => "window-maximize",
-                Caption::Restore => "window-restore",
-                Caption::Close => "window-close",
-            }
-        }
-
-        /// Its glyph in Segoe Fluent Icons.
-        fn glyph(self) -> &'static str {
-            match self {
-                Caption::Minimize => "\u{E921}",
-                Caption::Maximize => "\u{E922}",
-                Caption::Restore => "\u{E923}",
-                Caption::Close => "\u{E8BB}",
-            }
-        }
-
-        /// What the system does with a press on it: its own buttons' presses, Maximize's snap
-        /// layouts on hover among them.
-        fn area(self) -> WindowControlArea {
-            match self {
-                Caption::Minimize => WindowControlArea::Min,
-                Caption::Maximize | Caption::Restore => WindowControlArea::Max,
-                Caption::Close => WindowControlArea::Close,
-            }
-        }
-    }
-
-    #[derive(IntoElement)]
-    pub(super) struct CaptionButtons {
-        pub(super) height: f32,
-    }
-
-    impl RenderOnce for CaptionButtons {
-        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-            caption_buttons(self.height, window, cx)
-        }
-    }
-
-    fn caption_buttons(height: f32, window: &Window, cx: &App) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let size = if window.is_maximized() { Caption::Restore } else { Caption::Maximize };
-        let button = |caption: Caption| {
-            let (hover, hover_text, pressed): (Hsla, Hsla, Hsla) = match caption {
-                Caption::Close => (rgb(CLOSE_HOVER).into(), gpui::white(), Hsla::from(rgb(CLOSE_HOVER)).opacity(0.9)),
-                _ => (c.hover, c.text, c.pressed),
-            };
-            div()
-                .id(caption.id())
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(BUTTON_WIDTH))
-                .h(px(height))
-                .occlude()
-                .font_family(GLYPHS)
-                .text_size(px(GLYPH_SIZE))
-                .text_color(c.text)
-                .hover(move |style| style.bg(hover).text_color(hover_text))
-                .active(move |style| style.bg(pressed).text_color(hover_text))
-                .window_control_area(caption.area())
-                .child(caption.glyph())
-        };
-        div().id("window-buttons").flex().flex_none().h(px(height)).child(button(Caption::Minimize)).child(button(size)).child(button(Caption::Close)).into_any_element()
-    }
+pub fn menu_button() -> AnyElement {
+    div().flex_none().w(crate::rail::WIDTH).flex().items_center().justify_center().child(control(menu::MenuButton)).into_any_element()
 }
 
-/// The app's menu behind a button, where the system has no menu bar of its own (Windows, Linux).
-#[cfg(not(target_os = "macos"))]
 mod menu {
-    use gpui::{AnyElement, App, AppContext as _, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px};
-    use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu};
-    use kuvo_ui::{Button, ButtonSize, IconName, IconSize};
+    use gpui::{App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Window, div};
+    use kuvo_ui::menu::{Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle};
 
     #[derive(IntoElement)]
     pub(super) struct MenuButton;
 
     impl RenderOnce for MenuButton {
-        fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-            menu_button()
+        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+            // Keep the shortcut listener only while this window has the trigger.
+            // GPUI delivers a bare Alt on release, after ruling out a chord.
+            let state = window.use_state(cx, |window, cx| {
+                let handle = PopoverMenuHandle::default();
+                let toggle = handle.clone();
+                let id = window.window_handle().window_id();
+                let keys = cx.intercept_keystrokes(move |event, window, cx| {
+                    let key = &event.keystroke;
+                    if window.window_handle().window_id() == id && !key.modifiers.modified() && matches!(key.key.as_str(), "alt" | "f10") {
+                        if toggle.is_open() {
+                            toggle.close(window, cx);
+                        } else {
+                            let menu = build(window, cx);
+                            menu.update(cx, |menu, cx| menu.highlight_first(cx));
+                            toggle.open(menu, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                });
+                (handle, keys)
+            });
+            let handle = state.read(cx).0.clone();
+            let button = kuvo_ui::caption::menu_button(handle.is_open(), cx);
+            div()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(PopoverMenu::button("app-menu-popover", button, build).with_handle(handle))
         }
     }
 
-    fn menu_button() -> AnyElement {
-        let trigger = Button::icon_only("app-menu", IconName::More, "Menu").ghost().size(ButtonSize::Medium).icon_size(IconSize::Large).tooltip("Menu");
-        let menu = PopoverMenu::new("app-menu-popover", trigger, |window, cx| {
-            let items = crate::app_menu::title_bar_items(cx);
-            let entries: Vec<_> = items
-                .into_iter()
-                .map(|item| item.map(|(label, action)| {
-                    let keys = window.highest_precedence_binding_for_action(action.as_ref()).map(|binding| keys_said(&binding));
-                    (label, action, keys)
-                }))
-                .collect();
-            cx.new(|cx| {
-                entries.into_iter().fold(Menu::new(cx), |menu, entry| match entry {
-                    None => menu.separator(),
-                    Some((label, action, keys)) => {
-                        let entry = MenuEntry::new(label).on_select(move |window, cx| window.dispatch_action(action.boxed_clone(), cx));
-                        menu.entry(match keys {
-                            Some(keys) => entry.shortcut(keys),
-                            None => entry,
-                        })
+    fn build(window: &mut Window, cx: &mut App) -> Entity<Menu> {
+        let items = entries(crate::app_menu::title_bar_items(window, cx), window, cx);
+        cx.new(|cx| {
+            let mut menu = Menu::new(cx).width(kuvo_ui::theme::caption::MENU_WIDTH);
+            menu.set_items(items, cx);
+            menu
+        })
+    }
+
+    fn entries(items: Vec<gpui::MenuItem>, window: &Window, cx: &mut App) -> Vec<MenuItem> {
+        items
+            .into_iter()
+            .filter_map(|item| {
+                Some(match item {
+                    gpui::MenuItem::Separator => MenuItem::Separator,
+                    gpui::MenuItem::SystemMenu(_) => return None,
+                    gpui::MenuItem::Submenu(menu) => MenuItem::Entry(MenuEntry::new(menu.name).submenu(entries(menu.items, window, cx))),
+                    gpui::MenuItem::Action { name, action, disabled, .. } => {
+                        let enabled = window.is_action_available(action.as_ref(), cx) || cx.is_action_available(action.as_ref());
+                        let mut entry = MenuEntry::new(name).disabled(disabled || !enabled);
+                        // The primary shortcut precedes area numbers and other aliases.
+                        if let Some(keys) = window.bindings_for_action(action.as_ref()).first() {
+                            entry = entry.shortcut(keys_said(keys));
+                        }
+                        // Dispatch to the original focus, including Edit in a text field.
+                        let target = window.focused(cx);
+                        MenuItem::Entry(entry.on_select(move |window, cx| {
+                            if let Some(target) = &target {
+                                target.dispatch_action(action.as_ref(), window, cx);
+                            } else {
+                                window.dispatch_action(action.boxed_clone(), cx);
+                            }
+                        }))
                     }
                 })
             })
-        });
-        div().flex_none().pl(px(8.)).child(super::control(menu)).into_any_element()
+            .collect()
     }
 
     /// A binding's keys as Windows and Linux write them: `Ctrl+Shift+N`.

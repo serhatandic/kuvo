@@ -269,3 +269,94 @@ fn help_opens_kuvos_documentation(cx: &mut TestAppContext) {
     choose(cx, "Help", "Kuvo Help");
     assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/?utm_source=kuvo&utm_medium=app&utm_content=help_menu"));
 }
+
+#[gpui::test]
+fn title_menu_opens_over_the_sidebar_and_returns_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(kuvo::chrome::Frame::Windows { maximized: false }));
+    let (workspace, cx) = open(cx);
+    let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+    cx.simulate_keystrokes("f10");
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("menu").expect("F10 opens the app menu");
+    assert!(menu.right() <= cx.debug_bounds("area-sidebar").unwrap().right());
+    for item in ["menu-item-Settings…", "menu-item-Kuvo Help", "menu-item-Quit Kuvo"] {
+        assert!(cx.debug_bounds(item).is_some(), "{item}");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu").is_none());
+    assert!(cx.update(|window, _| focused.is_focused(window)));
+
+    cx.simulate_modifiers_change(gpui::Modifiers { alt: true, ..Default::default() });
+    cx.simulate_modifiers_change(gpui::Modifiers::default());
+    cx.run_until_parked();
+    let settings = cx.debug_bounds("menu-item-Settings…").expect("Alt opens the app menu");
+    cx.simulate_click(settings.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
+}
+
+#[gpui::test]
+fn title_menu_view_commands_use_the_active_workspace(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(kuvo::chrome::Frame::Windows { maximized: false }));
+    let (_, cx) = open(cx);
+    let trigger = cx.debug_bounds("app-menu").unwrap();
+    cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let view = cx.debug_bounds("menu-item-View").unwrap();
+    cx.simulate_click(view.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-item-Show Sidebar").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-item-View").is_some());
+    assert!(cx.debug_bounds("area-sidebar").is_some());
+    cx.simulate_keystrokes("right enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu").is_none());
+    assert!(cx.debug_bounds("area-sidebar").is_none());
+}
+
+#[gpui::test]
+fn title_menu_checks_the_installed_app_and_shows_update_progress(cx: &mut TestAppContext) {
+    let updater = std::rc::Rc::new(kuvo::updates::stand_in::StandIn::installed("1.0.0", Some(NOW)));
+    cx.update(|cx| {
+        cx.set_global(kuvo::chrome::Frame::Windows { maximized: true });
+        kuvo::updates::Updates::install(updater.clone(), None, cx);
+    });
+    let (_, cx) = open(cx);
+    cx.simulate_keystrokes("f10");
+    cx.run_until_parked();
+    let check = cx.debug_bounds("menu-item-Check for Updates…").unwrap();
+    cx.simulate_click(check.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(updater.asked.borrow().iter().filter(|a| a.as_str() == "check").count(), 1);
+    assert!(cx.debug_bounds("row-version").is_some());
+}
+
+#[gpui::test]
+fn title_bar_follows_live_desktop_changes_and_leaves_system_frames_alone(cx: &mut TestAppContext) {
+    use gpui::{WindowButton::*, WindowButtonLayout};
+    use kuvo::chrome::Frame;
+    let (_, cx) = open(cx);
+    for (frame, names) in [
+        (Frame::Windows { maximized: false }, vec!["app-menu", "toggle-sidebar", "back", "forward", "window-minimize", "window-maximize", "window-close"]),
+        (Frame::Windows { maximized: true }, vec!["app-menu", "toggle-sidebar", "back", "forward", "window-minimize", "window-restore", "window-close"]),
+        (Frame::Linux { layout: WindowButtonLayout { left: [None; 3], right: [Some(Close), None, None] }, maximized: false },
+            vec!["app-menu", "toggle-sidebar", "back", "forward", "window-close"]),
+        (Frame::Linux { layout: WindowButtonLayout { left: [Some(Close), Some(Minimize), Some(Maximize)], right: [None; 3] }, maximized: false },
+            vec!["window-close", "window-minimize", "window-maximize", "app-menu", "toggle-sidebar", "back", "forward"]),
+        (Frame::System, vec!["app-menu", "toggle-sidebar", "back", "forward"]),
+    ] {
+        cx.update(|window, cx| {
+            cx.set_global(frame);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let mut shown = ["app-menu", "toggle-sidebar", "back", "forward", "window-minimize", "window-maximize", "window-restore", "window-close"]
+            .into_iter().filter_map(|name| cx.debug_bounds(name).map(|bounds| (name, bounds))).collect::<Vec<_>>();
+        shown.sort_by_key(|(_, bounds)| bounds.left());
+        assert_eq!(shown.iter().map(|(name, _)| *name).collect::<Vec<_>>(), names);
+        assert!(shown.windows(2).all(|pair| pair[0].1.right() <= pair[1].1.left()));
+    }
+}

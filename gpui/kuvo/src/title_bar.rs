@@ -12,7 +12,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     menu::{OwnTrigger, PopoverMenu},
     small::{Chip, spinner, status_dot},
-    theme::{radius, space},
+    theme::{TextSize, radius, space},
 };
 
 use crate::area::{Area, Back, Forward};
@@ -21,13 +21,20 @@ use crate::workspace::Workspace;
 
 /// How tall it is.
 pub const HEIGHT: f32 = 44.;
-/// The room the window's own buttons take at its left (macOS's traffic lights; on Windows the
-/// app menu's button, `crate::chrome`).
+/// The room for macOS's traffic lights.
 pub const LIGHTS: f32 = 76.;
 
-pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, viewport: gpui::Size<Pixels>, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, window: &gpui::Window, cx: &mut Context<Workspace>) -> AnyElement {
+    let viewport = window.viewport_size();
+    let frame = crate::chrome::Frame::current(window, cx);
+    let mac = matches!(frame, crate::chrome::Frame::Mac);
+    let left = frame.left(cx);
     let c = cx.theme().colors.clone();
     let (title, beside) = workspace.title(cx);
+    // Keep the project at the default text size. At larger sizes give
+    // the title its space first when the window is too narrow for both.
+    let larger = matches!(TextSize::of(cx), TextSize::Large | TextSize::Larger);
+    let beside = beside.filter(|_| mac || !larger || viewport.width >= crate::workspace::NARROW + edge.unwrap_or_default());
     let in_sessions = workspace.area() == Area::Sessions && !workspace.client().gate().is_held();
     let archived = in_sessions && workspace.opened_is_archived();
     let more_menu = (in_sessions).then(|| workspace.opened().map(|session| session_more_menu(workspace, session, cx))).flatten();
@@ -97,7 +104,7 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, vi
             .tooltip("Bot Settings")
             .on_click(cx.listener(|this, _, window, cx| this.close_bot_chat(window, cx)))
     });
-    crate::chrome::mover(div().id("title-bar"))
+    let strip = div().id("title-bar")
         .flex()
         .flex_none()
         .items_center()
@@ -107,24 +114,18 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, vi
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(divider_gap)
-                .when_some(edge, |zone, edge| zone.w(edge))
+                .when(mac, |zone| zone.gap(divider_gap))
+                .when_some(edge, |zone, edge| if mac { zone.w(edge) } else { zone.min_w(edge) })
                 .h_full()
-                // The window's buttons' room (Windows: the app menu's button in it) and the toggle,
-                // together at the start (kept without the toggle, so back and forward stay at the end).
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(divider_gap)
-                        .h_full()
-                        .map(|start| match crate::chrome::menu_button() {
-                            Some(menu) => start.child(div().flex_none().w(px(LIGHTS) - divider_gap).h_full().flex().items_center().child(menu)),
-                            None => start.pl(px(LIGHTS)),
-                        })
-                        .children(toggle),
-                )
+                // The first two slots share the rail's width. A custom Linux
+                // left group takes precedence, even over a collapsed sidebar.
+                .child(div().flex().flex_none().items_center().h_full().map(|start| if mac {
+                    start.gap(divider_gap).pl(px(LIGHTS)).children(toggle)
+                } else {
+                    start.children(left).child(crate::chrome::menu_button()).children(toggle.map(|toggle| {
+                        div().flex_none().w(crate::rail::WIDTH).flex().justify_center().child(toggle)
+                    }))
+                }))
                 .when(edge.is_some(), |zone| zone.justify_between())
                 .child(end),
         )
@@ -140,9 +141,11 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, vi
                 .children(right_navigation)
                 // The title is the bar's strongest words; where it is, quieter beside it.
                 .children(bot_face.map(|face| div().debug_selector(|| "bot-chat-title".into()).flex_none().child(face)))
-                .children(title.map(|title| div().debug_selector(|| "window-title".into()).min_w_0().truncate().when(in_bot_chat, |d| d.flex_none()).text_role(TextRole::WindowTitle).text_color(c.text).child(title)))
+                .children(title.map(|title| div().debug_selector(|| "window-title".into()).min_w_0().truncate().when(mac && in_bot_chat, |d| d.flex_none()).text_role(TextRole::WindowTitle).text_color(c.text).child(title)))
                 // (Short beside a session's title; a bot's job truncates.)
-                .children(beside.map(|beside| div().min_w_0().truncate().text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside)))
+                .children(beside.map(|beside| div().min_w_0().truncate()
+                    .when(!mac && !in_bot_chat, |d| d.max_w(space::S10 * 3.).flex_shrink(0.001))
+                    .text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside)))
                 .when(archived, |d| d.child(div().flex_none().child(Chip::new("is-archived", "Archived"))))
                 .child(div().flex_1())
                 .children(crate::restart::button(cx).map(buttons))
@@ -153,8 +156,8 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, vi
                 .children(in_sessions.then(|| workspace.conversation()).flatten().cloned().or(bot_chat).map(|view| buttons(view.read(cx).bars().clone())))
                 .children(panel_button.map(buttons)),
         )
-        .children(crate::chrome::window_buttons(HEIGHT))
-        .into_any_element()
+        .children(frame.right(HEIGHT, cx));
+    crate::chrome::Mover(strip).into_any_element()
 }
 
 /// One of your computers' notices in the bell: the coding agent it's about by its mark, its words, and its one action at a size you can hit: Update for an

@@ -952,6 +952,7 @@ impl Render for Launch {
         };
         frame
             .id("launch")
+            .children(kuvo_ui::caption::resize_edges(window))
             .debug_selector(|| "launch".into())
             .track_focus(&self.focus)
             // Return tries again, where that's the way on.

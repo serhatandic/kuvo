@@ -13,6 +13,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Buttons, fields and choices
 
+- `caption` provides the title bar’s app menu button and the Windows and Linux window controls.
 - `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.

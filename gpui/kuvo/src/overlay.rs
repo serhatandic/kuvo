@@ -70,7 +70,9 @@ fn title_strip() -> AnyElement {
         .w_full()
         .h(px(crate::title_bar::HEIGHT))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    crate::chrome::mover(strip).flex().justify_end().children(crate::chrome::window_buttons(crate::title_bar::HEIGHT)).into_any_element()
+    crate::chrome::Mover(strip.flex().items_center()
+        .children((!cfg!(target_os = "macos")).then_some(crate::chrome::PlainControls { height: crate::title_bar::HEIGHT, menu: false })))
+        .into_any_element()
 }
 
 /// Its child at the window's top left, the window's size as this frame is laid out: never a size

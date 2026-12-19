@@ -561,3 +561,16 @@ impl<T: Styled> StyledType for T {}
 mod tests;
 #[cfg(test)]
 mod no_colours;
+
+/// System metrics for a Windows 11 caption and the compact application menu.
+pub mod caption {
+    use gpui::{Hsla, Pixels, px, rgb, white};
+
+    pub const WIDTH: Pixels = px(46.);
+    pub const MARK: Pixels = px(10.);
+    pub const MENU_WIDTH: Pixels = px(252.);
+
+    pub fn close_hover() -> (Hsla, Hsla) {
+        (rgb(0xC42B1C).into(), white())
+    }
+}

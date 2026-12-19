@@ -97,6 +97,7 @@ pub struct MenuEntry {
     muted: bool,
     destructive: bool,
     handler: Option<Handler>,
+    submenu: Option<Vec<MenuItem>>,
 }
 
 impl MenuEntry {
@@ -115,7 +116,14 @@ impl MenuEntry {
             muted: false,
             destructive: false,
             handler: None,
+            submenu: None,
         }
+    }
+
+    /// Opens another list inside the same popover, keeping its width and keyboard focus.
+    pub fn submenu(mut self, items: Vec<MenuItem>) -> Self {
+        self.submenu = Some(items);
+        self.shortcut("›")
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
@@ -212,8 +220,14 @@ pub fn swatch_drawn(swatch: Swatch) -> gpui::Div {
         .child(div().size(px(6.)).rounded(radius::PILL).bg(swatch.dot))
 }
 
+struct ParentMenu {
+    items: Vec<MenuItem>,
+    index: usize,
+}
+
 /// A menu. Build it with entries, then open it with a [`PopoverMenu`] or a [`ContextMenuArea`].
 pub struct Menu {
+    parents: Vec<ParentMenu>,
     items: Vec<MenuItem>,
     selected: Option<usize>,
     /// Whether the pointer made the highlight; only then does the pointer leaving clear it.
@@ -237,7 +251,7 @@ impl Focusable for Menu {
 
 impl Menu {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { items: Vec::new(), selected: None, selected_by_pointer: false, focus: cx.focus_handle(), width: px(240.), check_at_end: false, scroll: ScrollHandle::new(), _source: None, highlighted: None }
+        Self { parents: Vec::new(), items: Vec::new(), selected: None, selected_by_pointer: false, focus: cx.focus_handle(), width: px(240.), check_at_end: false, scroll: ScrollHandle::new(), _source: None, highlighted: None }
     }
 
     pub fn entry(mut self, entry: MenuEntry) -> Self {
@@ -342,6 +356,7 @@ impl Menu {
 
     /// Replaces the menu's items in place (used when items arrive asynchronously after opening).
     pub fn set_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        self.parents.clear();
         self.items = items;
         self.selected = None;
         self.selected_by_pointer = false;
@@ -398,11 +413,41 @@ impl Menu {
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        self.close(cx);
+        if !self.back(cx) {
+            self.close(cx);
+        }
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ParentMenu { items, index }) = self.parents.pop() else { return false };
+        let mut children = std::mem::replace(&mut self.items, items);
+        // The first row is the temporary way back for pointer users.
+        children.remove(0);
+        if let MenuItem::Entry(entry) = &mut self.items[index] {
+            entry.submenu = Some(children);
+        }
+        self.selected_by_pointer = false;
+        self.highlight(Some(index), cx);
+        self.scroll.scroll_to_item(index);
+        true
+    }
+
+    fn enter_submenu(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
+        let MenuItem::Entry(entry) = &mut self.items[ix] else { return false };
+        let Some(mut children) = entry.submenu.take() else { return false };
+        children.insert(0, MenuItem::Entry(MenuEntry::new(format!("‹  {}", entry.label))));
+        self.parents.push(ParentMenu { items: std::mem::replace(&mut self.items, children), index: ix });
+        self.selected_by_pointer = false;
+        self.highlight(self.step(Some(0), 1), cx);
+        self.scroll.scroll_to_item(0);
+        true
     }
 
     fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selectable(ix) {
+            return;
+        }
+        if (ix == 0 && self.back(cx)) || self.enter_submenu(ix, cx) {
             return;
         }
         let handler = match &self.items[ix] {
@@ -557,6 +602,15 @@ impl Render for Menu {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() { return; }
+                let handled = match event.keystroke.key.as_str() {
+                    "right" => this.selected.is_some_and(|ix| this.enter_submenu(ix, cx)),
+                    "left" => this.back(cx),
+                    _ => false,
+                };
+                if handled { cx.stop_propagation(); }
+            }))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered && this.selected_by_pointer && this.selected.is_some() {
