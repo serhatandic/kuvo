@@ -13,7 +13,8 @@ import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
 import { openPause } from "./pauses.ts";
 
-export type AlertKind = "volume_spike" | "disputes";
+/** `provider_scope`: a provider's key may not make a call the service uses (pauses.ts). */
+export type AlertKind = "volume_spike" | "disputes" | "provider_scope";
 
 export interface FlagView {
   id: string;
@@ -33,16 +34,17 @@ export interface AlertView {
 
 const FLAG_LIFETIME_MS = DAY;
 
-/** Notes the alert and mails the admin, at most once an hour while it goes on. */
-async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string): Promise<void> {
+/** Notes the alert and mails the admin, at most once an hour (`every`) while it goes on. */
+export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR): Promise<void> {
   const now = deps.clock.now();
   const due = deps.db.get<{ kind: string }>(
     `INSERT INTO alerts (kind, summary, seen_at) VALUES (?1, ?2, ?3)
      ON CONFLICT (kind) DO UPDATE SET summary = excluded.summary, seen_at = excluded.seen_at
-     RETURNING CASE WHEN mailed_at IS NULL OR mailed_at <= ?3 - ${HOUR} THEN kind END AS kind`,
+     RETURNING CASE WHEN mailed_at IS NULL OR mailed_at <= ?3 - ?4 THEN kind END AS kind`,
     kind,
     summary,
     now,
+    every,
   )?.kind;
   if (!due) return;
   console.warn(`alert (${kind}): ${summary}`);

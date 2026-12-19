@@ -20,7 +20,7 @@ import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
+import { checkProviderAccess, checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { acceptFeedback, retryFeedback } from "./feedback.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
@@ -204,6 +204,8 @@ export interface Service {
   /** The minute job: holds that ran out, subscriptions to read back, providers' alarms, old rows. */
   everyMinute(): Promise<void>;
   pendingRentalWakes(): Promise<void>;
+  /** At start, with rentals on: what each provider's key may not read that the service uses. */
+  checkAccess(): Promise<void>;
 }
 
 export function createService(deps: Deps): Service {
@@ -578,6 +580,9 @@ export function createService(deps: Deps): Service {
 
     async pendingRentalWakes() { await rentals?.tickDemand(); },
 
+    async checkAccess() {
+      if (rentals) await checkProviderAccess(deps);
+    },
     async everyMinute() {
       analytics?.prune();
       await expireHolds(deps);

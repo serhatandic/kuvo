@@ -158,6 +158,17 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
   });
 }
 
+/** The service starts again on the same database and stand-ins, as after its settings are changed. */
+export async function restart(): Promise<void> {
+  const r = current();
+  await new Promise<void>((resolve) => r.server.close(() => resolve()));
+  r.server.closeAllConnections();
+  r.service = createService(r.deps);
+  r.server = createHttpServer(r.service, { trustProxy: true });
+  await new Promise<void>((resolve) => r.server.listen(0, "127.0.0.1", resolve));
+  r.base = `http://127.0.0.1:${(r.server.address() as AddressInfo).port}`;
+}
+
 export const db = () => current().db;
 export const deps = () => current().deps;
 export const boat = () => current().boat!;
@@ -248,6 +259,8 @@ export const hold = (token: string, plan: string, billing = "monthly", ip = fres
 
 /** Runs the minute job, as the server's timer does. */
 export const minuteJob = () => current().service.everyMinute();
+/** What the service checks of its providers' keys as it starts. */
+export const checkAccess = () => current().service.checkAccess();
 
 export function sign(body: string, secret = WEBHOOK_SECRET): string {
   return hmacHex(secret, body);

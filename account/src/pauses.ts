@@ -4,11 +4,12 @@
 // when none is left. Only the admin ends either. Spikes from one place don't pause anything: they
 // flag that place (spikes.ts).
 
-import { iso, isoOrNull } from "./clock.ts";
+import { DAY, iso, isoOrNull } from "./clock.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import type { ProviderPauseKind } from "./providers.ts";
+import type { ProviderAlarm, ProviderPauseKind } from "./providers.ts";
+import { raiseAlert } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
 export type PauseKind = "admin" | "disputes";
@@ -44,16 +45,20 @@ export function openPause(deps: Deps, kind: PauseKind, reason: string): boolean 
   return opened;
 }
 
-/** Pauses one provider. An automatic kind already open for it isn't opened twice; true if this opened one. */
-export function openProviderPause(deps: Deps, provider: string, kind: ProviderPauseKind, reason: string): boolean {
+/**
+ * Pauses one provider. An automatic kind already open for it isn't opened twice; true if this
+ * opened one. With a `cause`, it ends by itself once a check no longer raises it (checkProviderAlarms).
+ */
+export function openProviderPause(deps: Deps, provider: string, kind: ProviderPauseKind, reason: string, cause: string | null = null): boolean {
   const opened =
     deps.db.run(
-      "INSERT OR IGNORE INTO provider_pauses (id, provider, kind, reason, started_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      "INSERT OR IGNORE INTO provider_pauses (id, provider, kind, reason, started_at, cause) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
       randomId("pau"),
       provider,
       kind,
       reason,
       deps.clock.now(),
+      cause,
     ) > 0;
   if (opened && kind !== "admin") console.warn(`provider ${provider} paused automatically (${kind}): ${reason}`);
   return opened;
@@ -93,12 +98,56 @@ export function listProviderPauses(deps: Deps, limit = 50): ProviderPauseView[] 
     .map((r) => ({ id: r.id, provider: r.provider, kind: r.kind, reason: r.reason, startedAt: iso(r.started_at), endedAt: isoOrNull(r.ended_at) }));
 }
 
-/** Every minute: each provider's alarms pause that provider. One that can't be asked is paused as unreachable. */
+/**
+ * Every minute: each provider's alarms pause that provider, and a pause whose cause a check no
+ * longer raises ends by itself. One that can't be asked is paused as unreachable (until the admin
+ * ends it). A key that may not make a call the service uses alerts the admin and pauses nothing.
+ */
 export async function checkProviderAlarms(deps: Deps): Promise<void> {
   for (const provider of deps.providers.all()) {
-    let alarms;
+    let alarms: ProviderAlarm[];
+    let asked = true;
     try { alarms = await provider.alarms(); }
-    catch { alarms = [{ kind: "unreachable" as const, reason: "Its limits could not be checked" }]; }
-    for (const alarm of alarms) openProviderPause(deps, provider.id, alarm.kind, alarm.reason);
+    catch { alarms = [{ kind: "unreachable", reason: "Its limits could not be checked" }]; asked = false; }
+    await alertScope(deps, provider.id, alarms);
+    const pausing = alarms.flatMap((alarm) => alarm.kind === "scope" ? [] : [{ ...alarm, kind: alarm.kind }]);
+    for (const alarm of pausing) openProviderPause(deps, provider.id, alarm.kind, alarm.reason, alarm.cause ?? null);
+    if (asked) await endPassed(deps, provider.id, new Set(pausing.flatMap((alarm) => alarm.cause ? [alarm.cause] : [])));
   }
+}
+
+/**
+ * At start: what each provider's key may not read that the service uses, in the log (one line
+ * each) and as the admin's alert. Never turns rentals off: making machines may still work.
+ */
+export async function checkProviderAccess(deps: Deps): Promise<void> {
+  for (const provider of deps.providers.all()) {
+    let found: ProviderAlarm[];
+    try { found = await provider.checkAccess?.() ?? []; }
+    catch { console.error(`Provider ${provider.id}: its key's access couldn't be checked at start`); continue; }
+    for (const alarm of found) console.error(`Provider ${provider.id}: ${alarm.reason}`);
+    await alertScope(deps, provider.id, found);
+  }
+}
+
+/** A key without a scope the service uses: the admin hears (at most daily while it lasts). */
+async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[]): Promise<void> {
+  const scope = alarms.filter((alarm) => alarm.kind === "scope");
+  if (!scope.length) return;
+  const text = [...scope.map((alarm) => `${alarm.reason}.`.replace(/\.\.$/, ".")),
+    `Give the ${provider} key what it lacks and restart the service. Nothing is paused for it: sales go on.`].join("\n\n");
+  await raiseAlert(deps, "provider_scope", `${provider}'s key lacks a scope the service uses`, text, DAY);
+}
+
+/** Ends the provider's automatic pauses whose cause its latest check no longer raises. */
+async function endPassed(deps: Deps, provider: string, raised: Set<string>): Promise<void> {
+  const open = deps.db.all<{ id: string; kind: string; cause: string }>(
+    "SELECT id, kind, cause FROM provider_pauses WHERE provider = ?1 AND ended_at IS NULL AND cause IS NOT NULL AND kind <> 'admin'", provider);
+  const passed = open.filter((pause) => !raised.has(pause.cause));
+  for (const pause of passed) {
+    deps.db.run("UPDATE provider_pauses SET ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL", deps.clock.now(), pause.id);
+    console.warn(`provider ${provider}'s pause (${pause.kind}) ended by itself: its cause (${pause.cause}) has passed`);
+  }
+  // With the last pause gone, the people waiting may fit again.
+  if (passed.length) await notifyWaitlist(deps);
 }

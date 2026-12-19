@@ -55,11 +55,32 @@ export class BoatError extends Error {
   readonly retrySeconds: number;
   /** boat's error code (`rate_limited`, `limit_reached`, `billing_required`, …), when it gave one. */
   readonly code: string | null;
-  constructor(status: number, retrySeconds: number, code: string | null = null) {
+  /** The action a key lacked (`network.write`), when boat names it in the error's details. */
+  readonly action: string | null;
+  constructor(status: number, retrySeconds: number, code: string | null = null, action: string | null = null) {
     super(`Boat HTTP ${status}${code ? ` ${code}` : ""}`);
-    this.status = status; this.retrySeconds = retrySeconds; this.code = code;
+    this.status = status; this.retrySeconds = retrySeconds; this.code = code; this.action = action;
+  }
+  /** What boat answered, for a log line: `403 api_key_action_forbidden action=network.write`. Never its body. */
+  get detail(): string {
+    if (this.status === 0) return "unreachable";
+    return `${this.status} ${this.code ?? "no code"}${this.action ? ` action=${this.action}` : ""}`;
   }
 }
+
+/** A scope or action name as boat writes them, and nothing else (never free text from a body). */
+const ACTION = /^[a-z*][a-z0-9_*-]{0,31}(?:\.[a-z0-9_*-]{1,31}){0,3}$/;
+function actionIn(body: any): string | null {
+  const details = body?.error?.details ?? body?.details;
+  if (!details || typeof details !== "object") return null;
+  const named = [details.action, details.requiredAction, details.missingAction, details.scope, details.requiredScope].find((value) => typeof value === "string");
+  return typeof named === "string" && ACTION.test(named) ? named : null;
+}
+
+/** The scope boat's docs name for `GET /me` and `GET /limits`, when its answer doesn't name one. */
+const ACCOUNT_READ = "account.read";
+/** Why a pause opened when boat's limits couldn't be read: it ends once they can be. */
+const LIMITS_UNREADABLE = "limits_unreadable";
 
 /** Answers that mean boat won't make or start a machine now: sales pause until they clear. */
 const REFUSALS = new Set(["billing_required", "credit_required", "limit_reached", "rate_limited", "no_ready_machine", "service_unavailable", "trial_machine_class_not_allowed", "machine_class_plan_required"]);
@@ -92,7 +113,7 @@ export class BoatClient {
     const value = await response.json().catch(() => null) as any;
     if (!response.ok || value?.ok !== true) {
       const code = typeof value?.code === "string" ? value.code : typeof value?.error?.code === "string" ? value.error.code : null;
-      throw new BoatError(response.status, retryAfter(response.headers.get("retry-after"), value), code);
+      throw new BoatError(response.status, retryAfter(response.headers.get("retry-after"), value), code, actionIn(value));
     }
     return value;
   }
@@ -209,6 +230,26 @@ export class BoatClient {
     });
     return checkExportManifest({ format: EXPORT_FORMAT, entries });
   }
+  /**
+   * The reads the service makes that the key may not (boat: `account.read` covers `/me` and
+   * `/limits`), by read-only calls alone. What a create needs (`sandbox.create`, and
+   * `network.write` while inbound is boat-only) boat gives no way to read without making a
+   * machine, so it isn't checked: a refused create says it (rentals.ts).
+   */
+  async checkAccess(): Promise<ProviderAlarm[]> {
+    const found: ProviderAlarm[] = [];
+    for (const [path, what] of [["/limits", "its limits (funds and start checks)"], ["/me", "its account"]] as const) {
+      try { await this.request("GET", path); }
+      catch (error) {
+        // Only a refusal says what the key lacks; an outage is the minute's check's to say.
+        if (error instanceof BoatError && (error.status === 401 || error.status === 403)) {
+          found.push({ kind: "scope", cause: `read ${path}`, reason: `Boat's key can't read ${what}: GET ${path} answers ${error.detail}; it needs ${error.action ?? ACCOUNT_READ}` });
+        }
+      }
+    }
+    return found;
+  }
+
   /** `GET /limits`: whether boat can start more, the wallet, and the start windows. */
   async alarms(): Promise<ProviderAlarm[]> {
     const alarms: ProviderAlarm[] = this.refused ? [{ kind: "refused", reason: "Boat refused provisioning" }] : [];
@@ -229,8 +270,16 @@ export class BoatClient {
         const start = limits.starts?.[window];
         return start && start.limit > 0 && start.used >= 0.8 * start.limit;
       })) alarms.push({ kind: "rate_limit", reason: "Boat starts near included limits" });
-    } catch {
-      alarms.push({ kind: "refused", reason: "Boat limits could not be checked" });
+    } catch (error) {
+      // The key may not read them: a missing scope, not boat refusing to make machines. The admin
+      // is alerted, nothing is paused (and a pause opened while they couldn't be read ends).
+      if (error instanceof BoatError && (error.status === 401 || error.status === 403)) {
+        alarms.push({ kind: "scope", cause: LIMITS_UNREADABLE,
+          reason: `Boat's key can't read its limits (GET /limits answers ${error.detail}): it needs ${error.action ?? ACCOUNT_READ}. Funds and start checks are off until it can.` });
+      } else {
+        // boat can't be asked (an outage): paused until it can, and then not.
+        alarms.push({ kind: "unreachable", cause: LIMITS_UNREADABLE, reason: `Boat limits could not be checked${error instanceof BoatError ? ` (${error.detail})` : ""}` });
+      }
     }
     return alarms;
   }
@@ -249,6 +298,18 @@ function machineState(state: string): MachineState {
 
 /** boat's answers to a create that mean it made nothing (not a timeout, a conflict or a rate limit). */
 const REFUSED_CREATE = new Set([400, 401, 402, 403, 404, 422]);
+/** Codes that clear by themselves (time, funds, capacity), whatever status boat sends them with. */
+const PASSING = new Set(["rate_limited", "limit_reached", "no_ready_machine", "service_unavailable", "billing_required", "credit_required"]);
+
+/**
+ * Whether a retry can't change boat's answer: the key (401), what it may do (403, any code), or
+ * what we send (400, 422), unless the code says it passes. Rate limits, outages, timeouts, funds
+ * and capacity pass, and keep their backoff.
+ */
+function lasting(status: number, code: string | null): boolean {
+  if (code !== null && PASSING.has(code)) return false;
+  return status === 400 || status === 401 || status === 403 || status === 422;
+}
 
 function providerError(error: unknown, create = false): unknown {
   if (!(error instanceof BoatError)) return error;
@@ -261,7 +322,7 @@ function providerError(error: unknown, create = false): unknown {
     : status === 404 ? "not_found"
     : status === 409 ? "conflict"
     : "refused";
-  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status));
+  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status), { lasting: lasting(status, code), detail: error.detail });
 }
 
 async function mapped<T>(work: Promise<T>, create = false): Promise<T> {
@@ -301,6 +362,7 @@ export class BoatProvider implements SandboxProvider {
   exportManifest(machineId: string): Promise<ExportManifest> { return mapped(this.client.exportManifest(machineId)); }
   release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped(this.client.delete(machineId)); }
   alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
+  checkAccess(): Promise<ProviderAlarm[]> { return this.client.checkAccess(); }
 }
 
 /** What a week of every live boat rental costs, in dollars, at the default size's rate. */

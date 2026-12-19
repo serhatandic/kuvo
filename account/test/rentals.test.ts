@@ -2,9 +2,10 @@
 // Guest activity and actual peer enrollment/delivery need their own real-box scenarios.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac, createHash } from "node:crypto";
-import { it } from "node:test";
-import { FAILED_MAKES } from "../src/rentals.ts";
-import { boat, buy, call, clock, creem, DAY, deliver, HOUR, MINUTE, mail, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
+import { it, mock } from "node:test";
+import { FAILED_MAKES, SLOW_AFTER } from "../src/rentals.ts";
+import { openProviderPause } from "../src/pauses.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -291,20 +292,196 @@ it("demand arriving during a retention refresh prevents a second stop",async()=>
   assert.equal(boat().calls.filter(c=>c.path.endsWith("/stop")).length,0);
 });
 
-it("a create boat refuses outright starts over with a fresh claim once the settings are right", async () => {
+/** What the service logs to stderr while `work` runs. */
+async function logged(work: () => Promise<void>): Promise<string> {
+  const lines: string[] = [];
+  const error = mock.method(console, "error", (...args: unknown[]) => { lines.push(args.map(String).join(" ")); });
+  const warn = mock.method(console, "warn", (...args: unknown[]) => { lines.push(args.map(String).join(" ")); });
+  try { await work(); } finally { error.mock.restore(); warn.mock.restore(); }
+  return lines.join("\n");
+}
+const creates = () => boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").length;
+const failedMails = () => mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: A sandbox couldn't be made");
+async function endPauses() {
+  for (const pause of (await overview()).providerPauses.filter((p: any) => p.endedAt === null)) {
+    assert.equal((await admin("POST", `/pauses/${pause.id}/end`)).status, 200);
+  }
+}
+/** A bought rental its owner's main computer has bound, so the service may make it. */
+async function bound(email: string) {
+  const token = await signIn(email);
+  const { sandboxId } = await buy(token, "starter");
+  await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: `setup-${sandboxId}` } });
+  const sandbox = async () => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].sandbox;
+  const phase = async () => (await call("GET", `/v1/rentals/${sandboxId}`, { token })).json.phase;
+  return { token, sandboxId, sandbox, phase };
+}
+
+it("a create refused for good stops, says why, pauses the provider and tells the admin; a restart makes it", async () => {
   await setCapacity(2);
-  const token=await signIn("refused@example.com");
-  const {sandboxId}=await buy(token,"starter");
-  const path=`/v1/rentals/${sandboxId}`;
-  await call("POST",`${path}/bind`,{token,body:{setupId:"setup-refused"}});
-  boat().refuseCreate="snapshot_not_found"; // say, BOAT_TEMPLATE names nothing yet
+  const rental = await bound("no-scope@example.com");
+  const secretWords = "This API key cannot change a network policy: that needs network.write.";
+  boat().refuseCreates = { status: 403, code: "api_key_action_forbidden", message: secretWords, details: { action: "network.write" } };
+  const log = await logged(async () => { await minuteJob(); });
+  assert.equal(creates(), 1);
+  // The log says boat's status and code (and the action it named), never its words or the key.
+  assert.match(log, /403 api_key_action_forbidden action=network\.write/);
+  assert.doesNotMatch(log, /cannot change a network policy/);
+  assert.doesNotMatch(log, new RegExp(boat().key));
+  assert.equal(await rental.phase(), "failed");
+  const sandbox = await rental.sandbox();
+  assert.equal(sandbox.state, "failed", "its owner sees it couldn't be made, not getting ready");
+  assert.equal(sandbox.slow, undefined);
+  // The admin hears, boat is paused (nothing more sold there), and the overview says which and why.
+  assert.equal(failedMails().length, 1);
+  assert.match(failedMails()[0]!.text, new RegExp(`${rental.sandboxId}.*403 api_key_action_forbidden action=network\\.write`));
+  assert.match(failedMails()[0]!.text, /restart the service/);
+  const seen = await overview();
+  assert.deepEqual(seen.providerPauses.filter((p: any) => p.endedAt === null).map((p: any) => [p.provider, p.kind]), [["boat", "refused"]]);
+  assert.match(seen.providerPauses[0].reason, /403 api_key_action_forbidden/);
+  assert.deepEqual(seen.failedRentals.map((r: any) => [r.sandboxId, r.failure, r.detail]),
+    [[rental.sandboxId, "refused", "403 api_key_action_forbidden action=network.write"]]);
+  assert.equal((await call("GET", "/v1/availability")).json.plans.every((p: any) => p.available === false), true, "with boat paused, no sandbox is sold");
+  // No create every minute: none for an hour, and the admin isn't mailed again.
+  for (let i = 0; i < 60; i++) { clock.advance(MINUTE); await minuteJob(); }
+  assert.equal(creates(), 1);
+  assert.equal(failedMails().length, 1);
+  assert.equal((await rental.sandbox()).state, "failed");
+  // The key is fixed and the service restarted: it's made, from a fresh claim.
+  boat().refuseCreates = null;
+  await restart();
+  assert.equal((await rental.sandbox()).state, "starting");
   await minuteJob();
-  assert.equal(boat().machines.size,0);
-  clock.advance(MINUTE);await minuteJob();
-  assert.equal(boat().machines.size,1,"the next try makes it");
-  const keys=boat().calls.filter(c=>c.method==="POST"&&c.path==="/sandboxes").map(c=>c.headers["idempotency-key"]);
-  assert.equal(keys.length,2);
-  assert.notEqual(keys[0],keys[1],"a fresh claim is a new create, not a changed body under the old key");
+  assert.equal(creates(), 2);
+  assert.equal(boat().machines.size, 1, "made once the key is fixed");
+  const keys = boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").map(c => c.headers["idempotency-key"]);
+  assert.notEqual(keys[0], keys[1], "a fresh claim is a new create, not a changed body under the old key");
+  assert.equal(await rental.phase(), "getting_ready");
+  assert.deepEqual((await overview()).failedRentals, []);
+  // The pause stays until the admin ends it, as every provider pause does.
+  await endPauses();
+  assert.equal((await call("GET", "/v1/availability")).json.plans.some((p: any) => p.available === true), true);
+});
+
+it("each kind of create refusal: lasting ones stop, passing ones keep their backoff", async () => {
+  await setCapacity(20);
+  const lasting = [
+    { status: 401, code: "unauthorized" },
+    { status: 403, code: "api_key_sandbox_forbidden" },
+    { status: 403, code: "trial_machine_class_not_allowed" },
+    { status: 400, code: "snapshot_not_found" }, // say, BOAT_TEMPLATE names nothing yet
+    { status: 400, code: "invalid_request" },
+    { status: 422, code: "validation_failed" },
+  ];
+  const passing = [
+    { status: 429, code: "rate_limited", retryAfter: 17 },
+    { status: 400, code: "limit_reached" },
+    { status: 403, code: "no_ready_machine" },
+    { status: 402, code: "billing_required" },
+    { status: 503, code: "service_unavailable" },
+    { status: 500, code: "internal_error" },
+  ];
+  let n = 0;
+  for (const refusal of lasting) {
+    const rental = await bound(`lasting-${n++}@example.com`);
+    boat().refuseCreates = refusal;
+    const before = creates();
+    const log = await logged(async () => { await minuteJob(); });
+    assert.match(log, new RegExp(`${refusal.status} ${refusal.code}`), `${refusal.code}: logged with its status`);
+    assert.equal((await rental.sandbox()).state, "failed", refusal.code);
+    clock.advance(HOUR); await minuteJob();
+    assert.equal(creates(), before + 1, `${refusal.code}: tried once`);
+    assert.equal((await overview()).providerPauses.some((p: any) => p.endedAt === null && p.kind === "refused"), true, `${refusal.code}: boat paused`);
+    boat().refuseCreates = null;
+    await endPauses();
+  }
+  assert.equal(failedMails().length, lasting.length, "the admin hears of each");
+  for (const refusal of passing) {
+    const rental = await bound(`passing-${n++}@example.com`);
+    boat().refuseCreates = refusal;
+    const before = creates();
+    const log = await logged(async () => { await minuteJob(); });
+    assert.match(log, new RegExp(`${refusal.status} ${refusal.code}`), `${refusal.code}: logged with its status`);
+    assert.equal((await rental.sandbox()).state, "starting", `${refusal.code}: still getting ready`);
+    assert.equal(await rental.phase(), "getting_ready");
+    // It's tried again once its backoff is over, and made once the refusal clears.
+    clock.advance(10 * MINUTE); await minuteJob();
+    assert.equal(creates(), before + 2, `${refusal.code}: tried again`);
+    boat().refuseCreates = null;
+    clock.advance(10 * MINUTE); await minuteJob();
+    assert.equal(boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").length, before + 3);
+    await endPauses();
+  }
+  assert.equal(failedMails().length, lasting.length, "a passing refusal tells no one");
+  assert.deepEqual((await overview()).failedRentals.map((r: any) => r.detail), lasting.map(r => `${r.status} ${r.code}`));
+});
+
+it("boat's limits the key can't read alert the admin, naming the scope, and never stop sales; a pause they opened ends by itself", async () => {
+  await setCapacity(4);
+  const open = async () => (await overview()).providerPauses.filter((p: any) => p.endedAt === null).map((p: any) => p.kind);
+  const onSale = async () => (await call("GET", "/v1/availability")).json.plans.some((p: any) => p.available === true);
+  const scopeMails = () => mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: boat's key lacks a scope the service uses");
+  // As in production: a pause opened while the limits couldn't be read, before this (the migration gives it its cause).
+  openProviderPause(deps(), "boat", "refused", "Boat limits could not be checked", "limits_unreadable");
+  assert.equal(await onSale(), false);
+  boat().forbidden.add("/limits"); boat().forbidden.add("/me");
+  // At start: each read the key may not make, named with what it lacks; nothing made to find out.
+  const log = await logged(checkAccess);
+  assert.match(log, /boat: Boat's key can't read its limits .*GET \/limits answers 403 api_key_action_forbidden; it needs account\.read/);
+  assert.match(log, /boat: Boat's key can't read its account: GET \/me answers 403 api_key_action_forbidden; it needs account\.read/);
+  assert.equal(boat().calls.some(c => c.method !== "GET"), false);
+  assert.equal(scopeMails().length, 1);
+  assert.match(scopeMails()[0]!.text, /GET \/me .*account\.read/s);
+  // Every minute: an alert, not a pause; the pause it had opened ends, and sales go on.
+  await minuteJob();
+  assert.deepEqual(await open(), []);
+  assert.equal(await onSale(), true);
+  const alerts = (await overview()).alerts;
+  assert.deepEqual(alerts.map((a: any) => a.kind), ["provider_scope"]);
+  assert.match(alerts[0].summary, /boat's key lacks a scope/);
+  for (let i = 0; i < 60; i++) { clock.advance(MINUTE); await minuteJob(); }
+  assert.equal(scopeMails().length, 1, "mailed at most daily while it lasts");
+  assert.deepEqual(await open(), []);
+  // A rental is still made: the scope only reads limits.
+  const rental = await bound("scope@example.com");
+  await minuteJob();
+  assert.equal(boat().machines.size, 1);
+  assert.equal((await rental.sandbox()).state, "starting");
+  // boat can't be asked at all: paused, and once its limits read again, unpaused by itself.
+  boat().forbidden.clear();
+  boat().failNext = { prefix: "/limits", status: 503, code: "service_unavailable" };
+  clock.advance(MINUTE); await minuteJob();
+  assert.deepEqual(await open(), ["unreachable"]);
+  assert.equal(await onSale(), false);
+  clock.advance(MINUTE); await minuteJob();
+  assert.deepEqual(await open(), [], "its cause passed");
+  assert.equal(await onSale(), true);
+  // A pause the admin opened, or one without a cause, still waits for the admin.
+  openProviderPause(deps(), "boat", "refused", "Boat refused provisioning");
+  clock.advance(MINUTE); await minuteJob();
+  assert.deepEqual(await open(), ["refused"]);
+});
+
+it("a rental getting ready for longer than it ever should says so, until it's ready", async () => {
+  await setCapacity(2);
+  const rental = await bound("slow@example.com");
+  await minuteJob();
+  assert.equal(boat().machines.size, 1);
+  clock.advance(SLOW_AFTER - MINUTE); await minuteJob();
+  assert.equal((await rental.sandbox()).slow, undefined, "within the claim's life it's just getting ready");
+  clock.advance(2 * MINUTE); await minuteJob();
+  const sandbox = await rental.sandbox();
+  assert.deepEqual([sandbox.state, sandbox.slow], ["starting", true]);
+  // A restart's retry of one that couldn't be made counts from the retry, not the sale.
+  boat().refuseCreates = { status: 403, code: "api_key_action_forbidden" };
+  const second = await bound("slow-then-failed@example.com");
+  await minuteJob();
+  assert.equal((await second.sandbox()).state, "failed");
+  clock.advance(HOUR);
+  assert.equal((await second.sandbox()).slow, undefined, "one that couldn't be made isn't slow: it's failed");
+  boat().refuseCreates = null;
+  await restart();
+  assert.deepEqual([(await second.sandbox()).state, (await second.sandbox()).slow], ["starting", undefined]);
 });
 
 it("a machine that fails before joining is made again; a joined one is never replaced", async () => {
@@ -341,13 +518,19 @@ it("a machine whose setup failed before it claimed is made again, a few times in
     machine.state="ready";machine.setupStatus="failed";
     await minuteJob();
     assert.equal(boat().machines.has(machine.id),false,"the machine that will never claim is deleted");
-    assert.equal((await call("GET",path,{token})).json.phase,"getting_ready");
+    assert.equal((await call("GET",path,{token})).json.phase,i<FAILED_MAKES-1?"getting_ready":"failed");
     await minuteJob();
   }
   assert.equal(new Set(made).size,FAILED_MAKES,"each a new machine, with a fresh claim");
   assert.equal(boat().machines.size,0,`no more after ${FAILED_MAKES} in a row`);
   clock.advance(HOUR);await minuteJob();
   assert.equal(boat().machines.size,0,"not later either, until the service restarts");
+  // Its owner sees it couldn't be made, the admin is told, and boat isn't paused: it didn't refuse.
+  assert.equal((await call("GET","/v1/subscriptions",{token})).json.subscriptions[0].sandbox.state,"failed");
+  assert.equal(failedMails().length,1);
+  assert.deepEqual((await overview()).failedRentals.map((r:any)=>r.failure),["machine_failed"]);
+  assert.deepEqual((await overview()).providerPauses,[]);
+
   // A setup still running, or done, is left alone.
   const other=await signIn("setup-runs@example.com");
   const second=await buy(other,"starter");
@@ -357,6 +540,11 @@ it("a machine whose setup failed before it claimed is made again, a few times in
   running.state="ready";running.setupStatus="running";
   await minuteJob();clock.advance(MINUTE);await minuteJob();
   assert.equal(boat().machines.has(running.id),true);
+  // A restart tries the one that couldn't be made again.
+  const madeFor=()=>[...boat().machines.values()].filter(m=>m.labels["kuvo-rental"]===sandboxId).length;
+  assert.equal(madeFor(),0);
+  await restart();await minuteJob();
+  assert.equal(madeFor(),1,"made again after a restart");
 });
 
 it("a rental whose machine boat already deleted ends as deleted, in the export window too", async () => {

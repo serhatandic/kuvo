@@ -115,13 +115,13 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
 | `DELETE /holds/:id` | signed in | Releases a hold |
 | `DELETE /waitlist` | signed in | Leaves it |
-| `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before |
+| `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
 | `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
-| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
+| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
 | `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
@@ -176,7 +176,25 @@ Installed boxes read these answers and drop fields they don't know, so add field
   provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
   pause only that provider, as does the admin's switch for it; sandboxes stop selling only when
   every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
-  Only the admin ends a pause.
+  Only the admin ends a pause, except one whose cause a check can see has passed: boat paused
+  because it couldn't be asked for its limits is unpaused by itself once they read again. A
+  provider's key that may not make a read the service uses (boat: `account.read` for `/limits`)
+  pauses nothing: it's the admin's `provider_scope` alert (mail at most daily, and on the
+  overview), naming what the key lacks; at start the service also tries `/limits` and `/me` and
+  logs one line for each it may not read.
+- **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
+  provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
+  never its body. A refusal trying again won't change (401, 403, or a 400 or 422 that isn't a
+  rate, limit or funds code) while making the machine stops it: the rental's phase is `failed`
+  with its reason stored, its owner's app says it couldn't be made and that Kuvo has been told, the
+  admin is mailed, the overview lists it under `failedRentals`, and its provider is paused
+  (`refused`) so nothing more is sold there. Machines failing three times in a row before they
+  join end the same way, without a pause. A restart of the service tries every failed rental again
+  from a fresh claim: fix the cause (usually the key's scopes, or a setting), restart, then end the
+  provider's pause. Its plan stays billed meanwhile: refund it at Creem if it can't be made soon.
+  Passing refusals (rate limits, capacity, funds, outages, timeouts) keep their backoff. One
+  getting ready for longer than its claim's 30 minutes is listed with `slow: true`, and its owner's
+  app says it's taking longer than expected.
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
   `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
   the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
@@ -446,7 +464,7 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `RENTAL_RELAY_WAKE_SECRET` | 32+ random characters, the relay's `CUSTODY_WAKE_SECRET` too. Older name `BOAT_RELAY_WAKE_SECRET` |
 | `BOAT_LIVE` | `1` to use a real boat (`BOAT_API_BASE` not on loopback). A loopback stand-in runs without it |
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
-| `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete` and `snapshot.read`: no `exec`, `file.*`, `ssh`, `agent.prompt`, `network.write` or account scopes. Rotate it through this file |
+| `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete`, `snapshot.read`, `network.write` (a create asks for inbound only from boat unless `BOAT_INBOUND=open`; without it boat refuses every create, `403 api_key_action_forbidden`) and `account.read` (`/limits`, for the funds and start checks; without it they're off and the admin is alerted): no `exec`, `file.*`, `ssh`, `agent.prompt` or other account scopes. boat can't say what a key may do without making a machine, so the service only checks `account.read` at start. Rotate it through this file |
 | `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`). The production path: when it's set, the `BOAT_SETUP_*` below are ignored |
 | `BOAT_SETUP_PACK_URL` | **Interim, testing only**, read only while `BOAT_TEMPLATE` is unset ([below](#interim-rentals-without-a-template-testing-only)): the published Linux pack's https address, `https://sandbox-broker.kuvo.run/v1/rental-pack/<its name>`, named as in the release |
 | `BOAT_SETUP_PACK_SHA256` | Interim, with the one above: the pack's SHA-256 (hex), as the release names it |
@@ -555,8 +573,8 @@ usual. The claim still goes only in boat's file; the script holds nothing of one
 boat keeps a machine whose script failed and calls it ready (`setupStatus: "failed"`, with
 `setupError`), but it will never claim. So the service deletes it and makes another with a fresh
 claim, as it does for a machine in error before joining, at most three in a row for a rental
-(`FAILED_MAKES` in `src/rentals.ts`); after that it makes none until the service restarts, and
-the log says so. Both apt lines wait up to ten minutes for apt's lock (Ubuntu's own updates at
+(`FAILED_MAKES` in `src/rentals.ts`); after that it makes none until the service restarts: the
+rental is `failed`, its owner sees it couldn't be made, and the admin is mailed. Both apt lines wait up to ten minutes for apt's lock (Ubuntu's own updates at
 first boot) and retry a mirror's file.
 
 The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
@@ -600,7 +618,7 @@ not on one a builder has already installed once. To go back: build the template,
 5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
    for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
    `setupError`), and the account log names each machine made again; after three in a row the
-   rental shows "Getting ready…" with no machine until the cause is fixed and the service restarts.
+   rental shows "Couldn’t be made" until the cause is fixed and the service restarts.
 
 ### The broker host and the relay's wake
 

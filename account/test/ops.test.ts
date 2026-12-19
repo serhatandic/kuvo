@@ -257,7 +257,7 @@ describe("migrations", () => {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals ORDER BY sandbox_id");
         // Columns added by later migrations are left out.
-        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
+        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
         assert.deepEqual(after.map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ provider: string }>("SELECT provider FROM holds ORDER BY id").map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_admin"]);
@@ -350,7 +350,7 @@ describe("migrations", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals").map((r) => ({ ...r }));
-        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
         assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at }) => ({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at })),
           [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0, handover_until: null, handover_asked_at: null }], "never started to hand main over");
       } finally {
@@ -442,7 +442,7 @@ describe("migration order", () => {
     assert.deepEqual(numbers, numbers.map((_, i) => String(i + 1).padStart(4, "0")), "numbered 0001 on with no gaps");
   });
 
-  it("the live database, at 15 with session_holder applied, takes main_handover_wake and the licence migrations", () => {
+  it("the live database, at 15 with session_holder applied, takes main_handover_wake, the licence migrations, feedback and rental_failure", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {
       const path = built(scratch, [...files().slice(0, 14), "0015_session_holder.sql"]);
@@ -450,11 +450,40 @@ describe("migration order", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         assert.ok(columns(db, "rentals").includes("handover_until"));
+        for (const column of ["failure", "failure_detail", "failed_at", "making_since"]) assert.ok(columns(db, "rentals").includes(column), column);
         assert.ok(columns(db, "rentals").includes("handover_asked_at"));
         assert.ok(columns(db, "sessions").includes("setup_id"));
         assert.ok(columns(db, "subscriptions").includes("licence_reactivated"));
         assert.deepEqual(columns(db, "pending_licence_cancellations"), ["subscription_id"]);
         assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "owner@example.com");
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("at 18, an open pause for boat's unreadable limits gets its cause, other pauses and the alerts are kept", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 18));
+      const old = new DatabaseSync(path);
+      old.exec(`INSERT INTO provider_pauses (id, provider, kind, reason, started_at, ended_at) VALUES
+          ('pau_limits', 'boat', 'refused', 'Boat limits could not be checked', 1, NULL),
+          ('pau_refused', 'pool', 'refused', 'Boat refused provisioning', 1, NULL),
+          ('pau_old', 'boat', 'refused', 'Boat limits could not be checked', 1, 2),
+          ('pau_admin', 'boat', 'admin', 'Boat limits could not be checked', 1, NULL);
+        INSERT INTO alerts (kind, summary, seen_at, mailed_at) VALUES ('disputes', '3 disputes', 5, 6);`);
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual(db.all<object>("SELECT id, cause FROM provider_pauses ORDER BY id").map((r) => ({ ...r })), [
+          { id: "pau_admin", cause: null }, { id: "pau_limits", cause: "limits_unreadable" }, { id: "pau_old", cause: null }, { id: "pau_refused", cause: null },
+        ], "only the automatic one still open for unreadable limits ends by itself");
+        assert.deepEqual(db.all<object>("SELECT kind, summary, seen_at, mailed_at FROM alerts").map((r) => ({ ...r })), [{ kind: "disputes", summary: "3 disputes", seen_at: 5, mailed_at: 6 }]);
+        db.run("INSERT INTO alerts (kind, summary, seen_at) VALUES ('provider_scope', 'boat', 7)");
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
       } finally {
         db.close();
