@@ -197,3 +197,26 @@ mod tests {
         assert_eq!(never_set, UsageSettings::default());
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Tray {
+    pub enabled: bool,
+    pub available: Option<bool>,
+}
+
+impl BoxClient {
+    pub fn tray(&self) -> Result<Option<Tray>> {
+        if !self.here() || !self.has_feature("box.tray")? {
+            return Ok(None);
+        }
+        self.get("kuvo/box/tray").map(Some)
+    }
+
+    pub fn follow_tray(&self) -> crate::Follow<crate::follow::Followed<Tray>> {
+        crate::follow::follow_lines_saying_unready(self, "kuvo/box/tray/events".into())
+    }
+
+    pub fn set_tray(&self, enabled: bool) -> Result<Tray> {
+        self.value(&with_method("PUT", "kuvo/box/tray", json!({ "enabled": enabled })))
+    }
+}

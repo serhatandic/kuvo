@@ -252,6 +252,7 @@ pub struct SettingsView {
     /// The area is on screen: the tab open is read again while it is.
     visible: bool,
     plan_notices: plan_notices::Notices,
+    tray: Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it for all yours.
     analytics: Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
@@ -536,6 +537,7 @@ impl SettingsView {
             reveal: None,
             visible: false,
             plan_notices: Default::default(),
+            tray: Reading::NotYet,
             analytics: Reading::NotYet,
             queue_preferences: Reading::NotYet,
             archive: Reading::NotYet,
@@ -1166,7 +1168,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
@@ -1988,10 +1990,42 @@ impl SettingsView {
         self.client.as_ref().is_none_or(|client| client.gate().is_held())
     }
 
+    fn read_tray(&mut self, cx: &mut Context<Self>) {
+        self.tasks.remove("follow-tray");
+        self.tray = Reading::NotYet;
+        self.run_on(self.home.clone(), "read-tray", |home| home.tray(), |this, read, cx| {
+            this.tray = match read {
+                Ok(value) => Reading::Ready(value),
+                Err(error) => Reading::Failed(said(&error)),
+            };
+            if this.live && this.home.streams() && matches!(this.tray, Reading::Ready(Some(_))) {
+                let follow = this.home.follow_tray();
+                let task = cx.spawn(async move |this, cx| {
+                    while let Ok(update) = follow.updates().recv().await {
+                        if this.update(cx, |this, cx| {
+                            this.tray = match update {
+                                Followed::Now(value) => Reading::Ready(Some(value)),
+                                Followed::Failed(error) => Reading::Failed(said(&error)),
+                            };
+                            this.rebuild(cx);
+                        }).is_err() { break; }
+                    }
+                });
+                this.tasks.insert("follow-tray".into(), task);
+            }
+        }, cx);
+    }
+
     /// Reads what the page open is drawn from: a computer's tab's sections, or the shared ones on
     /// a topic (the rest of a topic reads nothing). Its box's sections are asked for first, where
     /// they aren't read yet or couldn't be the last time.
     fn read_open(&mut self, cx: &mut Context<Self>) {
+        if self.side == Side::Yours && self.yours == "general" {
+            self.read_tray(cx);
+        } else {
+            self.tasks.remove("read-tray");
+            self.tasks.remove("follow-tray");
+        }
         if self.side == Side::Yours && self.yours == "notifications" {
             self.read_plan_notices(true, cx);
         }
@@ -2649,6 +2683,18 @@ impl SettingsView {
             Act::Sheet(name) => {
                 self.open_vault_sheet(&name, cx);
                 return;
+            }
+            Act::ReadTray => self.read_tray(cx),
+            Act::Tray(enabled) => {
+                self.set_busy("row-tray", if enabled { "Turning on…" } else { "Turning off…" });
+                self.run_on(self.home.clone(), "tray", move |home| home.set_tray(enabled), |this, done, _| {
+                    this.done("row-tray");
+                    match done {
+                        Ok(value) if !this.tasks.contains_key("follow-tray") => this.tray = Reading::Ready(Some(value)),
+                        Ok(_) => {}
+                        Err(error) => this.tray = Reading::Failed(said(&error)),
+                    }
+                }, cx);
             }
             Act::Analytics(enabled) => {
                 let home = self.home.clone();

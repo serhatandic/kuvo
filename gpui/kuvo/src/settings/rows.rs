@@ -32,7 +32,7 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
 pub const YOURS: &[Listed] = &[
     // (Drawn by `crate::plans::account`, from the setup's account as the box holds it.)
     listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
-    listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups"),
+    listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups tray menu bar"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
     listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front usage plan limits notices"),
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
@@ -109,6 +109,8 @@ pub enum Act {
     PlanNotice(super::plan_notices::Edit),
     /// Anonymous usage on or off, for all your computers.
     Analytics(bool),
+    Tray(bool),
+    ReadTray,
     /// Sessions working from the Work Queue on or off, for all your computers.
     UseWorkQueue(bool),
     SignIn { side: Side, account: String, name: String, sheet_title: String },
@@ -623,6 +625,7 @@ pub struct YoursFacts<'a> {
     pub yours: &'a crate::yours::Yours,
     pub(super) plan_notices: &'a super::plan_notices::Notices,
     pub computers: &'a Reading<Vec<kuvo_box::areas::Computer>>,
+    pub tray: &'a Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it.
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them.
@@ -675,7 +678,32 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 "row-send-with", "Send with", if cfg!(target_os = "macos") { "The other one adds a line. ⇧Return adds one too." } else { "The other one adds a line. Shift+Enter adds one too." },
                 Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
             );
-            vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])]
+            let mut groups = vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])];
+            let mac = cfg!(target_os = "macos");
+            let title = if mac { "Show in menu bar" } else { "Show in tray" };
+            let row = match facts.tray {
+                Reading::NotYet => Row::new("row-tray", title, "", Control::Busy("Checking…".into())),
+                Reading::Failed(why) => Row::new("row-tray", title, why.clone(), Control::Buttons(vec![Push::new("Try Again", Act::ReadTray)])),
+                Reading::Ready(None) => return groups,
+                Reading::Ready(Some(tray)) => {
+                    let missing = tray.available == Some(false);
+                    let detail = if missing && cfg!(target_os = "linux") {
+                        "No tray is available. On GNOME, enable AppIndicator support."
+                    } else if cfg!(windows) {
+                        "See when agents need you. Look under the taskbar arrow if Kuvo is hidden."
+                    } else {
+                        "See when agents need you, even with the app closed."
+                    };
+                    let control = facts.busy.iter().find(|(key, _)| key == "row-tray").map_or_else(
+                        || Control::Switch { on: tray.enabled, act: (!missing).then_some(Act::Tray(!tray.enabled)) },
+                        |(_, words)| Control::Busy(words.clone()),
+                    );
+                    Row::new("row-tray", title, detail, control)
+                }
+            };
+            let here = if mac { "On this Mac" } else { "On this computer" };
+            groups.push(Block::Group(here.into(), String::new(), vec![row]));
+            groups
         }
         "appearance" => {
             use crate::yours::{TextSize, Theme};

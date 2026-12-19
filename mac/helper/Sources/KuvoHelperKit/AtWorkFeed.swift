@@ -38,6 +38,7 @@ public final class AtWorkFeed {
     private let server: () -> BoxServer?
     private let told: (AtWork?) -> Void
     private var following: Task<Void, Never>?
+    private var visibility: Task<Void, Never>?
     private let session: URLSession
 
     /// `server`: where the box answers now (nil while it doesn't); `told`: each answer, and nil
@@ -53,31 +54,55 @@ public final class AtWorkFeed {
 
     public func start() {
         guard following == nil else { return }
-        following = Task { [weak self] in await self?.follow() }
+        following = Task { [weak self] in
+            await self?.follow("kuvo/box/at-work/events") { [weak self] data in
+                guard let data else { self?.told(nil); return }
+                if let work = AtWork.read(data) { self?.told(work) }
+            }
+        }
+    }
+
+    private struct Icon: Decodable { let enabled: Bool }
+
+    /// Keep listening while hidden. A dropped connection never changes the last choice.
+    public func followIcon(_ show: @escaping (Bool) -> Void) {
+        guard visibility == nil else { return }
+        visibility = Task { [weak self] in
+            await self?.follow("kuvo/box/tray/events", older: { show(true) }) { data in
+                if let data, let icon = try? JSONDecoder().decode(Icon.self, from: data) {
+                    show(icon.enabled)
+                }
+            }
+        }
     }
 
     public func stop() {
         following?.cancel()
         following = nil
+        visibility?.cancel()
+        visibility = nil
     }
 
-    private func follow() async {
+    private func follow(_ path: String, older: (() -> Void)? = nil, receive: (Data?) -> Void) async {
         var wait = 0.5
         while !Task.isCancelled {
             if let server = server() {
                 do {
-                    let (bytes, response) = try await session.bytes(for: server.request("kuvo/box/at-work/events"))
-                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                    var request = server.request(path)
+                    request.setValue("mac", forHTTPHeaderField: "X-Kuvo-From")
+                    let (bytes, response) = try await session.bytes(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode
+                    if status == 404, let older { older(); return }
+                    guard status == 200 else { throw URLError(.badServerResponse) }
                     for try await line in bytes.lines {
-                        guard let atWork = AtWork.read(Data(line.utf8)) else { continue }
                         wait = 0.5
-                        told(atWork)
+                        receive(Data(line.utf8))
                     }
                 } catch {
                     if Task.isCancelled { return }
-                    log.info("What's at work couldn't be followed: \(error.localizedDescription, privacy: .public)")
+                    log.info("Menu bar connection dropped: \(error.localizedDescription, privacy: .public)")
                 }
-                told(nil)
+                receive(nil)
             }
             try? await Task.sleep(for: .seconds(wait))
             wait = min(wait * 2, 10)
