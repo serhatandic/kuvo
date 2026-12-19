@@ -203,7 +203,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   rental, read back before each ask and never asked twice while Creem has it on its way. Its owner's
   app says the payment was refunded only once Creem confirms it. A refund Creem won't make is tried
   again (10 minutes, doubling, at most 6 hours) and alerts the admin (`refund_failed`); fix it in
-  Creem's dashboard and the next try sees it. A refunded rental is never made again: fixed, its owner
+  Creem's dashboard and the next try sees it. Each payment is kept as asked before Creem is asked,
+  so an answer lost to a timeout or a 5xx is never asked again: the admin is alerted, and the next
+  reads confirm it (only a plain no, failed, canceled or a 4xx, is asked again). Nothing refunded
+  for a paid rental also alerts the admin, with what Creem listed. A refunded rental is never made again: fixed, its owner
   buys again. A grant isn't refunded, and a restart of the service tries it (and any other failed
   rental not refunded) again from a fresh claim: fix the cause (usually the key's scopes, or a
   setting), restart, then end the provider's pause. One whose subscription bills other sandboxes
