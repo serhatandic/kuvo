@@ -55,6 +55,15 @@ impl Link {
         })
     }
 
+    /// A delayed replica must never lower the revision we are waiting for.
+    pub(super) fn marketplace_head(&self) -> u64 {
+        let Ok(setup) = self.setup() else { return 0 };
+        self.extra.get("marketplaceHead")
+            .filter(|head| head["setup"] == setup.position.id && head["epoch"] == setup.position.epoch)
+            .and_then(|head| head["n"].as_u64())
+            .unwrap_or(0)
+    }
+
     /// What a copy with `sequence` known to its reader needs of the library, if anything.
     pub(super) fn marketplace_copy(&self, sequence: Option<u64>) -> Option<Entry> {
         let entry = self.shared.get(&KIND)?;
@@ -156,8 +165,7 @@ pub(super) fn accepted(link: &Link) -> Option<MarketplaceSetup> {
         sign: setup.sign.clone(),
         sequence: if main_here { link.marketplace_sequence() } else { link.marketplace_reported() },
         value: link.value(SharedKind::MarketplaceInstallations).cloned(),
-        behind: !main_here && link.extra.get("marketplaceHead").is_some_and(|head|
-            head["setup"] == setup.position.id && head["epoch"] == setup.position.epoch && head["n"].as_u64().is_some_and(|n| n > link.marketplace_reported())),
+        behind: !main_here && link.marketplace_head() > link.marketplace_reported(),
         kept: if main_here { Vec::new() } else { link.kept_skills() },
     })
 }
@@ -242,6 +250,19 @@ impl SetupHandle {
 }
 
 impl Owner {
+    /// A checkpoint can omit large skills. Verify their files here too, before
+    /// taking the lease away from another candidate with a complete copy.
+    pub(super) fn marketplace_can_lead(&self) -> bool {
+        if self.link.marketplace_head() > self.link.marketplace_reported() {
+            return false;
+        }
+        let Some(entry) = self.link.shared.get(&KIND) else { return true };
+        !marketplace_data::lacks_skills(&entry.value)
+            && marketplace_data::parse_installations(Some(&entry.value)).is_ok()
+            && blobs::references(&entry.value).into_iter()
+                .all(|(hash, size)| blobs::read(self.files.root(), &hash, size).is_some())
+    }
+
     /// A failure leaves them kept here and is tried again: it never holds up leading the setup.
     pub(super) async fn share_kept_marketplace(&mut self) -> Result<(), Error> {
         if self.link.kept_skills().is_empty() {

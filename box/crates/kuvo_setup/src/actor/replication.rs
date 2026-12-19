@@ -198,6 +198,7 @@ impl Owner {
             && takeover_in == &0
             && lease::Client::expired(seen)
             && (setup.role == Role::Member || seen.holder == own.public)
+            && (setup.role == Role::Primary || self.marketplace_can_lead())
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
         {
@@ -311,6 +312,10 @@ impl Owner {
     }
 
     async fn promote(&mut self) -> Result<(), Error> {
+        // The lease may already have been granted before a restart or transfer.
+        if !self.marketplace_can_lead() {
+            return Err(Error::Conflict);
+        }
         let old = &self.link.setup()?.position;
         let own = self.own()?;
         let term = self.lease.seen.as_ref().ok_or(Error::Conflict)?.term;
@@ -810,12 +815,10 @@ impl Owner {
         }
         let mut next = self.link.clone();
         let mut changed = false;
-        if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported()) {
+        if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported().max(self.link.marketplace_head())) {
             let wanted = json!({"setup":setup.position.id,"epoch":setup.position.epoch,"n":n});
-            if next.extra.get("marketplaceHead") != Some(&wanted) {
-                next.extra.insert("marketplaceHead".into(), wanted);
-                changed = true;
-            }
+            next.extra.insert("marketplaceHead".into(), wanted);
+            changed = true;
         }
         for (operation, outcome) in replica.outcomes.into_iter().take(256) {
             if safe_token(&operation, 22, 43)

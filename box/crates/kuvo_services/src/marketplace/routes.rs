@@ -989,10 +989,21 @@ impl MarketplaceService {
             return self.local_skill_name(&act.body).await;
         }
         if act.method == "GET" && act.item == "large-skills" {
-            let live = self.installations.setup_state().and_then(|s| s.value)
-                .map(|doc| kuvo_setup::marketplace_data::blobs::references(&doc)).unwrap_or_default();
+            use kuvo_setup::marketplace_data::blobs;
+            let mut live = self.installations.setup_state().and_then(|s| s.value)
+                .map(|doc| blobs::references(&doc)).unwrap_or_default();
+            // A manifest alone is no proof that we can supply the bytes. Let
+            // the sender repair missing or corrupt files before its mutation.
+            let mut remaining = kuvo_store::skills::SKILL_BYTES;
             let have: Vec<_> = act.body["wanted"].as_array().into_iter().flatten()
-                .filter_map(Value::as_str).filter(|h| live.contains_key(*h)).collect();
+                .take(kuvo_store::skills::SKILL_FILES)
+                .filter_map(Value::as_str)
+                .filter_map(|hash| {
+                    let n = live.remove(hash)?;
+                    remaining = remaining.checked_sub(n)?;
+                    blobs::read(&self.home, hash, n).map(|_| hash)
+                })
+                .collect();
             return (200, json!({"largeSkills": true, "skillFiles":true, "have":have}));
         }
         if act.item == "skill-files" {

@@ -361,3 +361,55 @@ async fn a_signed_head_wakes_the_member_but_a_missing_file_cannot_replace_its_co
     member_task.abort();
     main_task.abort();
 }
+
+#[tokio::test]
+async fn takeover_waits_for_the_highest_announced_skill_revision_and_its_files() {
+    use marketplace_data::{blobs, pack_file, parse_installations};
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, member) = pair(root.path()).await;
+    let (mut member, task) = member.owner(None).unwrap();
+    let kind = SharedKind::MarketplaceInstallations;
+    let bytes = vec![b'x'; marketplace_data::SKILL_FILE_LIMIT + 1];
+    let inline = json!({"format":1,"apps":[],"skills":[{"name":"notes","origin":"folder",
+        "files":[pack_file("SKILL.md",&bytes)]}]});
+    let state = parse_installations(Some(&inline)).unwrap();
+    let manifest = blobs::store(main.files.root(), &state).unwrap();
+    let own = main.identity.as_ref().unwrap();
+    main.link.put(own, kind, manifest.clone(), None, None).unwrap();
+    let (mut main, main_task) = main.owner(None).unwrap();
+    let host = main.host(&member.own().unwrap().public).unwrap();
+    let first = main.signed_replica(&host, Some(0)).unwrap();
+    let mut newer = state.clone();
+    newer.skills[0].name = "renamed".into();
+    let next = blobs::store(main.files.root(), &newer).unwrap();
+    let signer = main.identity.as_ref().unwrap();
+    main.link.put(signer, kind, next.clone(), Some(1), None).unwrap();
+    let latest = main.signed_replica(&host, Some(0)).unwrap();
+    member.take_replica(documents::verify(latest).unwrap()).await.unwrap();
+    member.take_replica(documents::verify(first).unwrap()).await.unwrap();
+    let position = &main.link.setup().unwrap().position;
+    let snapshot = |n, value: Value| json!(documents::sign(&signer.seed, Kind::SetupShared, n,
+        object(json!({"id":position.id,"epoch":position.epoch,"marketplaceSnapshot":value}))).unwrap());
+    blobs::store(member.files.root(), &state).unwrap();
+    member.accept_marketplace_snapshot(snapshot(1, manifest)).await.unwrap();
+    let own = member.own().unwrap();
+    let now = json!({"wall":0,"uptime":0});
+    member.lease.seen = Some(serde_json::from_value(json!({
+        "setup":position.id,"holder":own.public,"sign":own.sign,"term":2,
+        "expires":0,"high":0,"relayHost":false,"since":now,"validAfter":now,"duration":0
+    })).unwrap());
+    assert!(member.promote().await.is_err());
+    assert!(member.handle.marketplace_setup().unwrap().behind);
+    member.accept_marketplace_snapshot(snapshot(2, next)).await.unwrap();
+    let path = blobs::directory(member.files.root()).join(marketplace_data::sha256_hex(&bytes));
+    std::fs::remove_file(path).unwrap();
+    assert!(member.promote().await.is_err());
+    blobs::store(member.files.root(), &newer).unwrap();
+    member.promote().await.unwrap();
+    let accepted = member.handle.marketplace_setup().unwrap();
+    assert!(accepted.main_here);
+    assert_eq!(accepted.sequence, 2);
+    assert_eq!(blobs::load(member.files.root(), accepted.value.as_ref()).unwrap(), newer);
+    task.abort();
+    main_task.abort();
+}

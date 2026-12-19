@@ -4100,3 +4100,21 @@ async fn marketplace_import_migrates_and_only_the_changed_file_crosses_again() {
     a.stop().await;
     b.stop().await;
 }
+
+#[tokio::test]
+async fn a_member_can_resend_a_missing_file_named_in_the_main_list() {
+    use kuvo_setup::marketplace_data::blobs;
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, reqwest::Client::new(), Some(member.handle())).await;
+    let skill = install_notes(&studio).await;
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    let path = blobs::directory(&studio.home).join(&skill.files[0].sha256);
+    std::fs::remove_file(&path).unwrap();
+    let (status, _) = desk.save_skill_with_id(skill.clone(), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(studio.read_state().unwrap().skills, [skill]);
+    a.stop().await;
+    b.stop().await;
+}

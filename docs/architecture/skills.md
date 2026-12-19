@@ -67,7 +67,12 @@ local saves wait for the main to update.
 
 Leadership checkpoints keep the earlier bounded inline copy with
 `skillsLeftOut` for even older readers. A planned transfer requires a successor
-that confirms the revision and understands separate files. A writer converting
+that confirms the revision and understands separate files. Before claiming
+an expired lease or confirming a handover, a member checks that its copy
+is complete and verifies the referenced files. It keeps the highest signed
+Marketplace revision announced in the current epoch even if an older
+announcement arrives later. The relay lease carries no Marketplace revision,
+so this check cannot detect a save the member never heard about. A writer converting
 separate files to inline data marks the copy with `inlineSkillFiles: true`.
 Its omission list is authoritative. A missing name can be the old name of
 a renamed skill, even without a removal record. Released readers ignore the
