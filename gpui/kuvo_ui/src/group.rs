@@ -75,6 +75,7 @@ impl RenderOnce for ListHeader {
         let c = &cx.theme().colors;
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
         let count_selector = format!("{selector}-count");
+        let meta_selector = format!("{selector}-meta");
         div()
             .id(self.id)
             .debug_selector(move || selector)
@@ -93,7 +94,7 @@ impl RenderOnce for ListHeader {
                     .child(div().flex_1())
                     .children(self.end_slot),
             )
-            .children(self.meta.map(|meta| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(meta)))
+            .children(self.meta.map(|meta| div().debug_selector(move || meta_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(meta)))
     }
 }
 

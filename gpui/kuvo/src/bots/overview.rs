@@ -47,6 +47,13 @@ impl BotsView {
         (session == &page.bot.session).then_some(page)
     }
 
+    /// The quiet line under a section's title on the page shown: who didn't answer, or an older
+    /// box's note.
+    pub fn section_line(&self, id: &str) -> Option<String> {
+        let section = self.snapshot()?.sections.iter().find(|section| section.id == id)?;
+        section.partial.clone().or_else(|| section.note.clone()).filter(|_| section.failed.is_none())
+    }
+
     pub(super) fn read_only(&self) -> bool {
         matches!(self.shown, Shown::Elsewhere(_))
             && self.owner().is_none_or(|o| o.away || o.updating || (!o.unfinished && self.snapshot().is_none()))
@@ -249,6 +256,15 @@ impl BotsView {
                         {
                             continue;
                         }
+                        if let Some(words) = section.failed.clone() {
+                            // (Its read failed: the error state, and Try Again reads the page again.)
+                            items.push(Item::Heading(section.id.clone(), section.title.clone(), None));
+                            items.push(Item::Failed {
+                                key: format!("{}-failed", section.id),
+                                words,
+                            });
+                            continue;
+                        }
                         if section.id == "memory"
                             && let Some(file) = section.rows.first()
                         {
@@ -269,7 +285,7 @@ impl BotsView {
                         } else {
                             section.rows.len()
                         };
-                        items.push(Item::Heading(section.id.clone(), section.title.clone(), section.note.clone()));
+                        items.push(Item::Heading(section.id.clone(), section.title.clone(), self.section_line(&section.id)));
                         if let Some(words) = section.empty.clone() {
                             items.push(Item::Note {
                                 key: if section.id == "sessions" {

@@ -2,6 +2,7 @@
 use super::{Access, Bots, Refusal, Registry, RouteReply, StatusCode, Value, body_of, bot_of, said, typed};
 use crate::bots::here::{BotHere, MOVING, change_description};
 use http_body_util::BodyExt;
+use kuvo_protocol::bot_page;
 use kuvo_protocol::routes::{get_kuvo_bots_id_page as page, post_kuvo_bots_id_sources as sources};
 use kuvo_server::{DispatchRequest, RouteCall};
 use serde_json::json;
@@ -87,7 +88,9 @@ fn details(here: &BotHere, list: &Value) -> [Value; 3] {
     }
     let sources = json!({"id":"sources","title":"Takes work from","note":format!("These bots can hand {} work that fits its job. Only you can change this list.",here.name()),"rows":selected});
     let mut picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
-    if list["pendingComputers"].as_array().is_some_and(|rows| !rows.is_empty()) || !list["elsewhere"].is_array() {
+    if list["pendingComputers"].as_array().is_some_and(|rows| !rows.is_empty()) {
+        bot_page::partial(&mut picker, bot_page::names(&list["pendingComputers"]));
+    } else if !list["elsewhere"].is_array() {
         picker["note"] = json!("Some computers haven’t shared their bots yet.");
     }
     let mut memory = json!({"id":"memory","title":"Memory","rows":[]});
@@ -96,7 +99,7 @@ fn details(here: &BotHere, list: &Value) -> [Value; 3] {
             memory["rows"] = json!([{"id":"memory","kind":"file","title":"MEMORY.md","detail":text,"meta":"","action":"open","label":"Open Memory"}])
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => memory["empty"] = json!("Nothing saved in memory yet."),
-        Err(_) => memory["note"] = json!("Couldn’t read MEMORY.md."),
+        Err(_) => bot_page::failed(&mut memory, "Couldn’t read MEMORY.md."),
     }
     [sources, picker, memory]
 }

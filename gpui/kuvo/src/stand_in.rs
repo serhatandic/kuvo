@@ -1711,6 +1711,11 @@ impl StandIn {
         }
     }
 
+    /// The Work Queue as a bot's page reads it (`Null`: the read failed); none, an empty list.
+    pub fn bot_page_queue(&self, read: Option<Value>) {
+        self.state().bots.page_queue = read;
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;

@@ -883,6 +883,12 @@ pub struct PageSection {
     pub id: String,
     pub title: String,
     pub note: Option<String>,
+    /// Its read failed: the error state's words (an older box says only `note`).
+    #[serde(default)]
+    pub failed: Option<String>,
+    /// Some computers didn't answer: the quiet line naming them, over what did come.
+    #[serde(default)]
+    pub partial: Option<String>,
     pub empty: Option<String>,
     pub more: Option<String>,
     pub rows: Vec<PageRow>,
