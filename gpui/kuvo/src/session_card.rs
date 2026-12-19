@@ -9,7 +9,7 @@ use kuvo_ui::Raised as _;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Styled, Task, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Task, div, prelude::FluentBuilder as _, px};
 use kuvo_box::models::{ModelState, effort_title};
 use kuvo_box::sessions::{Pull, PullState};
 use kuvo_ui::{
@@ -253,6 +253,9 @@ fn state_mark(running: bool, asked: bool, cx: &App) -> (IconName, Hsla) {
     }
 }
 
+/// Every label a card's rows can carry; the label column is as wide as the longest.
+const ROW_LABELS: [&str; 6] = ["Folder", "Branch", "Changes", "Status", "Model", "Updated"];
+
 /// The card beside a row: a header with a tinted tile of its state glyph, its title and where it
 /// is; then an inset panel of label/value rows for what's known: folder, branch, changes, pull
 /// request, model and when it last changed.
@@ -350,6 +353,8 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
         PullState::Failing | PullState::Conflicts | PullState::Closed => red,
         PullState::Merged => c.art.parts[3],
     };
+    // The label column is as wide as the longest label a card can show, plus a hair for rounding.
+    let label_width = ROW_LABELS.iter().map(|label| kuvo_ui::path::text_width(label, TypeSize::Small.size(), cx)).fold(px(0.), Pixels::max) + px(1.);
     let row = |key: &'static str, label: &'static str, value: AnyElement| -> gpui::Div {
         let selector = format!("session-card-row-{key}");
         div()
@@ -357,8 +362,8 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
             .flex()
             .items_start()
             .gap(space::S3)
-            .child(div().flex_none().w(px(112.)).text_role(TextRole::RowLabel).text_color(c.text_muted).child(label))
-            .child(div().flex().flex_1().min_w_0().text_role(TextRole::RowLabel).text_color(c.text).child(value))
+            .child(div().flex_none().w(label_width).text_role(TextRole::RowLabel).text_color(c.text_muted).child(label))
+            .child(div().flex().flex_1().min_w_0().overflow_hidden().text_role(TextRole::RowLabel).text_color(c.text).child(value))
     };
     let mut rows: Vec<AnyElement> = Vec::new();
 
@@ -372,7 +377,7 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
 
     let base = seen.pull.and_then(|pull| pull.base_branch.as_deref());
     if let Some(head) = seen.branch.or_else(|| seen.pull.and_then(|pull| pull.branch.as_deref())) {
-        let chip = |branch: &str, selector: String, shrink: bool| -> AnyElement {
+        let chip = |branch: &str, selector: String| -> AnyElement {
             let text = branch.to_owned();
             div()
                 .debug_selector(move || selector)
@@ -385,8 +390,7 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
                 .py(px(1.))
                 .text_mono(TypeSize::Small)
                 .text_color(c.text)
-                .when(shrink, |d| d.overflow_hidden())
-                .when(!shrink, |d| d.flex_none())
+                .overflow_hidden()
                 .child(div().min_w_0().truncate().child(text))
                 .into_any_element()
         };
@@ -395,11 +399,11 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
             .items_center()
             .gap(space::S2)
             .min_w_0()
-            .child(chip(head, format!("session-card-branch-{head}"), base.is_some()));
+            .child(chip(head, format!("session-card-branch-{head}")));
         if let Some(base) = base {
             branches = branches
                 .child(div().flex_none().child(Icon::new(IconName::ArrowRight).size(IconSize::XSmall).color(c.text_faint)))
-                .child(chip(base, format!("session-card-base-{base}"), false));
+                .child(chip(base, format!("session-card-base-{base}")));
         }
         rows.push(row("branch", "Branch", branches.into_any_element()).into_any_element());
     }

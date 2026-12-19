@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The card on a session in the sidebar keeps its labels close to their values, and a long branch name is cut with an ellipsis inside the card instead of running past its edge.
 - A Mac's Details in Settings now name the Kuvo it runs, instead of an old version from before the app updated (beta.12 on beta.67).
 - When you sign in again or change your Codex plan, Kuvo refreshes your plan, limits and available models automatically.
 - A bot's page no longer says “Couldn’t check the whole Work Queue.” when every computer answered: a computer on this version keeps its items on the main computer, so it isn't waited for. A section that couldn't be read shows Try Again instead of a grey line; one that's missing another computer's part shows what came, with its count, and names who didn't answer (“Windows PC didn’t answer.”).
