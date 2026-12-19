@@ -133,12 +133,13 @@ fn move_app(
         );
         return Ok(code);
     }
+    let key = (!real)
+        .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
+        .flatten();
+    let keys = update_keys(key.as_deref());
     let verified = || -> io::Result<(SignedRelease, Vec<u8>)> {
-        let key = (!real)
-            .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
-            .flatten();
         let envelope = staging::read_release(&source.join("boxes.json"), MAX_ENVELOPE)?;
-        let signed = SignedRelease::verify(&envelope, &update_keys(key.as_deref()))?;
+        let signed = SignedRelease::verify(&envelope, &keys)?;
         Ok((signed, envelope))
     };
     if restart && before.verdict == Verdict::Ours {
@@ -183,7 +184,9 @@ fn move_app(
     // move with 0.8.0, and nothing newer opens them first (kuvo_keeper::stone). The app offers
     // 0.8.0's disk image, which moves them and then updates itself.
     if let Some(requires) = signed.requires()
-        && before.verdict != Verdict::Fresh
+        && (before.verdict != Verdict::Fresh
+            || (kuvo_move::mac::unfinished_install(&home)?.is_none()
+                && kuvo_keeper::stone::admit(&home, &signed, &keys).is_err()))
     {
         println!(
             "{}",

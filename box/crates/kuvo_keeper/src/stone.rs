@@ -202,11 +202,15 @@ fn running(home: &Home, keys: &[String]) -> Running {
             }
         }
         None if version.is_none() => {
-            let unmarked_or_current = matches!(
-                layout,
-                Some(layout::Layout::Unmarked | layout::Layout::Current)
-            );
-            if unmarked_or_current && fs::symlink_metadata(home.bin()).is_err() {
+            // The layout was already current on Rust betas. Removing the programs doesn't
+            // undo that move. Even an unmarked released machine can still have its link.
+            let missing = |path| fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+            if layout == Some(layout::Layout::Unmarked)
+                && missing(home.bin())
+                && missing(home.root().join(kuvo_store::link::PATH))
+                && missing(home.run().join("removed.json"))
+            {
                 Running::Nothing
             } else {
                 Running::Other
@@ -354,6 +358,24 @@ mod tests {
         layout::publish(&home).unwrap();
         assert_eq!(standing(&home, &keys()), Standing::Behind);
         assert!(behind(admit(&home, &newer, &keys())), "an unselected, unsigned folder");
+    }
+
+    #[test]
+    fn a_moved_home_without_its_programs_still_goes_through_the_stone() {
+        let (_dir, home) = fresh();
+        layout::publish(&home).unwrap();
+        fs::create_dir_all(home.root().join("agents/sessions/ses_kept")).unwrap();
+        assert_eq!(standing(&home, &keys()), Standing::Behind);
+        assert!(behind(admit(&home, &release(BOX2, "0.8.1"), &keys())));
+        admit(&home, &release(BOX1, "0.8.0"), &keys()).unwrap();
+    }
+
+    #[test]
+    fn a_released_machine_with_only_its_link_is_not_a_first_install() {
+        let (_dir, home) = fresh();
+        fs::create_dir_all(home.run()).unwrap();
+        fs::write(home.root().join(kuvo_store::link::PATH), "{}").unwrap();
+        assert!(behind(admit(&home, &release(BOX2, "0.8.1"), &keys())));
     }
 
     /// A Windows PC added over SSH starts from the programs in its own `bin`, with its signed record

@@ -32,7 +32,7 @@ mod source;
 mod usage;
 mod work;
 
-pub(crate) use new_install::interrupted as unfinished_install;
+pub use new_install::interrupted as unfinished_install;
 pub use new_install::{new_home, new_home_from_media, new_readiness};
 pub use publication::{
     ClaudeKeychain, CutoverStep, GenericPassword, KeychainItems, Outcome, Run, back,
