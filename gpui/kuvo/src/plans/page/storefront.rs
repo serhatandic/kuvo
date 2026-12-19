@@ -179,34 +179,52 @@ impl PlansView {
         let narrow = self.narrow();
         let headline = stack().debug_selector(|| "plans-headline".into()).text_display(Display::Headline).text_color(c.text).children(HEADLINE.map(|line| div().child(line)));
         let header = div().flex().gap(space::S4).flex_wrap().justify_between().items_end().child(headline).child(self.billing_pill(offers.saving.clone(), cx));
-        let status = if !offers.open() {
-            Some(("plans-not-on-sale", "Sales are paused. Choose a plan to get an email when it’s available.".to_owned()))
-        } else if offers.room == Some(0) {
-            Some(("plans-full", format!("You have the most sandboxes an account can rent ({rented}).")))
-        } else {
-            None
+        // Use the gap below the headline for the sales note. Measure both messages in
+        // the same cell even when neither is shown, so wrapping can't move the sizes.
+        let paused = !offers.open();
+        let full = !paused && offers.room == Some(0);
+        let note = |show: bool, id: &'static str| {
+            let line = div().col_start(1).row_start(1);
+            if show { line.debug_selector(move || id.into()) } else { line.invisible() }
         };
+        let status = div()
+            .grid()
+            .grid_cols(1)
+            .items_center()
+            .min_h(space::S10)
+            .py(space::S2)
+            .text_ui(TypeSize::Body)
+            .text_color(c.text_muted)
+            .child(note(paused, "plans-not-on-sale").child("Sales are paused. Choose a plan to get an email when it’s available."))
+            .child(note(full, "plans-full").child(format!("You have the most sandboxes an account can rent ({rented}).")));
         // Show common terms once. Annual equivalents still sit with their own rate.
-        let shared = one_under(offers, self.billing).filter(|words| offers.open() && !words.is_empty());
+        let shared = one_under(offers, self.billing).filter(|words| !words.is_empty());
         let launch = offers.plans.iter().any(|plan| plan.price.launch_price);
         let terms = if launch { "Launch prices stay yours while you’re subscribed. Prices before tax." } else { "Prices before tax." };
-        let terms = shared.map_or_else(|| terms.to_owned(), |words| format!("{words}. {terms}"));
+        // Keep the licence in place when the shared terms wrap onto a second line.
+        let terms = div()
+            .grid()
+            .grid_cols(1)
+            .when(launch, |d| d.debug_selector(|| "plans-launch-line".into()))
+            .text_ui(TypeSize::Small)
+            .text_color(c.text_muted)
+            .child(div().col_start(1).row_start(1).when(!paused && shared.is_some(), |d| d.invisible()).child(terms))
+            .children(shared.map(|words| div().col_start(1).row_start(1).when(paused, |d| d.invisible()).child(format!("{words}. {terms}"))));
         stack()
             .w_full()
             .relative()
             .pt(if narrow { space::S6 } else { space::S10 })
-            .gap(if narrow { space::S4 } else { space::S10 })
             .child(self.measure())
             .child(header)
-            .children(status.map(|(id, line)| div().debug_selector(move || id.into()).text_ui(TypeSize::Body).text_color(c.text_muted).child(line)))
+            .child(status)
             .child(
                 stack()
                     .gap(if narrow { space::S3 } else { space::S5 })
                     .child(self.columns(offers, None, shared.is_some(), cx))
                     .children(self.problem_line())
-                    .child(div().when(launch, |d| d.debug_selector(|| "plans-launch-line".into())).text_ui(TypeSize::Small).text_color(c.text_muted).child(terms)),
+                    .child(terms),
             )
-            .children(licence.then(|| self.licence_line(offers, cx)))
+            .children(licence.then(|| div().pt(if narrow { space::S4 } else { space::S10 }).child(self.licence_line(offers, cx))))
             .into_any_element()
     }
 
@@ -214,6 +232,8 @@ impl PlansView {
         let narrow = self.narrow();
         let width = self.width.get();
         let single = width > px(0.) && width < kuvo_ui::theme::scaled(px(600.));
+        // Only a stacked plan change has neither a count to allow for nor adjacent columns.
+        let reserve = !single || self.changing.is_none();
         let c = cx.theme().colors.clone();
         let pitch = if narrow { TypeSize::Small } else { TypeSize::Body };
         let lines = if single {
@@ -265,7 +285,9 @@ impl PlansView {
                                 .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(b.per.clone())),
                         )
                         .map(|d| if single {
-                            d.when(says_under(plan), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(b.under.clone())))
+                            d.when(!shared && (reserve || says_under(plan)), |d| {
+                                d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).when(!says_under(plan), |d| d.invisible()).child(b.under.clone()))
+                            })
                         } else {
                             // Both billings' lines laid in one cell, only the one said drawn: the
                             // cell is the taller one's height whichever is picked, or neither.
@@ -285,15 +307,15 @@ impl PlansView {
             let (summary, button) = self.buy_row(plan, offers, offers.room, current, cx);
             let summary = summary.or_else(|| sold_out.then(|| div().debug_selector(|| "plans-sold-out".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Sold out").into_any_element()));
             let (summary_selector, action_selector) = (format!("plans-above-{}", plan.id), format!("plans-action-{}", plan.id));
-            // (Stacked one size under another, there's no other column to keep level with.)
-            let summary = (!single || summary.is_some()).then(|| stack().debug_selector(move || summary_selector).justify_end().when(!single, |d| d.min_h(above)).children(summary).into_any_element());
+            // Stacked sizes also keep the count's space when a size goes off sale.
+            let summary = (reserve || summary.is_some()).then(|| stack().debug_selector(move || summary_selector).justify_end().when(reserve, |d| d.min_h(above)).children(summary).into_any_element());
             // (A line said in place of a button sits on the buttons' line.)
             let action = div()
                 .debug_selector(move || action_selector)
                 .flex()
                 .flex_col()
                 .justify_center()
-                .when(!single, |d| d.min_h(ButtonSize::Large.height()))
+                .when(reserve, |d| d.min_h(ButtonSize::Large.height()))
                 .child(button)
                 .into_any_element();
             let hardware = plan

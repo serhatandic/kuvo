@@ -1110,6 +1110,42 @@ fn plans_columns_line_up_their_buttons_and_specs_whatever_the_pitch_length(cx: &
 
 const SIZES: [&str; 3] = ["starter", "pro", "max"];
 
+/// Measure from the window, since a whole grid can move with its buttons still aligned.
+#[gpui::test]
+fn plans_stay_in_place_as_sales_change(cx: &mut TestAppContext) {
+    for (width, height, yearly) in [(1280., 1000., false), (1000., 900., false), (900., 2100., false), (900., 2100., true)] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.cloud(Cloud::signed_out());
+        let (workspace, _page, cx) = open(cx, stand_in.clone());
+        cx.simulate_resize(size(px(width), px(height)));
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+        cx.run_until_parked();
+        if yearly {
+            click(cx, "plans-yearly");
+        }
+        let positions = |cx: &mut VisualTestContext| {
+            let columns = SIZES.map(|id| {
+                let button = ["buy", "waitlist"].into_iter().find_map(|kind| bounds(cx, &format!("plans-{kind}-{id}"))).unwrap();
+                (button.origin, bounds(cx, &format!("plans-specs-{id}")).unwrap().origin)
+            });
+            (bounds(cx, "plans-sizes").unwrap().origin, columns, bounds(cx, "plans-licence").unwrap().origin)
+        };
+        let baseline = positions(cx);
+        assert!(shown(cx, "plans-buy-max"));
+        for (state, cloud, selector) in [
+            ("paused", Cloud { paused: true, ..Cloud::signed_out() }, "plans-not-on-sale"),
+            ("sold out", Cloud { sold_out: Some("max"), ..Cloud::signed_out() }, "plans-sold-out"),
+            ("one granted", Cloud { paused: true, granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) }, "plans-buy-starter"),
+        ] {
+            stand_in.cloud(cloud);
+            workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+            cx.run_until_parked();
+            assert!(shown(cx, selector) && shown(cx, "plans-waitlist-max"), "{state}");
+            assert_eq!(positions(cx), baseline, "{state} at {width}px, yearly {yearly}");
+        }
+    }
+}
+
 /// Each column's action area from the top of the sizes: the row above its button (top, height),
 /// the button's row (top, height), and where its specs start. Checked the same in every column,
 /// with each size's button (where it has one) filling its row, so all of them sit on one line.
