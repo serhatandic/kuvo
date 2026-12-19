@@ -12,6 +12,7 @@
 mod new;
 mod page;
 mod overview;
+mod memory;
 
 use std::collections::HashMap;
 
@@ -167,7 +168,9 @@ enum Item {
     /// One quiet clock line near the top while its computer is away, with the last copy shown.
     Away(String),
     Heading(String, String, Option<String>),
-    Prose { memory: bool, text: String },
+    Job,
+    MemoryFile { file: String, first: bool, last: bool, open: bool },
+    MemoryEditor { last: bool },
     WorkRow(kuvo_box::bots::PageRow, bool, bool),
     Expand(String,String),
     Title(String),
@@ -319,6 +322,7 @@ pub struct BotsView {
     edit_error: Option<String>,
     /// Drafts outlive the shared text fields when the user switches bots.
     profiles: HashMap<String, ProfileDraft>,
+    memory_drafts: HashMap<memory::FileKey, memory::MemoryDraft>,
     profile_shown: Option<String>,
     watching_profile_focus: bool,
     name: Entity<TextField>,
@@ -426,6 +430,7 @@ impl BotsView {
             saving: false,
             edit_error: None,
             profiles: HashMap::new(),
+            memory_drafts: HashMap::new(),
             profile_shown: None,
             watching_profile_focus: false,
             name,
@@ -816,6 +821,7 @@ impl BotsView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.keep_unsent_drafts();
         self.sync_profile(cx);
+        self.sync_memory(cx);
         let items = match self.shown.clone() {
             Shown::Nothing => self.nothing_items(),
             Shown::Bot(id) => self.bot_items(&id),
@@ -1481,7 +1487,13 @@ impl BotsView {
         for (field, state) in ProfileField::ALL.into_iter().zip(draft) {
             let input = self.profile_field(field);
             if input.read(cx).text() != state.text {
-                input.update(cx, |input, cx| input.set_text(state.text.clone(), cx));
+                input.update(cx, |input, cx| {
+                    if field == ProfileField::Instructions {
+                        input.set_text_at_start(state.text.clone(), cx);
+                    } else {
+                        input.set_text(state.text.clone(), cx);
+                    }
+                });
             }
             if input.read(cx).is_read_only() != read_only {
                 input.update(cx, |input, cx| input.set_read_only(read_only, cx));
@@ -1489,9 +1501,11 @@ impl BotsView {
         }
     }
 
-    fn profile_errors(&self) -> impl Iterator<Item = &str> {
+    fn profile_errors(&self, job: bool) -> impl Iterator<Item = &str> {
         self.profile_shown.as_ref().and_then(|id| self.profiles.get(id)).into_iter().flatten()
-            .filter_map(|field| field.error.as_ref().map(|error| error.message.as_str()))
+            .zip(ProfileField::ALL)
+            .filter(move |(_, key)| (*key == ProfileField::Instructions) == job)
+            .filter_map(|(field, _)| field.error.as_ref().map(|error| error.message.as_str()))
     }
 
     fn profile_key(&mut self, field: ProfileField, event: &TextFieldEvent, cx: &mut Context<Self>) {

@@ -4,7 +4,7 @@
 //! computer, or why not in the box's words), New Bot as the box offers it, and Delete asked first.
 //! Clicks and keys go through the window as AppKit hands them on.
 
-use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::bots::{BotsView, Sheet, Shown};
 use kuvo::stand_in::{Replies, StandIn};
@@ -127,11 +127,9 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     assert!(shown(cx, "work-working-ses_signup") && shown(cx, "work-asking-ses_cms"), "one at work spins, one waiting on you is marked");
     assert!(shown(cx,"bot-section-schedule") && shown(cx,"bot-section-queue") && shown(cx,"bot-section-sources"));
     click(cx, "bot-tab-job");
-    assert!(shown(cx,"bot-edit-job") && !shown(cx,"work-ses_signup"));
+    assert!(shown(cx,"bot-job-details") && !shown(cx,"work-ses_signup"));
     click(cx, "bot-tab-memory");
-    click(cx, "bot-open-memory");
-    assert!(shown(cx,"bot-memory-sheet"));
-    click(cx,"memory-close");
+    assert!(shown(cx,"bot-memory-field") && !shown(cx,"bot-open-memory"));
     click(cx,"bot-tab-work");
 
     // A bot with nothing under way and no sessions says so, and claims nothing of now.
@@ -159,11 +157,77 @@ fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAp
     assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
     assert!(!shown(cx, "work-bot_docs") && !shown(cx, "action-work-bot_docs"), "no bot is listed as a source yet");
     click(cx, "bot-tab-job");
-    assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
+    assert!(!shown(cx, "bot-section-sources") && !shown(cx, "bot-add-source"));
     click(cx, "bot-tab-memory");
-    assert!(shown(cx, "bot-memory") && shown(cx, "bot-open-memory"));
-    click(cx, "bot-open-memory");
-    assert!(shown(cx, "bot-memory-sheet"));
+    assert!(shown(cx, "bot-memory-field") && !shown(cx, "bot-open-memory"));
+    assert!(!shown(cx, "bot-memory-save"));
+    let index = bounds(cx, "bot-file-MEMORY.md").unwrap();
+    let editor = bounds(cx, "bot-memory-field").unwrap();
+    let topic = bounds(cx, "bot-file-memory/releases.md").unwrap();
+    assert!(index.bottom() <= editor.top() && editor.bottom() <= topic.top());
+    click(cx, "bot-file-MEMORY.md");
+    assert!(!shown(cx, "bot-memory-field"));
+    click(cx, "bot-file-memory/releases.md");
+    assert!(bounds(cx, "bot-memory-field").unwrap().top() >= bounds(cx, "bot-file-memory/releases.md").unwrap().bottom());
+}
+
+#[gpui::test]
+fn another_computers_memory_saves_only_the_selected_file(cx: &mut TestAppContext) {
+    let local = StandIn::at(Replies::Never, NOW);
+    let owner = local.peer_box("key_devbox").unwrap();
+    local.move_bot("bot_docs", "devbox");
+    owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+    let (_workspace, cx) = open(cx, local.clone());
+    click(cx, "rail-bots");
+    click(cx, "elsewhere-bot_docs");
+    click(cx, "bot-chat-settings");
+    click(cx, "bot-tab-memory");
+    click(cx, "bot-memory-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("An unsaved index");
+    click(cx, "bot-file-memory/releases.md");
+    click(cx, "bot-memory-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Ship on Monday.");
+    click(cx, "bot-memory-save");
+    let route = "kuvo/bots/bot_docs";
+    assert!(bodies(&local, "PATCH", route).is_empty());
+    assert_eq!(bodies(&owner, "PATCH", route), vec![
+        json!({"memory":{"file":"memory/releases.md","text":"Ship on Monday.","revision":"revision-Ship on Friday."}})
+    ]);
+    click(cx, "bot-file-MEMORY.md");
+    click(cx, "bot-memory-save");
+    assert_eq!(bodies(&owner, "PATCH", route).last(), Some(&json!({
+        "memory":{"file":"MEMORY.md","text":"An unsaved index","revision":"revision-# Notes"}
+    })));
+}
+
+#[gpui::test]
+fn memory_refuses_to_overwrite_another_edit_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-memory");
+    click(cx, "bot-memory-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("My draft");
+    stand_in.set_bot_memory("bot_mira", Some("Changed by the bot"));
+    click(cx, "bot-memory-save");
+    assert!(shown(cx, "bot-memory-error"));
+    click(cx, "bot-tab-work");
+    click(cx, "bot-tab-memory");
+    click(cx, "bot-memory-save");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[1]["memory"]["text"], "My draft");
+    click(cx, "bot-memory-reload");
+    assert!(!shown(cx, "bot-memory-error"));
+    click(cx, "bot-memory-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Merged");
+    click(cx, "bot-memory-save");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last().unwrap()["memory"]["revision"], "revision-Changed by the bot");
 }
 
 #[gpui::test]
@@ -191,7 +255,7 @@ fn a_bot_on_another_computer_shows_who_it_takes_work_from(cx: &mut TestAppContex
     assert!(shown(cx, "elsewhere-head-bot_docs"));
     assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
     click(cx, "bot-tab-job");
-    assert!(shown(cx, "bot-section-sources") && shown(cx, "bot-add-source"));
+    assert!(!shown(cx, "bot-section-sources") && !shown(cx, "bot-add-source"));
 }
 
 #[gpui::test]
@@ -249,32 +313,33 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     click(cx, "bot-tab-settings");
     let name = bounds(cx, "bot-name-field").unwrap();
     let jobs = bounds(cx, "bot-job-line").unwrap();
-    let instructions = bounds(cx, "bot-job-details").unwrap();
+    assert!(!shown(cx, "bot-job-details"));
     let avatar = bounds(cx, "bot-avatar-edit").unwrap();
     let head = bounds(cx, "bot-head").unwrap();
     let name_row = bounds(cx, "bot-profile-name").unwrap();
     let description_row = bounds(cx, "bot-profile-description").unwrap();
-    let job_row = bounds(cx, "bot-profile-job").unwrap();
     assert_eq!(avatar.size.width, avatar.size.height);
     assert!(avatar.bottom() <= head.bottom(), "the avatar is in the header");
     assert!(avatar.bottom() < name_row.top(), "the profile block has no avatar of its own");
     assert_eq!(description_row.top(), name_row.bottom());
-    assert_eq!(job_row.top(), description_row.bottom());
-    for row in [name_row, description_row, job_row] {
+    for row in [name_row, description_row] {
         assert_eq!(row.left(), name_row.left());
         assert_eq!(row.right(), name_row.right());
     }
     assert_eq!(name.left(), jobs.left());
     assert_eq!(name.right(), jobs.right());
+    click(cx, "bot-tab-job");
+    let instructions = bounds(cx, "bot-job-details").unwrap();
     assert_eq!(instructions.left(), name.left());
     assert_eq!(instructions.right(), name.right());
+    let instructions_label = bounds(cx, "bot-job-details-label").unwrap();
+    assert_eq!(instructions.top() - instructions_label.bottom(), px(6.));
+    click(cx, "bot-tab-settings");
     let name_label = bounds(cx, "bot-name-field-label").unwrap();
     let job_label = bounds(cx, "bot-job-line-label").unwrap();
-    let instructions_label = bounds(cx, "bot-job-details-label").unwrap();
     assert_eq!(name.top() - name_label.bottom(), px(6.));
     assert_eq!(jobs.top() - job_label.bottom(), px(6.));
-    assert_eq!(instructions.top() - instructions_label.bottom(), px(6.));
-    assert!(bounds(cx, "bot-model-menu").unwrap().top() > job_row.bottom());
+    assert!(bounds(cx, "bot-model-menu").unwrap().top() > description_row.bottom());
     click(cx, "bot-name-field");
     cx.simulate_keystrokes("cmd-a backspace enter");
     cx.run_until_parked();
@@ -359,17 +424,16 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     let page = bot(&workspace, cx, "bot_release");
     click(cx, "bot-tab-settings");
-    // Tab saves Job on blur and leaves Instructions focused. Escape cancels only Instructions.
+    // Changing tabs saves Description. Escape cancels only the job.
     click(cx, "bot-job-line");
     assert!(!shown(cx, "bot-sheet"));
-    let head = bounds(cx, "bot-head").unwrap();
-    let field = bounds(cx, "bot-job-details").unwrap();
-    assert!(field.top() >= head.bottom());
+    assert!(!shown(cx, "bot-job-details"));
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("Ships a beta every Thursday");
-    cx.simulate_keystrokes("tab");
-    cx.run_until_parked();
-    assert!(cx.update(|window, cx| page.read(cx).job_fields().1.focus_handle(cx).is_focused(window)));
+    click(cx, "bot-tab-job");
+    let field = bounds(cx, "bot-job-details").unwrap();
+    assert!(field.top() >= bounds(cx, "bot-head").unwrap().bottom());
+    click(cx, "bot-job-details");
     let job_patch = json!({ "jobLine": "Ships a beta every Thursday" });
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release"), vec![job_patch.clone()]);
     cx.simulate_input("Discard this.");
@@ -463,6 +527,7 @@ fn overlong_job_and_instructions_keep_their_drafts_and_name_the_limit(cx: &mut T
         (0, "bot-job-line", "enter", 200, "Shorten Job to 200 characters or fewer."),
         (1, "bot-job-details", "cmd-enter", 8000, "Shorten Instructions to 8,000 characters or fewer."),
     ] {
+        if index == 1 { click(cx, "bot-tab-job"); }
         let draft = "x".repeat(limit + 1);
         click(cx, selector);
         cx.simulate_keystrokes("cmd-a");
@@ -479,9 +544,9 @@ fn overlong_job_and_instructions_keep_their_drafts_and_name_the_limit(cx: &mut T
             if index == 0 { fields.0 } else { fields.1 }.read(cx).text().to_owned()
         }), draft);
     }
-    assert!(shown(cx, "bot-edit-error-Shorten Job to 200 characters or fewer."));
     cx.simulate_keystrokes("escape");
     assert!(!shown(cx, "bot-edit-error-Shorten Instructions to 8,000 characters or fewer."));
+    click(cx, "bot-tab-settings");
     assert!(shown(cx, "bot-edit-error-Shorten Job to 200 characters or fewer."));
 }
 
@@ -1101,7 +1166,7 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     click(cx,"bot-delete-button");
     assert!(!shown(cx,"bot-sheet"));
     click(cx,"bot-tab-memory");
-    assert!(shown(cx,"bot-open-memory"));
+    assert!(shown(cx,"bot-memory-field") && !shown(cx,"bot-memory-save"));
     assert!(owner.seen_at("DELETE","kuvo/bots/bot_docs").is_empty());
 }
 
@@ -1171,7 +1236,7 @@ fn an_offline_bot_page_keeps_its_last_copy_read_only_with_a_quiet_line_and_offli
 
     assert!(shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
     assert!(shown(cx, "bot-header-last-seen") && !shown(cx, "bot-header-status"));
-    assert!(shown(cx, "bot-name-field") && shown(cx, "bot-job-line") && shown(cx, "bot-job-details"));
+    assert!(shown(cx, "bot-name-field") && shown(cx, "bot-job-line") && !shown(cx, "bot-job-details"));
     assert!(view.read_with(cx, |view, cx| {
         view.name_field().read(cx).is_read_only()
             && view.job_fields().0.read(cx).is_read_only()
@@ -1378,15 +1443,15 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     assert!(!shown(cx, "area-sidebar") && shown(cx, "bot-head") && shown(cx, "bot-chat"), "the sidebar folds away; the page and its Chat stay");
     let name = bounds(cx, "bot-name-field").unwrap();
     let avatar = bounds(cx, "bot-avatar-edit").unwrap();
-    let instructions = bounds(cx, "bot-job-details").unwrap();
+    assert!(!shown(cx, "bot-job-details"));
     let name_row = bounds(cx, "bot-profile-name").unwrap();
     let description_row = bounds(cx, "bot-profile-description").unwrap();
-    let job_row = bounds(cx, "bot-profile-job").unwrap();
     assert_eq!(description_row.top(), name_row.bottom());
-    assert_eq!(job_row.top(), description_row.bottom());
+    click(cx, "bot-tab-job");
+    let instructions = bounds(cx, "bot-job-details").unwrap();
     assert_eq!(instructions.left(), name.left());
     assert_eq!(instructions.right(), name.right());
-    for at in [avatar, name_row, description_row, job_row] {
+    for at in [avatar, name_row, description_row] {
         assert!(at.left() >= px(0.) && at.right() <= px(550.), "the column fits the window: {at:?}");
     }
 }
@@ -2040,7 +2105,7 @@ mod live {
         let (page, cx) = host(cx, &stand_in);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
-        click(cx, "bot-tab-settings");
+        click(cx, "bot-tab-job");
         let instructions = name_and_job(&page, cx).2;
         click(cx, "bot-job-details");
         page.update(cx, |page, cx| {

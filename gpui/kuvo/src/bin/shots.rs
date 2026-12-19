@@ -970,6 +970,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-memory", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
     Screen { slug: "bot-look", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_look) },
     Screen { slug: "bot-delete", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_delete) },
     Screen { slug: "bot-held", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_held) },
@@ -2266,9 +2267,14 @@ fn bot_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     bots(workspace, window, cx);
     bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Rename, cx));
 }
+fn bot_memory(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bots(workspace, window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.show_bot_text(true, cx));
+}
 fn bot_job(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
     let page = bots_page(workspace, cx);
+    page.update(cx, |page, cx| page.show_bot_text(false, cx));
     let (_, details) = page.read(cx).job_fields();
     window.focus(&details.focus_handle(cx), cx);
 }

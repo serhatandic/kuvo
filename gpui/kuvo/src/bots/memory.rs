@@ -1,0 +1,189 @@
+//! Keep the field and its original revision together until the owner accepts
+//! the edit. A late page read must never rebase a draft onto someone else's text.
+use super::*;
+use kuvo_box::bots::{MemoryEdit, PageSection};
+
+#[derive(Hash, Eq, PartialEq, Clone)]
+pub(super) struct FileKey {
+    owner: (String, String),
+    session: String,
+    file: String,
+}
+
+pub(super) struct MemoryDraft {
+    pub field: Entity<TextField>,
+    original: String,
+    revision: String,
+    pub error: Option<String>,
+    _changed: Subscription,
+}
+
+impl MemoryDraft {
+    pub fn changed(&self, cx: &App) -> bool {
+        self.field.read(cx).text() != self.original
+    }
+}
+
+impl BotsView {
+    pub(super) fn memory_section(&self) -> Option<&PageSection> {
+        self.snapshot()?.sections.iter().find(|section| section.id == "memory")
+    }
+
+    fn file_key(&self) -> Option<FileKey> {
+        let file = self
+            .memory_section()?
+            .rows
+            .iter()
+            .find(|r| matches!(r.action.as_deref(), Some("edit" | "open")))?;
+        Some(FileKey {
+            owner: self.page_key()?,
+            session: self.snapshot()?.bot.session.clone(),
+            file: file.title.clone(),
+        })
+    }
+
+    pub(super) fn memory_draft(&self) -> Option<&MemoryDraft> {
+        self.memory_drafts.get(&self.file_key()?)
+    }
+
+    pub(super) fn sync_memory(&mut self, cx: &mut Context<Self>) {
+        let key = (self.overview.tab == overview::Tab::Memory && !self.overview.loading_memory)
+            .then(|| self.file_key())
+            .flatten();
+        self.memory_drafts
+            .retain(|file, draft| Some(file) == key.as_ref() || draft.changed(cx));
+        let Some(key) = key else { return };
+        let Some(row) = self
+            .memory_section()
+            .and_then(|s| s.rows.iter().find(|r| r.title == key.file))
+        else {
+            return;
+        };
+        let read_only =
+            self.read_only() || self.overview.failed || self.is_busy("memory") || row.action.as_deref() != Some("edit");
+        if let Some(draft) = self.memory_drafts.get(&key)
+            && (draft.revision == row.meta || draft.changed(cx))
+        {
+            if draft.field.read(cx).is_read_only() != read_only {
+                draft.field.update(cx, |field, cx| field.set_read_only(read_only, cx));
+            }
+            return;
+        }
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx)
+                .in_frame()
+                .tab_stop()
+                .multi_line(8, 18)
+                .submits_on_enter(false);
+            field.set_text_at_start(row.detail.clone(), cx);
+            field.set_read_only(read_only, cx);
+            field
+        });
+        let original = field.read(cx).text().to_owned();
+        let revision = row.meta.clone();
+        let changed = cx.subscribe(&field, |_, _, _: &TextFieldEvent, cx| cx.notify());
+        self.memory_drafts.insert(
+            key,
+            MemoryDraft {
+                field,
+                original,
+                revision,
+                error: None,
+                _changed: changed,
+            },
+        );
+    }
+
+    pub(super) fn toggle_memory(&mut self, file: String, cx: &mut Context<Self>) {
+        if self.file_key().is_some_and(|key| key.file == file) {
+            self.overview.memory_folded = !self.overview.memory_folded;
+            self.rebuild(cx);
+        } else {
+            self.select_memory(file, cx);
+        }
+    }
+
+    fn select_memory(&mut self, file: String, cx: &mut Context<Self>) {
+        if self.read_only()
+            || self.is_busy("memory")
+            || !self
+                .memory_section()
+                .is_some_and(|s| s.rows.iter().any(|row| row.title == file))
+        {
+            return;
+        }
+        self.overview.memory_folded = false;
+        self.overview.memory_file = Some(file);
+        self.overview.loading_memory = true;
+        self.read_overview(cx);
+        self.rebuild(cx);
+    }
+
+    pub(super) fn save_memory(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.file_key() else { return };
+        let id = key.owner.1.clone();
+        if self.read_only() || self.overview.failed || self.overview.loading_memory || self.change_pending(&id) {
+            return;
+        }
+        let Some(draft) = self.memory_drafts.get_mut(&key) else {
+            return;
+        };
+        if draft.field.read(cx).is_read_only() || !draft.changed(cx) {
+            return;
+        }
+        draft.error = None;
+        let edit = MemoryEdit {
+            file: key.file.clone(),
+            revision: draft.revision.clone(),
+            text: draft.field.read(cx).text().to_owned(),
+        };
+        let busy = format!("{id}/memory");
+        self.set_busy(&busy, "Saving…");
+        self.run_on(
+            self.owner_client(),
+            busy.clone(),
+            move |client| {
+                client.change_bot(
+                    &id,
+                    &BotChange {
+                        memory: Some(edit),
+                        ..Default::default()
+                    },
+                )
+            },
+            move |this, answer, cx| {
+                this.done(&busy);
+                let error = match answer {
+                    Ok(Outcome::Done(_)) => None,
+                    Ok(Outcome::Held(_)) => Some("The computer hasn’t confirmed the save.".to_owned()),
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(error) = error {
+                    if let Some(draft) = this.memory_drafts.get_mut(&key) {
+                        draft.error = Some(error);
+                    }
+                } else {
+                    this.memory_drafts.remove(&key);
+                    if this.page_key().as_ref() == Some(&key.owner) {
+                        this.overview.loading_memory = true;
+                        this.read_overview(cx);
+                    } else {
+                        this.overview.cache.remove(&key.owner);
+                    }
+                }
+            },
+            cx,
+        );
+        self.rebuild(cx);
+    }
+
+    pub(super) fn reload_memory(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.file_key()
+            && !self.read_only()
+            && !self.is_busy("memory")
+        {
+            self.memory_drafts.remove(&key);
+            self.select_memory(key.file, cx);
+        }
+    }
+}

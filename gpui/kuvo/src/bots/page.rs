@@ -1,6 +1,7 @@
 //! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
 
 mod overview;
+mod memory;
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
@@ -29,12 +30,6 @@ const PAGE_WIDTH: f32 = 680.;
 const VALUE_WIDTH: f32 = 300.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
 const PROFILE_LABEL_GAP: gpui::Pixels = space::S1_5;
-const PROFILE_FIELD_GAP: gpui::Pixels = space::S4;
-
-fn name_input_top() -> gpui::Pixels {
-    TypeSize::Small.line_height() + PROFILE_LABEL_GAP
-}
-
 fn focus_by_tab(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let modifiers = event.keystroke.modifiers;
     if event.keystroke.key != "tab" || modifiers.platform || modifiers.alt || modifiers.control || modifiers.function {
@@ -56,13 +51,15 @@ impl BotsView {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
-            Item::Profile => div().pt(space::S5).child(self.profile_fields(None, true, cx)).into_any_element(),
+            Item::Profile | Item::Job => div().pt(space::S5)
+                .child(self.profile_fields(None, matches!(item, Item::Job), cx)).into_any_element(),
             Item::Away(line) => div()
                 .debug_selector(|| "bot-offline-line".into())
                 .pt(space::S4)
                 .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
                 .into_any_element(),
-            Item::Prose{memory,text}=>self.prose(memory,text,cx),
+            Item::MemoryFile { file, first, last, open } => self.memory_file(file, first, last, open, cx),
+            Item::MemoryEditor { last } => self.memory_editor(last, cx),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
             Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),
             Item::Expand(id,label)=>ListRow::new(SharedString::from(format!("more-{id}")),label)
@@ -148,7 +145,7 @@ impl BotsView {
         ProfileField::ALL.into_iter().find(|&field| self.profile_field(field).focus_handle(cx).is_focused(window))
     }
 
-    fn profile_fields(&self, avatar: Option<AnyElement>, has_job: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn profile_fields(&self, avatar: Option<AnyElement>, job: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let field = |label, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>, lines: Option<usize>| {
             let input = kuvo_ui::TextInput::new(input).selector(key);
@@ -159,31 +156,21 @@ impl BotsView {
                     None => input,
                 })
         };
-        let errors = self.profile_errors().map(str::to_owned).collect::<Vec<_>>();
+        let errors = self.profile_errors(job).map(str::to_owned).collect::<Vec<_>>();
         let body: AnyElement = match avatar {
-            Some(avatar) => div()
-                .flex()
-                .flex_col()
-                .gap(space::S6)
-                .child(
-                    div().flex().items_center()
-                        .when(has_job, |d| d.items_start().gap(space::S6))
-                        .when(!has_job, |d| d.gap(space::S4))
-                        .child(div().flex_none().when(has_job, |d| d.pt(name_input_top())).child(avatar))
-                        .child(
-                            div().flex_1().min_w_0().flex().flex_col().gap(PROFILE_FIELD_GAP)
-                                .child(field("Name", "bot-name-field", &self.name, None))
-                                .when(has_job, |d| d.child(field("Description", "bot-job-line", &self.line, None))),
-                        ),
-                )
-                .when(has_job, |d| d.child(field("Job", "bot-job-details", &self.details, Some(2))))
+            Some(avatar) => div().flex().items_center().gap(space::S4)
+                .child(div().flex_none().child(avatar))
+                .child(div().flex_1().min_w_0().child(field("Name", "bot-name-field", &self.name, None)))
                 .into_any_element(),
             None => {
-                let mut rows = vec![("bot-profile-name", field("Name", "bot-name-field", &self.name, None))];
-                if has_job {
-                    rows.push(("bot-profile-description", field("Description", "bot-job-line", &self.line, None)));
-                    rows.push(("bot-profile-job", field("Job", "bot-job-details", &self.details, Some(2))));
-                }
+                let rows = if job {
+                    vec![("bot-profile-job", field("Job", "bot-job-details", &self.details, Some(2)))]
+                } else {
+                    vec![
+                        ("bot-profile-name", field("Name", "bot-name-field", &self.name, None)),
+                        ("bot-profile-description", field("Description", "bot-job-line", &self.line, None)),
+                    ]
+                };
                 let count = rows.len();
                 div()
                     .w_full()
@@ -819,6 +806,5 @@ impl Render for BotsView {
             .child(page)
             .children(problem)
             .children(sheet)
-            .children(self.memory_sheet(cx))
     }
 }
