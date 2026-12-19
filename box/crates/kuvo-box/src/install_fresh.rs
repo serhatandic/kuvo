@@ -206,8 +206,11 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         }
         #[cfg(target_os = "linux")]
         if verb == InstallVerb::Join {
-            let code = super::read_installer_input(4098)?;
-            if let Err(error) = kuvo_setup::installer::check_join_code(&code, kuvo_setup::installer::unfinished(home.root(), false)) {
+            let code = match super::resolve_code(super::read_installer_input(4098)?) {
+                Ok(code) => code,
+                Err(error) => return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1)),
+            };
+            if let Err(error) = kuvo_setup::installer::check_join_code(&code.invite, kuvo_setup::installer::unfinished(home.root(), false)) {
                 return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
             }
             let name = hostname::get()?.to_string_lossy().into_owned();
@@ -260,12 +263,17 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         }
     }
     // A code is read, as an enrollment's is, before anything is made.
-    let code = (verb == InstallVerb::Join)
-        .then(|| super::read_installer_input(4098))
-        .transpose()?;
+    let code = if verb == InstallVerb::Join {
+        match super::resolve_code(super::read_installer_input(4098)?) {
+            Ok(code) => Some(code),
+            Err(error) => return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1)),
+        }
+    } else {
+        None
+    };
     // (One that can't be right makes nothing. A pending install's may be past its time: it's claimed.)
     if let Some(code) = &code
-        && let Err(error) = kuvo_setup::installer::check_join_code(code, saved.is_some())
+        && let Err(error) = kuvo_setup::installer::check_join_code(&code.invite, saved.is_some())
     {
         return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
     }
@@ -280,7 +288,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     {
         let name = hostname::get()?.to_string_lossy().into_owned();
         let runtime = super::runtime()?;
-        runtime.block_on(kuvo_setup::installer::join(&home, name, &code))?;
+        runtime.block_on(kuvo_setup::installer::join_resolved(&home, name, &code))?;
         runtime.shutdown_background();
     }
     let start = starts(&home, scratch)?;

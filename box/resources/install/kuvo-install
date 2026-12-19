@@ -87,7 +87,7 @@ fi
 # Admission to staging only needs the outer code tag. The staged link owns the
 # payload decoder and checks it again before installing or accepting membership.
 if [ "$VERB" = join ]; then
-    [ ! -t 0 ] || printf '%s: ' "Enter the installer code shown on your device" >&2
+    [ ! -t 0 ] || printf '%s: ' "Enter the setup code shown in Add a Computer" >&2
     JOIN_CODE=""
     IFS= read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || refuse "Enter the installer code shown on your device."
     [ "${#JOIN_CODE}" -le 4200 ] || refuse "That installer code is too long."
@@ -95,7 +95,7 @@ if [ "$VERB" = join ]; then
     case "$JOIN_CODE" in
         kuvo-add-1.*) ;;
         kuvo-add-*.*) refuse "Unsupported installer code format. Update Kuvo and retry." ;;
-        *) refuse "Enter the installer code shown on your device." ;;
+        *) [ "${#JOIN_CODE}" -le 32 ] || refuse "That’s not a setup code. Check it in Add a Computer and try again." ;;
     esac
 fi
 DAMAGED="This copy of Kuvo is damaged. Download it again, then try again."

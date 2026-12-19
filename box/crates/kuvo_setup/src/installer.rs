@@ -5,6 +5,8 @@ pub(crate) mod credentials;
 pub(crate) mod carried;
 pub mod brought;
 mod join;
+pub(crate) mod short;
+pub use short::{ResolvedCode, resolve_join_code};
 mod queue_work;
 pub(crate) mod released;
 
@@ -24,7 +26,7 @@ use crate::{
 
 pub(crate) use join::open_staged_home_at;
 pub use join::{
-    Joined, cancellation_receipts, check_join_code, join, join_kept, join_rental, join_ssh, open_staged_home, unfinished, validate_join_code,
+    Joined, cancellation_receipts, check_join_code, join, join_kept, join_resolved, join_rental, join_ssh, open_staged_home, unfinished, validate_join_code,
 };
 
 /// Existing enrolled identity for a rental's restart; callers must also verify its broker record.

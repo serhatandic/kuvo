@@ -884,6 +884,7 @@ impl ComputersView {
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         if self.now != Some(now) {
             self.now = Some(now);
+            if !self.live && self.shown == Shown::Add { self.poll_setup_request(cx); }
             self.rebuild(cx);
         }
     }

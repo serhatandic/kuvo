@@ -7,6 +7,7 @@ import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Custody } from './custody.ts';
 import type { SetupLeases } from './leases.ts';
+import { SetupCodes } from './setup-code.ts';
 import { addressGroup, PerHour } from './limits.ts';
 
 export const SECRET_LENGTH = 32;
@@ -41,6 +42,7 @@ interface Capacity {
 }
 
 export interface RelayOptions {
+  setupClock?: () => number;
   leases?: SetupLeases;
   custody?: Custody;
   leaseRelayHostIPs?: string[];
@@ -117,6 +119,8 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
   const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
   const setupsFrom = new PerHour(options.setupsPerHour ?? 20);
+  const codes = new SetupCodes(options.setupClock);
+  const codeSweep = setInterval(() => codes.expire(), 1000).unref();
   const custodyFrom = new PerHour(3600);
   let custodyRequests = 0;
   const custodySweep = options.custody ? setInterval(() => {
@@ -168,6 +172,8 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   }, (request, response) => {
     if (request.url === '/health') {
       response.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+    } else if (request.url === '/setup-code') {
+      void codes.handle(request, response, clientAddress(request, options.trustProxy === true).replace(/^::ffff:/, ''));
     } else if (request.url === '/custody' && options.custody) {
       // Bound unauthenticated bodies and signature work, before reading a byte of body.
       const address = clientAddress(request, options.trustProxy === true);
@@ -442,6 +448,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     },
     close: async () => {
       clearInterval(pinger);
+      clearInterval(codeSweep);
       clearInterval(custodySweep);
       clearInterval(leaseSweep);
       for (const socket of sockets.clients) socket.terminate();

@@ -10,6 +10,78 @@ import { bench } from "./bench.mjs";
 import { nativeSignIns } from "./engine.mjs";
 import { openCodeSignIns, refuseSignIns, signedInBefore, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
 
+test("a short setup code joins only the computer approved in the app", { timeout: 90000 }, async t => {
+  const { createServer } = await import("node:http");
+  const { SetupCodes } = await import("../../relay/src/setup-code.ts");
+  let offset = 0;
+  const codes = new SetupCodes(() => Date.now() + offset);
+  const server = createServer((request, response) => codes.handle(request, response, "127.0.0.1"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const configure = () => ({ KUVO_TEST_SETUP_PORT: String(server.address().port) });
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio", undefined, configure);
+  const applicant = await computer("Workshop", undefined, configure);
+  const other = await computer("Spare", undefined, configure);
+  const ask = main.connect(await main.start().ready());
+  const setup = async () => (await ask("GET", "kuvo/setup")).json;
+  const original = await setup();
+  const post = (route, body) => ask("POST", "kuvo/computers/add/" + route, body, {"x-kuvo-from": "app"});
+  const issue = async () => {
+    const reply = await post("code", {short:true});
+    assert.equal(reply.status, 201, reply.text);
+    assert.match(reply.json.code, /^[2-9A-HJKMNP-Z]{4}(-[2-9A-HJKMNP-Z]{4}){2}$/);
+    assert.ok(reply.json.ticket);
+    return reply.json;
+  };
+  const fallback = await issue();
+  await until(() => leases.leaseFor(original.setup), "The main computer needs a lease.");
+  const long = await post("pairing", {ticket:fallback.ticket, action:"long"});
+  assert.match(long.json.code, /^kuvo-add-1\./);
+  assert.match((await other.join(fallback.code)).log, /already used/);
+  const expired = await issue();
+  offset = 900001;
+  assert.match((await other.join(expired.code)).log, /expired/);
+  offset = 0;
+  for (const action of ["deny", "approve"]) {
+    const {code,ticket} = await issue();
+    const typo = (code.startsWith("A") ? "B" : "A") + code.slice(1);
+    assert.match((await other.join(typo)).log, /not a setup code/);
+    const pair = (action, request) => post("pairing", {ticket, action, request});
+    const outcome = await applicant.join(code.toLowerCase(), { afterStart: async child => {
+      await until(() => child.log().includes("Approve there"), () => child.log());
+      const poll = await pair("poll");
+      assert.equal(poll.json.state, "request", poll.text);
+      const {request, number, name, system, source} = poll.json;
+      assert.ok(name && system && child.log().includes(number));
+      assert.equal(source, "127.0.0.1");
+      assert.equal((await pair("long")).status, 409);
+      assert.equal((await pair("approve", "stale")).status, 409);
+      assert.match((await other.join(code)).log, /already used/);
+      assert.equal((await setup()).computers.length, 1);
+      const decided = await pair(action, request);
+      assert.equal(decided.status, 200, decided.text);
+      assert.equal(decided.json.state, action === "approve" ? "approved" : "denied");
+      assert.equal((await pair("approve", request)).status, 409);
+      if (action === "approve") {
+        const joined = await until(async () => (await setup()).computers.find(row => row.name === "Workshop"), () => child.log());
+        assert.equal(joined.key, decided.json.key);
+      }
+    }});
+    if (action === "deny") {
+      assert.notEqual(outcome.code, 0);
+      assert.match(outcome.log, /denied/);
+      assert.equal((await setup()).computers.length, 1);
+    } else {
+      assert.equal(outcome.code, 0, outcome.log);
+      assert.equal((await setup()).computers.length, 2);
+      assert.match((await other.join(code)).log, /already used/);
+      assert.match((await other.join(code)).log, /Too many tries/);
+      assert.equal((await setup()).computers.length, 2);
+    }
+  }
+});
+
 test("an installer code binds one computer, survives a retry, and keeps its identity", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const main = await computer("Studio");

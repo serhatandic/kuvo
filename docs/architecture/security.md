@@ -95,6 +95,23 @@ release key, and the offline key lets a newer release replace it without a reins
 - **Limit:** a leaked release key still works on a computer until the rotation reaches it, so a
   rotation ships at once.
 
+## Short setup codes
+
+The main issues its usual 15-minute invitation. The computer serving the app keeps it in memory
+behind a random ticket bound to the setup and epoch. It gives the relay a SHA-256 lookup digest
+and a separate random owner token. Eleven independent symbols from 31 possibilities give 54.5
+bits. A twelfth checks the weighted sum modulo 31. A single changed symbol or a transposition
+of two different symbols fails locally. More than one error can pass the check.
+
+The first claim fixes the applicant key. The installer authenticates its key, computer name and
+system with HMAC-SHA256 keyed by the code. The relay supplies the source IP. Names and systems
+are self-reported, and an address can belong to a whole network. Compare the six digits derived
+from the applicant key on both screens. Approval checks the same request facts again and sends
+the invite via Noise K to that key, using the short code as prologue. The installer checks
+the invite and proceeds through the existing main’s membership checks. The relay can refuse
+service. A compromised endpoint, deliberately approving a stranger, entering a code from a
+stranger or sharing the long code can still grant access. Long codes remain bearer credentials.
+
 ## The relay names
 
 `link.kuvo.run` (behind Cloudflare) is the default in new boxes (`DEFAULT_RELAY` in

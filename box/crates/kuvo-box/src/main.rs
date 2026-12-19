@@ -302,9 +302,14 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         .then(|| read_installer_input(4098))
         .transpose()?
         .unwrap_or_default();
+    let code = if matches!(command, AtHome::Join) {
+        resolve_code(code)?
+    } else {
+        code.into()
+    };
     #[cfg(windows)]
     if joining {
-        kuvo_setup::installer::validate_join_code(&code)?;
+        kuvo_setup::installer::validate_join_code(&code.invite)?;
     }
     #[cfg(windows)]
     let create = !matches!(
@@ -383,12 +388,12 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         AtHome::RentalJoin => block_on(serve::rental::bootstrap(&home)),
         AtHome::Join => block_on(async {
             let name = hostname::get()?.to_string_lossy().into_owned();
-            let joined = kuvo_setup::installer::join(&home, name, &code).await?;
+            let joined = kuvo_setup::installer::join_resolved(&home, name, &code).await?;
             println!("{}", serde_json::to_string(&joined)?);
             Ok(())
         }),
         AtHome::SshEnroll(name) => block_on(async {
-            let joined = kuvo_setup::installer::join_ssh(&home, name.to_owned(), &code).await?;
+            let joined = kuvo_setup::installer::join_ssh(&home, name.to_owned(), &code.invite).await?;
             let (key, identity) = kuvo_setup::installer::enrolled_ssh_identity(&home)?;
             // Linux and Windows start by their installer's keeper, as every installation does.
             #[cfg(target_os = "macos")]
@@ -723,6 +728,17 @@ async fn start_ssh_resident(home: &Home, identity: &str) -> io::Result<()> {
         })??;
     child.leave_running_on_drop();
     Ok(())
+}
+
+fn resolve_code(code: String) -> Result<kuvo_setup::installer::ResolvedCode, Box<dyn std::error::Error>> {
+    if code.trim().starts_with("kuvo-add-") {
+        return Ok(code.into());
+    }
+    let name = hostname::get()?.to_string_lossy().into_owned();
+    let runtime = runtime()?;
+    let result = runtime.block_on(kuvo_setup::installer::resolve_join_code(code, &name));
+    runtime.shutdown_background();
+    Ok(result?)
 }
 
 pub(crate) fn read_installer_input(limit: u64) -> io::Result<String> {
