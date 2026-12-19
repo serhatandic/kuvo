@@ -12,7 +12,8 @@
 #   scripts/release.sh sign <version>
 #       in your own Terminal (the Developer ID, the notary profile kuvo-notary and the release key in the
 #       login Keychain): signs what the build waits for, and prints what it did.
-#   scripts/release.sh publish <version> [--dry-run]
+#   scripts/release.sh publish <version> [--target <public commit>] [--dry-run]
+#       --target takes a full public SHA with the build commit’s exact tree.
 #       in your own Terminal (gh signed in, the release key): the GitHub release v<version> (a prerelease for
 #       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by downloading
 #       them again, and only once it's whole published; then on the `beta` tag the installers, the feeds and
@@ -614,11 +615,7 @@ live_name() {
 
 # Whether two signed manifests are the same release, signed at other times.
 same_release() {
-    node - "$1" "$2" <<'EOF'
-const fs = require("node:fs");
-const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
-process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
-EOF
+    node scripts/release-check.mjs scheduled "$1" "$2"
 }
 
 # Every file the plan puts on a tag, as it goes there: $R/out/own/<name> and $R/out/channel/<name>. The
@@ -688,12 +685,14 @@ read_release() {
     out=$(releases_json | node -e '
 const all = JSON.parse(require("fs").readFileSync(0, "utf8")).flat();
 const release = all.find(one => one.tag_name === process.argv[1]);
-if (!release) { console.log("missing"); process.exit(0); }
+if (!release) { console.log("missing\n"); process.exit(0); }
 console.log(release.draft ? "draft" : "published");
+console.log(release.target_commitish ?? "");
 for (const asset of release.assets) console.log(`${asset.name} ${asset.size} ${(asset.digest ?? "").replace(/^sha256:/, "") || "-"} ${asset.id} ${asset.state}`);
 ' "$tag")
     RELEASE_STATE=$(head -n 1 <<< "$out")
-    RELEASE_ASSETS=$(tail -n +2 <<< "$out")
+    RELEASE_TARGET=$(sed -n '2p' <<< "$out")
+    RELEASE_ASSETS=$(tail -n +3 <<< "$out")
 }
 asset() { awk -v name="$1" '$1 == name' <<< "$RELEASE_ASSETS"; }
 sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
@@ -736,9 +735,10 @@ public_is() {
 
 publish() {
     release_of "$@"
-    local dry=0 trial="" i=0
+    local dry=0 trial="" i=0 target=""
     while ((i < ${#REST[@]})); do
         case "${REST[$i]}" in
+            --target) ((i + 1 < ${#REST[@]})) || usage; target=${REST[$((i + 1))]}; [[ "$target" =~ ^[0-9a-f]{40}$ ]] || usage; i=$((i + 2)) ;;
             --dry-run) dry=1; i=$((i + 1)) ;;
             --trial) ((i + 1 < ${#REST[@]})) || usage; trial=${REST[$((i + 1))]}; i=$((i + 2)) ;;
             *) usage ;;
@@ -771,7 +771,13 @@ publish() {
     check_dmg "$R/release/KuvoCode.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
-    "$GH" api "repos/$REPO/commits/$COMMIT" >/dev/null 2>&1 || die "$COMMIT isn't on GitHub: the release's tag is made at it, so it's pushed first."
+    target=${target:-$COMMIT}
+    if [[ -n "$trial" ]]; then
+        [[ "$target" == "$COMMIT" ]] || die "A trial takes only its build commit."
+        "$GH" api "repos/$REPO/commits/$COMMIT" >/dev/null
+    else
+        GH="$GH" node scripts/release-target.mjs "$REPO" "$VERSION" "$COMMIT" "$target" || die "Couldn’t verify the public commit. Nothing was published."
+    fi
 
     local tag="v$VERSION" name kind source plan=() stable=0 what="a beta"
     [[ "$VERSION" == *-beta.* ]] || { stable=1; what="the latest release"; }
@@ -785,8 +791,11 @@ publish() {
     fi
     read_release "$tag"
     local own_state=$RELEASE_STATE own_assets=$RELEASE_ASSETS
+    if [[ "$own_state" == draft && -z "$trial" && "$RELEASE_TARGET" != "$target" ]]; then
+        die "The existing draft targets $RELEASE_TARGET instead of $target. Nothing was published."
+    fi
     case "$own_state" in
-        missing) plan+=("make the release $tag (a draft, of $COMMIT)") ;;
+        missing) plan+=("make the release $tag (a draft, of $target)") ;;
         draft) plan+=("go on with the draft $tag") ;;
         published) plan+=("$tag is published already: its files are only checked") ;;
     esac
@@ -842,7 +851,7 @@ const versions = file.endsWith(".xml")
 process.exit(versions.every(version => version === mine || newerVersion(mine, version)) ? 0 : 1);
 EOF
     done
-    [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $COMMIT): the beta channel's fixed tag")
+    [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $target): the beta channel's fixed tag")
     [[ "$beta_state" != draft ]] || die "the beta tag's release is a draft: it has to be published. Nothing was done."
     while read -r name kind source; do
         case "$kind" in
@@ -853,7 +862,7 @@ EOF
     done < <(lanes entries "$PLAN" channel)
     plan+=("check the beta tag holds every file it should, and the release from its links, as a computer sees it")
     say ""
-    say "Publishing Kuvo $VERSION (built from $COMMIT) on github.com/$REPO:"
+    say "Publishing Kuvo $VERSION (built from $COMMIT, tag at $target) on github.com/$REPO:"
     local i=1
     for line in "${plan[@]}"; do say "  $i. $line"; i=$((i + 1)); done
     if ((dry)); then say "(A dry run: nothing was done.)"; return 0; fi
@@ -867,10 +876,11 @@ EOF
 
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then
-        local kind_flag=(--prerelease) notes="Kuvo $VERSION, a beta."
-        ((stable)) && { kind_flag=(--latest=false); notes="Kuvo $VERSION."; }
-        "$GH" release create "$tag" --repo "$REPO" --draft "${kind_flag[@]}" --target "$COMMIT" --title "Kuvo $VERSION" \
-            --notes "$notes On a Mac: KuvoCode.dmg. On Windows: KuvoSetup-x64.exe (or -arm64). On Linux: curl -fsSL https://kuvo.run/install.sh | sh" >/dev/null
+        local kind_flag=(--prerelease) notes
+        ((stable)) && kind_flag=(--latest=false)
+        notes=$(lanes notes "$VERSION")
+        "$GH" release create "$tag" --repo "$REPO" --draft "${kind_flag[@]}" --target "$target" --title "Kuvo $VERSION" \
+            --notes "$notes" >/dev/null
         own_state=draft
     fi
     if [[ "$own_state" == draft ]]; then
@@ -908,7 +918,7 @@ EOF
 
     # 2. The beta tag's files, each in one rename: the installers, the frozen feeds, the live ones, install.sh last.
     if [[ "$beta_state" == missing ]]; then
-        "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$COMMIT" --title "Kuvo beta" \
+        "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$target" --title "Kuvo beta" \
             --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null
     fi
     while read -r name _ _; do replace_on_beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)

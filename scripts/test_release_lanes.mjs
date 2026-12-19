@@ -44,7 +44,9 @@ test("a beta before 0.8.0 publishes as betas always have; no stable release come
   const beta = plan("0.8.0-beta.66", ["KuvoCode.dmg", "appcast.xml"]);
   assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json", "install.sh"]);
   assert.deepEqual(beta.channel.find(entry => entry.name === "boxes.json").from, { scheduled: "boxes.json" });
-  assert.deepEqual(names(beta.own), ["KuvoCode.dmg", "appcast.xml", "files.txt"]);
+  assert.deepEqual(names(beta.own), ["KuvoCode.dmg", "appcast.xml", "files.txt", "boxes.json"]);
+  // A computer repairing this beta needs its own signed record even after the channel moves on.
+  assert.deepEqual(beta.own.find(entry => entry.name === "boxes.json"), beta.channel.find(entry => entry.name === "boxes.json"));
   assert.equal(beta.latest, false);
   assert.throws(() => plan("0.7.9", []), /only betas/);
 });
@@ -149,3 +151,69 @@ test("publishing reads the tag's list as gh gives it, and refuses a tag short of
   assert.equal(checkout.version, "0.8.0");
 });
 // (That a release after 0.8.0 is signed box/2, requiring 0.8.0: scripts/test_rust_packs.mjs.)
+
+test("a public commit may have different history only when its tree matches the build and its tag agrees", t => {
+  const dir = folder(t);
+  const build = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).stdout.trim();
+  const tree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: repo, encoding: "utf8" }).stdout.trim();
+  const target = "c".repeat(40), other = "a".repeat(40);
+  const version = "0.8.0-beta.100";
+  const gh = path.join(dir, "gh");
+  fs.writeFileSync(gh, `#!/bin/sh
+case "$1 $2" in
+  "api repos/example/kuvo/commits/${target}") echo "$COMMIT" ;;
+  "api repos/example/kuvo/git/matching-refs/tags/v${version}") echo "$TAGS" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  const check = (source, tag, sha = target) => spawnSync(process.execPath,
+    ["scripts/release-target.mjs", "example/kuvo", version, build, target], { cwd: repo, encoding: "utf8",
+      env: { PATH: process.env.PATH, GH: gh, COMMIT: JSON.stringify({sha, commit: {tree: {sha: source}}}),
+        TAGS: JSON.stringify(tag ? [{ref: `refs/tags/v${version}`, object: {sha: tag}}] : []) } });
+  assert.equal(check(tree).status, 0);
+  assert.equal(check(tree, target).status, 0);
+  assert.notEqual(check(other).status, 0);
+  assert.notEqual(check(tree, other).status, 0);
+  assert.notEqual(check(tree, target, other).status, 0);
+});
+
+test("release notes install the exact Linux release from its own tag", () => {
+  const version = "0.8.0-beta.100";
+  const result = lanes(["notes", version]);
+  assert.ok(result.stdout.includes(`curl -fsSL https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh | sh`));
+});
+
+test("a retry refuses an unsigned copy of the scheduled manifest", t => {
+  const root = folder(t), version = "0.8.0-beta.100", keys = path.join(root, "test");
+  const stage = path.join(root, "test-releases", version);
+  const site = path.join(root, "site");
+  fs.mkdirSync(keys);
+  fs.writeFileSync(path.join(keys, "test-keys"), "");
+  fs.writeFileSync(path.join(keys, "address"), "http://127.0.0.1:8795");
+  fs.writeFileSync(path.join(keys, "release.pem"), "no signing key available");
+  const envelope = JSON.stringify({ manifest: Buffer.from(JSON.stringify({ version })).toString("base64"), key: "", signature: "" });
+  for (const folder of ["release", "published"]) {
+    fs.mkdirSync(path.join(stage, folder), { recursive: true });
+    fs.writeFileSync(path.join(stage, folder, "boxes.json"), envelope);
+  }
+  const list = names(plan(version, []).channel).filter(name => name !== "boxes.json");
+  for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name);
+  fs.writeFileSync(path.join(stage, "release/files.txt"), list.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
+  const result = spawnSync("scripts/release.sh", ["site", version, "--test", keys, site],
+    { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH, BUILD_HOME: root } });
+  assert.notEqual(result.status, 0);
+  assert.ok(!fs.existsSync(path.join(site, "download/beta/boxes.json")));
+});
+
+test("the publication plan refuses a list cut short at a line boundary", t => {
+  const dir = folder(t), file = path.join(dir, "files.txt");
+  const names = ["appcast.xml", "install.sh"];
+  for (const name of [...names, "boxes.json"]) fs.writeFileSync(path.join(dir, name), name);
+  const planFor = entries => {
+    fs.writeFileSync(file, entries.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
+    return lanes(["plan", "0.8.0-beta.100", file]);
+  };
+  assert.equal(planFor(names).status, 0);
+  assert.notEqual(planFor(names.slice(0, 1)).status, 0);
+  assert.notEqual(planFor([names[0], names[0]]).status, 0);
+});

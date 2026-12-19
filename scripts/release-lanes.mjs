@@ -75,6 +75,9 @@ export function plan(version, listedNames) {
   const own = [...listedNames.map(name => ({ name, from: { staged: name } })), { name: "files.txt", from: { staged: "files.txt" } }];
   const scheduled = { scheduled: names.boxes };
   const stable = isStable(version);
+  // Before the gateway, the keeper repairs from boxes.json on the version tag.
+  // It is signed at publication time, so files.txt never includes it.
+  if (kind === "before") own.push({ name: "boxes.json", from: scheduled });
   // A stable release's own tag becomes Latest: it carries what every computer reads there.
   if (stable && kind === "stone") own.push({ name: "boxes.json", from: scheduled }, { name: CURRENT_BOXES, from: scheduled });
   if (stable && kind === "after") {
@@ -100,6 +103,19 @@ export function gatewayPins(file = process.env.RELEASE_GATEWAY || path.join(root
     if (!/^[0-9a-f]{64}$/.test(pins.files[name]?.sha256 ?? "") || !(pins.files[name]?.size > 0)) throw new Error(`release-gateway.json pins no ${name}.`);
   }
   return pins.files;
+}
+
+/** The list must account for the whole staged directory before a plan uses its names.
+ * boxes.json gets a publication time and signature separately. */
+export function readListing(file) {
+  const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => line.trim().split(/\s+/));
+  const expected = new Set(fs.readdirSync(path.dirname(file))
+    .filter(name => !name.startsWith(".") && name !== "files.txt" && name !== "boxes.json"));
+  for (const row of rows) {
+    if (row.length !== 3 || !expected.delete(row[2])) throw new Error(`Unexpected or repeated file in files.txt: ${row.join(" ")}`);
+  }
+  if (expected.size) throw new Error(`Missing from files.txt: ${[...expected].join(", ")}`);
+  return rows;
 }
 
 const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
@@ -140,6 +156,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
   const [what, ...rest] = process.argv.slice(2);
   try {
     if (what === "lane" && rest.length === 1) console.log(lane(rest[0]));
+    else if (what === "notes" && rest.length === 1 && valid(rest[0])) {
+      const version = rest[0];
+      const url = `https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh`;
+      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install on Linux, run \`curl -fsSL ${url} | sh\`.`);
+    }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);
     else if (what === "entries" && rest.length === 2 && ["own", "channel"].includes(rest[1])) {
@@ -150,7 +171,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
         files: { "appcast.xml": pin(rest[0]), "boxes.json": pin(rest[1]) } }, null, 2));
     }
     else if (what === "plan" && rest.length === 2) {
-      const names = fs.readFileSync(rest[1], "utf8").split("\n").filter(Boolean).map(line => line.trim().split(/\s+/)[2]);
+      const names = readListing(rest[1]).map(row => row[2]);
       console.log(JSON.stringify(plan(rest[0], names)));
     } else if (what === "pinned" && rest.length === 2) {
       process.exit(isPinned(fs.readFileSync(rest[0]), rest[1], gatewayPins()) ? 0 : 1);

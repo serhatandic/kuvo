@@ -20,7 +20,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
+import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
@@ -429,8 +429,11 @@ async function served(address, version, folder) {
     }
     for (const target of [...APP_TARGETS, MAC_APP]) if (!manifest.apps?.[target]) fault(`${channel(live.boxes)} names no app for ${target}.`);
   }
-  // Its own signed record, for repair, from 0.8.0 on: this release's, as signed.
-  if (lanes.lane !== "before") {
+  // Before 0.8.0 the version tag keeps the scheduled manifest for repair.
+  if (lanes.lane === "before") {
+    const record = await fetched(own("boxes.json"));
+    if (record && !sameBytes(record, feed)) fault(`${own("boxes.json")} differs from the channel's signed release.`);
+  } else {
     const record = files.get("boxes-release.json") ?? await fetched(own("boxes-release.json"));
     if (record) checkManifest(signed(record, keys, own("boxes-release.json")), version, address, keys, own("boxes-release.json"));
   }
@@ -483,6 +486,19 @@ async function frozen(at, lanes, live, version, keys) {
   }
 }
 
+// A retry can reuse a copy only if the staged release's signer actually signed
+// that schedule. The staged file has already passed the pinned-key check.
+function scheduled(candidate, staged) {
+  const envelope = JSON.parse(fs.readFileSync(staged, "utf8"));
+  const prior = signed(fs.readFileSync(candidate), [envelope.key], candidate);
+  if (!prior || !(Date.parse(prior.switchAt) >= Date.parse(prior.released))) return false;
+  const { released, switchAt, ...body } = prior;
+  const original = JSON.parse(Buffer.from(envelope.manifest, "base64"));
+  delete original.released;
+  delete original.switchAt;
+  return JSON.stringify(body) === JSON.stringify(original);
+}
+
 function publishable(folder) {
   const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
   if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
@@ -505,8 +521,7 @@ function listed(folder) {
   staged(folder);
   // (And the list it was staged with is the files that are there.)
   const dir = path.join(folder, "release");
-  for (const line of fs.readFileSync(path.join(dir, "files.txt"), "utf8").split("\n").filter(Boolean)) {
-    const [sum, size, name] = line.trim().split(/\s+/);
+  for (const [sum, size, name] of readListing(path.join(dir, "files.txt"))) {
     const data = fs.readFileSync(path.join(dir, name));
     if (sha256(data) !== sum || data.length !== Number(size)) fault(`${name} changed since it was staged.`);
   }
@@ -517,6 +532,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
 async function main() {
 const [what, ...rest] = process.argv.slice(2);
 try {
+  if (what === "scheduled" && rest.length === 2) {
+    try { process.exit(scheduled(...rest) ? 0 : 1); } catch { process.exit(1); }
+  }
   if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
   else if (what === "list" && rest.length === 1) list(path.resolve(rest[0]));
   else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
