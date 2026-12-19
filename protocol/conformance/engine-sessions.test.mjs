@@ -1047,6 +1047,7 @@ test("Steer on a held queue sends only that message into the running turn and st
   await until(async () => (await here.agents.rows(record, session)).some(row => row.type === "idle"),
     "The busy turn never ended.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
+  assert.deepEqual((await queueItems(record, session)).map(row => row.id), ["msg_one"]);
   // A draft saved while held waits until selected, then goes. Once the queue has resumed, what it
   // held goes too, once.
   here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
@@ -1060,9 +1061,8 @@ test("Steer on a held queue sends only that message into the running turn and st
   here.agents.go("saved-done");
   await until(() => here.agents.prompts().includes("msg_one"), "The held message never went once resumed.", 20000);
   assert.deepEqual(here.agents.sent("_x.ai/interject").map(message => message.params.interjectionId), ["msg_two"]);
-  const prompts = here.agents.prompts();
-  assert.ok(firstTold(prompts[0], "Keep busy"), JSON.stringify(prompts));
-  assert.deepEqual(prompts.slice(1).sort(), ["Take this next.", "msg_one"].sort());
+  assertPrompts(here.agents.prompts(), ["Keep busy", "Take this next.", "msg_one"]);
+  assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", "msg_two", "msg_saved", "msg_one"]);
 });
 
 test("the composer saves a queued prompt while stopped and Send Now interrupts for its accepted prompt", { timeout: 45000 }, async t => {

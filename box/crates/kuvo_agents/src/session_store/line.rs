@@ -81,7 +81,10 @@ impl SessionStore {
                         let state = queues.remove(&id).unwrap_or_default();
                         kuvo_store::format::check_version("Conversation queue", state.version.as_ref(), 0, 1)
                             .map_err(io::Error::other)?;
-                        let in_turn = !state.waiting.is_empty() || !state.held.is_empty() || !state.order.is_empty();
+                        // A paused queue can consist entirely of ordinary inbox messages.
+                        // Only a selected steer may start when the running turn ends.
+                        let in_turn = state.paused || !state.waiting.is_empty()
+                            || !state.held.is_empty() || !state.order.is_empty();
                         // Stop may have caught a queued result before it was
                         // steered. Its timer also stays paused across restart.
                         let mut held = state.held;

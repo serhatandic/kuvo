@@ -798,10 +798,10 @@ impl Queue {
             || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
     }
 
-    /// The agent must leave queued messages for this queue to select whenever it
-    /// owns a message or an ordering that the agent's inbox alone cannot see.
+    /// A pause alone also owns selection, even when every message is in the
+    /// agent's inbox and none was individually held.
     fn in_turn(&self) -> bool {
-        !self.waiting.is_empty() || !self.held.is_empty() || !self.order.is_empty()
+        self.paused || !self.waiting.is_empty() || !self.held.is_empty() || !self.order.is_empty()
     }
 
     fn shown_in_overview(&self) -> bool {
