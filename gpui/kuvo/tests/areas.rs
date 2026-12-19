@@ -1290,3 +1290,110 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
     assert!(bounds(cx, "tooltip-Scout · Waiting for studio-mini").is_some());
 }
 
+fn open_feedback(cx: &mut VisualTestContext) {
+    click(cx, "rail-help");
+    click(cx, "menu-label-6");
+    assert!(bounds(cx, "feedback-form").is_some());
+}
+
+#[gpui::test]
+fn feedback_from_help_waits_for_ten_characters_then_sends(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand.clone());
+    open_feedback(cx);
+    click(cx, "feedback-send");
+    assert!(bounds(cx, "feedback-form").is_some());
+    cx.simulate_input("123456789");
+    cx.simulate_keystrokes("cmd-enter");
+    assert!(bounds(cx, "feedback-form").is_some());
+    assert!(feedback_sends(&stand).is_empty());
+    cx.simulate_input("0");
+    cx.run_until_parked();
+    click(cx, "feedback-send");
+    assert_eq!(feedback_sends(&stand), [serde_json::json!({"message": "1234567890"})]);
+    assert!(bounds(cx, "feedback-sent").is_some());
+    click(cx, "feedback-done");
+    assert!(bounds(cx, "feedback-sent").is_none());
+}
+
+fn feedback_sends(stand: &StandIn) -> Vec<serde_json::Value> {
+    stand.seen_at("POST", "kuvo/feedback").into_iter()
+        .filter_map(|call| call.body.filter(|body| body["send"] == true))
+        .map(|body| body["draft"].clone()).collect()
+}
+
+#[gpui::test]
+fn feedback_offline_keeps_the_draft_and_retries_only_on_request(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.feedback_offline(true);
+    let (_workspace, cx) = open(cx, stand.clone());
+    open_feedback(cx);
+    let message = "Keep the sidebar open";
+    cx.simulate_input(message);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bounds(cx, "feedback-form").is_none());
+    open_feedback(cx);
+    assert!(feedback_sends(&stand).is_empty());
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert!(bounds(cx, "feedback-retry").is_some());
+    click(cx, "feedback-copy");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(message));
+    click(cx, "feedback-close");
+    stand.feedback_offline(false);
+    open_feedback(cx);
+    assert_eq!(feedback_sends(&stand), [serde_json::json!({"message": message})]);
+    click(cx, "feedback-retry");
+    assert!(bounds(cx, "feedback-sent").is_some());
+    assert_eq!(feedback_sends(&stand), vec![serde_json::json!({"message": message}); 2]);
+    let attempts: Vec<_> = stand.seen_at("POST", "kuvo/feedback").into_iter()
+        .filter_map(|call| call.body?.get("attempt").cloned())
+        .collect();
+    assert_eq!(attempts.len(), 2);
+    assert!(attempts[0].is_string());
+    assert_eq!(attempts[0], attempts[1]);
+    click(cx, "feedback-done");
+    open_feedback(cx);
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(feedback_sends(&stand).len(), 2);
+}
+
+#[gpui::test]
+fn feedback_checks_the_reply_address_and_includes_only_checked_details(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand.clone());
+    open_feedback(cx);
+    cx.simulate_input("Share this idea");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("sam");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert!(feedback_sends(&stand).is_empty());
+    cx.simulate_input("@example.test");
+    click(cx, "feedback-details");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(feedback_sends(&stand), [serde_json::json!({
+        "message":"Share this idea", "replyEmail":"sam@example.test", "environment":{"version":"0.8.0", "os":"macOS"}
+    })]);
+    assert!(bounds(cx, "feedback-sent").is_some());
+}
+
+#[gpui::test]
+fn feedback_and_public_issues_are_separate_help_actions(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand.clone());
+    open_feedback(cx);
+    cx.simulate_input("Private feedback");
+    cx.run_until_parked();
+    assert!(cx.opened_url().is_none());
+    click(cx, "feedback-close");
+    click(cx, "rail-help");
+    click(cx, "menu-label-7");
+    let url = cx.opened_url().unwrap();
+    assert!(url.contains("/issues/new?template=feedback.yml"));
+    assert!(!url.contains("Private"));
+    assert!(feedback_sends(&stand).is_empty());
+}
