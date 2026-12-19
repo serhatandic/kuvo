@@ -37,7 +37,7 @@ const service = createService(deps);
 const server = createHttpServer(service, { trustProxy: config.trustProxy });
 server.listen(config.port, config.host, () => {
   const on = config.rentals;
-  const rentals = on ? `rentals on (${on.providers.map((p) => p.adapter.id).join(", ")}${on.hostOnly ? "" : ", loopback stand-in"})` : "rentals off";
+  const rentals = on ? `rental providers configured (${on.providers.map((p) => p.adapter.id).join(", ")}${on.hostOnly ? "" : ", loopback stand-in"})` : "rentals off";
   console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}, ${rentals}`);
   // One line, without values: a stray or half-set setting turns rentals (or a provider) off, never the service.
   if (config.rentalsProblem) console.error(config.rentalsProblem);

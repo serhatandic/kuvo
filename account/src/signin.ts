@@ -21,6 +21,7 @@ const KEEP_MS = 24 * 60 * 60_000;
 export interface StartInput {
   email: string;
   idempotencyKey: string;
+  browserChallenge?: string;
   ip: string;
 }
 
@@ -108,7 +109,7 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
   spend(deps, "signin_start_email", email);
   spend(deps, "signin_start_email_day", email);
 
-  const id = randomId("chl");
+  const id = input.browserChallenge ?? randomId("chl");
   const code = randomCode();
   // One statement, so two starts at once can't both send: the resend wait and the idempotency key are both checked here.
   const inserted = deps.db.get<ChallengeRow>(
@@ -136,7 +137,7 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
   } catch (error) {
     // Nothing was sent: forget the code so a retry (same key or not) sends a fresh one at once.
     deps.db.run("DELETE FROM signin_challenges WHERE id = ?1", id);
-    console.error("sign-in mail failed", error);
+    if (!input.browserChallenge) console.error("sign-in mail failed", error);
     throw new ApiError("mail_unavailable");
   }
   // Older codes for this email stop working once a newer one is out.
@@ -171,6 +172,7 @@ function whyClosed(deps: Deps, challengeId: string, now: number): ClosedChalleng
 
 export function verifySignIn(deps: Deps, input: VerifyInput): VerifyAnswer {
   spend(deps, "signin_check_ip", input.ip);
+  if (input.challengeId.startsWith("web_") !== !!input.browser) throw new ApiError("unknown_challenge");
   const now = deps.clock.now();
   const mac = deps.hasher.hmac("code", `${input.challengeId}:${normalizeCode(input.code)}`);
 

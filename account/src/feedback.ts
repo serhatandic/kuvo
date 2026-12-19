@@ -56,6 +56,9 @@ export async function acceptFeedback(deps: Deps, input: Body, ip: string, instal
   spend(deps, "feedback_install", install);
   const row = { id, body, reply_email: (input.replyEmail as string | undefined) ?? null, attempts: 0, expires: now + DAY };
   db.transaction(() => {
+    // One anonymous counter per minute. No link to a receipt, installation or mailbox.
+    db.run(`INSERT INTO rate_counters VALUES ('feedback_received', '', ?, 1)
+      ON CONFLICT (rule, subject, window_start) DO UPDATE SET count = count + 1`, now - now % MINUTE);
     db.run("INSERT INTO feedback_receipts VALUES (?, ?)", id, row.expires);
     db.run("INSERT INTO feedback (id, body, reply_email, next_attempt, expires) VALUES (?, ?, ?, ?, ?)",
       id, body, row.reply_email, now, row.expires);

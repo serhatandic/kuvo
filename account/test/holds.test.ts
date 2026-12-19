@@ -201,8 +201,8 @@ describe("pauses", () => {
   it("an admin pause turns holds away until it ends, and only an admin key can", async () => {
     await setCapacity(4);
     const [ana] = await accounts(1);
-    assert.equal((await call("POST", "/v1/admin/pauses", { body: { reason: "x" } })).status, 401);
-    assert.equal((await call("GET", "/v1/admin/overview", { token: "wrong-key" })).json.error, "not_admin");
+    assert.equal((await call("POST", "/v1/admin/pauses", { body: { reason: "x" } })).status, 404);
+    assert.equal((await call("GET", "/v1/admin/overview", { token: "wrong-key" })).json.error, "not_found");
 
     const paused = await admin("POST", "/pauses", { reason: "Checking boat's bill" });
     assert.equal(paused.status, 201);

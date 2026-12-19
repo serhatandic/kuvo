@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.
+- When new rentals are off, Plans offers to notify you when they open. Computers you already rent keep working.
 
 - Send Feedback in Help now opens a private form and keeps your draft until you send it. Report an Issue on GitHub opens a public issue separately.
 - Sessions a bot or another session starts stay quiet unless they need your answer. Once you open one or write in it, new replies get the usual unread dot.

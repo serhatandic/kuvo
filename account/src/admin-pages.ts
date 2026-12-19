@@ -1,0 +1,165 @@
+import { DAY, iso } from "./clock.ts";
+import type { Deps } from "./deps.ts";
+import { html } from "./html.ts";
+import { newRentals, openingProblem } from "./owner-settings.ts";
+import { listPauses } from "./pauses.ts";
+import { PLAN_IDS, PLANS, type PlanId } from "./plans.ts";
+import { overview } from "./sales.ts";
+import type { Signedin } from "./sessions.ts";
+
+// Local copies of the website's type and surface tokens. No remote assets on private pages.
+const style = `
+:root{color-scheme:light;--bg:#f5f5f7;--surface:#fff;--fg:#111114;--fg-2:#52525b;--border:rgb(17 17 22/.08);--accent:#0a7aff}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark;--bg:#111113;--surface:#1c1c21;--fg:#f4f4f6;--fg-2:#a1a1aa;--border:rgb(255 255 255/.08);--accent:#1d7ef5}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.5 "Inter Variable",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:64rem;margin:0 auto;padding:2rem clamp(1rem,4vw,3rem)}
+header,nav,.line,.summary,dl>div,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+header{padding-bottom:1rem;border-bottom:1px solid var(--border)}
+header b{font-size:1.25rem;letter-spacing:-.03em}
+nav{gap:1.5rem}
+nav a,button.link,a{color:var(--fg-2);text-underline-offset:.3em}
+nav a{text-decoration:none;padding:.4rem 0;border-bottom:2px solid transparent}
+nav a[aria-current]{color:var(--fg);border-color:var(--accent);font-weight:600}
+a:hover,button.link:hover{color:var(--fg);text-decoration:underline}
+h1{font-size:clamp(2rem,4vw,2.6rem);letter-spacing:-.04em;line-height:1.15;margin:0}
+h2{font-size:1.15rem;letter-spacing:-.02em;margin:0}
+.line{margin:2.5rem 0 1.5rem}
+.switch p{font-weight:400;overflow-wrap:anywhere}
+.switch>div{min-width:0;flex:1 1 20rem}
+.summary{margin-bottom:1.6rem;font-size:1.35rem;font-weight:600}
+p,small,footer,th{color:var(--fg-2);font-size:.93rem}
+p{margin:.35rem 0 0}
+section{background:var(--surface);border:1px solid var(--border);border-radius:1rem;padding:1.4rem 1.6rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1rem}
+dl{margin:.75rem 0 0}
+dl>div,td,th{padding:.75rem 0;border-top:1px solid var(--border)}
+dl>div:last-child{padding-bottom:0}
+dd{margin:0;font-weight:600}
+button,input{font:inherit}
+button{font-size:1rem;border:none;border-radius:2rem;font-weight:600;background:#0066e0;color:#fff;padding:.65rem 1.15rem;cursor:pointer}
+button:hover{filter:brightness(.92)}
+button.link{font-weight:400;padding:0;background:none}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+footer{margin-top:2rem}
+.rentals{overflow:auto;margin-top:1rem}
+table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap}
+td,th{padding-right:1.25rem}
+td:last-child,th:last-child{padding-right:0}
+th{border:0;font-weight:500}
+td small{display:block}
+.login{max-width:32rem;margin:9vh auto}
+.login h1{font-size:1.6rem;margin-bottom:1rem}
+input{display:block;background:var(--bg);color:inherit;border:1px solid var(--fg-2);border-radius:.5rem;padding:.7rem;width:100%;margin:.4rem 0 1rem}
+.login form{margin:1rem 0}
+.login button{display:block;margin-top:1rem}
+@media(max-width:42rem){
+  .grid{grid-template-columns:1fr}
+  table,tbody{display:block;white-space:normal}
+  thead{position:absolute;clip-path:inset(100%)}
+  tr{display:grid;gap:.5rem;padding:1rem 0}
+  tr+tr{border-top:1px solid var(--border)}
+  tr:first-child{padding-top:0}
+  tr:last-child{padding-bottom:0}
+  td{display:flex;justify-content:space-between;gap:.5rem;border:none;padding:0;text-align:right;overflow-wrap:anywhere}
+  td:first-child{font-weight:600}
+  td[data-label]::before{content:attr(data-label);color:var(--fg-2);text-align:left;flex-shrink:0}
+  main,section{padding:1rem}
+  nav{width:100%;order:3;gap:.6rem}
+  .summary{font-size:1.1rem}
+  .line{margin:1.5rem 0 1rem;gap:.5rem}
+}
+`;
+
+function escape(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+export function loginPage(siteKey: string, challenge: string | null = null, error = ""): Response {
+  const fields = challenge
+    ? `<p>Check your mail for an 8-character code. It expires in 10 minutes.</p><br>
+       <input type="hidden" name="challenge" value="${escape(challenge)}">
+       <label>Sign-in code<input name="code" autocomplete="one-time-code" required maxlength="40"></label>
+       <button>Sign in</button>`
+    : `<label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+       <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+       <div class="cf-turnstile" data-size="flexible" data-sitekey="${escape(siteKey)}"></div><button>Send code</button>`;
+  return html(`<main class="login"><section><h1>Sign in to Kuvo</h1>${error ? `<p role="alert">${escape(error)}</p>` : ""}
+    <form method="post" action="/v1/signin/web">${fields}</form>
+    ${challenge ? '<a href="/v1/signin/web">Request a new code</a>' : ""}</section></main>`,
+    200, { title: "Sign in to Kuvo", style, noindex: true, form: true, turnstile: !challenge });
+}
+
+function utc(time: number): string {
+  return iso(time).slice(0, 16).replace("T", " ");
+}
+
+function rows(title: string, entries: [string, number | string][], note = ""): string {
+  return `<section><h2>${title}</h2>${note ? `<p>${note}</p>` : ""}<dl>${entries.map(([key, value]) =>
+    `<div><dt>${key}</dt><dd>${escape(String(value))}</dd></div>`).join("")}</dl></section>`;
+}
+
+function summary(deps: Deps): string {
+  const { accounts, openRentals, salesByPlan, licences, includedLicences, feedback } = overview(deps);
+  const coverage = feedback.since > deps.clock.now() - 30 * DAY
+    ? `Counts start on ${utc(feedback.since)} UTC. Earlier messages aren’t included.` : "";
+  return `<div class="summary"><span>${accounts} ${accounts === 1 ? "account" : "accounts"}</span>
+    <span>${openRentals} open ${openRentals === 1 ? "rental" : "rentals"}</span></div>
+    <div class="grid">${rows("Active plans", PLAN_IDS.map(id =>
+      [PLANS[id].name, salesByPlan[id].monthly + salesByPlan[id].yearly]))}
+    ${rows("Work licences", [["Included with a plan", includedLicences], ["Monthly", licences.monthly], ["Yearly", licences.yearly]])}</div>
+    ${rows("Feedback received", [["Last 24 hours", feedback.day], ["Last 7 days", feedback.week], ["Last 30 days", feedback.month]], coverage)}`;
+}
+
+function rentalList(deps: Deps, page: number): string {
+  const size = 50;
+  const list = deps.db.all<{ id: string; plan: PlanId; created_at: number; phase: string; grant_id: string | null }>(
+    `SELECT s.id, s.plan, s.created_at, r.phase, h.grant_id FROM rentals r
+      JOIN sandboxes s ON s.id = r.sandbox_id JOIN holds h ON h.id = s.hold_id
+      ORDER BY s.created_at DESC, s.id LIMIT ? OFFSET ?`, size + 1, page * size);
+  const previous = page > 0 ? `<a href="/admin/rentals?page=${page - 1}">Newer rentals</a>` : "";
+  const next = list.length > size ? `<a href="/admin/rentals?page=${page + 1}">Older rentals</a>` : "";
+  if (!list.length) return `<section><p>${page ? "No more rentals." : "No rentals yet."} ${previous}</p></section>`;
+  return `<section class="rentals" aria-label="Rental history" tabindex="0"><table>
+    <thead><tr><th>Rental</th><th>Started (UTC)</th><th>State</th><th>Last refusal</th><th>Refund</th></tr></thead>
+    <tbody>${list.slice(0, size).map(row => `<tr><td>${PLANS[row.plan].name}<small>${escape(row.id.slice(0, 12))}</small></td>
+      <td data-label="Started (UTC)">${utc(row.created_at)}</td><td data-label="State">${escape(row.phase.replaceAll("_", " "))}</td>
+      <td data-label="Last refusal">Not recorded</td><td data-label="Refund">${row.grant_id ? "No payment" : "Not recorded"}</td></tr>`).join("")}</tbody></table>
+    ${previous || next ? `<div class="line">${previous}${next}</div>` : ""}</section>`;
+}
+
+function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): string {
+  const on = newRentals(deps, owner.accountId);
+  const problem = openingProblem(deps);
+  const pauses = listPauses(deps).filter(pause => pause.endedAt === null);
+  const test = deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can rent." : "";
+  return `<section class="summary switch"><div><h2>${on && pauses.length ? "New rentals are on, but sales are paused" : `New rentals are ${on ? "on" : "off"}`}</h2>
+    <p>${problem ?? (test || "Existing rentals keep running when new rentals are off.")}</p>
+    ${pauses.map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}</div>
+    ${problem && !on ? "" : `<form method="post" action="/admin/rentals">${hidden}
+      <button name="enabled" value="${on ? "off" : "on"}">Turn ${on ? "off" : "on"} rentals</button></form>`}</section>
+    ${rentalList(deps, page)}`;
+}
+
+function health(): string {
+  const seconds = Math.floor(process.uptime());
+  const uptime = `${Math.floor(seconds / 86400)}d ${Math.floor(seconds / 3600) % 24}h ${Math.floor(seconds / 60) % 60}m ${seconds % 60}s`;
+  return rows("Account service", [["Uptime", uptime], ["Node.js", process.version]]);
+}
+
+export function panel(deps: Deps, owner: Signedin, csrf: string, tab: "Overview" | "Rentals" | "Health",
+  page: string | null = null, status = 200): Response {
+  const hidden = `<input type="hidden" name="csrf" value="${csrf}">`;
+  const tabs = { Overview: "/admin", Rentals: "/admin/rentals", Health: "/admin/health" };
+  const navigation = Object.entries(tabs).map(([name, path]) =>
+    `<a href="${path}"${name === tab ? ' aria-current="page"' : ""}>${name}</a>`).join("");
+  const content = tab === "Overview" ? summary(deps) : tab === "Health" ? health()
+    : rentals(deps, owner, hidden, page && /^\d{1,7}$/.test(page) ? Number(page) : 0);
+  return html(`<main><header><b>Kuvo Admin</b><nav>${navigation}</nav>
+    <form method="post" action="/admin/signout">${hidden}<button class="link">Sign out</button></form></header>
+    <div class="line"><h1>${tab}</h1><small>${utc(deps.clock.now())} UTC</small></div>${content}
+    <footer><a href="https://stats.kuvo.run/" rel="noreferrer">OpenPanel</a></footer></main>`,
+    status, { title: `${tab} · Kuvo Admin`, style, noindex: true, form: true });
+}

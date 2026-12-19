@@ -34,6 +34,9 @@ export interface Config {
   /** Keys the HMACs of codes, IPs and rate-limit subjects. */
   signinSecret: string;
   adminKey: string;
+  ownerEmail: string | null;
+  ownerTestRentals: boolean;
+  turnstileSiteKey: string | null;
   /** Where alerts go; without one they are only logged and shown on the admin overview. */
   adminEmail: string | null;
   /** Where the service is reached: links in mail use it. */
@@ -197,6 +200,9 @@ export function parseConfig(env: Env): Config {
     signinSecret,
     adminKey,
     adminEmail: env.ADMIN_EMAIL || null,
+    ownerEmail: mailbox(env.OWNER_EMAIL?.trim()) ? env.OWNER_EMAIL!.trim().toLowerCase() : null,
+    ownerTestRentals: env.OWNER_TEST_RENTALS === "1",
+    turnstileSiteKey: env.TURNSTILE_SITE_KEY || null,
     publicBaseUrl,
     mailer: mailer as MailerKind,
     mailFrom,

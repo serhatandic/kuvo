@@ -1,11 +1,12 @@
 // Sessions: a random token for the client, only its hash in the database. Listable and revocable.
-// They don't expire: a computer stays signed in until the person signs it out from any of them.
+// Computer sessions don't expire: a computer stays signed in until the person signs it out from any of them.
 
-import { iso } from "./clock.ts";
+import { HOUR, iso } from "./clock.ts";
 import { randomId, randomToken, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 
+export const WEB_LIFETIME = 12 * HOUR;
 /** last_used_at is only rewritten when it is this stale, so reads don't each cost a write. */
 const LAST_USED_GRANULARITY_MS = 5 * 60_000;
 
@@ -28,6 +29,7 @@ export interface SessionInput {
   setupId: string | null;
   holder: string | null;
   replacement: string | null;
+  browser?: boolean;
 }
 
 export function createSession(deps: Deps, accountId: string, input: SessionInput): { token: string; sessionId: string } {
@@ -39,7 +41,7 @@ export function createSession(deps: Deps, accountId: string, input: SessionInput
      VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)`,
     sessionId,
     accountId,
-    sha256Hex(token),
+    (input.browser ? "web:" : "") + sha256Hex(token),
     label,
     deps.clock.now(),
     setupId,
@@ -49,13 +51,14 @@ export function createSession(deps: Deps, accountId: string, input: SessionInput
 }
 
 /** The session an `Authorization: Bearer` header names, or signed_out. */
-export function authenticate(deps: Deps, authorization: string | null): Signedin {
+export function authenticate(deps: Deps, authorization: string | null, browser = false): Signedin {
   const token = authorization?.match(/^Bearer (\S+)$/)?.[1];
   if (!token) throw new ApiError("signed_out");
   const row = deps.db.get<{ id: string; account_id: string; last_used_at: number; email: string }>(
     `SELECT s.id, s.account_id, s.last_used_at, a.email FROM sessions s JOIN accounts a ON a.id = s.account_id
-     WHERE s.token_hash = ?1 AND s.revoked_at IS NULL`,
-    sha256Hex(token),
+     WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND (?2 IS NULL OR s.created_at > ?2)`,
+    (browser ? "web:" : "") + sha256Hex(token),
+    browser ? deps.clock.now() - WEB_LIFETIME : null,
   );
   if (!row) throw new ApiError("signed_out");
   const now = deps.clock.now();

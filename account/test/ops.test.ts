@@ -436,6 +436,32 @@ describe("migration order", () => {
     return path;
   }
 
+  it("adding owner settings preserves the previous database and keeps new rentals off", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-owner-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, files().indexOf(named("owner_settings"))));
+      const old = new DatabaseSync(path);
+      old.exec("INSERT INTO feedback_receipts VALUES ('opaque', 1000)");
+      const before = old.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual(db.all("SELECT name, sql FROM sqlite_schema WHERE name <> 'owner_settings' ORDER BY name"), before);
+        assert.ok(db.get("SELECT 1 FROM feedback_receipts WHERE id='opaque'"));
+        assert.ok(db.get("SELECT 1 FROM accounts WHERE email='owner@example.com'"));
+        assert.deepEqual(db.all("SELECT * FROM owner_settings"), []);
+        createService({ ...restoredDeps(), db });
+        assert.ok(db.get("SELECT 1 FROM owner_settings WHERE new_rentals = 'off'"));
+        assert.throws(() => db.run("UPDATE owner_settings SET new_rentals = 'unknown'"));
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("every migration has its own number, since its position is what user_version counts", () => {
     const numbers = files().map((f) => f.slice(0, 4));
     assert.deepEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], "no number used twice");

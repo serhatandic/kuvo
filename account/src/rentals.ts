@@ -1,5 +1,6 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
+import { newRentals, rentalAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -167,9 +168,11 @@ export class Rentals {
     return hmacHex(this.deps.config.rentals!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
   private syncRows() {
-    // A sale whose hold named no provider (taken while rentals were off) goes to the first one.
-    this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?),?
-      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL`, this.providers.all()[0]!.id, this.deps.clock.now());
+    const audience = rentalAudience(this.deps);
+    if (!audience) return;
+    this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
+      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL AND (?3 = 'all' OR s.account_id = ?3)`,
+      this.providers.all()[0]!.id, this.deps.clock.now(), audience);
   }
   view(who: Signedin, id: string) {
     this.syncRows();
@@ -199,6 +202,7 @@ export class Rentals {
     const row = this.row(id);
     const now = this.deps.clock.now();
     const key = publicKey(body.computerKey);
+    if (row.guest_key === null && !newRentals(this.deps, row.account_id)) throw new ApiError("sales_paused");
     if (!row.setup_id || !this.paid(row) || row.claim_until === null || row.claim_until <= now || !row.claim_hash ||
         !secretsEqual(sha256Hex(string(body.claim, 128)), row.claim_hash)) throw new ApiError("signed_out");
     // Check the public key is usable before consuming the single-use claim.
@@ -453,7 +457,7 @@ export class Rentals {
     let machine = await provider.findByRental(id);
     row = this.row(id);
     if (!machine) {
-      if (!this.paid(row)) return;
+      if (!this.paid(row) || !newRentals(this.deps, row.account_id)) return;
       // Its machines keep failing before they join: no more until the service restarts.
       if ((this.failedMakes.get(id) ?? 0) >= FAILED_MAKES) return;
       if (row.claim_until! <= now || this.ttl(row) < body.ttl) {
@@ -578,7 +582,7 @@ export class Rentals {
     }
     if (!row.machine_id) {
       // It couldn't be made: nothing more is tried until the service restarts.
-      if (!row.setup_id || row.phase === "failed") return;
+      if (!row.setup_id || row.phase === "failed" || !newRentals(this.deps, row.account_id)) return;
       try { await this.make(id, row, provider, now); }
       catch (error) {
         // Refused in a way a retry won't change (a key without a scope, a setting the provider

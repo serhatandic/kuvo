@@ -160,7 +160,7 @@ it("a grant is the grantee's only, counts against capacity and keeps the account
   assert.equal((await admin("POST", "/grants", { email: "big@example.com", plan: "starter", count: 11 })).status, 400);
   assert.equal((await admin("POST", "/grants", { email: "not an email", plan: "pro" })).status, 400);
   assert.equal((await admin("POST", "/grants", { email: "owner@example.com", plan: "huge" })).status, 400);
-  assert.equal((await call("POST", "/v1/admin/grants", { body: { email: "owner@example.com", plan: "pro" }, token })).status, 401, "only the admin grants");
+  assert.equal((await call("POST", "/v1/admin/grants", { body: { email: "owner@example.com", plan: "pro" }, token })).status, 404, "only the admin grants");
 
   // No room: the grant waits for capacity like any sale.
   const full = await call("GET", "/v1/availability", { token });

@@ -15,6 +15,7 @@ VPS beside the relay. It does:
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
+- **[the owner panel](owner-panel.md)** at `/admin` for counts, rentals and service health. New rentals default to off, including grants, even with a configured provider.
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
 - **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
@@ -25,7 +26,7 @@ refreshed, can it change size, can it export). Every hold names the provider its
 made at: the first one, in that list's order, that isn't paused.
 
 Rentals stay off until the broker's settings and every `BOAT_*` setting are valid and `BOAT_LIVE=1`; sales stay paused
-until the acceptance below passes. The owner can test with an admin grant meanwhile.
+until the acceptance below passes. Testing with a grant also requires the [owner switch](owner-panel.md).
 
 ## Run it locally
 
@@ -121,7 +122,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
-| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made, and failed ones still owed a refund: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`, `refund`: `due`, `done`, `nothing`, `manual` or null for a grant), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
+| `GET /admin/overview` | admin | Accounts, open rentals, included work licences, anonymous feedback counts, capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made, and failed ones still owed a refund: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`, `refund`: `due`, `done`, `nothing`, `manual` or null for a grant), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
 | `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
@@ -637,7 +638,7 @@ not on one a builder has already installed once. To go back: build the template,
    BOAT_SETUP_PACK_SIZE=<the manifest's size for that pack, in bytes>
    BOAT_SETUP_RELEASE=<base64 -w0 of that same boxes.json>
    ```
-   Recreate the container: the log says `rentals on (boat)` and no `Rentals are off` line (a
+   Recreate the container: the log says `rental providers configured (boat)` and no `Rentals are off` line (a
    mismatch between the four names what's wrong).
 5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
    for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
@@ -726,7 +727,7 @@ unless it says root):
    still has the `BOAT_BROKER_*` names keeps working). In
    `relay/.env`: `CUSTODY_WAKE_URL=http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
    the second secret as `CUSTODY_WAKE_SECRET`.
-6. Recreate both containers. The account log says `rentals on (boat)`, no `Rentals are off` line,
+6. Recreate both containers. The account log says `rental providers configured (boat)`, no `Rentals are off` line,
    and no `Provider boat: …` line naming a key that can't do its part.
 7. From outside: `https://sandbox-broker.kuvo.run/v1/admin/overview` and `/health` answer 404;
    `POST https://api.kuvo.run/v1/rentals/sbx_x/claim` and `…/v1/rentals/wake-from-relay` answer 404.

@@ -1,0 +1,92 @@
+// The browser gets a revocable, short-lived session. The automation key never enters a page.
+import { randomId, secretsEqual } from "./crypto.ts";
+import type { Deps } from "./deps.ts";
+import { ApiError } from "./errors.ts";
+import { isOwner, setNewRentals } from "./owner-settings.ts";
+import { spend } from "./rate-limits.ts";
+import { authenticate, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
+import { normalizeEmail, startSignIn, verifySignIn } from "./signin.ts";
+import { loginPage, panel } from "./admin-pages.ts";
+
+const COOKIE = "__Secure-kuvo-owner";
+const LOGIN = "/v1/signin/web";
+
+function refuse(): never {
+  throw new ApiError("not_found");
+}
+
+function redirect(location: string, token: string): Response {
+  const age = token ? WEB_LIFETIME / 1000 : 0;
+  return new Response(null, { status: 303, headers: {
+    location, "set-cookie": `${COOKIE}=${token}; Max-Age=${age}; Path=/admin; HttpOnly; Secure; SameSite=Strict`,
+  } });
+}
+
+async function form(deps: Deps, request: Request): Promise<URLSearchParams> {
+  if (request.method !== "POST" || request.headers.get("origin") !== deps.config.publicBaseUrl.origin ||
+      !/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("content-type") ?? "")) refuse();
+  return new URLSearchParams(await request.text());
+}
+
+export async function webSignIn(deps: Deps, request: Request, ip: string): Promise<Response> {
+  const { config } = deps;
+  if (!config.ownerEmail || !config.turnstileSecret || !config.turnstileSiteKey || config.mailer !== "resend") refuse();
+  spend(deps, "admin_ip", ip);
+  if (request.method === "GET") return loginPage(config.turnstileSiteKey);
+  const fields = await form(deps, request);
+  const challenge = fields.get("challenge");
+  if (!challenge) {
+    const email = normalizeEmail(fields.get("email"));
+    if (!await deps.humanCheck.verify(fields.get("cf-turnstile-response"), ip)) {
+      return loginPage(config.turnstileSiteKey, null, "The human check failed. Try again.");
+    }
+    // Return an indistinguishable random challenge even for unknown addresses, limits
+    // and mail failures. Do not expose the mail provider's round trip in the response time.
+    const id = randomId("web");
+    if (email && isOwner(deps, email)) {
+      void startSignIn(deps, { email, ip, browserChallenge: id, idempotencyKey: randomId("web") }).catch(() => {});
+    } else {
+      try { spend(deps, "signin_start_ip", ip); } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
+      }
+    }
+    return loginPage(config.turnstileSiteKey, id);
+  }
+  try {
+    const signed = verifySignIn(deps, { browser: true, ip, challengeId: challenge, code: fields.get("code") ?? "",
+      label: "Kuvo Admin", setupId: null, holder: null, replacement: null });
+    if (!isOwner(deps, signed.account.email)) refuse();
+    return redirect("/admin", signed.token);
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    return loginPage(config.turnstileSiteKey, challenge, "That code didn’t work. Try again or request a new one.");
+  }
+}
+
+export function browserSession(deps: Deps, request: Request): Signedin {
+  const cookies = request.headers.get("cookie")?.split(";").map(c => c.trim()).filter(c => c.startsWith(COOKIE + "="));
+  if (cookies?.length !== 1) refuse();
+  const who = authenticate(deps, "Bearer " + cookies[0]!.slice(COOKIE.length + 1), true);
+  if (!isOwner(deps, who.email)) refuse();
+  return who;
+}
+
+export async function ownerPage(deps: Deps, request: Request, url: URL, owner: Signedin): Promise<Response> {
+  const csrf = deps.hasher.hmac("csrf", owner.sessionId);
+  if (request.method === "GET") {
+    if (url.pathname === "/admin" || url.pathname === "/admin/") return panel(deps, owner, csrf, "Overview");
+    if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Rentals", url.searchParams.get("page"));
+    if (url.pathname === "/admin/health") return panel(deps, owner, csrf, "Health");
+    refuse();
+  }
+  const fields = await form(deps, request);
+  if (!secretsEqual(fields.get("csrf") ?? "", csrf) || browserSession(deps, request).sessionId !== owner.sessionId) refuse();
+  if (url.pathname === "/admin/signout") {
+    revokeSession(deps, owner, owner.sessionId);
+    return redirect(LOGIN, "");
+  }
+  const enabled = fields.get("enabled");
+  if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
+  if (!setNewRentals(deps, enabled === "on")) return panel(deps, owner, csrf, "Rentals", null, 409);
+  return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });
+}

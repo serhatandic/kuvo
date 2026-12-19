@@ -5,7 +5,7 @@ import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac, create
 import { it, mock } from "node:test";
 import { FAILED_MAKES, SLOW_AFTER } from "../src/rentals.ts";
 import { openProviderPause } from "../src/pauses.ts";
-import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, db, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -49,6 +49,8 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
     return answer.json;
   };
   const log = t.mock.method(console, "error", () => {});
+  // Closing new rentals leaves this claimed computer's entire lifecycle intact.
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
   const first = await heartbeat(false);
   await heartbeat(true);
   assert.equal(first.invitation, "opaque-encrypted-invitation");
