@@ -141,12 +141,17 @@ describe("ask notifications", () => {
     }
     await until(async () => (await notices("question")).includes(user) && (await notices("permission")).includes(orphan),
       "The user's question and orphaned permission never reached the bell.", 30000);
-    await until(async () => (await counts()).sessions === 4, "All four sessions should still show as waiting.", 20000);
+    await until(async () => (await counts()).dock === 2, "The user's two asks never reached the Dock.", 20000);
   });
 
-  test("bot-started asks stay on their cards without raising the Dock or menu count", async () => {
+  test("only asks for the user reach the sidebar, Dock and menu", async () => {
     for (const id of [owned, command]) assert.equal((await get(`kuvo/sessions/${id}/asks`)).asks.length, 1);
-    assert.equal((await counts()).dock, 2);
+    const { sessions, bots, dock } = await counts();
+    assert.deepEqual({ sessions, bots, dock }, { sessions: 2, bots: 0, dock: 2 });
+    const list = await get("kuvo/sessions/list");
+    assert.deepEqual(list.needsYou.map(row => row.session).sort(), [orphan, user]);
+    for (const id of [owned, command]) assert.equal(list.sessions[id].asked, undefined);
+    for (const id of [orphan, user]) assert.ok(list.sessions[id].asked > 0);
     const menu = await get("kuvo/box/at-work");
     assert.deepEqual(menu.asking.map(row => row.id).sort(), [orphan, user]);
     assert.deepEqual(menu.waiting, { sessions: 2, bots: 0, queue: 0 });
@@ -199,6 +204,17 @@ describe("a bot and the sessions it starts", () => {
     // list_sessions says it whole too.
     const listed = await tool("list_sessions", {});
     assert.ok(listed.text.includes("2. Features: Which features?") && listed.text.includes(`(ask ${id})`), listed.text);
+    await claude.idles(session);
+    const get = async route => (await ask("GET", route)).json;
+    const rows = (await get("kuvo/sessions/list")).sessions;
+    const now = (await get("kuvo/bots")).bots.find(row => row.id === bot.id).now;
+    const counts = await get("kuvo/setup/waiting/counts");
+    assert.deepEqual({
+      asking: now.asking, needsYou: now.state === "needsYou",
+      lead: rows[bot.session].asked, child: rows[session].asked,
+      sessions: counts.sessions, bots: counts.bots, dock: counts.dock,
+      notices: (await get("kuvo/notices")).notices.filter(row => row.notice.category === "question"),
+    }, { asking: 0, needsYou: false, lead: undefined, child: undefined, sessions: 0, bots: 0, dock: 0, notices: [] });
     // One part missing: refused, nothing answered.
     const short = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "SQLite", 2: ["Auth"] }) });
     assert.equal(short.isError, true, short.text);
@@ -1022,10 +1038,16 @@ test("waiting question news and answered session steps are exact on both compute
   const botFolder=path.join(lab.home,"bots","bot_foreman");
   const dir=path.join(botFolder,"workspace");
   fs.mkdirSync(dir,{recursive:true});
-  lab.agents.seed("ses_lead",{directory:dir,title:"Foreman"});
+  lab.agents.seed("ses_foreman",{directory:dir,title:"Foreman"});
   write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"grok-cli",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
-  for(const [file,value] of [["directory",dir],["session","ses_lead"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
-  lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",by:{bot:"bot_foreman",name:"Foreman"},line:["ses_lead"],wake:["asks"],depth:1}}});
+  for(const [file,value] of [["directory",dir],["session","ses_foreman"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
+  // A bot handles its direct session's question. An ordinary session leading
+  // another child also hears its news, but the user's ask remains visible.
+  const by = { bot: "bot_foreman", name: "Foreman" };
+  for (const id of ["ses_lead", "ses_direct"]) {
+    lab.agents.seed(id, {directory:lab.home,title:id,metadata:{kuvo:{startedBy:"ses_foreman",by,line:["ses_foreman"],wake:["asks"],depth:1}}});
+  }
+  lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",by,line:["ses_foreman","ses_lead"],wake:["asks"],depth:2}}});
   const record=await lab.start().ready(), ask=lab.connect(record);
   const setup=await ask("GET","kuvo/setup");
   const key=setup.json.you.key;
@@ -1034,6 +1056,14 @@ test("waiting question news and answered session steps are exact on both compute
   await until(()=>leases.leaseFor(setup.json.setup),"Lab never claimed its lease.");
   const joined=await studio.join(invite.json.code); assert.equal(joined.code,0,joined.log);
   const studioRecord=await studio.start().ready(), there=studio.connect(studioRecord);
+  lab.agents.script("Ask the bot", [
+    {ask:["_x.ai/ask_user_question",{toolCallId:"direct",questions:[{id:"size",question:"Which size?",options:[{label:"Small"},{label:"Large"}]}]}]},
+  ]);
+  const direct = await ask("POST","kuvo/agents/api/session/ses_direct/prompt",{id:"msg_direct",text:"Ask the bot"},headers);
+  assert.equal(direct.status, 200, direct.text);
+  await until(async () => (await lab.agents.rows(record,"ses_foreman")).some(row =>
+    row.metadata?.kuvo?.news?.some(card => card.session === "ses_direct" && card.status === "asks")),
+    "The bot never heard its session's question.", 30000);
   const activity=async (call,route="kuvo/work/background/ses_lead")=>{
     const reply=await call("GET",route);
     assert.equal(reply.status,200,reply.text);
@@ -1088,7 +1118,19 @@ test("waiting question news and answered session steps are exact on both compute
         const read = await call("GET", "kuvo/setup/waiting/counts", undefined, headers);
         return read.json?.sessions === 1 && read.json;
       }, "The waiting session never appeared on the sidebar.", 20000);
-      assert.equal(counts.dock, 0, "Only the bot should hear its session's question.");
+      assert.equal(counts.dock, 1);
+      const bot = (await call("GET","kuvo/work/background/ses_foreman")).json.activity;
+      assert.deepEqual(bot.sessions.filter(row => row.state === "asking").map(row => row.session), ["ses_child"]);
+    }
+    for (const computer of [record, studioRecord]) {
+      const line = await openLine(computer, "", "kuvo/setup/sessions/list/events", headers, 30000);
+      try {
+        const { value: list } = await line.frames().next();
+        assert.deepEqual(list.needsYou.map(row => row.session), ["ses_child"]);
+        assert.ok(list.sessions.ses_child.asked > 0);
+        assert.equal(list.sessions.ses_direct.asked, undefined);
+        assert.equal(list.sessions.ses_foreman.asked, undefined);
+      } finally { line.close(); }
     }
     assert.notEqual(message.id,prior);
     assert.equal(before.asking.messageID,message.id);

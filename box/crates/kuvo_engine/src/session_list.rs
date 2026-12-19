@@ -562,7 +562,9 @@ impl LocalSessions {
             crate::conversation::moments(events, engine.queues.clone(), seed, moments, following);
             last.owner = Some(std::process::id());
             last.started = Some(format!("{:x}-{:x}", crate::disk::now(), std::process::id()));
-            if existed {
+            // Older checkpoints put a bot's asks in the user's rows and
+            // project totals. Wait for the first live list in that case.
+            if existed && !last.sessions.asking.keys().any(|id| last.sessions.get(id).is_some_and(|row| row.ask_for_bot)) {
                 let mut cached = last.clone();
                 // (The coding agents' rows come with the first read.)
                 cached.pending = vec!["bridge".to_owned()];
@@ -1383,7 +1385,7 @@ struct Listed {
     work_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workSince")]
     work_since: Option<u64>,
-    /// Only for notification counts. The session still shows as waiting.
+    /// A pending ask for its starter only, kept out of the public waiting facts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "askForBot")]
     ask_for_bot: bool,
     /// The news message for the pending direct ask, beside the public list facts.
