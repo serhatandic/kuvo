@@ -333,7 +333,7 @@ impl MovesView {
                                 .map(why)
                                 .filter(|first| list.places.iter().all(|place| why(place) == *first));
                             if let Some(shared) = &shared {
-                                items.push(MenuItem::Header(shared.clone().into()));
+                                items.push(failed(shared.clone()));
                             }
                             for place in list.places {
                                 let mut entry = MenuEntry::new(place.name.clone()).icon(IconName::Computer);
@@ -355,7 +355,7 @@ impl MovesView {
                                     let why = why(&place);
                                     items.push(MenuItem::Entry(entry.disabled(true)));
                                     if shared.is_none() {
-                                        items.push(MenuItem::Header(why.into()));
+                                        items.push(failed(why));
                                     }
                                 }
                             }

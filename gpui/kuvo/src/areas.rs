@@ -1210,6 +1210,13 @@ impl AreaView {
         }
     }
 
+    fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &mut Context<Self>) -> AnyElement {
+        CouldntLoad::new(id, title).then(why.to_owned()).dense()
+            .on_retry(cx.listener(|this, _, _, cx| this.read_list(cx)))
+            .retrying(self.reading.is_some())
+            .into_any_element()
+    }
+
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         // The area's name, with New Bot beside it.
@@ -1226,7 +1233,7 @@ impl AreaView {
             .into_any_element();
         let bots = match &self.bots {
             Reading::NotYet => return vec![header, loading("bots-loading", "Loading bots…")],
-            Reading::Failed(why) => return vec![header, CouldntLoad::new("bots-failed", "Bots couldn’t be read.").then(why.clone()).dense().into_any_element()],
+            Reading::Failed(why) => return vec![header, self.failed_list("bots-failed", "Bots couldn’t be read.", why, cx)],
             Reading::Ready(bots) => bots,
         };
         let mut rows = vec![header];
@@ -1370,7 +1377,7 @@ impl AreaView {
         let new_group = Button::icon_only("new-group", kuvo_ui::IconName::Plus, "New Group").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).tooltip("New Group").selected(self.is_selected("new-group")).disabled(self.client.gate().is_held()).on_click(self.row_click("new-group".into(), cx));
         rows.push(SectionHeader::new("groups", "Group Chats").action(div().debug_selector(|| "new-group".into()).child(new_group)).into_any_element());
         if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
-            rows.push(CouldntLoad::new("groups-failed", "Group chats couldn’t be read.").then(why.clone()).dense().into_any_element());
+            rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
         }
         for group in &bots.groups {
             let key = format!("group:{}", group.id);
@@ -1419,7 +1426,7 @@ impl AreaView {
         // Nothing here meanwhile: no rows, counts or none.)
         let queue = match &self.queue {
             Reading::NotYet => return Vec::new(),
-            Reading::Failed(why) => return vec![CouldntLoad::new("queue-failed", "The Work Queue couldn’t be read.").then(why.clone()).dense().into_any_element()],
+            Reading::Failed(why) => return vec![self.failed_list("queue-failed", "The Work Queue couldn’t be read.", why, cx)],
             Reading::Ready(queue) => queue,
         };
         // Counts cover the whole queue even when filters narrow the list.

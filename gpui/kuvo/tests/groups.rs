@@ -506,8 +506,7 @@ fn a_chat_listed_again_opens_its_conversation_and_a_failed_first_read_isnt_gone(
     assert!(!shown(cx, "group-gone"));
     // Readable again: the list comes, and the chat shown opens its conversation.
     stand_in.groups_readable(true);
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    click(cx, "groups-failed-retry");
     assert!(view.read_with(cx, |view, _| view.chat("grp_launch").is_some()));
     assert!(shown(cx, "group-chat") && shown(cx, "author-gm_l5-Mira"));
 }

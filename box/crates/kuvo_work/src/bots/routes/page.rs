@@ -133,6 +133,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                     .find(|(key, _)| key == "memoryFile")
                     .map(|(_, file)| file.into_owned())
             });
+            let peers = bots.inner.peers.clone();
             let extra = tokio::task::spawn_blocking(move || {
                 let here = BotHere::read(bots.bots_folder(), &id).ok_or_else(gone)?;
                 Ok::<_, Refusal>(details(&here, &list, selected.as_deref()))
@@ -143,7 +144,11 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 read(&call, format!("kuvo/wakes/{session}")),
                 read(&call, format!("kuvo/work-queue?owner=all&owners={id}&glance=1&counts=1"))
             );
-            let mut answer = kuvo_protocol::bot_page::page(&bot, &work, &wakes, &queue, kuvo_store::now_ms() as f64);
+            let view = peers.view();
+            let mut answer = bot_page::page_with_computer_names(
+                &bot, &work, &wakes, &queue, kuvo_store::now_ms() as f64,
+                |key| Some(view.roster.member(&kuvo_wire::keys::decode_exact(key)?)?.name.as_str()),
+            );
             answer["sections"]
                 .as_array_mut()
                 .unwrap()

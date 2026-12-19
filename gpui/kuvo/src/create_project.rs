@@ -426,7 +426,9 @@ impl CreateProject {
         // The folders in it, a pick list in the sheet: each opens the next folder down.
         let list = PickerList::new("create-project-browse-list").inline().max_height(px(220.));
         let list = if let Some(problem) = &browsing.problem {
-            list.failed(problem.clone())
+            let path = browsing.path.clone();
+            kuvo_ui::CouldntLoad::new("create-project-browse-list-failed", problem.clone())
+                .on_retry(cx.listener(move |this, _, _, cx| this.browse(path.clone(), cx))).dense().into_any_element()
         } else if let Some(folder) = &browsing.folder {
             list.items(folder.folders.iter().map(|named| {
                 let path = named.path.clone();
@@ -435,9 +437,9 @@ impl CreateProject {
                     .trailing(kuvo_ui::OpensMark::new())
                     .on_click(cx.listener(move |this, _, _, cx| this.browse(path.clone(), cx)))
             }))
-            .empty("No folders in here.")
+            .empty("No folders in here.").into_any_element()
         } else {
-            list.loading("Reading this folder…")
+            list.loading("Reading this folder…").into_any_element()
         };
         let here = browsing.folder.as_ref().map(|folder| folder.path.clone());
         let new_button = (browsing.offers_new() && new_folder.is_none())

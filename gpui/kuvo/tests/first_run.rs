@@ -134,6 +134,11 @@ fn on_a_new_computer_you_install_an_agent_sign_in_choose_a_folder_and_land_on_it
     assert_eq!(step(&workspace, cx), Step::Browse);
     click(cx, "first-run-browse-Desktop");
     assert!(shown(cx, "first-run-browse-unreadable"), "a folder the computer won't show says why");
+    let before = stand_in.seen_at("GET", "kuvo/folders");
+    click(cx, "first-run-browse-unreadable-retry");
+    let after = stand_in.seen_at("GET", "kuvo/folders");
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last().unwrap().path, before.last().unwrap().path);
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Browse, "one that can't be read can't be chosen");
     click(cx, "first-run-up");

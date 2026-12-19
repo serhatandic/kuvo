@@ -91,7 +91,7 @@ impl Workspace {
         match self.action_client(session) {
             Ok(client) => Some(client),
             Err(error) => {
-                self.session_menu.action_error = Some(error.to_string());
+                self.session_menu.action_error = Some(error.to_string().into());
                 cx.notify();
                 None
             }
@@ -102,7 +102,7 @@ impl Workspace {
         if self.action_owner(session) == owner {
             return true;
         }
-        self.session_menu.action_error = Some("This conversation changed computers. Try again.".into());
+        self.session_menu.action_error = Some("This conversation changed computers. Try again.".to_owned().into());
         cx.notify();
         false
     }
@@ -290,7 +290,7 @@ impl Workspace {
         let done = |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
             match result {
                 Ok(()) => this.refresh_list_after_action(cx),
-                Err(error) => this.session_menu.action_error = Some(error.to_string()),
+                Err(error) => this.session_menu.action_error = Some(error.to_string().into()),
             }
             cx.notify();
         };
@@ -421,7 +421,7 @@ impl Workspace {
                     self.refresh_active_row_actions(cx);
                 }
                 Err(error) => {
-                    self.session_menu.action_error = Some(error.to_string());
+                    self.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
                 }
             }
@@ -437,7 +437,7 @@ impl Workspace {
                     this.refresh_active_row_actions(cx);
                 }
                 Err(error) => {
-                    this.session_menu.action_error = Some(error.to_string());
+                    this.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
                 }
             })
@@ -457,7 +457,7 @@ impl Workspace {
                     self.refresh_list_after_action(cx);
                 }
                 Err(error) => {
-                    self.session_menu.action_error = Some(error.to_string());
+                    self.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
                 }
             }
@@ -473,7 +473,7 @@ impl Workspace {
                     this.refresh_list_after_action(cx);
                 }
                 Err(error) => {
-                    this.session_menu.action_error = Some(error.to_string());
+                    this.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
                 }
             })
@@ -529,7 +529,7 @@ impl Workspace {
         let Some(confirm) = confirm else {
             self.session_menu.active_popover = None;
             self.session_menu.action_error = Some(
-                kuvo_box::Error::BadAnswer("Kuvo didn’t say what deleting comes to.".into()).to_string(),
+                kuvo_box::Error::BadAnswer("Kuvo didn’t say what deleting comes to.".into()).to_string().into(),
             );
             cx.notify();
             return;
@@ -657,7 +657,7 @@ impl Workspace {
                     self.apply_shortcut(kind, &session, anchor, actions, window, cx);
                 }
                 Err(error) => {
-                    self.session_menu.action_error = Some(error.to_string());
+                    self.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
                 }
             }
@@ -677,7 +677,7 @@ impl Workspace {
                         this.apply_shortcut(kind, &session, anchor, actions, window, cx);
                     }
                     Err(error) => {
-                        this.session_menu.action_error = Some(error.to_string());
+                        this.session_menu.action_error = Some(error.to_string().into());
                         cx.notify();
                     }
                 })
@@ -699,7 +699,7 @@ impl Workspace {
             return;
         }
         if let Some(held) = actions.held {
-            self.session_menu.action_error = Some(held);
+            self.session_menu.action_error = Some(held.into());
             cx.notify();
             return;
         }

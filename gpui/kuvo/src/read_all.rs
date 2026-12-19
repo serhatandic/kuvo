@@ -11,7 +11,9 @@ use crate::workspace::Workspace;
 
 /// A computer asked to mark its conversations read: what it's called, its box where it can be
 /// reached now, and the project's folder there where only that project's are.
-struct Asked {
+#[derive(Clone)]
+pub(crate) struct Asked {
+    peer: Option<String>,
     name: String,
     client: Option<BoxClient>,
     project: Option<String>,
@@ -49,7 +51,7 @@ impl Workspace {
             add(&pending.id, &pending.name, false, true, true);
         }
         elsewhere.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut asked = vec![Asked { name: self.box_name().to_string(), client: Some(self.client().clone()), project: None }];
+        let mut asked = vec![Asked { peer: None, name: self.box_name().to_string(), client: Some(self.client().clone()), project: None }];
         for (key, name, away, listed, asks) in elsewhere {
             // (Away, not connected or not reached from here, and nothing of it in the lists:
             // nothing to say.)
@@ -60,7 +62,7 @@ impl Workspace {
             if client.is_none() && !listed {
                 continue;
             }
-            asked.push(Asked { name, client, project: None });
+            asked.push(Asked { peer: Some(key), name, client, project: None });
         }
         self.ask_to_read(asked, cx);
     }
@@ -69,10 +71,24 @@ impl Workspace {
     pub fn mark_project_read(&mut self, key: &str, cx: &mut Context<Self>) {
         let on = self.listing().project(key).and_then(|project| project.on.clone());
         let name = on.as_ref().map_or_else(|| self.box_name().to_string(), |on| on.name.clone());
-        let folder = kuvo_box::sessions::project_elsewhere(key).map_or(key, |(_, folder)| folder).to_owned();
+        let (peer, folder) = match kuvo_box::sessions::project_elsewhere(key) {
+            Some((peer, folder)) => (Some(peer.to_owned()), folder),
+            None => (None, key),
+        };
         // (Away, it isn't asked: it didn't answer.)
         let client = self.project_box(key).filter(|_| !on.as_ref().is_some_and(|on| on.away)).map(|(client, _)| client);
-        self.ask_to_read(vec![Asked { name, client, project: Some(folder) }], cx);
+        self.ask_to_read(vec![Asked { peer, name, client, project: Some(folder.to_owned()) }], cx);
+    }
+
+    /// Reconnect by key, preserving the original scope even if the list changed.
+    pub(crate) fn retry_read(&mut self, mut failed: Vec<Asked>, cx: &mut Context<Self>) {
+        for ask in &mut failed {
+            ask.client = match &ask.peer {
+                Some(key) => self.client().peer(key),
+                None => Some(self.client().clone()),
+            };
+        }
+        self.ask_to_read(failed, cx);
     }
 
     /// Asks each computer to mark its conversations read; what any didn't do is said in the
@@ -80,10 +96,14 @@ impl Workspace {
     fn ask_to_read(&mut self, asked: Vec<Asked>, cx: &mut Context<Self>) {
         self.session_menu_mut().action_error = None;
         cx.notify();
-        let read = move || asked.into_iter().filter_map(Self::read_on).collect::<Vec<String>>();
-        let done = |this: &mut Self, unread: Vec<String>, cx: &mut Context<Self>| {
+        let read = move || asked.into_iter()
+            .filter_map(|ask| Self::read_on(&ask).map(|why| (why, ask)))
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        let done = |this: &mut Self, (unread, failed): (Vec<String>, Vec<Asked>), cx: &mut Context<Self>| {
             if !unread.is_empty() {
-                this.session_menu_mut().action_error = Some(unread.join(" "));
+                this.session_menu_mut().action_error = Some(crate::session_menu::ActionError {
+                    words: unread.join(" "), failed_reads: failed,
+                });
             }
             this.refresh_list_after_action(cx);
             cx.notify();
@@ -101,8 +121,8 @@ impl Workspace {
     }
 
     /// What one computer didn't do, in its own words for a refusal.
-    fn read_on(asked: Asked) -> Option<String> {
-        let Some(client) = asked.client else { return Some(format!("{} didn’t answer.", asked.name)) };
+    fn read_on(asked: &Asked) -> Option<String> {
+        let Some(client) = &asked.client else { return Some(format!("{} didn’t answer.", asked.name)) };
         client.read_all(asked.project.as_deref()).err().map(|error| Self::read_error(&asked.name, error))
     }
 

@@ -18,6 +18,7 @@ pub(super) struct Overview {
     pub tab: Tab,
     pub cache: HashMap<(String, String), (BotPage, f64)>,
     pub failed: bool,
+    pub reading: bool,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
     pub memory: MemorySelection,
@@ -96,11 +97,37 @@ impl BotsView {
         }
     }
 
+    pub(super) fn partial_page(&self) -> bool {
+        self.snapshot().is_some_and(|page| page.sections.iter().any(|section| section.partial.is_some()))
+    }
+
+    /// The first answer can arrive after the reconnect event, or without a
+    /// change in reachability. Only a visible partial heading renews this timer.
+    pub(super) fn follow_partial(&mut self, cx: &mut Context<Self>) {
+        if !self.live || self.overview.reading || self.tasks.contains_key("partial-page") || self.offline_line().is_some() {
+            return;
+        }
+        let key = self.page_key();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+            this.update(cx, |this, cx| {
+                this.tasks.remove("partial-page");
+                if key == this.page_key() && this.partial_page() && this.offline_line().is_none() {
+                    this.read_overview(cx);
+                }
+            }).ok();
+        });
+        self.tasks.insert("partial-page".into(), task);
+    }
+
     pub(super) fn read_overview(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.page_key() else { return };
         if self.offline_line().is_some() {
             self.editor = None;
         }
+        self.tasks.remove("partial-page");
+        self.overview.reading = true;
+        cx.notify();
         let requested = key.clone();
         let file = self.overview.memory.file.clone();
         self.run_on(
@@ -108,6 +135,7 @@ impl BotsView {
             "read-page",
             move |client| client.bot_page_with_memory(&requested.1, file.as_deref()),
             move |this, answer, cx| {
+                this.overview.reading = false;
                 if this.page_key().as_ref() != Some(&key) {
                     return;
                 }

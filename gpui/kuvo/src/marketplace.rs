@@ -141,7 +141,14 @@ struct AgentSheet {
     request: String,
 }
 
+#[derive(Clone)]
+enum PreviewSource {
+    Link(String),
+    Update(String),
+}
+
 struct PreviewSheet {
+    source: PreviewSource,
     preview: Reading<SkillPreview>,
     file: usize,
     /// The revision an update replaces.
@@ -1706,14 +1713,14 @@ impl MarketplaceView {
 
     /// A skill's preview from a GitHub link or a folder, read by the box, shown before installing.
     fn preview_from(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = Some(Sheet::Preview(PreviewSheet { preview: Reading::NotYet, file: 0, was: None }));
+        self.sheet = Some(Sheet::Preview(PreviewSheet { source: PreviewSource::Link(from.clone()), preview: Reading::NotYet, file: 0, was: None }));
         self.sheet_problem = None;
         let link = from.clone();
         self.run(
             move |client| client.preview_skill(&from),
             move |this, read, window, cx| match read {
                 Err(error) => this.link_refused(link, kuvo_box::accounts::said(&error), window, cx),
-                read => this.previewed(read, None),
+                read => this.previewed(read, PreviewSource::Link(link), None),
             },
             window,
             cx,
@@ -1726,7 +1733,7 @@ impl MarketplaceView {
     fn link_refused(&mut self, link: String, why: String, window: &mut Window, cx: &mut Context<Self>) {
         let form = self.area().and_then(|area| area.actions.iter().find(|action| action.id != "create" && action.id != "custom" && action.form.is_some())).and_then(|action| action.form.clone());
         let Some(form) = form else {
-            self.sheet = Some(Sheet::Preview(PreviewSheet { preview: Reading::Failed(why), file: 0, was: None }));
+            self.sheet = Some(Sheet::Preview(PreviewSheet { source: PreviewSource::Link(link), preview: Reading::Failed(why), file: 0, was: None }));
             return;
         };
         self.open_form(form, FormFor::Preview, window, cx);
@@ -1739,12 +1746,46 @@ impl MarketplaceView {
         cx.notify();
     }
 
-    fn previewed(&mut self, read: kuvo_box::Result<SkillPreview>, was: Option<String>) {
+    fn preview_update(&mut self, id: String, revision: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let source = PreviewSource::Update(id.clone());
+        self.run(move |client| client.preview_skill_update(&id), move |this, read, _, _| this.previewed(read, source, revision), window, cx);
+    }
+
+    fn sheet_failure(&self, key: &'static str, why: String, cx: &mut Context<Self>) -> AnyElement {
+        kuvo_ui::CouldntLoad::new(key, why)
+            .on_retry(cx.listener(|this, _, window, cx| this.retry_sheet(window, cx)))
+            .retrying(self.working)
+            .into_any_element()
+    }
+
+    /// Retry only the read that failed. Keep the selected computer, any
+    /// unfinished form and the revision the skill preview was based on.
+    fn retry_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working { return; }
+        match &self.sheet {
+            Some(Sheet::App(sheet)) => self.reopen_app(&sheet.id.clone(), None, window, cx),
+            Some(Sheet::Agent(sheet)) if matches!(sheet.options, Reading::Failed(_)) => {
+                if let Some(key) = sheet.computer.clone() {
+                    self.read_options(key, window, cx);
+                }
+            }
+            Some(Sheet::Agent(sheet)) => self.open_agent(&sheet.id.clone(), window, cx),
+            Some(Sheet::Skill(sheet)) => self.open_skill(&sheet.id.clone(), window, cx),
+            Some(Sheet::Update(sheet)) => self.open_update(&sheet.id.clone(), window, cx),
+            Some(Sheet::Preview(sheet)) => match sheet.source.clone() {
+                PreviewSource::Link(link) => self.preview_from(link, window, cx),
+                PreviewSource::Update(id) => self.preview_update(id, sheet.was.clone(), window, cx),
+            },
+            _ => {}
+        }
+    }
+
+    fn previewed(&mut self, read: kuvo_box::Result<SkillPreview>, source: PreviewSource, was: Option<String>) {
         let preview = match read {
             Ok(preview) => Reading::Ready(preview),
             Err(error) => Reading::Failed(kuvo_box::accounts::said(&error)),
         };
-        self.sheet = Some(Sheet::Preview(PreviewSheet { preview, file: 0, was }));
+        self.sheet = Some(Sheet::Preview(PreviewSheet { source, preview, file: 0, was }));
     }
 
     fn skill_action(&mut self, action: &MarketAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1763,7 +1804,7 @@ impl MarketplaceView {
                     self.open_form(form, FormFor::Edit { id, was: revision }, window, cx);
                 }
             }
-            "update-preview" => self.run(move |client| client.preview_skill_update(&id), move |this, read, _, _| this.previewed(read, revision), window, cx),
+            "update-preview" => self.preview_update(id, revision, window, cx),
             _ => {}
         }
     }
@@ -2695,7 +2736,7 @@ impl MarketplaceView {
         let mut buttons = vec![self.cancel(cx)];
         let mut left = Vec::new();
         match (&details, &failed) {
-            (_, Some(why)) => body.push(kuvo_ui::CouldntLoad::new("market-sheet-failed", why.clone()).into_any_element()),
+            (_, Some(why)) => body.push(self.sheet_failure("market-sheet-failed", why.clone(), cx)),
             (None, _) => body.push(self.waiting("Loading…", cx)),
             (Some(details), _) => {
                 if let Some(status) = &details.item.status {
@@ -2796,7 +2837,7 @@ impl MarketplaceView {
             Ok(details) => details,
             Err(why) => {
                 body.push(match why {
-                    Some(why) => kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element(),
+                    Some(why) => self.sheet_failure("market-sheet-failed", why, cx),
                     None => self.waiting("Loading…", cx),
                 });
                 return Some(self.frame("market-agent-sheet", 600., SheetHead::Title("Add Bot".into()), body, buttons, None, cx));
@@ -2830,7 +2871,7 @@ impl MarketplaceView {
         .fill();
         body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.computer.clone().unwrap_or_default(), cx)).child(computer_menu).into_any_element());
         match &options {
-            Err(Some(why)) => body.push(kuvo_ui::CouldntLoad::new("market-options-failed", why.clone()).into_any_element()),
+            Err(Some(why)) => body.push(self.sheet_failure("market-options-failed", why.clone(), cx)),
             Err(None) => body.push(self.waiting("Loading…", cx)),
             Ok(options) => {
                 let offered = options.offered.clone();
@@ -3021,7 +3062,7 @@ impl MarketplaceView {
                 head
             }
             Err(Some(why)) => {
-                body.push(kuvo_ui::CouldntLoad::new("market-preview-failed", why).into_any_element());
+                body.push(self.sheet_failure("market-preview-failed", why, cx));
                 SheetHead::Title(String::new())
             }
             Err(None) => {
@@ -3071,7 +3112,7 @@ impl MarketplaceView {
                 head
             }
             Err(Some(why)) => {
-                body.push(kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element());
+                body.push(self.sheet_failure("market-sheet-failed", why, cx));
                 SheetHead::Title(String::new())
             }
             Err(None) => {
@@ -3154,7 +3195,7 @@ impl MarketplaceView {
                 head
             }
             Err(Some(why)) => {
-                body.push(kuvo_ui::CouldntLoad::new("market-update-failed", why).into_any_element());
+                body.push(self.sheet_failure("market-update-failed", why, cx));
                 SheetHead::Title(String::new())
             }
             Err(None) => {
