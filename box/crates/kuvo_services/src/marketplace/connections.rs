@@ -497,7 +497,7 @@ impl Connections {
         let (installations, app_, access) = (self.installations.clone(), app.clone(), access.to_owned());
         let changed = self.vault.with_vault(move |v| {
             let (app, access) = (&app_, access.as_str());
-            if !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Ok(false); }
+            if !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Ok(false); }
             let Some(item) = v.named(&credentials_name(app))? else { return Ok(false); };
             if item.fields.iter().any(|f| f == "refused") == refused { return Ok(false); }
             let values = v.values(&item.id)?;
@@ -647,7 +647,7 @@ impl Connections {
             let app = &app_;
             let name = credentials_name(app);
             if v.locked() { return Err(crate::vault::Error::refused(423, "Unlock this computer’s vault to disconnect the app.")); }
-            if !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+            if !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
                 return Err(crate::vault::Error::refused(409, "The integration changed. Read it again."));
             }
             if let Some(item) = v.named(&name)? { v.remove(&item.id)?; }
@@ -661,7 +661,7 @@ impl Connections {
     }
 
     pub async fn enable_here(&self, app: &InstalledApp) -> Result<Vec<String>, ConnectionError> {
-        if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+        if !self.installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
             return Err(ConnectionError::new(409, "The integration changed. Read it again."));
         }
         self.installations.set_removed_here(app, false).map_err(|e| ConnectionError::new(503, e))?;
@@ -682,7 +682,7 @@ impl Connections {
             let (installations, app_) = (self.installations.clone(), app.clone());
             self.vault.with_vault(move |v| {
                 let app = &app_;
-                if !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+                if !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
                     return Err(crate::vault::Error::refused(409, "The integration changed. Read it again."));
                 }
                 // Refuse first if a grant can't be removed safely. This ensures a
@@ -708,7 +708,7 @@ impl Connections {
             if !v.made() || v.locked() { return Ok(false); }
             // Read the accepted state while holding the vault lock, so a concurrent
             // sign-in cannot be deleted by a cleaner using an older keep-set.
-            let Ok(state) = installations.read() else { return Ok(false) };
+            let Ok(state) = installations.manifest() else { return Ok(false) };
             let mut cleaned = false;
             let keep: HashMap<_, _> = state.apps.iter().map(|app| (credentials_name(app), app)).collect();
             for item in v.items()? {
@@ -995,7 +995,7 @@ impl Connections {
         }
         {
             let mut map = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
-            if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
+            if !self.installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
                 return Err(ConnectionError::new(409, "The integration changed. Sign in again."));
             }
             let flow = map.get_mut(&state).ok_or_else(|| ConnectionError::new(409, "That sign-in was stopped. Start again."))?;
@@ -1106,7 +1106,7 @@ impl Connections {
         let Some(tokens) = tok.filter(|t| !t.access_token.is_empty()) else {
             return Err(ConnectionError::new(502, "The service didn’t return a token."));
         };
-        if !self.installations.read().ok().is_some_and(|st| st.apps.iter().any(|a| same_installation(a, app))) {
+        if !self.installations.manifest().ok().is_some_and(|st| st.apps.iter().any(|a| same_installation(a, app))) {
             return Err(ConnectionError::new(409, "Add the app again before connecting it."));
         }
         flow.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
@@ -1189,7 +1189,7 @@ impl Connections {
         let (installations, app_, name_) = (self.installations.clone(), app.clone(), name.clone());
         let vals = self.vault.with_vault(move |v| {
             let (app, name) = (&app_, &name_);
-            if installations.removed_here(app) || v.paused_for(None, None)?.is_some() || !installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
+            if installations.removed_here(app) || v.paused_for(None, None)?.is_some() || !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
             let item = v.named(&name)?.ok_or_else(|| crate::vault::Error::refused(403, "Connect this app in Marketplace."))?;
             let values = v.values(&item.id)?;
             if !matches_installation(app, &values) {
@@ -1239,7 +1239,7 @@ impl Connections {
         // Read the installation list under the lock, after any earlier projection or change has
         // written its revision: a list read before waiting would write an older set of tools.
         let owned;
-        let apps = match apps { Some(a) => a, None => match self.installations.read() { Ok(s) => { owned = s.apps; &owned } Err(e) => return vec![e] } };
+        let apps = match apps { Some(a) => a, None => match self.installations.manifest() { Ok(s) => { owned = s.apps; &owned } Err(e) => return vec![e] } };
 
         // A private directory of connected apps for Kuvo's tool server. Even open apps go
         // through Connections, so configured headers and resolved environment values stay here.
@@ -1276,7 +1276,7 @@ impl Connections {
             .map(|v| (v.get("before").and_then(Value::as_object).cloned().unwrap_or_default(), v.get("pending").and_then(Value::as_object).cloned().unwrap_or_default()))
             .unwrap_or_default();
         // Do not retire a legacy entry based on an earlier accepted setup snapshot.
-        let current = self.installations.read().ok();
+        let current = self.installations.manifest().ok();
         let mut connected_oauth: Vec<_> = Vec::new();
         for app in apps {
             if app.auth == "oauth" && app.headers.is_empty() && wanted.contains_key(&server_name(&app.id))
@@ -1321,7 +1321,7 @@ impl Connections {
         }
         // Recheck before the canonical CAS, including the local credential.
         let mut still_connected = false;
-        if !retired.is_empty() && let Ok(now) = self.installations.read() {
+        if !retired.is_empty() && let Ok(now) = self.installations.manifest() {
             still_connected = true;
             for app in &connected_oauth {
                 if !now.apps.iter().any(|a| a == *app)
@@ -1425,7 +1425,7 @@ impl Connections {
             return r;
         }
         let Some(id) = path.strip_prefix("/marketplace/mcp/").filter(|s| !s.is_empty() && !s.contains('/')) else { return empty_status(StatusCode::NOT_FOUND); };
-        let Some(app) = self.installations.read().ok().and_then(|st| st.apps.into_iter().find(|a| a.id == id)) else { return empty_status(StatusCode::NOT_FOUND); };
+        let Some(app) = self.installations.manifest().ok().and_then(|st| st.apps.into_iter().find(|a| a.id == id)) else { return empty_status(StatusCode::NOT_FOUND); };
         if self.installations.removed_here(&app) { return empty_status(StatusCode::NOT_FOUND); }
         let connection = if app.auth != "open" { Some(self.connection_details(&app).await) } else { None };
         let signed_in_at = connection.as_ref().and_then(|c| c.signed_in_at);
@@ -1536,7 +1536,7 @@ fn keep_in_vault(
     let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
     let now = now_ms();
     if expected_oauth.is_some() && installations.removed_here(app)
-        || !installations.read().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
+        || !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
         return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));
     }
     if v.locked() { return Err(v.locked_error()); }

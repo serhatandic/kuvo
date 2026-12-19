@@ -127,7 +127,7 @@ impl MarketplaceService {
         // (An older main can't be asked: its changes arrive as it makes them, as before.)
         if available && main.as_ref().is_some_and(|c| !c.supports_app_snapshot) { return ListState::Confirmed; }
         self.list.with(|c| {
-            if !available { c.confirmed = None; }
+            if setup.behind || !available { c.confirmed = None; }
             if c.confirmed.as_deref() == Some(setup.primary.as_str()) {
                 ListState::Confirmed
             } else if c.unanswered || (!available && c.since.elapsed() >= LOOK_FOR_MAIN) {
@@ -164,12 +164,12 @@ impl MarketplaceService {
         else { return Ok(()) };
         let (status, value) = tokio::time::timeout(wait, self.peers.forward(&main.key, PeerAct {
             method: "GET".into(), item: "installation-snapshot".into(),
-            body: json!({"sequence": setup.sequence, "largeSkills": true}),
+            body: json!({"sequence": setup.sequence, "largeSkills": true,
+                "skillFiles": kuvo_setup::marketplace_data::blobs::known(setup.value.as_ref())}),
         })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
         if status != 200 { return Err((status, value)); }
         if !value.is_null() {
-            self.installations.accept_snapshot(value).await
-                .map_err(|_| no(503, "The integration list changed. Try again in a moment."))?;
+            self.accept_files(&main.key, value).await?;
             self.connections.project_apps(None).await;
             self.connections.clean_removed_connections().await;
         }
@@ -189,7 +189,7 @@ impl MarketplaceService {
             return;
         }
         let start = self.list.with(|c| {
-            let start = c.confirmed.as_deref() != Some(setup.primary.as_str()) && !c.checking;
+            let start = (setup.behind || c.confirmed.as_deref() != Some(setup.primary.as_str())) && !c.checking;
             if start { c.checking = true; }
             start
         });

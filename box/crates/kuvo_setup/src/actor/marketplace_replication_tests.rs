@@ -239,3 +239,45 @@ async fn away_main_refuses_rename() {
     assert_eq!(response.status, 503);
     assert_eq!(response.value["kind"], "renameMainAway");
 }
+
+#[tokio::test]
+async fn a_signed_head_wakes_the_member_but_a_missing_file_cannot_replace_its_copy() {
+    use marketplace_data::{blobs, pack_file, parse_installations};
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, member) = pair(root.path()).await;
+    let (mut member, member_task) = member.owner(None).unwrap();
+    let kind = SharedKind::MarketplaceInstallations;
+    let bytes = b"---\nname: notes\n---\nTest";
+    let skill = json!({"name":"notes","origin":"folder","files":[pack_file("SKILL.md",bytes)]});
+    let inline = json!({"format":1,"skills":[skill],"apps":[]});
+    let manifest = blobs::store(main.files.root(), &parse_installations(Some(&inline)).unwrap()).unwrap();
+    main.link.put(main.identity.as_ref().unwrap(), kind, manifest.clone(), None, None).unwrap();
+    let (main, main_task) = main.owner(None).unwrap();
+    let host = main.host(&member.own().unwrap().public).unwrap();
+    for sequence in [None, Some(0), Some(1)] {
+        let doc = documents::verify(main.signed_replica(&host, sequence).unwrap()).unwrap();
+        assert_eq!(doc.body["marketplaceHead"], 1);
+        assert!(doc.body["replica"].get("marketplaceInstallations").is_none());
+        member.take_replica(doc).await.unwrap();
+    }
+    assert!(member.handle.marketplace_setup().unwrap().behind);
+    assert!(!main.link.marketplace_ready(main.link.marketplace_peer_sequence(
+        &json!({"marketplaceSequence":1, "largeSkills":true}))));
+    let position = &main.link.setup().unwrap().position;
+    let snapshot = json!(documents::sign(&main.own().unwrap().seed, Kind::SetupShared, 1,
+        object(json!({"id":position.id,"epoch":position.epoch,"marketplaceSnapshot":manifest}))).unwrap());
+    assert!(member.accept_marketplace_snapshot(snapshot.clone()).await.is_err());
+    assert_eq!(member.link.marketplace_sequence(), 0);
+    let digest = marketplace_data::sha256_hex(bytes);
+    let file = blobs::directory(member.files.root()).join(&digest);
+    kuvo_store::files::write_atomic(&file, &vec![0; bytes.len()]).unwrap();
+    assert!(member.accept_marketplace_snapshot(snapshot.clone()).await.is_err());
+    assert_eq!(member.link.marketplace_sequence(), 0);
+    blobs::put(member.files.root(), &digest, bytes).unwrap();
+    member.accept_marketplace_snapshot(snapshot).await.unwrap();
+    assert!(!member.handle.marketplace_setup().unwrap().behind);
+    assert_eq!(member.link.value(kind), Some(&manifest));
+    assert_eq!(json!(blobs::load(member.files.root(), member.link.value(kind)).unwrap()), inline);
+    member_task.abort();
+    main_task.abort();
+}

@@ -73,7 +73,8 @@ impl Work {
                 Some(value) => Some(value.clone()),
                 None if link.setup.is_none() => files.read("box/marketplace/standalone-v1.json")?,
                 None => None,
-            },
+            }.map(|doc| crate::marketplace_data::blobs::inline(files.root(), &doc, true)
+                .map_err(|_| Error::Invalid("joining skill files"))).transpose()?,
         }))
     }
 
@@ -135,6 +136,10 @@ fn merge_marketplace(main: Option<&Value>, offered: &Value) -> Result<Value, Err
     use crate::marketplace_data::{MAX_BYTES, parse_installations, removal_for};
     let bad = |_| Error::Invalid("Marketplace installations");
     let mut main = parse_installations(main).map_err(bad)?;
+    // A reference alone on a joining computer isn't available here.
+    if crate::marketplace_data::blobs::has_refs(offered) {
+        return Err(Error::Invalid("joining skill files"));
+    }
     let offered = parse_installations(Some(offered)).map_err(bad)?;
     for app in offered.apps {
         if !main.removed_apps.contains(&app.id) && !main.apps.iter().any(|old| old.id == app.id) {

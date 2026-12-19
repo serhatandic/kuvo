@@ -19,8 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_BYTES: usize = 20 * 1024 * 1024;
-const MAX_FILES: usize = 2_000;
+use kuvo_store::skills::{SKILL_BYTES as MAX_BYTES, SKILL_FILES as MAX_FILES};
 
 #[derive(Clone)]
 struct SkillFile {

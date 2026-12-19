@@ -35,7 +35,10 @@ test("a held skill survives a resident restart and file edits save together agai
   assert.equal("text" in d.files.find(f=>f.path==="logo.bin"),false);
   assert.equal((await edit(d,"add-file",{path:"../outside",text:"no"})).status,400);
   assert.equal((await edit(d,"add-file",{path:"SCRIPTS/CHECK.SH",text:"no"})).status,422);
-  assert.equal((await edit(d,"add-file",{path:"big",text:"x".repeat(65536)})).status,422);
+  assert.deepEqual(d.limits,{bytes:20*1024*1024,files:2000});
+  d = await checked(edit(d,"add-file",{path:"big",text:"x".repeat(65536)}));
+  assert.equal(d.files.find(f=>f.path==="big").text.length,65536);
+  d = await checked(edit(d,"delete-file",{path:"big"}));
   d = await checked(edit(d,"add-file",{path:"café.txt",text:"One"}));
   assert.equal((await edit(d,"add-file",{path:"cafe\u0301.txt",text:"Two"})).status,422);
   d = await checked(edit(d,"delete-file",{path:"café.txt"}));
@@ -183,7 +186,7 @@ test("the agent streams a draft, Stop revokes its tool, Undo restores the editor
   let streamed = await waiting;
   assert.equal(streamed.description,"Prepare changes");
   assert.equal(streamed.draftState,"drafting");
-  assert.equal((await tool({files:Array.from({length:100},(_,i)=>({path:"f"+i,text:"x"}))})).isError,true);
+  assert.equal((await tool({files:Array.from({length:2000},(_,i)=>({path:"f"+i,text:"x"}))})).isError,true);
   assert.equal((await tool({instructions:"Longer drafted instructions",files:[{path:"guide.txt",text:"Read this."}]})).isError,false);
   streamed = await read(streamed.version);
   assert.equal(streamed.instructions,"Longer drafted instructions");
@@ -215,4 +218,41 @@ test("the agent streams a draft, Stop revokes its tool, Undo restores the editor
   assert.equal(d.canUndo,true);
   assert.equal((await edit(d,"save")).held,false);
   assert.equal(fs.readFileSync(path.join(here.home,"config/opencode/skills/release/SKILL.md"),"utf8").endsWith("Short.\n"),true);
+});
+
+test("a large imported skill follows an edit and a removal without opening Marketplace on the other computer", opts, async t => {
+  const {computer, leases} = await bench(t,{presenceEvents:true});
+  const a = await computer("Studio"), b = await computer("Desk");
+  for (const c of [a,b]) write(path.join(c.home,"box/opencode.json"),"{}");
+  const source = path.join(a.env.HOME,".cursor/skills/notes");
+  write(path.join(source,"SKILL.md"),'---\nname: "notes"\ndescription: "Take notes"\n---\n\nWrite.\n');
+  write(path.join(source,"guide.md"),"Before");
+  const data = Buffer.alloc(5 * 1024 * 1024, 255);
+  fs.writeFileSync(path.join(source,"sample.bin"),data);
+  const call = a.connect(await a.start().ready());
+  const setup = await checked(call("GET","kuvo/setup"));
+  const invite = await call("POST","kuvo/computers/add/code",{},app);
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.setup),"Main never got a lease");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  await b.start().ready();
+  await until(async()=>{
+    const r = await checked(call("GET","kuvo/marketplace",undefined,app));
+    return r.computers?.length===2 && r.computers.every(c=>c.available);
+  },"Computers did not hear each other");
+  const copied = await checked(call("POST","kuvo/marketplace/skill-import",{picks:[{agent:"cursor",skill:"notes"}]},app));
+  assert.equal(copied.copied[0]?.name,"notes",JSON.stringify(copied));
+  const folder = path.join(b.home,"config/opencode/skills/notes");
+  await until(()=>fs.existsSync(path.join(folder,"sample.bin")),"Skill did not arrive",45000);
+  assert.ok(fs.readFileSync(path.join(folder,"sample.bin")).equals(data));
+  let d = await checked(call("GET",route+"?skill=notes",undefined,app));
+  d = await checked(call("POST",route,{version:d.version,skill:"notes",action:"edit-file",path:"guide.md",text:"After"},app));
+  d = await checked(call("POST",route,{version:d.version,skill:"notes",action:"save"},app));
+  const guide = path.join(folder,"guide.md");
+  await until(()=>fs.existsSync(guide) && fs.readFileSync(guide,"utf8")==="After","Edit did not arrive",25000);
+  assert.ok(fs.readFileSync(path.join(folder,"sample.bin")).equals(data));
+  await checked(call("DELETE","kuvo/marketplace/skills/notes",{was:d.revision},app));
+  await until(()=>!fs.existsSync(folder),"Removal did not arrive",25000);
+  assert.equal(fs.readFileSync(path.join(source,"guide.md"),"utf8"),"Before");
 });

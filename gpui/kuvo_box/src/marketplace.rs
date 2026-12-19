@@ -74,6 +74,7 @@ pub enum ImportState {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct ImportBlocked {
+    pub reason: Option<String>,
     pub name: String,
     #[serde(default)]
     pub state: ImportState,

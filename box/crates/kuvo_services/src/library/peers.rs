@@ -22,9 +22,9 @@ use crate::artifacts::routes::PendingComputer;
 pub(crate) const LIST_LIMIT: usize = 1000;
 // Peer read replies themselves travel in bounded multipart mail. Leave room for
 // both base64 encodings and the enclosing JSON.
-pub(super) const BYTE_CHUNK: usize = 3 * 1024 * 1024;
+pub(crate) const BYTE_CHUNK: usize = 3 * 1024 * 1024;
 
-fn peer_bytes(mime: &str, bytes: Vec<u8>, body: Option<&Map<String, Value>>) -> (u16, Value) {
+pub(crate) fn peer_bytes(mime: &str, bytes: Vec<u8>, body: Option<&Map<String, Value>>) -> (u16, Value) {
     use sha2::{Digest, Sha256};
     let Some(offset) = body.and_then(|body| body.get("offset")) else {
         return (200, json!({ "type": mime, "data": STANDARD.encode(bytes) }));

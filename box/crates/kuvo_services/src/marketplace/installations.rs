@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_setup::SetupHandle;
+use kuvo_setup::{SetupHandle, marketplace_data::blobs};
 use kuvo_store::locks::OwnedLock;
 use serde_json::{Value, json};
 
@@ -35,6 +35,7 @@ pub enum SaveOutcome { Saved { state: Installations, receipt: Option<Value> }, D
 fn done(status: u16, msg: &str) -> SaveOutcome { SaveOutcome::Done { status, value: json!({ "message": msg }) } }
 
 pub struct InstallationsStore {
+    pub(super) transfer: tokio::sync::Mutex<()>,
     pub home: PathBuf,
     pub account_home: PathBuf,
     pub marketplace_dir: PathBuf,
@@ -50,6 +51,7 @@ impl InstallationsStore {
     pub fn new(home: &Path, account_home: &Path, setup: Option<SetupHandle>, skills: Arc<SkillStore>, config: ConfigPaths) -> Self {
         let dir = home.join("box/marketplace");
         Self {
+            transfer: Default::default(),
             home: home.to_owned(), account_home: account_home.to_owned(),
             standalone_file: dir.join("standalone-v1.json"), install_lock: dir.join("installations.lock"),
             removed_file: dir.join("removed-skills.json"),
@@ -73,12 +75,24 @@ impl InstallationsStore {
             .marketplace_snapshot(after).await
     }
 
+    pub async fn snapshot_for(&self, after: Option<u64>, known: &Value) -> Result<Value, kuvo_setup::Error> {
+        self.setup.as_ref().ok_or(kuvo_setup::Error::Conflict)?
+            .marketplace_snapshot_for(after, known.clone()).await
+    }
+
     pub async fn accept_snapshot(&self, snapshot: Value) -> Result<(), kuvo_setup::Error> {
         self.setup.as_ref().ok_or(kuvo_setup::Error::Conflict)?
             .accept_marketplace_snapshot(snapshot).await
     }
 
     pub fn read(&self) -> Result<Installations, String> {
+        let mut state = self.manifest()?;
+        for skill in &mut state.skills { blobs::hydrate(&self.home, &mut skill.files)?; }
+        Ok(state)
+    }
+
+    /// App lookups and change detection don't need to open any skill files.
+    pub(super) fn manifest(&self) -> Result<Installations, String> {
         if let Some(shared) = self.setup_state() { return parse_installations(shared.value.as_ref()); }
         if self.setup.is_some() { return Err("Marketplace is waiting for your setup to reconnect.".into()); }
         match fs::read_to_string(&self.standalone_file) {
@@ -116,13 +130,18 @@ impl InstallationsStore {
     }
 
     pub async fn save<F>(&self, mut change: F) -> SaveOutcome where F: FnMut(Installations) -> Result<Installations, (u16, Value)> {
+        let _transfer = self.transfer.lock().await;
+        let store = |state: &Installations| blobs::store(&self.home, state)
+            .map_err(|message| done(if message == FULL { 413 } else { 503 }, &message));
         if let Some(setup) = &self.setup && let Some(shared) = setup.marketplace_setup() {
-            let before = match parse_installations(shared.value.as_ref()) { Ok(v) => v, Err(m) => return done(503, &m) };
+            let before = match blobs::load(&self.home, shared.value.as_ref()) { Ok(v) => v, Err(m) => return done(503, &m) };
             let after = match change(before) { Ok(v) => v, Err((status, value)) => return SaveOutcome::Done { status, value } };
-            let encoded = serde_json::to_value(&after).unwrap_or_default();
-            if serde_json::to_vec(&encoded).map_or(usize::MAX, |b| b.len()) > MAX_BYTES { return done(413, FULL); }
+            let encoded = match store(&after) { Ok(v) => v, Err(answer) => return answer };
             return match setup.save_marketplace_installations(Some(shared.sequence), encoded).await {
-                Ok(r) => SaveOutcome::Saved { state: after, receipt: Some(json!(r)) },
+                Ok(r) => {
+                    self.retire_files(shared.value.as_ref(), &after);
+                    SaveOutcome::Saved { state: after, receipt: Some(json!(r)) }
+                }
                 Err(_) => done(503, SAVE_ERR),
             };
         }
@@ -130,14 +149,48 @@ impl InstallationsStore {
         let _ = kuvo_store::files::create_private_dirs(&self.marketplace_dir);
         let Ok(_guard) = OwnedLock::acquire(&self.install_lock, Duration::from_secs(15)) else { return done(503, SAVE_ERR); };
         if self.setup_state().is_some() { return done(409, "Your setup changed. Try again."); }
+        let previous = kuvo_store::files::read_json::<Value>(&self.standalone_file).ok().flatten();
         let before = match self.read() { Ok(v) => v, Err(m) => return done(503, &m) };
         let after = match change(before) { Ok(v) => v, Err((status, value)) => return SaveOutcome::Done { status, value } };
-        let bytes = serde_json::to_vec(&after).unwrap_or_default();
-        if bytes.len() > MAX_BYTES { return done(413, FULL); }
+        let manifest = match store(&after) { Ok(v) => v, Err(answer) => return answer };
+        let bytes = serde_json::to_vec(&manifest).unwrap();
         match kuvo_store::files::write_atomic(&self.standalone_file, &bytes) {
-            Ok(()) => SaveOutcome::Saved { state: after, receipt: None },
+            Ok(()) => {
+                self.retire_files(previous.as_ref(), &after);
+                SaveOutcome::Saved { state: after, receipt: None }
+            }
             Err(_) => done(503, SAVE_ERR),
         }
+    }
+
+    // Called under transfer after publication. Never sweep the directory:
+    // a joining setup or an unfinished transfer may still own other bytes.
+    pub(super) fn retire_files(&self, previous: Option<&Value>, current: &Installations) {
+        let Some(doc) = previous else { return };
+        let kept: HashSet<_> = current.skills.iter().flat_map(|s| &s.files).map(|f| &f.sha256).collect();
+        for hash in blobs::references(doc).keys() {
+            if !kept.contains(hash) && blobs::valid_digest(hash) {
+                let _ = kuvo_store::files::remove_file_synced(&blobs::directory(&self.home).join(hash));
+            }
+        }
+    }
+
+    /// Migrate only on the writer, under the same revision check as a save.
+    /// Any error leaves the complete inline revision available for a retry.
+    pub(super) async fn migrate_inline(&self) {
+        if let Some(setup) = self.setup_state() {
+            if !setup.main_here || setup.value.as_ref().is_none_or(|doc|
+                kuvo_setup::marketplace_data::lacks_skills(doc) ||
+                !doc["skills"].as_array().is_some_and(|skills| skills.iter().any(|s| blobs::size(&s["files"][0]).is_none()))) {
+                return;
+            }
+        } else if self.setup.is_some() || !self.standalone_file.exists() {
+            return;
+        } else if kuvo_store::files::read_json::<Value>(&self.standalone_file).ok().flatten()
+            .is_none_or(|doc| blobs::has_refs(&doc) || doc["skills"].as_array().is_none_or(Vec::is_empty)) {
+            return;
+        }
+        let _ = self.save(Ok).await;
     }
 
     /// This computer's own skills that share the name of a removed shared one. Every copy of the

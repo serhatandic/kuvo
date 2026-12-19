@@ -45,7 +45,10 @@ impl Owner {
                 if let Some(peer) = self.host(from) {
                     let tip = epoch != Some(setup.position.epoch)
                         || value.get("wantsTip") == Some(&Value::Bool(true));
-                    self.publish_to(peer, tip, self.link.marketplace_peer_sequence(value)).await?;
+                    self.publish_to(peer.clone(), tip, self.link.marketplace_peer_sequence(value)).await?;
+                    if value["skillFiles"] != true {
+                        self.publish_inline(&peer, value).await?;
+                    }
                 }
             }
             Some("lease-changed")
@@ -150,7 +153,7 @@ impl Owner {
                 }
                 self.send_authority(from, json!({
                     "kind": "handover-confirm", "token": value["token"], "sign": self.own()?.sign,
-                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true,
+                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true, "skillFiles": true,
                 })).await;
             }
             Some("handover-confirm")

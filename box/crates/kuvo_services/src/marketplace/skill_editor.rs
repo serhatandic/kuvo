@@ -213,7 +213,7 @@ impl Editor {
             .cloned()
             .ok_or_else(|| no(503, "The drafting agent isn’t available on this computer."))?;
         let request = opt(b, "request")
-            .filter(|s| !s.trim().is_empty() && s.len() <= SKILL_FILE_LIMIT)
+            .filter(|s| !s.trim().is_empty() && s.len() <= 64 * 1024)
             .ok_or_else(|| no(400, "Describe what the skill should teach an agent."))?;
         let model = b
             .get("model")
@@ -652,11 +652,11 @@ fn package(content: &Content, old_front: &str) -> Checked<Vec<SkillFile>> {
         || paths
             .iter()
             .any(|p| p.match_indices('/').any(|(i, _)| paths.contains(&p[..i])))
-        || !kuvo_setup::marketplace_data::valid_catalog_skill_files(&files)
+        || !crate::skills::store::valid_skill_files(&files)
     {
         return Err(no(
             422,
-            "Use distinct file paths inside the skill, at most 100 files and 64 KiB in all.",
+            "Use distinct file paths inside the skill, at most 2,000 files and 20 MiB in all.",
         ));
     }
     Ok(files)
@@ -700,7 +700,7 @@ fn state_words() -> Value {
         ("importFile", "Import File…"),
         ("fileNamePlaceholder", "scripts/check-version.sh"),
         ("deleteFileConfirm", "Delete this file from the draft?"),
-        ("fileLimit", "Up to 100 files and 64 KiB in all."),
+        ("fileLimit", "Up to 2,000 files and 20 MiB in all."),
         ("binary", "Binary file — it can be renamed or deleted, but not edited here."),
         ("write", "Write"),
         ("preview", "Preview"),
@@ -1213,7 +1213,7 @@ impl MarketplaceService {
                             return Err(no(409, "A file already uses that path."));
                         }
                         let bytes = if let Some(data) = opt(b, "data") {
-                            if data.len() > 90_000 {
+                            if data.len() > SKILL_FILE_LIMIT.div_ceil(3) * 4 {
                                 return Err(no(422, "The file is too large for a skill."));
                             }
                             STANDARD

@@ -3,71 +3,75 @@
 A skill is a folder with `SKILL.md` (YAML name and description, then Markdown)
 and optional supporting files. Kuvo owns its own skill store, under its
 configuration directory (`config/opencode/skills` in an ordinary installation).
-Marketplace saves the whole package in the main computer's signed shared
-installation library. Every computer projects that package to its own store.
+The main computer signs the installation list and each file’s name, size and digest.
+Every computer keeps its own copy of the files and projects them into its skill store.
 Other tools' global and project skill folders are not Marketplace items and are
 never removed, edited, or automatically imported by Kuvo. A tool can still find
 its own skills independently.
 
 ## Sharing installed skills
 
-GitHub imports can have 160 regular files and 3 MiB of decoded content,
-including up to 1 MiB for `SKILL.md` (the folder scanner's limit). The editor,
-catalog and local imports keep their 100 files and 64 KiB limit. GitHub repository
+A local import or an edited skill can have 2,000 regular files and 20 MiB
+decoded in all, matching delivery to agents. The folder scanner reads up to 1 MiB
+of `SKILL.md`. The remote catalog keeps its 100 files and 64 KiB limit.
+GitHub downloads keep a separate budget of 160 files and 3 MiB. Repository
 metadata is bounded at 512 KiB, commit and tree replies at 8 MiB each. Only the
 selected skill is fetched at the resolved commit. Listed sizes can rule out a
-download early. Streamed bytes count against a single budget even if sizes are
-missing or understated. A partial tree or unsupported entry fails the import.
-Files with a listed size must match it. An install uses the previewed bytes.
-The in-memory cache holds at most 12 previews for up to 15 minutes, evicting
-the oldest first above 8 MiB plus 1 KiB for per-file base64 padding.
+download early. Streamed bytes count against a single budget. A partial tree,
+unsupported entry or size mismatch fails the import. Install uses the previewed
+bytes. The cache keeps at most 12 previews for 15 minutes and evicts older
+previews above 8 MiB plus 1 KiB of padding. A larger local preview stays alone.
 
-The signed v1 installation library has 4.25 MiB for compact JSON including
-base64 file contents, paths, hashes, integrations and removal records. A 3 MiB
-package needs about 4 MiB before metadata. A full library may need space freed
-before another skill fits. A failed save keeps the previous revision. Signed
-snapshots encode the JSON again, and peer mail encodes that envelope once more.
-The library uses at most 5,941,932 bytes of the 6,000,000-byte mail payload
-before envelope fields (200 parts of 40,000 base64 characters). The original
-512 KiB budget for unrelated signed data stays separate. Joining work uses
-the larger allowance only on the work path, never for credentials.
+### Storage and transfer
 
-Members report `marketplaceSequence` (zero before the first installation)
-and `largeSkills: true` on availability and handover confirmation. Above
-110 KiB or beyond the old per-skill limits the main includes the library in
-a signed replica only for a member behind it. A library exceeding 2 MiB or
-the old per-skill limits requires the large-skills flag, also on explicit
-snapshot requests. Before forwarding a large installation or restore, a member
-asks the main for `large-skills` support.
+The v1 Marketplace document retains its 4.25 MiB compact JSON budget for metadata,
+integrations and removals. In a document with `skillFiles: 1`, each file keeps
+`path`, `sha256` and `data`. Inline data is base64. A file reference uses
+`@<decimal byte count>` outside that alphabet. Its bytes are in
+`box/marketplace/skill-files-v1/<sha256>`. Revisions and projection markers
+still use the original inline representation. Identical files share one copy.
 
-A released version takes a library missing from a checkpoint as an empty one: it
-removes its skill folders and the integration sign-ins only it has. It can't read
-any of a library with one larger skill in it. So every copy such a version could
-see is made for it (`marketplace_data::for_older_computers`): the same revision,
-without the larger skills, which `skillsLeftOut` names. Released versions ignore that
-field. The copy goes in
+The main or standalone writer converts inline data during its background skill
+check or next save. Each blob is verified and written atomically before the
+revision changes. Readers accept both representations. A member that already
+has the inline package can populate its own files without downloading them.
+After a successful commit each side retires digests absent from the new list.
+The existing Recently Deleted archive remains available for restore. Interrupted
+transfers can leave unreferenced files. A missing or corrupt file blocks acceptance
+of the new snapshot, so the prior installation stays available.
 
-- every leadership checkpoint, whoever leads. If the rest is still over an older
-  computer's 512 KiB document limit, it refuses the checkpoint and keeps what it has;
-- an ordinary replica to a computer that is older, away or hasn't said what it
-  reads, up to 110 KiB. Over that the library is left out and the other settings go;
-- the replica a member keeps to pass on while the main is away. One with
-  larger skills is never kept for that (`document::cached`).
+Ordinary signed replicas announce only `marketplaceHead` for these revisions.
+A member behind the head asks for a signed installation snapshot, naming the
+digests it has for the other Marketplace fields, whole skills and groups of
+16 file references. The response can reuse each by digest. The member checks the
+signer, setup and epoch, resolves the references, fetches missing content and
+checks the snapshot again before committing. The main serves only files in the
+current list. Forwarded edits first ask the main which digests it has, then send
+missing content and a revision-checked mutation. Both directions use the
+Marketplace peer acts over Work Queue multipart mail with Library’s 3 MiB
+byte pages. Groups concatenate distinct files in digest order. The receiver checks
+offsets, length, page stream digest and individual file digests.
 
-An updated computer settles the library apart from the other settings
-(`Link::take_marketplace`), so a missing, older or partial one never replaces its own
-nor holds up the rest. It takes a newer one, and keeps the larger skills that list
-lacks without a removal record. While it has only a partial copy it reports the
-revision before it, so the main sends the whole one.
+### Released computers
 
-Skills kept this way while an older version leads go back by themselves: in a new
-revision if their computer leads next (`share_kept_marketplace`), or through
-`adopt-skill` once the main has updated (`return_kept_skills`). Until then they are
-missing on the main and can't be changed or removed from a member.
+A beta.67 member advertises `largeSkills` but lacks `skillFiles`. When behind,
+it receives a signed inline v1 copy with apps, removals and skill packages that
+fit its limits (64 KiB and 100 files for local skills, 3 MiB and 160 files for
+GitHub skills, subject to the old combined budget). Other skills are absent.
+The additive `fileSkillsLeftOut` lists their names. Beta.67 ignores it, so it
+can report the revision as current. After updating, the member reports the
+preceding revision and asks for the missing skills. Old readers require a
+whole inline copy when catching up. The file delta protocol operates between
+updated computers. A beta.67 main can take old-size inline saves. Larger
+local saves wait for the main to update.
 
-A planned handover requires the successor to read larger skills and confirm the
-whole library first. An automatic takeover doesn't wait for that. A removal travels
-as a newer revision with its record.
+Leadership checkpoints keep the earlier bounded inline copy with
+`skillsLeftOut` for even older readers. A planned transfer requires a successor
+that confirms the revision and understands separate files. While an older main
+leads, updated members keep skills missing without a removal record and offer
+them back through `adopt-skill` when the main can take them again. When a
+standalone computer joins, its enrollment carries the bounded inline copy.
+Packages left out stay on the joining computer for the same adoption path.
 
 ## Delivery to agents
 
@@ -161,8 +165,8 @@ ordinary paired route transport. These routes have generated Rust contracts:
     import (empty text if neither). `edit-file`: `path`, `text`.
     `rename-file`: `path`, `to`. `delete-file`: `path`. These
     affect only the held draft. Binary entries can be renamed/deleted but
-    not edited as text. The package limit is 100 files including SKILL.md,
-    64 KiB decoded in all. Paths must stay in the skill, be portable and
+    not edited as text. The package limit is 2,000 files including SKILL.md,
+    20 MiB decoded in all. Paths must stay in the skill, be portable and
     distinct, and cannot replace SKILL.md with a supporting file.
   - `save`: optional latest `name`, `description`, `instructions`;
     saves the entire held package in one revision-checked shared mutation.

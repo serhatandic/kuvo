@@ -235,7 +235,10 @@ fn walk_skills(
                     SkillFailureReason::ContainsLink => ImportState::ContainsLink,
                     SkillFailureReason::Unreadable => ImportState::Unreadable,
                 };
-                insert_blocked(root, folder, base.clone(), base, state, seen);
+                insert_blocked(root, folder, base.clone(), base.clone(), state, seen);
+                if state == ImportState::TooLarge && let Some(skill) = seen.get_mut(&base) {
+                    skill.description = error.message;
+                }
                 return Ok(());
             }
         };
@@ -552,7 +555,11 @@ impl MarketplaceService {
                     .collect();
                 let blocked: Vec<Value> = blocked
                     .into_iter()
-                    .map(|skill| json!({ "name": skill.name, "state": skill.state.as_str() }))
+                    .map(|skill| {
+                        let mut blocked = json!({ "name": skill.name, "state": skill.state.as_str() });
+                        if skill.state == ImportState::TooLarge { blocked["reason"] = json!(skill.description); }
+                        blocked
+                    })
                     .collect();
                 json!({ "id": id, "title": title, "skills": skills, "blocked": blocked })
             })
@@ -565,7 +572,7 @@ impl MarketplaceService {
         self.skill_import_apply_with_env(body, env).await
     }
 
-    async fn skill_import_apply_with_env(&self, body: &Value, env: Environment) -> (u16, Value) {
+    pub(super) async fn skill_import_apply_with_env(&self, body: &Value, env: Environment) -> (u16, Value) {
         if !plain_store_root(&self.home, &self.skills.skills_dir) {
             return refshape(409, "Kuvo’s skills folder points outside its own directory.");
         }
@@ -881,10 +888,10 @@ mod tests {
         let cursor = account.join(".cursor/skills");
         let many = cursor.join("many-files");
         write_skill(&many, "many-files", "Many", &[]);
-        for index in 0..100 {
+        for index in 0..kuvo_store::skills::SKILL_FILES {
             std::fs::write(many.join(format!("file-{index}.txt")), b"x").unwrap();
         }
-        let big = vec![b'x'; 64 * 1024];
+        let big = vec![b'x'; kuvo_store::skills::SKILL_BYTES];
         write_skill(&cursor.join("big-file"), "big-file", "Big", &[("notes.txt", &big)]);
         write_skill(&cursor.join("real-skill"), "real-skill", "Real", &[]);
 
@@ -1022,6 +1029,43 @@ mod tests {
             installed_agents_with(&account, &env, &|_| false),
             [AgentKind::Claude, AgentKind::OpenCode]
         );
+    }
+
+    #[tokio::test]
+    async fn an_over_limit_skill_has_a_refusal_and_no_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let source = tmp.path().join("home/.cursor/skills/notes");
+        write_skill(&source, "notes", "Writes notes", &[]);
+        let extra = std::fs::File::create(source.join("sample.bin")).unwrap();
+        extra.set_len(kuvo_store::skills::SKILL_BYTES as u64 + 1).unwrap();
+        drop(extra);
+        let (status, found) = scan(&svc).await;
+        assert_eq!(status, 200);
+        let agent = found["agents"].as_array().unwrap().iter().find(|a| a["id"] == "cursor").unwrap();
+        assert_eq!(agent["skills"], json!([]));
+        let blocked = &agent["blocked"][0];
+        assert_eq!(blocked["name"], "notes");
+        assert_eq!(blocked["state"], "tooLarge");
+        assert!(blocked["reason"].as_str().is_some_and(|reason| !reason.is_empty()));
+        assert!(!svc.skills.skills_dir.join("notes").exists());
+    }
+
+    #[tokio::test]
+    async fn import_five_mib_with_many_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let source = tmp.path().join("home/.cursor/skills/notes");
+        write_skill(&source, "notes", "Writes notes", &[]);
+        for index in 0..128u8 {
+            std::fs::write(source.join(format!("{index}.bin")), vec![index; 40 * 1024]).unwrap();
+        }
+        let (status, out) = apply(&svc, json!({"picks":[{"agent":"cursor","skill":"notes"}]})).await;
+        assert_eq!(status, 200);
+        assert_eq!(out["copied"][0]["name"], "notes", "{out}");
+        let mut copied = walk_bytes(&svc.skills.skills_dir.join("notes"));
+        copied.remove(Path::new(".kuvo-marketplace.json"));
+        assert!(copied == walk_bytes(&source));
     }
 
     #[tokio::test]
@@ -1262,53 +1306,11 @@ mod tests {
         write_skill(&alpha_source, "alpha", &long, &[]);
         write_skill(&beta_source, "beta", &long, &[]);
         write_skill(&gamma_source, "gamma", &long, &[]);
-        let alpha_pkg = local_skill(&alpha_source).unwrap();
-        let beta_pkg = local_skill(&beta_source).unwrap();
-        let alpha = InstalledSkill { name: "alpha".into(), files: alpha_pkg.files, origin: "folder".into(), source: None, version: None };
-        let beta = InstalledSkill { name: "beta".into(), files: beta_pkg.files, origin: "folder".into(), source: None, version: None };
+        // Fill the manifest budget with actual removal records. Leave room
+        // for one compact file reference, irrespective of Markdown length.
         let max = crate::marketplace::installations::MAX_BYTES;
-        let filler = |index: usize, len: usize| saved_skill(&format!("filler-{index}"), &vec![b'x'; len]);
-        let encoded = |state: &Installations| serde_json::to_vec(&serde_json::to_value(state).unwrap()).unwrap().len();
-        let mut probe = Installations::default();
-        probe.skills.push(filler(0, 64 * 1024));
-        let base = encoded(&probe);
-        probe.skills.push(alpha.clone());
-        let alpha_delta = encoded(&probe) - base;
-        probe.skills.pop();
-        probe.skills.push(beta.clone());
-        let beta_delta = encoded(&probe) - base;
-        assert!(beta_delta > 0);
-
-        let target = max - (alpha_delta + 50);
         let mut state = Installations::default();
-        let mut index = 0;
-        loop {
-            let mut next = state.clone();
-            next.skills.push(filler(index, 64 * 1024));
-            if encoded(&next) <= target {
-                state = next;
-                index += 1;
-            } else {
-                break;
-            }
-        }
-        let mut low = 0usize;
-        let mut high = 64 * 1024;
-        while low < high {
-            let mid = (low + high).div_ceil(2);
-            let mut next = state.clone();
-            next.skills.push(filler(index, mid));
-            if encoded(&next) <= target {
-                low = mid;
-            } else {
-                high = mid - 1;
-            }
-        }
-        let mut with_partial = state.clone();
-        with_partial.skills.push(filler(index, low));
-        if encoded(&with_partial) <= target {
-            state = with_partial;
-        }
+        state.removed_apps = (0..((max - 290) / 67)).map(|i| format!("{i:064}")).collect();
         let marketplace = tmp.path().join("box/box/marketplace");
         std::fs::create_dir_all(&marketplace).unwrap();
         let bytes = serde_json::to_vec(&serde_json::to_value(&state).unwrap()).unwrap();
@@ -1341,7 +1343,7 @@ mod tests {
         assert!(!tmp.path().join("box/config/opencode/skills/beta").exists());
         assert!(!tmp.path().join("box/config/opencode/skills/gamma").exists());
         drop(saved);
-        assert!(encoded(&svc.installations.read().unwrap()) <= max);
+        assert!(std::fs::metadata(marketplace.join("standalone-v1.json")).unwrap().len() <= max as u64);
     }
 
     fn walk_bytes(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

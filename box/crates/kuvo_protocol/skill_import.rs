@@ -13,7 +13,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "id":"string","name":"string","description":"string","synced":"bool",
         "clash":"bool","alternative?":"string"
     }});
-    let blocked = json!({"object":{"name":"string","state":state}});
+    let blocked = json!({"object":{"name":"string","state":state,"reason?":"string"}});
     let agent = json!({"object":{
         "id":"string","title":"string","skills":{"list":skill},"blocked?":{"list":blocked}
     }});
