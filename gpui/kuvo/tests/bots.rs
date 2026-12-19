@@ -1583,6 +1583,53 @@ mod live {
     }
 
     #[gpui::test]
+    fn memory_drafts_restore_each_file_with_its_original_revision(app: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let local = StandIn::at(Replies::Never, NOW);
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-memory");
+        click(cx, "bot-memory-field");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("My index");
+        click(cx, "bot-file-memory/releases.md");
+        click(cx, "bot-memory-field");
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            kuvo::unsent::write_now(cx).unwrap();
+            window.remove_window();
+        });
+        drop(page);
+
+        BoxClient::new(local.clone()).change_bot("bot_mira", &BotChange {
+            memory: Some(kuvo_box::bots::MemoryEdit {
+                file: "MEMORY.md".into(), revision: "revision-# Notes".into(), text: "Changed by the bot".into(),
+            }),
+            ..Default::default()
+        }).unwrap();
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-memory");
+        click(cx, "bot-memory-save");
+        assert!(shown(cx, "bot-memory-error"));
+        click(cx, "bot-memory-reload");
+        click(cx, "bot-file-memory/releases.md");
+        click(cx, "bot-memory-save");
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_mira")[1..], vec![
+            json!({"memory":{"file":"MEMORY.md","text":"My index","revision":"revision-# Notes"}}),
+            json!({"memory":{"file":"memory/releases.md","text":"","revision":"revision-Ship on Friday."}})
+        ]);
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored = std::fs::read(folder.path().join("unsent.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&stored).unwrap(), json!({}));
+    }
+
+    #[gpui::test]
     fn a_partial_bot_page_rechecks_a_late_answer_until_complete(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         stand_in.bot_page_queue(Some(json!({"items":[],"pendingComputers":[{"id":"key_windows","name":"Windows PC"}]})));

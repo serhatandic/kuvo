@@ -1,6 +1,7 @@
 //! Keep the field and its original revision together until the owner accepts
 //! the edit. A late page read must never rebase a draft onto someone else's text.
 use super::*;
+use crate::unsent;
 use kuvo_box::bots::{MemoryEdit, PageSection};
 
 #[derive(Hash, Eq, PartialEq, Clone)]
@@ -8,6 +9,14 @@ pub(super) struct FileKey {
     owner: (String, String),
     session: String,
     file: String,
+}
+
+impl FileKey {
+    // The revision belongs to the draft, even when a new page has different text.
+    // Encode the components together so punctuation in a file name is unambiguous.
+    fn prefix(&self) -> String {
+        SentEdit::prefix(&format!("bot-memory:{}@", serde_json::json!([self.owner, self.session, self.file])))
+    }
 }
 
 pub(super) struct MemoryDraft {
@@ -19,6 +28,13 @@ pub(super) struct MemoryDraft {
 }
 
 impl MemoryDraft {
+    fn forget(&self, key: &FileKey, cx: &mut App) {
+        let slot = key.prefix() + &self.revision;
+        if unsent::words(&slot, cx).as_deref() == Some(self.field.read(cx).text()) {
+            unsent::keep_draft(slot, None, cx);
+        }
+    }
+
     pub fn changed(&self, cx: &App) -> bool {
         self.field.read(cx).text() != self.original
     }
@@ -81,8 +97,28 @@ impl BotsView {
             field
         });
         let original = field.read(cx).text().to_owned();
-        let revision = row.meta.clone();
-        let changed = cx.subscribe(&field, |_, _, _: &TextFieldEvent, cx| cx.notify());
+        let prefix = key.prefix();
+        let mut revision = row.meta.clone();
+        if let Some((since, draft)) = unsent::draft_under(&prefix, cx) {
+            if draft.words != original {
+                revision = since;
+                field.update(cx, |field, cx| field.set_text_at_start(draft.words, cx));
+            } else if !read_only && !self.overview.reading {
+                // The last save may have completed after the window closed.
+                unsent::keep_draft(prefix + &since, None, cx);
+            }
+        }
+        let editing = key.clone();
+        let changed = cx.subscribe(&field, move |this, field, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Changed)
+                && let Some(draft) = this.memory_drafts.get(&editing)
+            {
+                let words = field.read(cx).text();
+                let written = draft.changed(cx).then(|| Written { words: words.to_owned(), ..Default::default() });
+                unsent::keep_draft(editing.prefix() + &draft.revision, written, cx);
+            }
+            cx.notify();
+        });
         self.memory_drafts.insert(
             key,
             MemoryDraft {
@@ -164,7 +200,9 @@ impl BotsView {
                         draft.error = Some(error);
                     }
                 } else {
-                    this.memory_drafts.remove(&key);
+                    if let Some(draft) = this.memory_drafts.remove(&key) {
+                        draft.forget(&key, cx);
+                    }
                     if this.page_key().as_ref() == Some(&key.owner) {
                         this.overview.memory.loading = true;
                         this.read_overview(cx);
@@ -183,7 +221,9 @@ impl BotsView {
             && !self.read_only()
             && !self.is_busy("memory")
         {
-            self.memory_drafts.remove(&key);
+            if let Some(draft) = self.memory_drafts.remove(&key) {
+                draft.forget(&key, cx);
+            }
             self.select_memory(key.file, cx);
         }
     }
