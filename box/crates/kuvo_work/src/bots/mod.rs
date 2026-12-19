@@ -11,6 +11,7 @@ pub mod job;
 pub mod kit;
 pub mod list;
 mod make;
+mod memory;
 mod model_names;
 mod primary;
 pub(crate) use primary::is_primary;

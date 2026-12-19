@@ -59,7 +59,7 @@ fn saved(here: &BotHere) -> BTreeSet<String> {
         .collect()
 }
 
-fn details(here: &BotHere, list: &Value) -> [Value; 3] {
+fn details(here: &BotHere, list: &Value, selected_file: Option<&str>) -> [Value; 3] {
     let mut ids = saved(here);
     let mut selected = vec![];
     let mut choices = vec![];
@@ -93,15 +93,7 @@ fn details(here: &BotHere, list: &Value) -> [Value; 3] {
     } else if !list["elsewhere"].is_array() {
         picker["note"] = json!("Some computers haven’t shared their bots yet.");
     }
-    let mut memory = json!({"id":"memory","title":"Memory","rows":[]});
-    match here.memory(1024 * 1024) {
-        Ok(text) => {
-            memory["rows"] = json!([{"id":"memory","kind":"file","title":"MEMORY.md","detail":text,"meta":"","action":"open","label":"Open Memory"}])
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => memory["empty"] = json!("Nothing saved in memory yet."),
-        Err(_) => bot_page::failed(&mut memory, "Couldn’t read MEMORY.md."),
-    }
-    [sources, picker, memory]
+    [sources, picker, crate::bots::memory::section(here, selected_file)]
 }
 
 fn gone() -> Refusal {
@@ -128,9 +120,14 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 .filter(|s| crate::wakes::folder::folder_name(s))
                 .ok_or_else(gone)?
                 .to_owned();
+            let selected = call.request.path.split_once('?').and_then(|(_, query)| {
+                url::form_urlencoded::parse(query.as_bytes())
+                    .find(|(key, _)| key == "memoryFile")
+                    .map(|(_, file)| file.into_owned())
+            });
             let extra = tokio::task::spawn_blocking(move || {
                 let here = BotHere::read(bots.bots_folder(), &id).ok_or_else(gone)?;
-                Ok::<_, Refusal>(details(&here, &list))
+                Ok::<_, Refusal>(details(&here, &list, selected.as_deref()))
             });
             let id = bot["id"].as_str().ok_or_else(gone)?;
             let (work, wakes, queue) = tokio::join!(
@@ -218,7 +215,7 @@ mod tests {
         std::fs::write(outside.join("MEMORY.md"), "outside note").unwrap();
         std::os::unix::fs::symlink(&outside, bots.join("bot_watch")).unwrap();
         if let Some(bot) = BotHere::read(&bots, "bot_watch") {
-            let [_, _, memory] = details(&bot, &Value::Null);
+            let [_, _, memory] = details(&bot, &Value::Null, None);
             assert_eq!(memory["rows"], json!([]));
         }
     }
@@ -237,9 +234,11 @@ mod tests {
         std::fs::write(sibling.join("MEMORY.md"), "# Job\nPrivate").unwrap();
         std::os::unix::fs::symlink(sibling.join("MEMORY.md"), folder.join("MEMORY.md")).unwrap();
         let bot = BotHere::read(&bots, "bot_watch").unwrap();
-        let [_, _, memory] = details(&bot, &Value::Null);
+        let [_, _, memory] = details(&bot, &Value::Null, None);
         assert_eq!(memory["rows"], json!([]));
-        assert!(memory["note"].is_string());
+        assert_eq!(memory["failed"], "Couldn’t read MEMORY.md.");
+        assert_eq!(memory["note"], memory["failed"]);
+        assert!(memory.get("empty").is_none());
         assert!(crate::bots::job::job_checked(&bot).is_err());
     }
 
@@ -274,7 +273,7 @@ mod tests {
         let allows = |sender| kuvo_engine::work_source(home.path(), "bot_watch", "ses_watch", sender);
         let list = json!({"bots":[descriptor,{"id":"bot_other","name":"Lead"}],"elsewhere":[{"id":"bot_lead","name":"Lead"}]});
         assert!(!allows("bot_lead"));
-        let [sources, choices, memory] = details(&read(), &list);
+        let [sources, choices, memory] = details(&read(), &list, None);
         assert!(sources["rows"].as_array().unwrap().is_empty());
         assert_eq!(choices["rows"].as_array().unwrap().len(), 2);
         assert!(memory["empty"].is_string());
@@ -283,7 +282,7 @@ mod tests {
         assert!(allows("bot_lead"));
         assert!(!allows("bot_other"));
         assert!(!kuvo_engine::work_source(home.path(), "bot_watch", "ses_other", "bot_lead"));
-        let [sources, choices, memory] = details(&read(), &list);
+        let [sources, choices, memory] = details(&read(), &list, None);
         assert_eq!(sources["rows"][0]["id"], "bot_lead");
         assert_eq!(choices["rows"][0]["id"], "bot_other");
         assert_eq!(memory["rows"][0]["id"], "memory");
