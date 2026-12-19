@@ -243,6 +243,14 @@ pub fn sending() -> bool {
     current().is_some_and(|analytics| analytics.status().sending)
 }
 
+fn crash_event(mark: store::CrashMark, fallback: Option<&str>, at: u64) -> Outgoing {
+    let commit = mark.commit.as_deref().and_then(Commit::new).or_else(|| fallback.and_then(Commit::new));
+    let phase = mark.phase.as_deref().and_then(|phase| phase.parse().ok());
+    let uptime_s = mark.uptime_s.and_then(Seconds::new);
+    let event = Event::from(catalog::SystemCrashed { commit, phase, uptime_s });
+    Outgoing { name: event.name().into(), at, properties: event.properties() }
+}
+
 impl Analytics {
     /// Start the sender for a computer whose analytics live in `folder`.
     pub fn start(folder: std::path::PathBuf, config: Config) -> (Self, Ended) {
@@ -298,6 +306,19 @@ impl Analytics {
     /// Make this the box's recorder (`record`).
     pub fn install(&self) {
         let _ = RECORDER.set(self.clone());
+    }
+
+    /// Called from the panic hook, possibly inside a writer. Hold the status read guard
+    /// through the write so switching off cannot finish clearing the mark before we write it.
+    /// Never take WRITES here, as the panicking thread may already hold it.
+    pub fn crashed(&self, mark: store::CrashMark) {
+        let status = self.status.borrow();
+        if !status.sending {
+            return;
+        }
+        let at = self.store.keep_crash(&mark).ok().and_then(|_| self.store.crash_time());
+        let crash = crash_event(mark, None, at.unwrap_or_else(now_ms));
+        let _ = self.tx.send(Msg::Event(crash, None));
     }
 
     pub fn record(&self, event: impl Into<Event>) {
@@ -399,7 +420,9 @@ impl Analytics {
     /// clears what waits: a write that starts here can't leave a file behind afterwards.
     pub fn while_sending<T>(&self, write: impl FnOnce(&Store) -> T) -> Option<T> {
         let _writing = writing();
-        self.status.borrow().sending.then(|| write(&self.store))
+        // A panic inside write can read the status again in the panic hook.
+        let sending = self.status.borrow().sending;
+        sending.then(|| write(&self.store))
     }
 }
 
@@ -665,33 +688,32 @@ impl Sender {
         }
         let uptime_s = self.config.process_started.map_or(0, |at| at.elapsed().as_secs());
         let previous = self.store.began(&self.config.version, uptime_s)?;
-        let crashed = self.store.crash_mark();
-        let mut events: Vec<Event> = Vec::new();
+        let outgoing = |event: Event| Outgoing {
+            name: event.name().into(), at: now_ms(), properties: event.properties(),
+        };
         if new {
-            events.push(catalog::BoxInstalled {}.into());
+            self.held.push(outgoing(catalog::BoxInstalled {}.into()));
         }
-        if let Some(mark) = crashed {
-            let commit = mark
-                .commit
-                .as_deref()
-                .and_then(Commit::new)
-                .or_else(|| self.config.commit.as_deref().and_then(Commit::new));
-            let phase = mark.phase.as_deref().and_then(|phase| phase.parse().ok());
-            let uptime_s = mark.uptime_s.and_then(Seconds::new);
-            events.push(catalog::SystemCrashed { commit, phase, uptime_s }.into());
+        if let Some(mark) = self.store.crash_mark() {
+            let at = self.store.crash_time();
+            let crash = crash_event(mark, self.config.commit.as_deref(), at.unwrap_or_else(now_ms));
+            // A kill between persisting the queue and clearing the marker leaves both copies.
+            // A later crash in the same phase with the same uptime still has its own time.
+            if self.queue.iter().any(|queued| {
+                queued.name == crash.name && Some(queued.at) == at
+                    && ["phase", "uptime_s", "commit"].iter().all(|key| queued.properties.get(*key) == crash.properties.get(*key))
+            }) {
+                self.store.clear_crash();
+            } else {
+                self.held.push(crash);
+            }
         }
         if let Some((previous, uptime_s)) = previous {
             let previous_version = Version::new(previous.trim());
             let previous_uptime_s = uptime_s.and_then(Seconds::new);
-            events.push(catalog::SystemUncleanExit { previous_version, previous_uptime_s }.into());
+            self.held.push(outgoing(catalog::SystemUncleanExit { previous_version, previous_uptime_s }.into()));
         }
-        // Only now: a start that failed above runs again in full the next time.
         self.identity = Some(identity.clone());
-        // Taken once the status says it sends.
-        self.held = events
-            .into_iter()
-            .map(|event| Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() })
-            .collect();
         Ok(identity)
     }
 
@@ -757,12 +779,12 @@ impl Sender {
         }
         self.count(&event);
         if DURABLE.contains(&event.name.as_str()) {
-            let crash = event.name == "system_crashed";
+            let crash_at = (event.name == "system_crashed").then_some(event.at);
             self.queue.push(event);
             store::trim_queue(&mut self.queue, now_ms());
             match self.store.keep_queue(&self.queue) {
                 Ok(()) => {
-                    if crash {
+                    if let Some(at) = crash_at && self.store.crash_time().is_none_or(|time| time == at) {
                         self.store.clear_crash();
                     }
                 }

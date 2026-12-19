@@ -13,10 +13,10 @@ use kuvo_telemetry::{
     Analytics, Config, OffTaken, PendingOff, SetupSwitch,
     catalog::{
         BoxStarted, ComputerDisconnected, CrashPhase, DailyInventory, DisconnectReason,
-        SystemCrashed, UpdateCode, UpdateStage, UpdateStep,
+        UpdateCode, UpdateStage, UpdateStep,
     },
     send::now_ms,
-    values::{Commit, Count, Ms, Seconds, Version, Word as _},
+    values::{Count, Ms, Seconds, Version, Word as _},
 };
 use serde_json::{Map, json};
 
@@ -63,12 +63,7 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
                 phase: Some(phase.text().to_owned()),
                 uptime_s: Some(uptime_s),
             };
-            let _ = analytics.store().keep_crash(&mark);
-            kuvo_telemetry::record(SystemCrashed {
-                commit: COMMIT.and_then(Commit::new),
-                phase: Some(phase),
-                uptime_s: Seconds::new(uptime_s),
-            });
+            analytics.crashed(mark);
         }
         earlier(info);
     }));

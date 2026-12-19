@@ -195,7 +195,9 @@ Neither includes IDs, addresses or other details.
   watch ticks four times a second only while an agent's turn runs.
 - **Crashes:** a panic marks `run/analytics/crashed` with the version, commit, fixed `phase`
   (`startup`, `turn`, `idle`, `update`, `other`) and `uptime_s`, and records `system_crashed`,
-  never the message; a run that didn't end cleanly says so next start with `previous_uptime_s`
+  never the message. The event uses the marker’s modification time. If a restart finds both
+  the marker and a queued crash with that time and context, it keeps just the queued event.
+  A run that didn't end cleanly says so next start with `previous_uptime_s`
   from the last known uptime in `run/analytics/running` (kept every 5 minutes while running). A run that panics
   during an update's own markers is `update`; otherwise it is what the box last set while
   starting, serving or running turns.

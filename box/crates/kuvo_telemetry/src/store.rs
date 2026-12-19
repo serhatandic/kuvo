@@ -305,6 +305,13 @@ impl Store {
         Some(serde_json::from_slice(&bytes).unwrap_or_default())
     }
 
+    /// The marker's own time stays the same across restarts, including a restart after the
+    /// event reached the queue but before the marker was removed.
+    pub(crate) fn crash_time(&self) -> Option<u64> {
+        let at = fs::metadata(self.path("crashed")).ok()?.modified().ok()?;
+        u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+    }
+
     pub fn keep_crash(&self, mark: &CrashMark) -> io::Result<()> {
         files::write_atomic_unflushed(&self.path("crashed"), &serde_json::to_vec(mark)?)
     }
