@@ -38,7 +38,27 @@ export interface AlertView {
 
 const FLAG_LIFETIME_MS = DAY;
 
-/** Notes the alert and mails the admin, at most once an hour (`every`) while it goes on. */
+/** Alerts that are open in this process and the summary last logged, so a minute check logs nothing new. */
+const logged = new WeakMap<Deps, Map<AlertKind, string>>();
+
+/** Logs an alert line when it opens or its message changes; the same alert again is silent. */
+function logAlert(deps: Deps, kind: AlertKind, summary: string): void {
+  let open = logged.get(deps);
+  if (!open) logged.set(deps, open = new Map());
+  if (open.get(kind) === summary) return;
+  open.set(kind, summary);
+  console.warn(`alert (${kind}): ${summary}`);
+}
+
+/** The alert's cause has passed: logs that once, so it logs again if it re-opens. */
+export function clearAlert(deps: Deps, kind: AlertKind): void {
+  if (logged.get(deps)?.delete(kind)) console.warn(`alert (${kind}): cleared`);
+}
+
+/**
+ * Notes the alert and mails the admin, at most once an hour (`every`) while it goes on. It is
+ * logged when it opens or changes, not on every check.
+ */
 export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR): Promise<void> {
   const now = deps.clock.now();
   const due = deps.db.get<{ kind: string }>(
@@ -50,8 +70,8 @@ export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, t
     now,
     every,
   )?.kind;
+  logAlert(deps, kind, summary);
   if (!due) return;
-  console.warn(`alert (${kind}): ${summary}`);
   const to = deps.config.adminEmail;
   if (!to) return;
   deps.db.run("UPDATE alerts SET mailed_at = ?2 WHERE kind = ?1", kind, now);
