@@ -30,7 +30,15 @@ use tokio_rustls::{
     },
 };
 
+#[derive(Default, Debug)]
+struct Sent {
+    files: Vec<(String, usize)>,
+    mail_bytes: usize,
+    decoded: usize,
+}
+
 struct Network {
+    measure: Mutex<Option<Sent>>,
     computers: Mutex<HashMap<String, Weak<MarketplaceService>>>,
     lab_away: AtomicBool,
     legacy_lab: AtomicBool,
@@ -96,7 +104,29 @@ impl MarketplacePeers for Peer {
         Box::pin(async move {
             match peer {
                 Some(peer) if kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) => peer.marketplace_memory_sign_in(act).await,
-                Some(peer) => peer.marketplace_for_peer(act).await,
+                Some(peer) => {
+                    let measuring = self.network.measure.lock().unwrap().is_some();
+                    if !measuring { return peer.marketplace_for_peer(act).await; }
+                    let request = json!({"act":{"id":"fixture","area":"marketplace","item":act.item,"method":act.method,"body":act.body}});
+                    let answer = peer.marketplace_for_peer(act).await;
+                    let reply = json!({"acted":{"id":"fixture","status":answer.0,"value":answer.1}});
+                    let mut lock = self.network.measure.lock().unwrap();
+                    let sent = lock.as_mut().unwrap();
+                    if request["act"]["item"] == "skill-files" && request["act"]["body"]["offset"] == 0 {
+                        let files: std::collections::BTreeMap<String,usize> = serde_json::from_value(request["act"]["body"]["files"].clone()).unwrap();
+                        sent.files.extend(files);
+                    }
+                    if request["act"]["item"] == "skill-files" {
+                        let page = if request["act"]["method"] == "GET" { &answer.1 } else { &request["act"]["body"] };
+                        sent.decoded += STANDARD.decode(page["data"].as_str().unwrap()).unwrap().len();
+                    }
+                    for value in [request, reply] {
+                        for mail in kuvo_peers::work_queue_mails(value, 1).unwrap() {
+                            sent.mail_bytes += mail.encode().len();
+                        }
+                    }
+                    answer
+                },
                 None => (503, json!({"message":"That computer is away."})),
             }
         })
@@ -619,6 +649,7 @@ fn shown_words(card: &Value) -> String {
 async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -649,6 +680,7 @@ async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() 
 async fn marketplace_add_still_reports_a_server_that_never_connects() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -674,6 +706,7 @@ async fn marketplace_add_still_reports_a_server_that_never_connects() {
 async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another_computer_was_selected() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -728,6 +761,7 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
     // computer's safe store isn't available".
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -785,6 +819,7 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
 async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_computers() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(true),
@@ -1376,6 +1411,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
 async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
@@ -1484,6 +1520,7 @@ async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::Se
     let member = start_setup(&member_home, "Desk").await;
     assert!(!member.handle().marketplace_setup().unwrap().main_here);
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -1530,11 +1567,8 @@ async fn marketplace_twenty_full_skills_sync_and_reopen() {
     }
     // An over-capacity save must leave the last good revision intact.
     let refused = studio.installations.save(|mut state| {
-        for i in 21..53 {
-            let mut skill = state.skills[0].clone();
-            skill.name = format!("fixture-{i}");
-            state.skills.push(skill);
-        }
+        // Only metadata counts against the document budget now.
+        state.removed_apps = (0..70_000).map(|i| format!("{i:064}")).collect();
         Ok(state)
     }).await;
     assert!(matches!(refused, SaveOutcome::Done { status: 413, .. }));
@@ -1629,6 +1663,7 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
         .await.unwrap().start(None).unwrap();
     assert!(setup.handle().marketplace_setup().is_none());
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -1659,6 +1694,7 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
 async fn marketplace_names_custom_servers_and_removes_an_integration_only_here() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -1726,6 +1762,7 @@ async fn marketplace_names_custom_servers_and_removes_an_integration_only_here()
 async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -1801,6 +1838,7 @@ async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
 async fn a_token_pasted_once_is_kept_on_each_computer_picked() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
@@ -1892,6 +1930,7 @@ async fn a_token_pasted_once_is_kept_on_each_computer_picked() {
 async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_it() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
@@ -1974,6 +2013,7 @@ async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_
 async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
@@ -2033,6 +2073,7 @@ async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why
 async fn a_computer_whose_own_check_fails_is_the_only_row_that_does() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
@@ -2095,6 +2136,7 @@ mod older_skills {
 
     pub(super) fn network(lab_away: bool) -> Arc<Network> {
         Arc::new(Network {
+        measure: Default::default(),
             computers: Default::default(),
             lab_away: AtomicBool::new(lab_away),
             legacy_lab: AtomicBool::new(false),
@@ -2544,7 +2586,8 @@ async fn marketplace_large_github_update_offline_sync_and_restore() {
     assert_ne!(studio.save_skill_with_id(bad, Some(&revision)).await.0, 200);
     let mut extra = skill.clone();
     extra.name = "overflow".into();
-    assert_eq!(studio.save_skill_with_id(extra, None).await.0, 413);
+    extra.files.push(pack_file("over", b"x"));
+    assert_eq!(studio.save_skill_with_id(extra, None).await.0, 422);
     assert!(std::fs::read(folder.join("shared/data")).unwrap() == raw);
 
     let ask = |body| PeerAct { method: "GET".into(), item: "installation-snapshot".into(), body };
@@ -2607,9 +2650,10 @@ fn left_by_an_older_version(home: &Path, saved: bool) {
     let file = home.join("run/link.json");
     let mut link: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let entry = &mut link["shared"]["marketplaceInstallations"];
-    let mut copy = kuvo_setup::marketplace_data::for_older_computers(&entry["value"]).unwrap();
+    let mut copy = kuvo_setup::marketplace_data::blobs::inline(home, &entry["value"], false).unwrap();
     if saved {
-        copy.as_object_mut().unwrap().retain(|field, _| field != "skillsLeftOut");
+        // Saving reserializes the fields this version knows, losing all copy markers.
+        copy = json!(serde_json::from_value::<Installations>(copy).unwrap());
         entry["sequence"] = json!(entry["sequence"].as_u64().unwrap() + 1);
     }
     entry["value"] = copy;
@@ -2618,6 +2662,69 @@ fn left_by_an_older_version(home: &Path, saved: bool) {
 
 fn names(svc: &MarketplaceService) -> Vec<String> {
     svc.installations.read().unwrap().skills.into_iter().map(|skill| skill.name).collect()
+}
+
+#[tokio::test]
+async fn a_rename_in_an_inline_list_never_sends_the_old_skill_back() {
+    for older_writer in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (main, member, network) = paired_setups(root.path()).await;
+        let (studio, _, relay) = computer(
+            root.path(),
+            "Studio",
+            network.clone(),
+            reqwest::Client::new(),
+            Some(main.handle()),
+        )
+        .await;
+        let (desk, _, desk_relay) = computer(
+            root.path(),
+            "Desk",
+            network.clone(),
+            reqwest::Client::new(),
+            Some(member.handle()),
+        )
+        .await;
+        let mut before = one_file("before");
+        // Exactly at the legacy limit, including the instructions.
+        let size = kuvo_setup::marketplace_data::SKILL_FILE_LIMIT
+            - STANDARD.decode(&before.files[0].data).unwrap().len();
+        before.files.push(kuvo_setup::marketplace_data::pack_file(
+            "support",
+            &vec![0; size],
+        ));
+        assert_eq!(studio.save_skill_with_id(before.clone(), None).await.0, 200);
+        desk.ask_main(Duration::from_secs(5)).await.unwrap();
+        let revision = member.handle().marketplace_setup().unwrap().sequence;
+        assert_eq!(names(&desk), ["before"]);
+
+        let after = one_file("after");
+        if older_writer {
+            let inline = json!({"format":1,"apps":[],"skills":[after]});
+            main.handle()
+                .save_marketplace_installations(Some(revision), inline)
+                .await
+                .unwrap();
+        } else {
+            let edit = json!({"skill":after,"original":before.name,"was":skill_revision(&before)});
+            assert_eq!(studio.shared_mutation("edit-skill", &edit).await.0, 200);
+        }
+        let snapshot = studio.installations.snapshot(Some(revision)).await.unwrap();
+        desk.installations.accept_snapshot(snapshot).await.unwrap();
+        let state = member.handle().marketplace_setup().unwrap();
+        assert_eq!(state.sequence, revision + 1);
+        assert_eq!(names(&desk), ["after"]);
+        assert!(state.kept.is_empty());
+        *network.measure.lock().unwrap() = Some(Sent::default());
+        assert!(!desk.return_kept_skills().await);
+        assert_eq!(
+            network.measure.lock().unwrap().take().unwrap().mail_bytes,
+            0
+        );
+        assert_eq!(names(&studio), ["after"]);
+        relay.stop().await;
+        desk_relay.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -3189,6 +3296,7 @@ async fn probe_private_move_into_shared_package() {
 async fn marketplace_vault_header() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
@@ -3847,6 +3955,7 @@ async fn marketplace_vault_header_enable_failure_returns_the_saved_key_and_keeps
 async fn a_tools_projection_that_waited_for_the_lock_uses_the_installed_apps_at_that_time() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
+        measure: Default::default(),
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
@@ -3901,4 +4010,93 @@ async fn a_tools_projection_that_waited_for_the_lock_uses_the_installed_apps_at_
     assert!(tools["marketplace-first"].is_object(), "{tools}");
     assert!(tools["marketplace-second"].is_object(), "{tools}");
     relay.stop().await;
+}
+
+#[tokio::test]
+async fn marketplace_import_migrates_and_only_the_changed_file_crosses_again() {
+    use kuvo_setup::marketplace_data::{blobs, pack_file};
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network.clone(), reqwest::Client::new(), Some(member.handle())).await;
+    let old = one_file("old");
+    let inline = json!({"format":1,"apps":[],"skills":[old]});
+    main.handle().save_marketplace_installations(Some(0), inline.clone()).await.unwrap();
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(desk.read_state().unwrap().skills, [old.clone()]);
+    studio.installations.migrate_inline().await;
+    assert_eq!(studio.read_state().unwrap().skills, [old.clone()]);
+    let persisted = main.handle().marketplace_setup().unwrap().value.unwrap();
+    assert_eq!(blobs::references(&persisted).len(), 1);
+    let measure = || network.measure.lock().unwrap().replace(Sent::default()).unwrap_or_default();
+    measure();
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    assert!(measure().files.is_empty());
+    let source = studio.account_home.join(".cursor/skills/notes");
+    std::fs::create_dir_all(&source).unwrap();
+    let readme = b"---\nname: notes\ndescription: Writes notes\n---\nInstructions\n";
+    std::fs::write(source.join("SKILL.md"), readme).unwrap();
+    for i in 0..128u8 {
+        std::fs::write(source.join(format!("{i}.bin")), vec![i; 40960]).unwrap();
+    }
+    let (status, result) = studio.skill_import_apply_with_env(
+        &json!({"picks":[{"agent":"cursor","skill":"notes"}]}), kuvo_os::platform::Environment::new()
+    ).await;
+    assert_eq!(status, 200);
+    assert_eq!(result["copied"][0]["name"], "notes", "{result}");
+    // beta.67 asks for a signed inline copy. It can still use the old skill.
+    let (status, snapshot) = studio.marketplace_for_peer(PeerAct {
+        method:"GET".into(), item:"installation-snapshot".into(), body:json!({"sequence":0,"largeSkills":true}),
+    }).await;
+    assert_eq!(status, 200);
+    let signed = kuvo_wire::documents::verify(serde_json::from_value(snapshot).unwrap()).unwrap();
+    let legacy = &signed.body["marketplaceSnapshot"];
+    assert_eq!(legacy["skills"], inline["skills"]);
+    assert_eq!(legacy["fileSkillsLeftOut"], json!(["notes"]));
+
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk.reconcile(None, &[]).await;
+    let first = measure();
+    assert_eq!(first.files.len(), 129);
+    assert_eq!(first.decoded, 5 * 1024 * 1024 + readme.len());
+    assert_eq!(first.files.iter().map(|f| f.1).sum::<usize>(), 5 * 1024 * 1024 + readme.len());
+    let mut skill = studio.read_state().unwrap().skills.pop().unwrap();
+    assert!(desk.read_state().unwrap().skills[1] == skill);
+    let target = desk.skills.skills_dir.join("notes/12.bin");
+    assert!(std::fs::read(&target).unwrap() == vec![12;40960]);
+    let was = json!(skill_revision(&skill));
+    let changed = pack_file("12.bin", b"revised");
+    *skill.files.iter_mut().find(|f| f.path == "12.bin").unwrap() = changed.clone();
+    assert_eq!(studio.save_skill_with_id(skill.clone(), Some(&was)).await.0, 200);
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk.reconcile(None, &[]).await;
+    let edit = measure();
+    assert_eq!(edit.files, [(changed.sha256.clone(), 7)]);
+    assert_eq!(edit.decoded, 7);
+    assert!(edit.mail_bytes < 8 * 1024, "{edit:?}");
+    eprintln!("first {} file bytes, {} mail bytes; edit 7 file bytes, {} mail bytes", 5 * 1024 * 1024 + readme.len(), first.mail_bytes, edit.mail_bytes);
+    assert_eq!(std::fs::read(&target).unwrap(), b"revised");
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    assert!(measure().files.is_empty());
+
+    // Forwarding a member's edit also transfers just its one new file.
+    let was = skill_revision(&skill);
+    let changed = pack_file("12.bin", b"from desk");
+    *skill.files.iter_mut().find(|f| f.path == "12.bin").unwrap() = changed.clone();
+    let edit = desk.save("edit-skill", json!({"original":"notes","skill":skill,"was":was}), &[]).await;
+    assert_eq!(edit.0, 200, "{edit:?}");
+    assert_eq!(measure().files, [(changed.sha256.clone(), 9)]);
+    assert_eq!(std::fs::read(studio.skills.skills_dir.join("notes/12.bin")).unwrap(), b"from desk");
+    assert_eq!(studio.shared_mutation("remove-skill", &json!({"id":"notes","was":skill_revision(&skill)})).await.0, 200);
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk.reconcile(None, &[]).await;
+    for svc in [studio, desk] {
+        assert_eq!(names(&svc), ["old"]);
+        assert!(!svc.skills.skills_dir.join("notes").exists());
+        assert!(!blobs::directory(&svc.home).join(&changed.sha256).exists());
+        assert_eq!(std::fs::read_dir(blobs::directory(&svc.home)).unwrap().count(), 1);
+    }
+    assert!(measure().files.is_empty());
+    a.stop().await;
+    b.stop().await;
 }

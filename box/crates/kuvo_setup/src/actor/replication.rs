@@ -286,7 +286,7 @@ impl Owner {
                 &primary,
                 json!({
                     "kind": "available", "wantsTip": wants_tip,
-                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true,
+                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true, "skillFiles": true,
                 }),
             )
             .await;
@@ -782,6 +782,7 @@ impl Owner {
         {
             return Ok(());
         }
+        let head = doc.body.get("marketplaceHead").and_then(Value::as_u64);
         let large_skills = document::carries_large_skills(&doc);
         let mut replica: Replica = serde_json::from_value(Value::Object(doc.body))
             .map_err(|_| Error::Invalid("setup replica"))?;
@@ -809,6 +810,13 @@ impl Owner {
         }
         let mut next = self.link.clone();
         let mut changed = false;
+        if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported()) {
+            let wanted = json!({"setup":setup.position.id,"epoch":setup.position.epoch,"n":n});
+            if next.extra.get("marketplaceHead") != Some(&wanted) {
+                next.extra.insert("marketplaceHead".into(), wanted);
+                changed = true;
+            }
+        }
         for (operation, outcome) in replica.outcomes.into_iter().take(256) {
             if safe_token(&operation, 22, 43)
                 && outcome.epoch <= setup.position.epoch
@@ -905,16 +913,34 @@ impl Owner {
         Ok(())
     }
 
+    /// A released reader doesn't know how to fetch files. Only answer a
+    /// positive revision report, never broadcast inline bytes on a lease.
+    pub(super) async fn publish_inline(&self, peer: &Host, message: &Value) -> Result<(), Error> {
+        let Some(n) = message["marketplaceSequence"].as_u64() else { return Ok(()) };
+        let Some(entry) = self.link.shared.get(&SharedKind::MarketplaceInstallations) else { return Ok(()) };
+        if n >= entry.sequence || !crate::marketplace_data::blobs::separate(&entry.value) { return Ok(()); }
+        let mut copy = entry.clone();
+        copy.value = crate::marketplace_data::blobs::inline(self.files.root(), &entry.value, message["largeSkills"] == true)
+            .map_err(|_| Error::Invalid("Marketplace files"))?;
+        let doc = self.replica_with(peer, Some(copy))?;
+        self.send_doc(peer, doc).await;
+        Ok(())
+    }
+
     fn signed_replica(
         &self,
         peer: &Host,
         marketplace_sequence: Option<u64>,
     ) -> Result<documents::Envelope, Error> {
+        self.replica_with(peer, self.link.marketplace_copy(marketplace_sequence))
+    }
+
+    fn replica_with(&self, peer: &Host, copy: Option<crate::model::Entry>) -> Result<documents::Envelope, Error> {
         let setup = self.link.setup()?;
         // Don't resend megabytes on each lease renewal. An updated member reports its revision
         // in "available" until it has the signed copy. Any other gets the list it can read, so
         // an older one that takes over starts from the current integrations and skills.
-        let library = self.link.marketplace_copy(marketplace_sequence)
+        let library = copy
             .map(|entry| (SharedKind::MarketplaceInstallations, entry));
         let replica: Shared = self
             .link
@@ -941,10 +967,14 @@ impl Owner {
             .take(256)
             .map(|(operation, outcome)| (operation.clone(), outcome.clone()))
             .collect();
-        let body = json!({
+        let mut body = json!({
             "id": setup.position.id, "epoch": setup.position.epoch,
             "relayTerm": self.lease.seen.as_ref().map(|lease| lease.term), "replica": replica, "outcomes": outcomes,
         });
+        if let Some(entry) = self.link.shared.get(&SharedKind::MarketplaceInstallations)
+            && crate::marketplace_data::blobs::separate(&entry.value) {
+            body["marketplaceHead"] = json!(entry.sequence);
+        }
         documents::sign(
             &self.own()?.seed,
             Kind::SetupShared,

@@ -40,6 +40,8 @@ use super::{
     skill_sources::{BuiltinOffer, BuiltinSkill, FolderSkill, archived_skill, engine_skill_offers, stored_skills, importable_skill, owned_skill_path, plain_store_root},
 };
 
+#[path = "skill_files.rs"]
+mod skill_files;
 #[path = "checklist.rs"]
 mod checklist;
 #[path = "keys.rs"]
@@ -143,6 +145,7 @@ pub struct MarketplaceService {
     pub skill_library: Arc<SkillLibrary>,
     pub config: ConfigPaths,
     pub peers: Arc<dyn MarketplacePeers>,
+    uploads: Mutex<HashMap<String, Vec<u8>>>,
     previews: Mutex<HashMap<String, PreviewEntry>>,
     /// Newer versions found by the once-a-day check of skills from GitHub, by skill name.
     skill_updates: Mutex<HashMap<String, AvailableUpdate>>,
@@ -171,7 +174,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(),
         }
     }
@@ -758,7 +761,7 @@ impl MarketplaceService {
             }
             "adopt-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body["skill"].clone()).map_err(|_| no(400,"Invalid old skill."))?;
-                if !valid_installed_skill(&skill) || !matches!(skill.origin.as_str(), "created" | "github") { return Err(no(422,"This old skill cannot be shared.")); }
+                if !valid_installed_skill(&skill) { return Err(no(422,"This old skill cannot be shared.")); }
                 if let Some(old) = state.skills.iter().find(|s| s.name == skill.name) {
                     if skill_editor::package_digest(&old.files) == skill_editor::package_digest(&skill.files) && old.source == skill.source {
                         return Err((200,json!({"installed":true})));
@@ -916,21 +919,17 @@ impl MarketplaceService {
             }
             if !p.present { return no(409, &format!("{}, your main computer, isn’t answering, so nothing was changed. Try again once it’s back.", p.name)); }
             if !p.available { return no(409, &format!("{}, your main computer, needs a newer Kuvo Code for Marketplace changes. It updates by itself: try again once it has.", p.name)); }
-            // Older mains return "item missing" for packages they cannot parse.
-            // Check before sending a multi-megabyte mutation or restore to one.
-            let files = if item == "restore-skill" { &body["files"] } else { &body["skill"]["files"] };
-            if kuvo_setup::marketplace_data::needs_large_files(files) {
-                let (status, answer) = self.peers.forward(&p.key, PeerAct {
-                    method: "GET".into(), item: "large-skills".into(), body: json!({}),
-                }).await;
-                if status == 404 || (status == 200 && answer["largeSkills"] != true) {
-                    return no(409, &format!("{} needs a newer Kuvo Code to save larger skills. Try again after it updates.", p.name));
-                }
-                if status != 200 { return (status, answer); }
-            }
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
+            let github = body["skill"]["origin"] == "github" || item == "restore-skill";
+            let files = if item == "restore-skill" { body.get_mut("files") }
+                else { body.get_mut("skill").and_then(|s| s.get_mut("files")) };
+            if let Some(files) = files.filter(|v| v.is_array())
+                && let Err(answer) = self.send_files(&p.key, &p.name, files, github).await {
+                return answer;
+            }
             body["largeSkills"] = json!(true);
+            body["skillFiles"] = kuvo_setup::marketplace_data::blobs::known(setup.value.as_ref());
             let changes_app = matches!(item, "save-app" | "replace-app" | "rename-app" | "remove-app");
             let wants_snapshot = changes_app || matches!(item, "edit-skill" | "adopt-skill");
             if p.supports_app_snapshot && wants_snapshot {
@@ -940,7 +939,7 @@ impl MarketplaceService {
             if result.0 == 200 && wants_snapshot {
                 let snapshot = result.1.as_object_mut().and_then(|v| v.remove("installationSnapshot"));
                 let accepted = match snapshot {
-                    Some(snapshot) => self.installations.accept_snapshot(snapshot).await.is_ok(),
+                    Some(snapshot) => self.accept_files(&p.key, snapshot).await.is_ok(),
                     None => false,
                 };
                 // (The main's signed list, as it is after the change: this computer's is its.)
@@ -982,7 +981,7 @@ impl MarketplaceService {
         self.connection_for_peer(&act).await
     }
 
-    pub async fn marketplace_for_peer(&self, act: PeerAct) -> (u16, Value) {
+    pub async fn marketplace_for_peer(&self, mut act: PeerAct) -> (u16, Value) {
         if kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) {
             return no(400, "This sign-in needs a live computer connection.");
         }
@@ -990,7 +989,14 @@ impl MarketplaceService {
             return self.local_skill_name(&act.body).await;
         }
         if act.method == "GET" && act.item == "large-skills" {
-            return (200, json!({"largeSkills": true}));
+            let live = self.installations.setup_state().and_then(|s| s.value)
+                .map(|doc| kuvo_setup::marketplace_data::blobs::references(&doc)).unwrap_or_default();
+            let have: Vec<_> = act.body["wanted"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).filter(|h| live.contains_key(*h)).collect();
+            return (200, json!({"largeSkills": true, "skillFiles":true, "have":have}));
+        }
+        if act.item == "skill-files" {
+            return self.files_for_peer(&act).map(|page| (200, page)).unwrap_or_else(|answer| answer);
         }
         if act.body["largeSkills"] != true
             && (act.item == "installation-snapshot" || act.body["wantSnapshot"] == true)
@@ -1000,7 +1006,7 @@ impl MarketplaceService {
             return no(409, "This computer needs a newer Kuvo Code to sync larger skills. Try again after it updates.");
         }
         if act.method == "GET" && act.item == "installation-snapshot" {
-            return match self.installations.snapshot(act.body["sequence"].as_u64()).await {
+            return match self.installations.snapshot_for(act.body["sequence"].as_u64(), &act.body["skillFiles"]).await {
                 Ok(value) => (200, value),
                 Err(_) => no(503, "Marketplace is waiting for the main computer."),
             };
@@ -1019,9 +1025,12 @@ impl MarketplaceService {
         }
         if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "save-skill" | "edit-skill" | "adopt-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
             if self.installations.setup_state().is_none_or(|s| !s.main_here) { return no(409, "Marketplace changes are waiting for the main computer."); }
+            let files = if act.item == "restore-skill" { act.body.get_mut("files") }
+                else { act.body.get_mut("skill").and_then(|s| s.get_mut("files")) };
+            if let Some(files) = files && let Err(answer) = self.expand_files(files) { return answer; }
             let mut result = self.shared_mutation(&act.item, &act.body).await;
             if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "remove-app" | "edit-skill" | "adopt-skill")
-                && let Ok(snapshot) = self.installations.snapshot(None).await
+                && let Ok(snapshot) = self.installations.snapshot_for(None, &act.body["skillFiles"]).await
                 && !snapshot.is_null()
             {
                 result.1["installationSnapshot"] = snapshot;

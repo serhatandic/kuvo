@@ -30,7 +30,8 @@ use super::names::{
 pub const MARKETPLACE_SKILL: &str = ".kuvo-marketplace.json";
 pub const SKILL_SOURCE_FILE: &str = ".kuvo-source.json";
 pub const SKILL_TRASH_DAYS: i64 = 30;
-pub use kuvo_setup::marketplace_data::{SkillFile, SkillSource, SKILL_FILE_LIMIT, SKILL_MAX_FILES};
+pub use kuvo_setup::marketplace_data::{SkillFile, SkillSource};
+pub use kuvo_store::skills::{SKILL_BYTES as SKILL_FILE_LIMIT, SKILL_FILES as SKILL_MAX_FILES};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillPackage {
@@ -62,11 +63,8 @@ impl SkillFailure {
 }
 
 pub use kuvo_setup::marketplace_data::{sha256_hex, pack_file, is_commit_id, is_repo_id, valid_skill_source};
-// Local import enforces its smaller budget while reading. The shared projector
-// also writes GitHub packages, already validated against their origin's limit.
 pub fn valid_skill_files(files: &[SkillFile]) -> bool {
-    use kuvo_setup::marketplace_data::{valid_files, GITHUB_FILES, GITHUB_BYTES};
-    valid_files(files, GITHUB_FILES, GITHUB_BYTES)
+    kuvo_setup::marketplace_data::valid_files(files, SKILL_MAX_FILES, SKILL_FILE_LIMIT)
 }
 
 pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPackage, SkillFailure> {
@@ -166,6 +164,9 @@ fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &m
             _ => SkillFailure::new(422, "Skill folders can contain regular files and folders only."),
         })?;
         let bytes = read_regular_nofollow(file, files.len(), *size, kind)?;
+        if rel == "SKILL.md" && bytes.len() > kuvo_setup::marketplace_data::README_BYTES {
+            return Err(SkillFailure::new(422, format!("SKILL.md is {} bytes. Reduce it to 1 MiB or less.", bytes.len())).because(SkillFailureReason::TooLarge));
+        }
         *size += bytes.len();
         files.push(pack_file(&rel, &bytes));
     }
@@ -176,7 +177,7 @@ fn read_regular_nofollow(mut file: fs::File, count: usize, size: usize, kind: Re
     let only = || SkillFailure::new(422, "Skill folders can contain regular files and folders only.");
     let meta = file.metadata().map_err(|_| only())?;
     let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-    let (max_files, max_bytes) = if matches!(kind, ReadKind::GitHubArchive | ReadKind::Managed) {
+    let (max_files, max_bytes) = if kind == ReadKind::GitHubArchive {
         use kuvo_setup::marketplace_data::{GITHUB_FILES, GITHUB_BYTES};
         (GITHUB_FILES, GITHUB_BYTES)
     } else { (SKILL_MAX_FILES, SKILL_FILE_LIMIT) };
@@ -184,7 +185,12 @@ fn read_regular_nofollow(mut file: fs::File, count: usize, size: usize, kind: Re
         return Err(only());
     }
     if count >= max_files || size.saturating_add(len) > max_bytes {
-        return Err(SkillFailure::new(422, "The skill is too large to share with the setup.").because(SkillFailureReason::TooLarge));
+        let reason = if count >= max_files {
+            format!("At least {} files. Remove files to fit the {max_files} file limit.", count + 1)
+        } else {
+            format!("At least {} bytes. Reduce to {} MiB or less.", size.saturating_add(len), max_bytes / (1024 * 1024))
+        };
+        return Err(SkillFailure::new(422, reason).because(SkillFailureReason::TooLarge));
     }
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf).map_err(|_| SkillFailure::new(409, "A skill file changed while it was read."))?;

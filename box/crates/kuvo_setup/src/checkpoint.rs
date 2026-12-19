@@ -173,7 +173,15 @@ pub(crate) fn build(
     // So a library with larger skills goes as the copy they can read, never missing. Updated
     // computers keep their own whole one (`Link::take_marketplace`). One still too big for an
     // older computer's document limit makes it refuse this checkpoint and keep what it has.
-    let library = link.marketplace_for_older_computers();
+    let library = match link.shared.get(&crate::SharedKind::MarketplaceInstallations) {
+        Some(entry) if crate::marketplace_data::blobs::has_refs(&entry.value) => {
+            let mut copy = entry.clone();
+            copy.value = crate::marketplace_data::blobs::inline(files.root(), &entry.value, false)
+                .map_err(|_| Error::Invalid("Marketplace files"))?;
+            Some(copy)
+        }
+        _ => link.marketplace_for_older_computers(),
+    };
     let shared: std::collections::BTreeMap<_, _> = link.shared.iter()
         .map(|(kind, entry)| (kind, match &library {
             Some(copy) if *kind == crate::SharedKind::MarketplaceInstallations => copy,

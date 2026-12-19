@@ -669,7 +669,27 @@ async fn join_at(
         for field in ["own", "docs", "setupReplica", "marketplaceKept"] {
             link.extra.shift_remove(field);
         }
+        // The enrollment envelope only carries inline packages that fit.
+        // Keep the rest in a partial local copy until the new main confirms
+        // its own list. Then the usual kept-skill path offers the missing ones.
+        let joining = link.extra.get("joinWork").and_then(|work|
+            work["marketplace"]["fileSkillsLeftOut"].as_array()).cloned();
+        let pending = if let Some(names) = joining {
+            let previous = match link.value(SharedKind::MarketplaceInstallations) {
+                Some(doc) => doc.clone(),
+                None => files.read("box/marketplace/standalone-v1.json")?.ok_or(Error::Conflict)?,
+            };
+            let mut state = crate::marketplace_data::parse_installations(Some(&previous))
+                .map_err(|_| Error::Invalid("joining skill files"))?;
+            state.skills.retain(|skill| names.iter().any(|name| name == &skill.name));
+            Some(json!({"format":1,"skills":state.skills,"apps":[],"skillsLeftOut":[],"joiningFiles":true}))
+        } else { None };
         adopt(&mut link, &identity, &code, accepted.doc)?;
+        if let Some(value) = pending {
+            link.shared.insert(SharedKind::MarketplaceInstallations, Entry {
+                sequence: 1, value, offline_edits: None,
+            });
+        }
         let saved = claim.as_mut().ok_or(Error::Conflict)?;
         saved.adopted = true;
         saved.activation_pending = accepted.activation;

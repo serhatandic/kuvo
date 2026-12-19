@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const SKILL_BYTES: usize = 20 * 1024 * 1024;
+pub const SKILL_FILES: usize = 2_000;
+
 pub const CLAUDE_SKILL_PLUGIN: &str = "kuvo";
 
 /// Accept the plugin names used in current and earlier Claude Code conversations.

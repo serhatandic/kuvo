@@ -204,7 +204,7 @@ impl ImportDialog {
                             .justify_between()
                             .gap(space::S3)
                             .child(div().min_w_0().child(check))
-                            .child(div().debug_selector(move || selector.clone()).flex_none().child(caption(blocked_reason(blocked.state), cx))),
+                            .child(div().debug_selector(move || selector.clone()).flex_none().child(caption(blocked.reason.clone().unwrap_or_else(|| blocked_reason(blocked.state).to_owned()), cx))),
                     )
                     .into_any_element(),
             );

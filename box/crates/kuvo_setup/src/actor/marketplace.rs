@@ -1,6 +1,7 @@
 //! Setup-wide Marketplace installations (`SharedKind::MarketplaceInstallations`) read/save helper.
 
 use std::cmp::Ordering;
+use crate::marketplace_data::blobs;
 
 use serde_json::{Value, json};
 use kuvo_wire::{documents::{self, Kind}, keys::encode};
@@ -22,6 +23,7 @@ pub struct MarketplaceSetup {
     pub value: Option<Value>,
     /// Skills this member kept though the main's own list lacks them: it ran an older version.
     pub kept: Vec<String>,
+    pub behind: bool,
 }
 
 /// Names of those skills, in the link file while they wait to be back in the main's list.
@@ -56,6 +58,8 @@ impl Link {
     /// What a copy with `sequence` known to its reader needs of the library, if anything.
     pub(super) fn marketplace_copy(&self, sequence: Option<u64>) -> Option<Entry> {
         let entry = self.shared.get(&KIND)?;
+        // A member fetches file-backed revisions separately by their signed head.
+        if blobs::separate(&entry.value) { return None; }
         if fits_legacy(entry) || sequence.is_some_and(|known| known < entry.sequence) {
             return Some(entry.clone());
         }
@@ -66,7 +70,7 @@ impl Link {
     /// Whether that copy has skills an older computer can't read.
     pub(super) fn marketplace_copy_is_large(&self, sequence: Option<u64>) -> bool {
         sequence.is_some_and(|known| known < self.marketplace_sequence())
-            && self.shared.get(&KIND).is_some_and(|entry| marketplace_data::needs_large_skills(&entry.value))
+            && self.shared.get(&KIND).is_some_and(|entry| !blobs::separate(&entry.value) && marketplace_data::needs_large_skills(&entry.value))
     }
 
     /// Settles the library a main sent with the one here, before the rest is taken. A missing,
@@ -80,10 +84,10 @@ impl Link {
             Ordering::Less => false,
             Ordering::Greater => true,
             Ordering::Equal => !partial && given.value != ours.value
-                && (checkpoint || marketplace_data::lacks_skills(&ours.value)),
+                && ((checkpoint && !blobs::separate(&ours.value)) || marketplace_data::lacks_skills(&ours.value)),
         };
-        if take {
-            return Some(marketplace_data::keep_unknown_skills(&ours.value, &mut given.value));
+        if take && let Ok(kept) = marketplace_data::keep_unknown_skills(&ours.value, &mut given.value, &self.kept_skills()) {
+            return Some(kept);
         }
         incoming.remove(&KIND);
         None
@@ -123,6 +127,9 @@ impl Link {
 
     pub(super) fn marketplace_peer_sequence(&self, message: &Value) -> Option<u64> {
         let sequence = message["marketplaceSequence"].as_u64()?;
+        if message["skillFiles"] != true && self.shared.get(&KIND).is_some_and(|e| blobs::separate(&e.value)) {
+            return None;
+        }
         if message["largeSkills"] != true && self.shared.get(&SharedKind::MarketplaceInstallations)
             .is_some_and(|e| crate::marketplace_data::needs_large_skills(&e.value)) {
             return None;
@@ -149,6 +156,8 @@ pub(super) fn accepted(link: &Link) -> Option<MarketplaceSetup> {
         sign: setup.sign.clone(),
         sequence: if main_here { link.marketplace_sequence() } else { link.marketplace_reported() },
         value: link.value(SharedKind::MarketplaceInstallations).cloned(),
+        behind: !main_here && link.extra.get("marketplaceHead").is_some_and(|head|
+            head["setup"] == setup.position.id && head["epoch"] == setup.position.epoch && head["n"].as_u64().is_some_and(|n| n > link.marketplace_reported())),
         kept: if main_here { Vec::new() } else { link.kept_skills() },
     })
 }
@@ -159,7 +168,25 @@ impl SetupHandle {
     }
 
     pub async fn marketplace_snapshot(&self, after: Option<u64>) -> Result<Value, Error> {
-        Ok(self.request_command(Command::MarketplaceSnapshot(after)).await?.value)
+        self.marketplace_snapshot_for(after, Value::Null).await
+    }
+
+    pub async fn marketplace_snapshot_for(&self, after: Option<u64>, known: Value) -> Result<Value, Error> {
+        Ok(self.request_command(Command::MarketplaceSnapshot(after, known)).await?.value)
+    }
+
+    // Check authority before asking a peer for any bytes. Acceptance rechecks
+    // both the signature and the base after the transfer.
+    pub fn snapshot_files(&self, snapshot: &Value) -> Result<Value, Error> {
+        let setup = self.marketplace_setup().ok_or(Error::Conflict)?;
+        let envelope = serde_json::from_value(snapshot.clone()).map_err(|_| Error::Invalid("Marketplace snapshot"))?;
+        let doc = documents::verify(envelope)?;
+        if setup.main_here || doc.kind != Kind::SetupShared || setup.sign != encode(&doc.origin)
+            || doc.body.get("id") != Some(&json!(setup.setup)) || doc.body.get("epoch") != Some(&json!(setup.epoch))
+            || doc.n < setup.sequence { return Err(Error::Conflict); }
+        let value = blobs::expand(doc.body.get("marketplaceSnapshot").ok_or(Error::Conflict)?, setup.value.as_ref())?;
+        marketplace_data::parse_installations(Some(&value)).map_err(|_| Error::Invalid("Marketplace snapshot"))?;
+        Ok(value)
     }
 
     pub async fn accept_marketplace_snapshot(&self, snapshot: Value) -> Result<(), Error> {
@@ -234,7 +261,7 @@ impl Owner {
 
     /// Signed reply to a member's explicit Marketplace read: the usual full setup replication
     /// can be delayed or an unrelated shared value can be out of date.
-    pub(super) fn marketplace_snapshot(&self, after: Option<u64>) -> Result<Response, Error> {
+    pub(super) fn marketplace_snapshot(&self, after: Option<u64>, known: &Value) -> Result<Response, Error> {
         self.can_write()?;
         let position = &self.link.setup()?.position;
         let Some(entry) = self.link.shared.get(&SharedKind::MarketplaceInstallations) else {
@@ -245,9 +272,14 @@ impl Owner {
         if after == Some(entry.sequence) && !marketplace_data::lacks_skills(&entry.value) {
             return Ok(Response::ok(Value::Null));
         }
+        let value = if known.is_array() {
+            blobs::compact(&entry.value, known)
+        } else {
+            blobs::inline(self.files.root(), &entry.value, true).map_err(|_| Error::Invalid("Marketplace files"))?
+        };
         let snapshot = documents::sign(&self.own()?.seed, Kind::SetupShared, entry.sequence,
             crate::object(json!({"id": position.id, "epoch": position.epoch,
-                "marketplaceSnapshot": entry.value})))?;
+                "marketplaceSnapshot": value})))?;
         Ok(Response::ok(json!(snapshot)))
     }
 
@@ -261,11 +293,14 @@ impl Owner {
             || doc.body.get("epoch") != Some(&json!(setup.position.epoch))
         { return Err(Error::Conflict); }
         let value = doc.body.get("marketplaceSnapshot").ok_or(Error::Invalid("Marketplace snapshot"))?;
-        crate::marketplace_data::parse_installations(Some(value)).map_err(|_| Error::Invalid("Marketplace snapshot"))?;
+        let expanded = blobs::expand(value, self.link.value(KIND))?;
+        let value = &expanded;
+        blobs::load(self.files.root(), Some(value)).map_err(|_| Error::Invalid("Marketplace snapshot"))?;
         let mut given = Shared::from([(KIND, Entry {
             sequence: doc.n, value: value.clone(), offline_edits: None,
         })]);
         let Some(kept) = self.link.take_marketplace(&mut given, false) else {
+            if doc.n > self.link.marketplace_sequence() { return Err(Error::Capacity); }
             let Some(ours) = self.link.shared.get(&KIND)
                 .filter(|old| old.sequence == doc.n && old.value != *value)
             else { return Ok(Response::ok(json!({}))) };
@@ -273,7 +308,7 @@ impl Owner {
             if marketplace_data::lacks_skills(value) && !marketplace_data::lacks_skills(&ours.value) {
                 // The main's own list lacks skills, so it needs them back from here. (Only this
                 // answer says so: what it sends for older computers always lacks them.)
-                kept = marketplace_data::keep_unknown_skills(&ours.value, &mut value.clone());
+                kept = marketplace_data::keep_unknown_skills(&ours.value, &mut value.clone(), &kept)?;
             } else if kept.is_empty() {
                 return Err(Error::Conflict);
             }

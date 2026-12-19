@@ -271,6 +271,7 @@ async fn share_older_skills(service: Arc<routes::MarketplaceService>) {
     let mut wait = Duration::from_secs(30);
     loop {
         timer_fires::sleep(Timer::SkillsShare, wait).await;
+        service.installations.migrate_inline().await;
         wait = if service.share_legacy_skills().await {
             (wait * 2).clamp(Duration::from_secs(60), Duration::from_secs(30 * 60))
         } else {
@@ -306,7 +307,7 @@ fn changed_state(
     previous: Option<installations::Installations>,
     force: bool,
 ) -> Option<(installations::Installations, bool)> {
-    let state = svc.installations.read().ok()?;
+    let state = svc.installations.manifest().ok()?;
     let nonempty = |state: &installations::Installations| {
         !state.apps.is_empty()
             || !state.removed_apps.is_empty()
