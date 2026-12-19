@@ -172,6 +172,33 @@ fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn memory_starts_on_the_new_bots_first_file_even_after_folding_a_topic(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_memory("bot_release", Some("Release notes"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    for state in ["open", "folded", "loading"] {
+        let page = bot(&workspace, cx, "bot_mira");
+        click(cx, "bot-tab-memory");
+        let pending = (state == "loading").then(|| page.update(cx, |view, _| view.hold_page_read()));
+        click(cx, "bot-file-memory/releases.md");
+        if state == "folded" {
+            click(cx, "bot-file-memory/releases.md");
+        }
+        if state != "open" {
+            assert!(!shown(cx, "bot-memory-field"));
+        }
+        bot(&workspace, cx, "bot_release");
+        click(cx, "bot-tab-memory");
+        drop(pending);
+        cx.run_until_parked();
+        assert!(shown(cx, "bot-file-MEMORY.md") && shown(cx, "bot-memory-field"));
+        assert!(!shown(cx, "bot-file-memory/releases.md"));
+        let route = "kuvo/bots/bot_release/page";
+        assert_eq!(stand_in.seen_at("GET", route).last().unwrap().path, route);
+    }
+}
+
+#[gpui::test]
 fn another_computers_memory_saves_only_the_selected_file(cx: &mut TestAppContext) {
     let local = StandIn::at(Replies::Never, NOW);
     let owner = local.peer_box("key_devbox").unwrap();

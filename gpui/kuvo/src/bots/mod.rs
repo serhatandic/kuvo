@@ -561,6 +561,11 @@ impl BotsView {
             let before = self.owner().cloned();
             self.said = said;
             if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref() != self.owner() {
+                // A sidebar row can acquire a different owner without going through show().
+                let identity = |bot: &Elsewhere| (bot.computer_key.clone(), bot.session.clone());
+                if before.as_ref().map(identity) != self.owner().map(identity) {
+                    self.overview.memory = Default::default();
+                }
                 self.read(cx);
             }
             // A bot that disappeared from the list can no longer be edited.
@@ -590,7 +595,9 @@ impl BotsView {
             }
             let mut cache = std::mem::take(&mut self.overview.cache);
             cache.retain(|(computer, _), _| !computer.is_empty());
-            self.overview=overview::Overview{cache,..Default::default()};
+            // Only cached pages survive a switch. The file, fold and pending read
+            // belong to the previous bot, even if its reply is still on the way.
+            self.overview = overview::Overview { cache, ..Default::default() };
             self.templates=Reading::NotYet;
             self.offered=Reading::NotYet;
             self.shown = shown;
@@ -669,6 +676,13 @@ impl BotsView {
             self.held_reads.insert(key.into(), wait);
             release
         })
+    }
+
+    #[cfg(feature = "stand-in")]
+    pub fn hold_page_read(&mut self) -> async_channel::Sender<()> {
+        let (release, wait) = async_channel::bounded(1);
+        self.held_reads.insert("read-page".into(), wait);
+        release
     }
 
     /// The same, against `client` (another computer's box).

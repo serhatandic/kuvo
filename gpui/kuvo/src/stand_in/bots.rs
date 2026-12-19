@@ -357,7 +357,7 @@ impl Bots {
                 });
                 let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
                 let files = self.memory.entry(id.to_string()).or_insert_with(sample_memory);
-                let selected = query("memoryFile").or_else(|| files.keys().next().cloned());
+                let selected = query("memoryFile").filter(|file| files.contains_key(file)).or_else(|| files.keys().next().cloned());
                 let rows: Vec<_> = files.iter().map(|(file, text)| {
                     let open = Some(file) == selected.as_ref();
                     json!({"id":file,"title":file,"kind":"file","detail":if open {text.as_str()} else {""},

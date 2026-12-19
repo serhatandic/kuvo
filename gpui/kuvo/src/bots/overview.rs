@@ -20,9 +20,14 @@ pub(super) struct Overview {
     pub failed: bool,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
-    pub memory_file: Option<String>,
-    pub loading_memory: bool,
-    pub memory_folded: bool,
+    pub memory: MemorySelection,
+}
+
+#[derive(Default)]
+pub(super) struct MemorySelection {
+    pub file: Option<String>,
+    pub loading: bool,
+    pub folded: bool,
 }
 
 impl BotsView {
@@ -97,7 +102,7 @@ impl BotsView {
             self.editor = None;
         }
         let requested = key.clone();
-        let file = self.overview.memory_file.clone();
+        let file = self.overview.memory.file.clone();
         self.run_on(
             self.owner_client(),
             "read-page",
@@ -106,10 +111,18 @@ impl BotsView {
                 if this.page_key().as_ref() != Some(&key) {
                     return;
                 }
-                this.overview.loading_memory = false;
+                this.overview.memory.loading = false;
                 this.overview.failed = answer.is_err();
                 match answer {
                     Ok(page) => {
+                        // A file can disappear between reads. Keep the owner's fallback
+                        // instead of requesting the missing file again on every refresh.
+                        if let Some(file) = &this.overview.memory.file
+                            && let Some(section) = page.sections.iter().find(|s| s.id == "memory")
+                            && !section.rows.iter().any(|row| &row.title == file)
+                        {
+                            this.overview.memory = Default::default();
+                        }
                         this.overview.cache.insert(key, (page, this.now()));
                     }
                     Err(_) if key.0.is_empty() => {
@@ -250,7 +263,7 @@ impl BotsView {
                 });
             }
             Tab::Job => items.push(Item::Job),
-            Tab::Memory if self.overview.loading_memory => items.push(Item::Note {
+            Tab::Memory if self.overview.memory.loading => items.push(Item::Note {
                 key: "memory-loading".into(),
                 words: "Loading memory…".into(),
                 busy: true,
@@ -282,7 +295,7 @@ impl BotsView {
                             }
                             for (i, row) in section.rows.iter().enumerate() {
                                 let last = i + 1 == section.rows.len();
-                                let open = !self.overview.memory_folded && matches!(row.action.as_deref(), Some("edit" | "open"));
+                                let open = !self.overview.memory.folded && matches!(row.action.as_deref(), Some("edit" | "open"));
                                 items.push(Item::MemoryFile { file: row.title.clone(), first: i == 0, last: last && !open, open });
                                 if open {
                                     items.push(Item::MemoryEditor { last });

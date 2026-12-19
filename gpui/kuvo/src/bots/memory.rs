@@ -47,7 +47,7 @@ impl BotsView {
     }
 
     pub(super) fn sync_memory(&mut self, cx: &mut Context<Self>) {
-        let key = (self.overview.tab == overview::Tab::Memory && !self.overview.loading_memory)
+        let key = (self.overview.tab == overview::Tab::Memory && !self.overview.memory.loading)
             .then(|| self.file_key())
             .flatten();
         self.memory_drafts
@@ -96,7 +96,7 @@ impl BotsView {
 
     pub(super) fn toggle_memory(&mut self, file: String, cx: &mut Context<Self>) {
         if self.file_key().is_some_and(|key| key.file == file) {
-            self.overview.memory_folded = !self.overview.memory_folded;
+            self.overview.memory.folded = !self.overview.memory.folded;
             self.rebuild(cx);
         } else {
             self.select_memory(file, cx);
@@ -112,9 +112,9 @@ impl BotsView {
         {
             return;
         }
-        self.overview.memory_folded = false;
-        self.overview.memory_file = Some(file);
-        self.overview.loading_memory = true;
+        self.overview.memory.folded = false;
+        self.overview.memory.file = Some(file);
+        self.overview.memory.loading = true;
         self.read_overview(cx);
         self.rebuild(cx);
     }
@@ -122,7 +122,7 @@ impl BotsView {
     pub(super) fn save_memory(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.file_key() else { return };
         let id = key.owner.1.clone();
-        if self.read_only() || self.overview.failed || self.overview.loading_memory || self.change_pending(&id) {
+        if self.read_only() || self.overview.failed || self.overview.memory.loading || self.change_pending(&id) {
             return;
         }
         let Some(draft) = self.memory_drafts.get_mut(&key) else {
@@ -165,7 +165,7 @@ impl BotsView {
                 } else {
                     this.memory_drafts.remove(&key);
                     if this.page_key().as_ref() == Some(&key.owner) {
-                        this.overview.loading_memory = true;
+                        this.overview.memory.loading = true;
                         this.read_overview(cx);
                     } else {
                         this.overview.cache.remove(&key.owner);
