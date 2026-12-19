@@ -4178,8 +4178,9 @@ async fn a_stop_ends_a_turn_waiting_for_its_held_database_at_once() {
     let stopping = std::time::Instant::now();
     answered(case.runs.interrupt(id.clone())).await.unwrap();
     turn_idle(&mut case.events, &id).await;
-    // (Its wait alone would have gone on for thirty seconds.)
-    assert!(stopping.elapsed() < Duration::from_secs(6), "{:?}", stopping.elapsed());
+    // (Its wait alone would have gone on for thirty seconds, and a try already under way for
+    // seconds more.)
+    assert!(stopping.elapsed() < Duration::from_secs(2), "{:?}", stopping.elapsed());
     assert_eq!(case.with(|script| script.stops), 1);
     // (What it said since couldn't be saved with its database held: what was saved stays.)
     drop(held);

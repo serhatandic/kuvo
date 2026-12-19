@@ -123,8 +123,8 @@ mod tests {
         store.write_messages(ID, vec![row(1, "completed"), row(2, "running"), row(3, "completed")]).await.unwrap();
         let first = store.rewrites(ID).unwrap();
         let batch = kuvo_store::sqlite::WalBatch::default();
-        store.write_turn_progress(ID, vec![row(1, "completed"), row(3, "error"), row(4, "running")], &batch).await.unwrap();
-        store.write_turn_progress(ID, vec![row(2, "completed"), row(4, "completed"), row(5, "running")], &batch).await.unwrap();
+        store.write_turn_progress(ID, vec![row(1, "completed"), row(3, "error"), row(4, "running")], &batch, std::time::Duration::from_secs(1)).await.unwrap();
+        store.write_turn_progress(ID, vec![row(2, "completed"), row(4, "completed"), row(5, "running")], &batch, std::time::Duration::from_secs(1)).await.unwrap();
         assert_eq!(store.rewrites(ID), Some(first));
 
         let mut last = first;
