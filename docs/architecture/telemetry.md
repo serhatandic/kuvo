@@ -119,8 +119,8 @@ Neither includes IDs, addresses or other details.
   when the update card shows Update Now, and `notification_acted` when a notification is clicked,
   its `kind` the word the box put in the notice (`data.analyticsKind`, from
   `classify::notification`), left out where none. When the app asks the system to show a
-  notification, it records `notification_sent` with `kind`, `result` (`shown`, or `failed` when
-  the system refuses it), `permission` (`allowed`, `denied`, `unavailable`, `unknown`) and
+  notification, it records `notification_sent` with `kind`, `result` (`shown` when accepted or
+  `failed` on failure, omitted without confirmation), `permission` (`allowed`, `denied`, `unavailable`, `unknown`) and
   `foreground` (whether Kuvo was in front).
 - **Inventory and notifications:** `daily_inventory` is sent by each computer for itself: `computers`
   counts the setup's computers, while `bots`, `wake_ups`, `agent_accounts` and `changed_settings`

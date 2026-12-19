@@ -773,10 +773,7 @@ pub mod desk {
         {
             let _ = sound;
             cx.show_system_notification(gpui::SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions: Vec::new() });
-            done(crate::notifications::Delivery {
-                permission: crate::notifications::Permission::Unavailable,
-                shown: true,
-            });
+            done(crate::notifications::Delivery::UNCONFIRMED);
         }
     }
 

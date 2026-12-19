@@ -185,7 +185,7 @@ fn a_notification_clicked_goes_through_the_box_with_its_kind_as_the_box_said_it(
     cx.run_until_parked();
     let got = events(&stand_in);
     assert_eq!(got.len(), 3);
-    assert!(got.contains(&json!({ "name": "notification_sent", "properties": { "kind": "turn_done", "result": "shown", "permission": "unavailable", "foreground": false } })), "{got:?}");
+    assert!(got.contains(&json!({ "name": "notification_sent", "properties": { "kind": "turn_done", "permission": "unavailable", "foreground": false } })), "{got:?}");
     assert_eq!(
         got.iter().filter(|event| event["name"] == "notification_acted").cloned().collect::<Vec<_>>(),
         vec![json!({ "name": "notification_acted", "properties": { "kind": "turn_done" } }), json!({ "name": "notification_acted", "properties": {} })],

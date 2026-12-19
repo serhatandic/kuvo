@@ -96,11 +96,11 @@ mod tests {
 /// framework stops a program that isn't one). It may wait on macOS: call it off the UI's thread.
 pub async fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
     if bundle_id().is_none() {
-        return Delivery { permission: Permission::Unavailable, shown: false };
+        return Delivery { permission: Permission::Unavailable, shown: Some(false) };
     }
     let current = permission(&UNUserNotificationCenter::currentNotificationCenter());
     let permission = match current {
-        Permission::Denied => return Delivery { permission: Permission::Denied, shown: false },
+        Permission::Denied => return Delivery { permission: Permission::Denied, shown: Some(false) },
         Permission::Unknown => {
             let permission = request(|answered| {
                 let center = UNUserNotificationCenter::currentNotificationCenter();
@@ -110,7 +110,7 @@ pub async fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
                 );
             }).await;
             if permission != Permission::Allowed {
-                return Delivery { permission, shown: false };
+                return Delivery { permission, shown: Some(false) };
             }
             permission
         }
@@ -129,7 +129,7 @@ pub async fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
     });
     let center = UNUserNotificationCenter::currentNotificationCenter();
     center.addNotificationRequest_withCompletionHandler(&request, Some(&answered));
-    let shown = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
+    let shown = rx.recv_timeout(Duration::from_secs(5)).ok();
     Delivery { permission, shown }
 }
 

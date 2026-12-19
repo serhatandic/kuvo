@@ -47,7 +47,13 @@ impl Permission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivery {
     pub permission: Permission,
-    pub shown: bool,
+    /// None when the system gives no receipt.
+    pub shown: Option<bool>,
+}
+
+impl Delivery {
+    /// GPUI hands the post to the platform without reporting its decision.
+    pub const UNCONFIRMED: Self = Self { permission: Permission::Unavailable, shown: None };
 }
 
 /// Told once the system answers a post.
@@ -84,7 +90,7 @@ impl Effects {
         Effects {
             post: Box::new(|post, done, cx| {
                 cx.show_system_notification(SystemNotification { tag: post.tag.into(), title: post.title.into(), body: post.body.into(), actions: Vec::new() });
-                done(Delivery { permission: Permission::Unavailable, shown: true });
+                done(Delivery::UNCONFIRMED);
             }),
             badge: Box::new(|_| {}),
             in_front: Box::new(|cx| cx.active_window().is_some()),
@@ -723,10 +729,12 @@ impl Notifier {
 
 fn sent_properties(kind: Option<&str>, delivery: Delivery, foreground: bool) -> serde_json::Value {
     let mut properties = serde_json::json!({
-        "result": if delivery.shown { "shown" } else { "failed" },
         "permission": delivery.permission.word(),
         "foreground": foreground,
     });
+    if let Some(shown) = delivery.shown {
+        properties["result"] = serde_json::json!(if shown { "shown" } else { "failed" });
+    }
     if let Some(kind) = kind {
         properties["kind"] = serde_json::json!(kind);
     }
@@ -850,19 +858,19 @@ mod tests {
     #[test]
     fn a_posted_notification_reports_delivery_permission_and_focus() {
         assert_eq!(
-            sent_properties(Some("turn_done"), Delivery { permission: Permission::Allowed, shown: true }, false),
+            sent_properties(Some("turn_done"), Delivery { permission: Permission::Allowed, shown: Some(true) }, false),
             json!({"kind": "turn_done", "result": "shown", "permission": "allowed", "foreground": false}),
         );
         assert_eq!(
-            sent_properties(None, Delivery { permission: Permission::Denied, shown: false }, true),
+            sent_properties(None, Delivery { permission: Permission::Denied, shown: Some(false) }, true),
             json!({"result": "failed", "permission": "denied", "foreground": true}),
         );
         assert_eq!(
-            sent_properties(Some("other"), Delivery { permission: Permission::Unknown, shown: false }, false),
+            sent_properties(Some("other"), Delivery { permission: Permission::Unknown, shown: Some(false) }, false),
             json!({"kind": "other", "result": "failed", "permission": "unknown", "foreground": false}),
         );
         assert_eq!(
-            sent_properties(None, Delivery { permission: Permission::Unavailable, shown: false }, false),
+            sent_properties(None, Delivery { permission: Permission::Unavailable, shown: Some(false) }, false),
             json!({"result": "failed", "permission": "unavailable", "foreground": false}),
         );
     }
