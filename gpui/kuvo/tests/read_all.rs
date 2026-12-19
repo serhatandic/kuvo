@@ -66,7 +66,7 @@ fn reads(stand_in: &StandIn) -> Vec<String> {
 }
 
 fn said(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
-    workspace.read_with(cx, |workspace, _| workspace.session_menu().action_error.clone())
+    workspace.read_with(cx, |workspace, _| workspace.session_menu().action_error.as_ref().map(|error| error.words.clone()))
 }
 
 #[gpui::test]
@@ -119,7 +119,10 @@ fn a_computer_that_didnt_do_it_is_said(cx: &mut TestAppContext) {
     assert_eq!(said(&workspace, cx).as_deref(), Some("devbox didn’t answer."));
     assert!(bounds(cx, "session-action-error").is_some());
 
-    click(cx, "dismiss-session-error");
+    devbox.set_down(false);
+    click(cx, "retry-session-error");
+    assert!(!devbox.is_unread("ses_invoices"));
+    assert_eq!(reads(&stand_in).len(), 1, "retry only the computer that failed");
     assert_eq!(said(&workspace, cx), None);
 }
 
@@ -131,6 +134,7 @@ fn a_computer_that_refuses_is_said_in_its_words(cx: &mut TestAppContext) {
     from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
     assert_eq!(reads(&devbox).len(), 1, "devbox was asked");
     assert!(!stand_in.is_unread("ses_signup") && devbox.is_unread("ses_invoices"));
+    assert!(bounds(cx, "retry-session-error").is_some());
     assert_eq!(said(&workspace, cx).as_deref(), Some("Its conversations can’t be read now. Try again in a moment."));
 }
 

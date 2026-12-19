@@ -98,6 +98,18 @@ impl ActivePopover {
     }
 }
 
+#[derive(Clone)]
+pub struct ActionError {
+    pub words: String,
+    pub(crate) failed_reads: Vec<crate::read_all::Asked>,
+}
+
+impl From<String> for ActionError {
+    fn from(words: String) -> Self {
+        Self { words, failed_reads: Vec::new() }
+    }
+}
+
 /// State owned by [`Workspace`] for session menus, hover buttons, and popovers.
 #[derive(Default)]
 pub struct SessionMenu {
@@ -107,7 +119,7 @@ pub struct SessionMenu {
     pub actions_epoch: u64,
     pub title_menu: PopoverMenuHandle,
     pub active_popover: Option<ActivePopover>,
-    pub action_error: Option<String>,
+    pub action_error: Option<ActionError>,
     /// A newer shortcut supersedes the lookup, never an action already sent.
     pub(crate) shortcut_read: Option<Task<()>>,
     pub action_tasks: Vec<Task<()>>,
@@ -195,10 +207,10 @@ impl SessionMenu {
                 self.active_popover = None;
             } else if was.map(|on| &on.id) != now.map(|on| &on.id) {
                 self.active_popover = None;
-                self.action_error = Some("This conversation changed computers. Try again.".into());
+                self.action_error = Some("This conversation changed computers. Try again.".to_owned().into());
             } else if let Some(on) = now.filter(|on| !on.manages()) {
                 self.active_popover = None;
-                self.action_error = Some(unavailable(on));
+                self.action_error = Some(unavailable(on).into());
             }
         }
         self.row_actions.retain(|id, _| {

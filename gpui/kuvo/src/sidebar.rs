@@ -405,14 +405,16 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                     )
                 })
                 .when_some(action_error, |d, error| {
-                    // What you asked of a session that didn't happen: it stays until you've seen
-                    // it, so its one action is Dismiss.
-                    d.child(
-                        div().px(space::S2).child(
-                            kuvo_ui::Notice::said("session-action-error", kuvo_ui::Tone::Error, error)
-                                .trailing(Button::new("dismiss-session-error", "Dismiss").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.clear_action_error(cx)))),
-                        ),
-                    )
+                    let actions = div().flex().items_center().gap(space::S1)
+                        .when(!error.failed_reads.is_empty(), |buttons| buttons.child(
+                            Button::new("retry-session-error", "Try Again").ghost().size(ButtonSize::Small)
+                                .on_click(cx.listener(move |this, _, _, cx| this.retry_read(error.failed_reads.clone(), cx))),
+                        ))
+                        .child(Button::new("dismiss-session-error", "Dismiss").ghost().size(ButtonSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_action_error(cx))));
+                    d.child(div().px(space::S2).child(
+                        kuvo_ui::Notice::said("session-action-error", kuvo_ui::Tone::Error, error.words).below(actions),
+                    ))
                 }),
         )
         .child(
