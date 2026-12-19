@@ -201,10 +201,13 @@ impl RenderOnce for Notice {
         let action_selector = SharedString::from(format!("{id}-action"));
         let listed = self.form == Form::Listed;
         let two_lines = self.detail.is_some() || self.at.is_some();
-        let slot = if listed { listed_slot() } else { px(16.) };
-        // (A listed row's icon box is one slot for every row, so each starts in one place, with
-        // one glyph size in it, a mark or an icon.)
-        let slot_h = if listed && !two_lines { TypeSize::Small.line_height() } else { slot };
+        // The slot spans both lines vertically. Its glyph starts at the same inset as the heading.
+        let slot = if listed { LISTED_GLYPH.pixels() } else { px(16.) };
+        let slot_h = match (listed, two_lines) {
+            (true, true) => listed_slot(),
+            (true, false) => TypeSize::Small.line_height(),
+            (false, _) => slot,
+        };
         let glyph_size = if listed { LISTED_GLYPH } else { IconSize::Nav };
         let glyph_selector = SharedString::from(format!("{id}-glyph"));
         let glyph = match (self.mark, self.leading) {
@@ -291,7 +294,7 @@ impl RenderOnce for Notice {
                 .debug_selector(move || root.to_string())
                 .w_full()
                 .min_w_0()
-                .px(space::S2)
+                .px(crate::popover::ROW_SIDE)
                 .py(px(7.))
                 .rounded(radius::NAV)
                 .hover(|d| d.bg(c.hover))
@@ -300,7 +303,7 @@ impl RenderOnce for Notice {
                 .gap(space::S2)
                 // What it's about beside both its lines, in one width for every row, so the words of
                 // each row start in one place.
-                .child(div().flex_none().w(slot).h(slot_h).flex().items_center().justify_center().child(icon))
+                .child(icon)
                 .child(
                     div()
                         .flex_1()

@@ -113,6 +113,9 @@ fn several_plans_show_the_rings_details_and_a_click_selects_another(cx: &mut Tes
     assert!(!shown(cx, "ledger-details-claude-$20") && !shown(cx, "card-claude-$20-line-five_hour"), "only its");
     assert!(!shown(cx, "ring-card-aside"), "nothing beside the name");
     assert_eq!(bounds(cx, "ledger-claude-$20").unwrap().size.height, px(32.), "one line");
+    let mark = bounds(cx, "ring-card-mark").unwrap();
+    assert_eq!(bounds(cx, "ledger-claude-Max-selected").unwrap().left(), mark.left());
+    assert_eq!(bounds(cx, "card-claude-Max-line-five_hour-name").unwrap().left(), mark.left());
     assert!(!shown(cx, "ring-card-resets"), "Claude has no reset to use");
 
     click(cx, "ledger-claude-$20");

@@ -42,7 +42,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Popovers, menus and dialogs
 
-- `PopoverCard`, `Raised::popover_surface`: the one raised surface for anything floating.
+- Use `PopoverCard` or `Raised::popover_content` for plain content and forms. For a menu or card of rows use `Raised::popover_surface`. It leaves `popover::CARD_INSET` (4 px) around the rows. Give headings and row contents `popover::ROW_SIDE` (8 px) on each side so they line up with plain content at 12 px. Use `NavRow::in_popover` for a navigation row. Keep any gap to a hover trigger outside the surface.
 - `Popover`, `anchor::place`: where a popover opens beside its trigger. `anchor::most_height` is the tallest one can be and stay inside the window: cap one whose list scrolls at it.
 - `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button; `ContextMenuArea` from a right-click.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.

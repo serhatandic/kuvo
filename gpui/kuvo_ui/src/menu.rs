@@ -567,7 +567,7 @@ impl Render for Menu {
             .flex()
             .flex_col()
             .w(self.width)
-            .popover_inset(crate::popover::Inset::Menu, cx)
+            .popover_surface(cx)
             // A long one (every time zone) scrolls inside itself, never off the window.
             .max_h(px(MOST_HEIGHT))
             .overflow_y_scroll()

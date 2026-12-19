@@ -38,10 +38,9 @@ impl ActivityCard {
     }
 }
 
-/// The most pictures Outputs' row holds: as many [`TILE`]s, [`space::S1_5`] apart, as fit the
-/// widest card ([`COLUMN_WIDTH`] less its padding: 286 px) …
+/// The most pictures Outputs' row holds at [`COLUMN_WIDTH`].
 const STRIP_IMAGES: usize = 4;
-/// … and as fit the smallest ([`COLUMN_SMALLEST`]: 194 px).
+/// Conservative first frame before the card has been measured at [`COLUMN_SMALLEST`].
 const STRIP_FITS_NARROWEST: usize = 2;
 /// The most pictures the Pictures section shows before how many more.
 const PICTURES_SHOWN: usize = 8;
@@ -1798,7 +1797,7 @@ impl ActivityCard {
                 .child(div().flex_1().min_w_0().truncate().child(name.to_owned())))
             // (The popover scrolls as one: the preview has no scroll of its own.)
             .child(kuvo_ui::Divider::popover())
-            .child(div().id("activity-preview-body").p(space::S2)
+            .child(div().id("activity-preview-body").px(ROW_SIDE).py(space::S2)
                 .child(match preview {
                     Preview::Text(text) => crate::panel::files::text_preview(name, text, text.lines().count(), cx),
                     Preview::CurrentFile(text) => div().flex().flex_col().gap(space::S2)
@@ -2043,8 +2042,6 @@ impl Render for ActivityCard {
             .flex_none()
             .max_h_full()
             .overflow_y_scroll()
-            .px(space::S1_5)
-            .py(space::S1)
             .popover_surface(cx)
             .text_ui(TypeSize::Small)
             .text_color(c.text)

@@ -622,7 +622,7 @@ impl RenderOnce for Button {
             button = button.w_full();
         }
         if self.start {
-            button = button.justify_start();
+            button = button.justify_start().px(crate::popover::bordered_row_side());
         }
         if let Some(fill) = look.fill {
             button = button.bg(fill);

@@ -2793,8 +2793,8 @@ impl Composer {
             .debug_selector(|| "mention-list".into())
             .track_scroll(&self.list_scroll)
             .overflow_y_scroll()
-            .max_h(px(30. * LIST_MOST as f32 + 8.))
-            .p(space::S1)
+            .max_h(px(30. * LIST_MOST as f32) + kuvo_ui::popover::CARD_INSET * 2.)
+            .p(kuvo_ui::popover::CARD_INSET)
             .children(rows);
         div()
             .absolute()
@@ -2802,7 +2802,7 @@ impl Composer {
             .left_0()
             .right_0()
             .mb(space::S2)
-            .popover_surface(cx)
+            .popover_shell(cx)
             .child(list)
             .into_any_element()
     }

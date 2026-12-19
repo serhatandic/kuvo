@@ -12,6 +12,7 @@
 //! app. The words are the box's (its card lines, notes and insights).
 
 use gpui::{AnyElement, App, AppContext as _, Context, IntoElement, ParentElement, Pixels, Render, Styled, Window, div, prelude::FluentBuilder as _, px};
+use kuvo_ui::popover::ROW_SIDE;
 use kuvo_ui::{
     ActiveTheme as _, ColumnAlign, Icon, IconName, IconSize, Raised as _, StyledType as _, TypeSize,
     theme::{radius, space},
@@ -36,8 +37,6 @@ pub struct UsageCards {
 
 // The card's measures, as the rail's card has them.
 const CARD_WIDTH: Pixels = px(340.);
-const INSET: Pixels = px(6.);
-const PAD: Pixels = space::S3;
 const ROW: Pixels = kuvo_ui::row::COLUMN_ROW;
 const BAR_WIDTH: Pixels = px(56.);
 const PERCENT_WIDTH: Pixels = px(40.);
@@ -258,13 +257,13 @@ fn ring(plan: &Plan, count: usize, cx: &App) -> AnyElement {
 }
 
 fn frame(content: impl IntoElement, cx: &App) -> AnyElement {
-    div().w(CARD_WIDTH).p(INSET).popover_surface(cx).child(content).into_any_element()
+    div().w(CARD_WIDTH).popover_surface(cx).child(content).into_any_element()
 }
 
 /// The head, as today: Claude, when it was read, ↻.
 fn head(cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
-    kuvo_ui::column_row()
+    kuvo_ui::column_row().px(ROW_SIDE)
         .gap(space::S2)
         .children(kuvo_ui::icon::Mark::of_service("claude").map(|mark| mark.in_tile(px(14.))))
         .child(div().flex_1().min_w_0().truncate().medium().text_color(c.text).child("Claude"))
@@ -347,7 +346,7 @@ fn foot_words(plan: &Plan, cx: &App) -> AnyElement {
 /// A window's row: its name, then its numbers.
 fn window_row(window: &Window_, indent: bool, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
-    kuvo_ui::column_row()
+    kuvo_ui::column_row().px(ROW_SIDE)
         .child(div().flex_1().min_w_0().when(indent, |d| d.pl(INDENT)).truncate().text_color(if window.tone == Tone::Held { c.text_muted } else { c.text }).child(window.name))
         .children(numbers(window, cx))
         .into_any_element()
@@ -378,7 +377,7 @@ fn select_card(state: &State, pin: Option<Draft>, cx: &App) -> AnyElement {
                 let color = if pinned { c.text } else { c.text_faint };
                 div().flex_none().size(px(20.)).rounded(radius::NAV).flex().items_center().justify_center().when(pinned || hovered, |d| d.child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(color)))
             });
-            kuvo_ui::column_row()
+            kuvo_ui::column_row().px(ROW_SIDE)
                 .when(hovered && !on, |d| d.bg(c.hover))
                 .when(on, |d| d.bg(c.selected))
                 .child(plan_name(plan, None, pinned && pin == Some(Draft::PinHeading), cx))
@@ -412,13 +411,13 @@ fn select_card(state: &State, pin: Option<Draft>, cx: &App) -> AnyElement {
 fn details(plan: &Plan, many: bool, plans: &[Plan], offer: Option<AnyElement>, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let body: Vec<AnyElement> = if plan.windows.is_empty() {
-        plan.note.map(|note| div().px(PAD).py(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()).into_iter().collect()
+        plan.note.map(|note| div().px(ROW_SIDE).py(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()).into_iter().collect()
     } else {
         plan.windows.iter().map(|window| window_row(window, false, cx)).collect()
     };
     let heading = div()
         .h(HEADING)
-        .px(PAD)
+        .px(ROW_SIDE)
         .flex()
         .items_end()
         .pb(px(2.))
@@ -428,7 +427,7 @@ fn details(plan: &Plan, many: bool, plans: &[Plan], offer: Option<AnyElement>, c
         .child(div().medium().child(plan.plan))
         .child(div().text_color(c.text_faint).child(format!("· {}", plan.who)))
         .children(offer.map(|offer| div().flex_1().flex().justify_end().mb(px(-4.)).mr(px(-6.)).child(offer)));
-    let foot = (!plan.foot.is_empty()).then(|| div().h(FOOT).px(PAD).flex().items_center().child(foot_words(plan, cx)));
+    let foot = (!plan.foot.is_empty()).then(|| div().h(FOOT).px(ROW_SIDE).flex().items_center().child(foot_words(plan, cx)));
     div()
         .when(many, |d| d.h(details_height(plans)))
         .flex()
@@ -452,15 +451,15 @@ fn scroll_card(state: &State, cx: &App) -> AnyElement {
     let mut rows: Vec<AnyElement> = Vec::new();
     for (ix, plan) in state.plans.iter().enumerate() {
         let open = ix == state.selected || state.also == Some(ix);
-        rows.push(kuvo_ui::column_row().child(plan_name(plan, Some(open), false, cx)).when(!open, |d| d.children(line_end(plan, cx))).into_any_element());
+        rows.push(kuvo_ui::column_row().px(ROW_SIDE).child(plan_name(plan, Some(open), false, cx)).when(!open, |d| d.children(line_end(plan, cx))).into_any_element());
         if open {
             if plan.windows.is_empty() {
-                rows.extend(plan.note.map(|note| div().py(space::S1_5).pl(PAD + INDENT).pr(PAD).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()));
+                rows.extend(plan.note.map(|note| div().py(space::S1_5).pl(ROW_SIDE + INDENT).pr(ROW_SIDE).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()));
             } else {
                 rows.extend(plan.windows.iter().map(|window| window_row(window, true, cx)));
             }
             if !plan.foot.is_empty() {
-                rows.push(div().h(FOOT).pl(PAD + INDENT).flex().items_center().child(foot_words(plan, cx)).into_any_element());
+                rows.push(div().h(FOOT).pl(ROW_SIDE + INDENT).flex().items_center().child(foot_words(plan, cx)).into_any_element());
             }
         }
     }

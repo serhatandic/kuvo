@@ -45,14 +45,14 @@ impl QueueView {
     pub(super) fn suggestions_menu(&self, suggestions: Vec<(u64, String)>, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let selected = self.suggestion_at.min(suggestions.len().saturating_sub(1));
-        div().mb(space::S2).popover_inset(kuvo_ui::Inset::Menu, cx)
+        div().mb(space::S2).popover_surface(cx)
             .children(suggestions.into_iter().enumerate().map(|(at, (number, title))| {
                 let on = at == selected;
                 let row_bg = on.then(|| colors.elevated.blend(colors.hover));
                 let number_color = row_bg.map_or(colors.text_muted, |bg| ensure_minimum_contrast(colors.text_muted, bg, APCA_MUTED));
                 let title_color = row_bg.map_or(colors.text, |bg| ensure_minimum_contrast(colors.text, bg, APCA_BODY));
                 div().id(("reference-choice", at)).debug_selector(move || format!("reference-choice-{number}"))
-                    .min_w_0().px(space::S2).py(space::S0_5).flex().items_center().gap(space::S2).rounded(radius::NAV)
+                    .min_w_0().px(kuvo_ui::popover::ROW_SIDE).py(space::S0_5).flex().items_center().gap(space::S2).rounded(radius::NAV)
                     .cursor_pointer().hover(|d| d.bg(colors.hover)).when(on, |d| d.bg(colors.hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.take_suggestion(number, cx)))
                     .child(div().flex_none().text_ui(TypeSize::Caption).text_color(number_color).child(format!("#{number}")))

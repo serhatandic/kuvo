@@ -121,7 +121,8 @@ fn the_card_is_the_sessions_with_its_folder_branch_model_and_where_it_stands(cx:
     assert!(bounds(cx, "session-card-ses_webhook").is_none(), "no card until the pointer is on the row");
     hover(cx, "ses_webhook");
     assert!(bounds(cx, "session-card-ses_webhook").is_some());
-    assert!(bounds(cx, "session-card-tile").is_some());
+    let tile = bounds(cx, "session-card-tile").unwrap();
+    assert_eq!(tile.left(), bounds(cx, "session-card-row-status").unwrap().left());
     assert!(bounds(cx, "session-card-panel").is_some());
     assert!(bounds(cx, "session-card-title-Flaky webhook retry test").is_some());
     assert!(bounds(cx, "session-card-subtitle-sam/api#315 · open").is_some());

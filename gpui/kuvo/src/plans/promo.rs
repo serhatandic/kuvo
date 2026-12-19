@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::areas::Computer;
+use kuvo_ui::popover::{CARD_WIDTH, ROW_SIDE};
 use kuvo_ui::{
-    ActiveTheme as _, IconName, IconSize, NavRow, PopoverCard, StatusDot, StyledType as _, TypeSize,
+    ActiveTheme as _, IconName, IconSize, NavRow, PopoverCard, Raised as _, StatusDot, StyledType as _, TypeSize,
     button::{Button, ButtonSize},
     small::spinner,
     theme::{radius, space},
@@ -159,7 +160,7 @@ pub fn rail_card(rail: &Rail, plans: Act, open: Rc<dyn Fn(&str, &mut Window, &mu
                     div().flex().items_center().gap(space::S1_5).child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(words)).child(lead)
                 });
                 let (open, key) = (open.clone(), each.key.clone());
-                let row = NavRow::new(SharedString::from(selector.clone()), each.name.clone()).icon(IconName::Cloud).on_click(move |_, window, cx| open(&key, window, cx));
+                let row = NavRow::new(SharedString::from(selector.clone()), each.name.clone()).in_popover().icon(IconName::Cloud).on_click(move |_, window, cx| open(&key, window, cx));
                 let row = match trailing {
                     Some(trailing) => row.trailing(trailing),
                     None => row,
@@ -167,19 +168,24 @@ pub fn rail_card(rail: &Rail, plans: Act, open: Rc<dyn Fn(&str, &mut Window, &mu
                 div().debug_selector(move || selector).child(row)
             });
             let add = plans.clone();
-            PopoverCard::new()
-                .width(px(280.))
+            div()
+                .debug_selector(|| "rail-kuvo-computers-frame".into())
+                .w(CARD_WIDTH)
+                .max_w_full()
+                .popover_surface(cx)
                 .child(
                     div()
                         .debug_selector(|| "rail-kuvo-computers-card".into())
                         .flex()
                         .flex_col()
                         .gap(space::S2)
-                        .child(div().px(space::S2).text_ui(TypeSize::Small).medium().text_color(c.text).child("Your computers from Kuvo"))
+                        .child(div().mx(ROW_SIDE).pt(ROW_SIDE)
+                            .debug_selector(|| "rail-kuvo-computers-title".into())
+                            .text_ui(TypeSize::Small).medium().text_color(c.text).child("Your computers from Kuvo"))
                         .child(div().flex().flex_col().children(rows))
                         .when(*more, |d| {
                             d.child(
-                                div().flex().flex_col().gap(space::S1).child(kuvo_ui::Divider::horizontal().inset()).child(
+                                div().flex().flex_col().gap(space::S1).child(kuvo_ui::Divider::horizontal().mx(ROW_SIDE)).child(
                                     Button::new("rail-kuvo-computers-add", "Add Another").ghost().size(ButtonSize::Row).icon(IconName::Plus).full_width().align_start().on_click(move |_, window, cx| add(window, cx)),
                                 ),
                             )

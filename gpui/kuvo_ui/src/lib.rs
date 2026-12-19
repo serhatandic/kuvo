@@ -49,7 +49,7 @@ mod titles;
 pub use dialog::{ConfirmDialog, InlineConfirm, Modal, ModalWidth};
 pub use dropdown::{Dropdown, DropdownStyle};
 pub use picker::{PickerItem, PickerList};
-pub use popover::{Inset, PopoverCard, Raised};
+pub use popover::{PopoverCard, Raised};
 pub use card::Card;
 pub use divider::Divider;
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};

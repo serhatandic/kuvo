@@ -64,10 +64,7 @@ pub fn back_card(words: String, version: String, bar: Option<gpui::Pixels>, cx: 
         .items_start()
         .justify_between()
         .gap(space::S2)
-        .pl(space::S4)
-        .pr(space::S2)
-        .py(space::S2)
-        .popover_surface(cx)
+        .popover_content(cx)
         .child(div().min_w_0().py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(words))
         .child(Button::icon_only("went-back-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
         .animate_in(if bar.is_some() { Direction::FromTop } else { Direction::FromBottom }, true);

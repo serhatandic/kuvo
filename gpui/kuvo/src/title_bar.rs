@@ -3,7 +3,7 @@
 //! after them; then the main view's title, and the side panel's button.
 //! Dragging it moves the window.
 
-use kuvo_ui::Raised as _;
+use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use kuvo_ui::motion::{MotionExt as _};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
@@ -288,7 +288,6 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             .w(px(396.))
             .max_h(px(420.))
             .overflow_y_scroll()
-            .p(space::S3)
             .popover_surface(cx)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
@@ -299,7 +298,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             .child(
                 div()
                     .h(px(24.))
-                    .px(space::S2)
+                    .px(ROW_SIDE)
                     .flex()
                     .items_center()
                     .gap(space::S1_5)
@@ -437,8 +436,7 @@ fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, trigg
         .flex()
         .flex_col()
         .gap(space::S2)
-        .p(space::S3)
-        .popover_surface(cx)
+        .popover_content(cx)
         .child(
             div()
                 .flex()
@@ -516,10 +514,10 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
                 .items_center()
                 .gap(space::S2)
                 .min_h(space::S8).py(space::S1)
-                .px(space::S3)
+                .px(ROW_SIDE)
                 .rounded(radius::NAV)
                 .text_ui(TypeSize::Small)
-                .child(div().w(px(14.)).flex_none().flex().justify_center().child(crate::fleet::checklist_mark(&row.key, line, cx)))
+                .child(div().w(IconSize::Nav.pixels()).flex_none().flex().justify_center().child(crate::fleet::checklist_mark(&row.key, line, cx)))
                 .children(unknown.map(|id| div().absolute().debug_selector(move || id)))
                 .child(div().flex_1().min_w_0().text_color(if off { c.text_muted } else { c.text }).child(row.name.clone()))
                 .child({
@@ -551,8 +549,8 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
                     .flex()
                     .items_start()
                     .gap(space::S2)
-                    .pl(space::S8)
-                    .pr(space::S3)
+                    .pl(ROW_SIDE + IconSize::Nav.pixels() + space::S2)
+                    .pr(ROW_SIDE)
                     .pb(space::S2)
                     .text_ui(TypeSize::Caption)
                     .text_color(c.text_muted)
@@ -564,7 +562,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
     }
     let picks = kuvo_box::update_menu::changes(&menu.target);
     let news = (!picks.is_empty()).then(|| {
-        div().debug_selector(|| "fleet-card-news".into()).flex_none().flex().flex_col().gap(space::S2).px(space::S3).py(space::S2)
+        div().debug_selector(|| "fleet-card-news".into()).flex_none().flex().flex_col().gap(space::S2).px(ROW_SIDE).py(space::S2)
             .text_ui(TypeSize::Small).text_color(c.text)
             .child(div().medium().child(format!("What’s new in {}", menu.target)))
             .children(picks.iter().map(|&(title, body)| div().flex().flex_col()
@@ -573,7 +571,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
     });
     let changes_first = news.is_some() && menu.heading.mark == kuvo_box::update_menu::Mark::Current && workspace.fleet().is_some_and(|summary| summary.shown == Some(true));
     let changelog = workspace.help().map(|help| help.links.changelog.clone());
-    let divider = || kuvo_ui::Divider::horizontal().strong().mx(space::S3).my(space::S1);
+    let divider = || kuvo_ui::Divider::popover().my(space::S1);
     let mut news = news;
     let middle = div().id("fleet-card-rows").min_h_0().max_h(space::S8 * 12.).overflow_y_scroll().flex().flex_col()
         .when(changes_first, |d| d.children(news.take()).child(divider()))
@@ -589,13 +587,11 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
         .max_h(viewport.height - space::S10 - space::S6)
         .flex()
         .flex_col()
-        .pt(space::S3)
-        .px(space::S1_5)
-        .pb(space::S1_5)
         .popover_surface(cx)
         .child(
             div()
-                .px(space::S3)
+                .pt(ROW_SIDE)
+                .px(ROW_SIDE)
                 .pb(space::S1_5)
                 .flex()
                 .flex_col()
@@ -605,7 +601,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
         )
         .child(divider())
         .child(middle)
-        .children(workspace.fleet_error().map(|error| div().px(space::S3).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
+        .children(workspace.fleet_error().map(|error| div().px(ROW_SIDE).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
         .child(divider())
         .child(quiet_row("fleet-card-open", IconName::Computer, "Open in Settings", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
         .children(changelog.map(|link| quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx))))

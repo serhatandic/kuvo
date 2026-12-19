@@ -258,7 +258,7 @@ impl UsageTrack {
             .child(name)
             .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().justify_end().gap(space::S1_5).children(right));
         div()
-            .px(space::S3)
+            .px(crate::popover::ROW_SIDE)
             .pt(space::S3)
             .flex()
             .flex_col()

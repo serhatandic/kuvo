@@ -184,7 +184,7 @@ impl Render for Sheet {
                 .flex_col()
                 .gap(space::S2)
                 .child(div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(*name))
-                .child(div().w(WAIT).p(px(6.)).popover_surface(cx).child(header.clone()))
+                .child(div().w(WAIT).popover_surface(cx).child(header.clone()))
         });
         div()
             .size_full()

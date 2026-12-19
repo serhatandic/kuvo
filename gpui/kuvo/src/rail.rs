@@ -4,7 +4,7 @@
 //!
 //! The rings are their own view ([`Rings`]): a limits update redraws only the rings.
 
-use kuvo_ui::Raised as _;
+use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use kuvo_ui::anchor::{Placement, Popover};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -1213,7 +1213,7 @@ fn more_beside(rest: Vec<AnyElement>, cx: &mut Context<Rings>) -> impl IntoEleme
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx)))
         .child({
             // (A ring's room each, like the rail: not a card's width.)
-            div().p(space::S1_5).popover_surface(cx).child(column)
+            div().popover_surface(cx).child(column)
         });
     Popover::new("more-rings-motion", Placement::beside().flush(), content)
 }
@@ -1548,7 +1548,7 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, cx:
     let key = account_key(account);
     let note = card.note.clone().map(|note| {
         let selector = format!("card-{key}-note");
-        div().debug_selector(move || selector).py(space::S1_5).px(LEDGER_PAD).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()
+        div().debug_selector(move || selector).py(space::S1_5).px(ROW_SIDE).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()
     });
     // (What the box offers to do about it, Sign In, at the right of a row of its own.)
     let action = card.action.as_ref().and_then(|action| action_button(&key, action)).map(|button| ledger_row().justify_end().child(button).into_any_element());
@@ -1557,7 +1557,7 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, cx:
         // the card's height.)
         let asking = state.confirming.as_deref() == Some(row.as_str());
         let both = vec![resets_footer(row.clone(), resets, now, state, false, cx), resets_footer(row, resets, now, state, true, cx)];
-        div().px(LEDGER_PAD).pt(space::S1_5).pb(space::S1).child(one_place(both, usize::from(asking))).into_any_element()
+        div().px(ROW_SIDE).pt(space::S1_5).pb(space::S1).child(one_place(both, usize::from(asking))).into_any_element()
     });
     note.into_iter().chain(action).chain(resets).collect()
 }
@@ -1664,11 +1664,8 @@ fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, 
 
 // MARK: The Ledger (#5283): a plan a row; each limit one kind of line (`limits::track`)
 
-/// The card's width and inset, and a row's height, padding and columns: the same everywhere (the
-/// widths and the height grow with the text size, `scaled`).
+/// The card and column widths and row height grow with the text size.
 const LEDGER_WIDTH: Pixels = px(340.);
-const LEDGER_INSET: Pixels = px(6.);
-const LEDGER_PAD: Pixels = space::S3;
 const ROW_HEIGHT: Pixels = kuvo_ui::row::COLUMN_ROW;
 /// How long a pin waiting for the main computer turns before it's read again as it stands.
 pub const PIN_WAIT: Duration = Duration::from_secs(30);
@@ -1689,12 +1686,12 @@ const GROUP_INDENT: Pixels = px(10.);
 
 /// A ring's card, framed as the rail's cards are, at the Ledger's width.
 fn ledger_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
-    div().w(sized(LEDGER_WIDTH)).p(LEDGER_INSET).popover_surface(cx).child(content)
+    div().w(sized(LEDGER_WIDTH)).popover_surface(cx).child(content)
 }
 
 /// A row of the Ledger: kuvo_ui's row with columns.
 fn ledger_row() -> gpui::Div {
-    kuvo_ui::column_row()
+    kuvo_ui::column_row().px(ROW_SIDE)
 }
 
 /// The card's head: the agent's mark and, over an agent's many accounts, its name; at its right,
@@ -1854,6 +1851,7 @@ fn account_row(account: &Account, card: &Card, selected: bool, pin: Option<Pin>,
     let pointed = pin.as_ref().is_some_and(|pin| pin.pointed) && !selected;
     let pin = pin.map(|pin| pin_slot(pin, &key, group.clone(), cx));
     kuvo_ui::selectable_column_row(SharedString::from(format!("ledger-row-{row}")), selected, cx)
+        .px(ROW_SIDE)
         .when(pointed, |d| d.bg(c.hover))
         .group(group)
         .debug_selector(move || selector)
@@ -1932,7 +1930,7 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
     let heading = div()
         .debug_selector(move || heading_selector)
         .h(sized(DETAILS_HEADING))
-        .px(LEDGER_PAD)
+        .px(ROW_SIDE)
         .pb(px(2.))
         .flex()
         .items_end()
@@ -1959,7 +1957,7 @@ fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx:
 
 fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
     let c = cx.theme().colors.clone();
-    updating.map(|words| div().debug_selector(|| "ring-card-updating".into()).flex_none().px(LEDGER_PAD).py(space::S1_5).flex().items_start().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(div().pt(px(1.)).child(spinner("ring-card-updating-spinner", IconSize::Nav, c.text_faint))).child(div().flex_1().min_w_0().child(words)).into_any_element())
+    updating.map(|words| div().debug_selector(|| "ring-card-updating".into()).flex_none().px(ROW_SIDE).py(space::S1_5).flex().items_start().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child(div().pt(px(1.)).child(spinner("ring-card-updating-spinner", IconSize::Nav, c.text_faint))).child(div().flex_1().min_w_0().child(words)).into_any_element())
 }
 
 /// One account's card: its head, then its windows, open; its note and resets under them. Its
@@ -2047,7 +2045,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                         .children(rows),
                 ),
         )
-        .child(div().flex_none().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong().mx(LEDGER_PAD)))
+        .child(div().flex_none().mt(space::S1).child(kuvo_ui::Divider::popover()))
         .child(div().debug_selector(|| "ledger-details".into()).flex().flex_col().min_h_0().pb(space::S1).child(one_place(details, selected)))
         .children(state.controls.failure.clone().map(|why| kuvo_ui::Notice::said("usage-cap-failure", kuvo_ui::Tone::Error, why)))
         .children(updating_line(updating, cx))

@@ -55,6 +55,7 @@ pub struct NavRow {
     hovered: bool,
     inert: bool,
     tight_end: bool,
+    popover: bool,
 }
 
 impl NavRow {
@@ -79,6 +80,7 @@ impl NavRow {
             hovered: false,
             inert: false,
             tight_end: false,
+            popover: false,
         }
     }
 
@@ -111,6 +113,12 @@ impl NavRow {
     /// Less room after its end, for buttons that bring their own (a row's hover actions).
     pub fn tight_end(mut self, tight: bool) -> Self {
         self.tight_end = tight;
+        self
+    }
+
+    /// Align the leading mark with headings inside a popover.
+    pub fn in_popover(mut self) -> Self {
+        self.popover = true;
         self
     }
 
@@ -228,6 +236,8 @@ impl RenderOnce for NavRow {
         );
         let group: SharedString = format!("row-{:?}", self.id).into();
 
+        let side = if self.popover { crate::popover::bordered_row_side() } else { space::S2 };
+        let mark = self.popover.then(|| format!("{}-mark", self.id));
         let mut row = div()
             .id(self.id)
             .group(group.clone())
@@ -239,8 +249,8 @@ impl RenderOnce for NavRow {
             .gap(space::S2)
             .when(self.detail.is_none(), |r| r.h(NAV_ROW_HEIGHT))
             .when(self.detail.is_some(), |r| r.items_start().py(space::S1_5))
-            .pl(space::S2 + space::S4 * self.indent as f32)
-            .pr(if self.tight_end { space::S1 } else { space::S2 })
+            .pl(side + space::S4 * self.indent as f32)
+            .pr(if self.tight_end { space::S1 } else { side })
             .rounded(radius::NAV)
             .border_1()
             .border_color(gpui::transparent_black())
@@ -322,7 +332,9 @@ impl RenderOnce for NavRow {
         // every label in a list starts at the same place.
         let two_lines = self.detail.is_some();
         let leading = leading.map(|l| {
-            div().flex().flex_none().justify_center().items_center().min_w(IconSize::Nav.pixels()).when(two_lines, |d| d.pt(px(5.))).child(l)
+            div().flex().flex_none().justify_center().items_center().min_w(IconSize::Nav.pixels())
+                .when_some(mark, |d, id| d.debug_selector(move || id))
+                .when(two_lines, |d| d.pt(px(5.))).child(l)
         });
         let words = match self.detail {
             None => div().flex_1().min_w_0().truncate().child(self.label),

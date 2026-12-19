@@ -3,7 +3,7 @@
 
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, ConfirmDialog, Dropdown, Icon, IconName, IconSize, InlineConfirm, Inset, Modal, ModalWidth, PopoverCard, Raised as _,
+    ActiveTheme, Button, ButtonSize, ConfirmDialog, Dropdown, Icon, IconName, IconSize, InlineConfirm, Modal, ModalWidth, PopoverCard, Raised as _,
     StyledType, TypeSize,
     menu::{Swatch, swatch_drawn},
     small::{Avatar, Checkbox},
@@ -65,7 +65,7 @@ fn popovers(cx: &App) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(space::S2)
-        .popover_inset(Inset::Form, cx)
+        .popover_content(cx)
         .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Rename Session"))
         .child(
             div()
@@ -92,7 +92,7 @@ fn popovers(cx: &App) -> impl IntoElement {
     let row = |icon: IconName, words: &'static str, on: bool| {
         div()
             .h(px(30.))
-            .px(space::S2)
+            .px(kuvo_ui::popover::ROW_SIDE)
             .flex()
             .items_center()
             .gap(space::S2)
@@ -107,7 +107,7 @@ fn popovers(cx: &App) -> impl IntoElement {
         .w(px(220.))
         .flex()
         .flex_col()
-        .popover_inset(Inset::Menu, cx)
+        .popover_surface(cx)
         .child(row(IconName::Compose, "Rename", true))
         .child(row(IconName::Pin, "Pin to Top", false))
         .child(row(IconName::Trash, "Delete Session", false));

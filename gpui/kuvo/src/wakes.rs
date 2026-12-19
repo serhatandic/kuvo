@@ -1,7 +1,7 @@
 //! Bot wake-up chips and their schedule popover. Timing, notes and active wake turns come from
 //! the bot's computer, and so do their times, in its words.
 
-use kuvo_ui::Raised as _;
+use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use gpui::{
     AnyElement, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement,
@@ -209,7 +209,6 @@ impl WakeSchedule {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let pad_x = if self.embedded { space::S2 } else { space::S3 };
         let words = format!("{key}-words");
         div()
             .id(gpui::SharedString::from(key.clone()))
@@ -218,7 +217,7 @@ impl WakeSchedule {
             .flex_none()
             .items_start()
             .gap(space::S2)
-            .px(pad_x)
+            .px(ROW_SIDE)
             .py(space::S1_5)
             .rounded(radius::NAV)
             .hover(move |s| s.bg(c.hover))
@@ -283,10 +282,9 @@ impl WakeSchedule {
         cx: &App,
     ) -> AnyElement {
         let c = &cx.theme().colors;
-        let pad_x = if self.embedded { space::S2 } else { space::S3 };
         div()
             .debug_selector(move || selector.into())
-            .px(pad_x)
+            .px(ROW_SIDE)
             .pt(px(2.))
             .pb(px(2.))
             .flex()
@@ -397,15 +395,14 @@ impl Render for WakeSchedule {
         } else if self.cancel_failed {
             Some(CouldntLoad::new("wake-schedule-note", "Couldn’t cancel this entry.").then("Check the schedule and try again.").dense().into_any_element())
         } else if self.busy {
-            Some(LoadingLabel::new("wake-schedule-note", "Canceling…").compact().into_any_element())
+            Some(LoadingLabel::new("wake-schedule-note", "Canceling…").dense().into_any_element())
         } else if empty && self.schedule.is_some() {
             Some(Empty::new("wake-schedule-note", "No wake-ups or watches scheduled.").dense().into_any_element())
         } else if empty {
-            Some(LoadingLabel::new("wake-schedule-note", "Loading wake-ups…").compact().into_any_element())
+            Some(LoadingLabel::new("wake-schedule-note", "Loading wake-ups…").dense().into_any_element())
         } else {
             None
         };
-        let pad_x = if self.embedded { space::S2 } else { space::S3 };
         let confirmation = self.confirm.as_ref().map(|(_, watch, summary)| {
             let (question, button) = if *watch {
                 ("Remove this watch?", "Remove watch")
@@ -413,7 +410,7 @@ impl Render for WakeSchedule {
                 ("Cancel this wake-up?", "Cancel wake-up")
             };
             let ask = div()
-                .px(pad_x)
+                .px(ROW_SIDE)
                 .py(space::S2)
                 .flex()
                 .flex_col()
@@ -446,7 +443,7 @@ impl Render for WakeSchedule {
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         ),
                 );
-            div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(pad_x)).child(ask)
+            div().flex().flex_col().child(kuvo_ui::Divider::popover()).child(ask)
         });
         div()
             .id("wake-schedule")
@@ -464,7 +461,7 @@ impl Render for WakeSchedule {
                     .popover_surface(cx)
                     .child(
                         div()
-                            .px(space::S3)
+                            .px(ROW_SIDE)
                             .py(space::S2)
                             .text_ui(TypeSize::Small)
                             .medium()
@@ -472,8 +469,7 @@ impl Render for WakeSchedule {
                             .child("Wake-ups & Watches"),
                     )
             })
-            // (A dense line keeps its own inset: only what's past it here.)
-            .children(note.map(|note| div().px(pad_x - space::S2).child(note)))
+            .children(note)
             .when(!empty, |d| {
                 d.child(
                     div()
@@ -506,7 +502,7 @@ impl Render for WakeSchedule {
                                     .flex_col()
                                     .gap(px(2.))
                                     // (A line between them and the wake-ups over them.)
-                                    .when(has_wakes, |d| d.child(kuvo_ui::Divider::horizontal().strong().mx(pad_x).mb(space::S1)))
+                                    .when(has_wakes, |d| d.child(kuvo_ui::Divider::popover().mb(space::S1)))
                                     .child(self.subgroup_header(
                                         "wake-group-watches",
                                         "Watches",
@@ -521,7 +517,7 @@ impl Render for WakeSchedule {
             })
             .when(hidden > 0, |d| {
                 d.child(
-                    div().debug_selector(|| "wake-show-all".into()).px(pad_x).pt(space::S1).child(
+                    div().debug_selector(|| "wake-show-all".into()).px(ROW_SIDE).pt(space::S1).child(
                         Button::new("wake-show-all", format!("Show All {}", wakes_count + watches_count))
                             .ghost()
                             .quiet()
