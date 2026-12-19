@@ -45,6 +45,7 @@ impl Owner {
                 if let Some(peer) = self.host(from) {
                     let tip = epoch != Some(setup.position.epoch)
                         || value.get("wantsTip") == Some(&Value::Bool(true));
+                    self.note_marketplace_reader(peer.key, value);
                     self.publish_to(peer.clone(), tip, self.link.marketplace_peer_sequence(value)).await?;
                     if value["skillFiles"] != true {
                         self.publish_inline(&peer, value).await?;

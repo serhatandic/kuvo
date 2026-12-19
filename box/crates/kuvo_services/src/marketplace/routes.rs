@@ -1003,6 +1003,16 @@ impl MarketplaceService {
             && self.installations.setup_state().and_then(|s| s.value)
                 .is_some_and(|value| kuvo_setup::marketplace_data::needs_large_skills(&value))
         {
+            // Older clients confirm their list before showing a local sign-in.
+            // A matching revision needs no skill bytes. Ask the main to verify
+            // it under its lease and never forward a newer, incompatible list.
+            if act.method == "GET" && act.item == "installation-snapshot"
+                && let Some(sequence) = act.body["sequence"].as_u64()
+                && self.installations.setup_state().is_some_and(|s| s.sequence == sequence)
+                && matches!(self.installations.snapshot(Some(sequence)).await, Ok(Value::Null))
+            {
+                return (200, Value::Null);
+            }
             return no(409, "This computer needs a newer Kuvo Code to sync larger skills. Try again after it updates.");
         }
         if act.method == "GET" && act.item == "installation-snapshot" {
