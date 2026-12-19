@@ -1,7 +1,7 @@
 //! The app's authenticated live browser view. Only the named view commands
 //! are accepted here; the DevTools pipe isn't a client interface.
 use super::{
-    Browser, Living, Page, PanelTab, preview_target_folder,
+    Browser, Living, PanelTab, preview_target_folder,
     prompts::{self, Prompts},
 };
 use crate::vault::Resident;
@@ -104,7 +104,17 @@ pub(super) struct Capture {
     stop: CancellationToken,
 }
 impl View {
-    fn restart(&mut self, live: &Arc<Living>) {
+    // Fit the relay's single-message limit. Compress the JPEG before
+    // sacrificing display pixels, without changing the page's viewport.
+    fn smaller_frames(&mut self, live: &Arc<Living>) {
+        if self.key.quality > 20 {
+            self.key.quality = self.key.quality.saturating_sub(15).max(20);
+        } else if self.key.scale > 100 {
+            self.key.scale = (self.key.scale * 80 / 100).max(100);
+        } else {
+            self.key.width = (self.key.width * 4 / 5).max(100);
+            self.key.height = (self.key.height * 4 / 5).max(100);
+        }
         self.class = live.class(&self.key);
         self.pictures = self.class.latest.clone();
     }
@@ -120,78 +130,58 @@ struct Picture {
 fn finite(value: &Value, default: f64, min: f64, max: f64) -> f64 {
     value.as_f64().unwrap_or(default).clamp(min, max)
 }
+pub(super) enum Resize {
+    Viewer,
+    StartAction { accept_dialog: bool },
+    EndAction,
+}
+
 impl Living {
-    async fn resize(&self, p: &Page, by: &str) -> io::Result<()> {
+    // Serialize the action boundaries with Chrome's resize calls. A viewer can
+    // update its request during an action, but the page stays put until it ends.
+    pub(super) async fn resize(&self, target: &str, change: Resize) -> io::Result<()> {
         let _gate = self.resize_gate.lock().await;
-        let tabs = self.tabs.lock().await;
-        let size = if by == "viewer" {
-            if tabs.working.contains_key(&p.target) {
-                return Ok(());
+        let mut tabs = self.tabs.lock().await;
+        match change {
+            Resize::StartAction { accept_dialog } => {
+                tabs.working.insert(target.to_owned(), accept_dialog);
             }
-            // Chrome has one viewport per page. Other viewers fit that
-            // viewport into their own frame using capture's clip scale.
-            let Some(viewer) = tabs
-                .viewer_sizes
-                .values()
-                .filter(|v| v.target == p.target)
-                .max_by_key(|v| (v.local, v.used))
-            else {
-                return Ok(());
-            };
-            viewer.size
-        } else {
-            Size::default()
+            Resize::EndAction => {
+                tabs.working.remove(target);
+            }
+            Resize::Viewer if tabs.working.contains_key(target) => return Ok(()),
+            Resize::Viewer => {}
+        }
+        // Chrome has one viewport per page. Other viewers fit that viewport
+        // into their own frames. An unwatched page needs sizing only on use.
+        let viewer = tabs
+            .viewer_sizes
+            .values()
+            .filter(|v| v.target == target)
+            .max_by_key(|v| (v.local, v.used));
+        let (size, by) = match viewer {
+            Some(viewer) => (viewer.size, "viewer"),
+            None if matches!(change, Resize::StartAction { .. }) => (Size::default(), "agent"),
+            None => return Ok(()),
         };
-        if tabs.sizes.get(&p.target) == Some(&size) {
+        if tabs.sizes.get(target) == Some(&size) {
             return Ok(());
         }
+        let Some(session) = tabs.attached.get(target).cloned() else {
+            return Ok(()); // The action or viewer closed the tab.
+        };
         drop(tabs);
-        self.pipe.set_viewport(&p.session, size).await?;
+        self.pipe.set_viewport(&session, size).await?;
         self.pipe
             .call(
                 "Emulation.setPageScaleFactor",
                 json!({"pageScaleFactor":size.zoom}),
-                Some(&p.session),
+                Some(&session),
             )
             .await?;
-        self.tabs.lock().await.sizes.insert(p.target.clone(), size);
-        self.tell("Kuvo.viewport",json!({"targetId":p.target,"width":size.width,"height":size.height,"scale":size.scale,"zoom":size.zoom,"by":by}));
+        self.tabs.lock().await.sizes.insert(target.to_owned(), size);
+        self.tell("Kuvo.viewport",json!({"targetId":target,"width":size.width,"height":size.height,"scale":size.scale,"zoom":size.zoom,"by":by}));
         Ok(())
-    }
-    pub(super) async fn agent_size(&self, p: &Page) {
-        let _ = self.resize(p, "agent").await;
-    }
-    pub(super) async fn restore_after_idle(self: &Arc<Self>, target: &str) {
-        let mut tabs = self.tabs.lock().await;
-        if let Some(old) = tabs.restores.remove(target) {
-            old.cancel();
-        }
-        if !tabs.viewer_sizes.values().any(|v| v.target == target) {
-            return;
-        }
-        let token = self.pipe.stopping().child_token();
-        tabs.restores.insert(target.to_owned(), token.clone());
-        drop(tabs);
-        let weak = Arc::downgrade(self);
-        let target = target.to_owned();
-        tokio::spawn(async move {
-            tokio::select! {
-                ()=token.cancelled()=>return,
-                ()=tokio::time::sleep(Duration::from_secs(5))=>{},
-            }
-            let Some(live) = weak.upgrade() else {
-                return;
-            };
-            if token.is_cancelled() {
-                return;
-            }
-            if let Ok(page) = live.attach(&target).await
-                && !token.is_cancelled()
-            {
-                let _ = live.resize(&page, "viewer").await;
-                live.dirty(&target);
-            }
-        });
     }
     pub(super) fn dirty(&self, _target: &str) {
         self.changed.notify_waiters();
@@ -433,10 +423,7 @@ async fn serve(
             }=>{
                 let (Some(viewing),Some(picture))=(view.as_mut(),picture) else {continue};
                 if relay && picture.jpeg.len()>59000 {
-                    if viewing.key.scale>100 { viewing.key.scale=(viewing.key.scale*80/100).max(100); }
-                    else if viewing.key.quality>20 { viewing.key.quality=viewing.key.quality.saturating_sub(10).max(20); }
-                    else { viewing.key.width=(viewing.key.width*4/5).max(100); viewing.key.height=(viewing.key.height*4/5).max(100); }
-                    viewing.restart(live);
+                    viewing.smaller_frames(live);
                     continue;
                 }
                 frame_id+=1;
@@ -488,7 +475,7 @@ impl Drop for Viewer {
             drop(tabs);
             live.tell("Kuvo.viewers", json!({"count":count}));
             if let Some(target) = released_view {
-                live.restore_after_idle(&target).await;
+                let _ = live.resize(&target, Resize::Viewer).await;
             }
             // Retain the user's hold across a brief disconnect, as with the panel waking from sleep.
             if held.is_empty() {
@@ -834,12 +821,7 @@ async fn command(
                 view.inflight.remove(&id);
                 if name == "Kuvo.frameDropped" {
                     if !local && text(&params["reason"]) == "oversize" {
-                        if view.key.scale > 100 {
-                            view.key.scale = (view.key.scale * 80 / 100).max(100);
-                        } else {
-                            view.key.quality = view.key.quality.saturating_sub(10).max(20);
-                        }
-                        view.restart(live);
+                        view.smaller_frames(live);
                     }
                     view.pictures.mark_changed();
                 }
@@ -856,7 +838,7 @@ async fn command(
                 *view = None;
                 let old = live.tabs.lock().await.viewer_sizes.remove(connection);
                 if let Some(old) = old {
-                    live.restore_after_idle(&old.target).await;
+                    let _ = live.resize(&old.target, Resize::Viewer).await;
                 }
                 return Ok(json!({}));
             };
@@ -870,17 +852,15 @@ async fn command(
             live.tabs.lock().await.seen.insert(target.to_owned());
             let width = finite(&params["width"], 1280., 100., 3840.).round() as u32;
             let height = finite(&params["height"], 800., 100., 2160.).round() as u32;
-            let mut scale = finite(&params["scale"], 1., 1., 2.);
-            let mut quality = finite(&params["quality"], 75., 20., 90.).round() as u32;
-            if local {
-                // Stay within the desktop decoder's 7680 × 4320 limit.
-                let limit = (7680. / width as f64).min(4320. / height as f64).min(4.);
-                scale = finite(&params["scale"], 1., 1., limit);
-                quality = 88;
-            } else if width <= 600 {
-                scale = 1.;
-                quality = quality.min(50);
-            }
+            // Start at display scale even for a narrow remote pane. Stay
+            // within the desktop decoder's 7680 × 4320 limit.
+            let limit = (7680. / width as f64).min(4320. / height as f64).min(4.);
+            let scale = finite(&params["scale"], 1., 1., limit);
+            let quality = if local {
+                88
+            } else {
+                finite(&params["quality"], 75., 20., 90.).round() as u32
+            };
             let zoom = finite(&params["zoom"], 1., 0.25, 5.);
             let size = Size {
                 width,
@@ -900,9 +880,9 @@ async fn command(
             if let Some(old) = old
                 && old.target != target
             {
-                live.restore_after_idle(&old.target).await;
+                let _ = live.resize(&old.target, Resize::Viewer).await;
             }
-            live.resize(&p, "viewer").await?;
+            live.resize(&p.target, Resize::Viewer).await?;
             let actual = live.tabs.lock().await.sizes.get(target).copied();
             if let Some(actual) = actual.filter(|s| *s != size) {
                 socket.send(encode(event("Kuvo.viewport",json!({"targetId":target,"width":actual.width,"height":actual.height,"scale":actual.scale,"zoom":actual.zoom})))).await.map_err(|_| bad("The browser view closed."))?;
@@ -1071,7 +1051,7 @@ async fn command(
             if let Some(viewer) = live.tabs.lock().await.viewer_sizes.get_mut(connection) {
                 viewer.used = Instant::now();
             }
-            let _ = live.resize(&p, "viewer").await;
+            let _ = live.resize(&p.target, Resize::Viewer).await;
             let kind = text(&params["kind"]);
             let method = match kind {
                 "mouse" | "wheel" => "Input.dispatchMouseEvent",

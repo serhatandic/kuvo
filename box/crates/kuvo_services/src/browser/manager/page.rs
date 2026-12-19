@@ -3,6 +3,7 @@
 use super::{
     Browser, Living, Page, Target,
     access::{self, Access},
+    view::Resize,
 };
 use crate::browser::tools::{ToolServer, text};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -282,13 +283,12 @@ impl Drop for Context<'_> {
             let target = self.p.target.clone();
             tokio::spawn(async move {
                 guard.close().await;
-                live.tabs.lock().await.working.remove(&target);
+                let _ = live.resize(&target, Resize::EndAction).await;
                 live.tell(
                     "Kuvo.status",
                     json!({"working":false,"pages":[],"workers":[]}),
                 );
                 live.publish().await;
-                live.restore_after_idle(&target).await;
                 drop(permit);
             });
         }
@@ -322,14 +322,10 @@ impl<'a> Context<'a> {
     async fn engage(&mut self) -> io::Result<()> {
         self.guard = Some(Guard::new(self.live.clone(), &self.p, self.rights.clone()));
         self.guard.as_ref().expect("file guard").enable().await?;
-        let mut tabs = self.live.tabs.lock().await;
-        if let Some(restore) = tabs.restores.remove(&self.p.target) {
-            restore.cancel();
-        }
-        tabs.working
-            .insert(self.p.target.clone(), self.accept_dialog);
-        drop(tabs);
-        self.live.agent_size(&self.p).await;
+        let change = Resize::StartAction {
+            accept_dialog: self.accept_dialog,
+        };
+        self.live.resize(&self.p.target, change).await?;
         self.live.tell("Kuvo.status",json!({"working":true,"pages":[self.p.target],"workers":[{"targetId":self.p.target,"session":self.caller}]}));
         self.live.publish().await;
         Ok(())
@@ -338,8 +334,8 @@ impl<'a> Context<'a> {
         if let Some(guard) = self.guard.as_mut() {
             guard.close().await;
         }
+        let _ = self.live.resize(&self.p.target, Resize::EndAction).await;
         self.guard.take();
-        self.live.tabs.lock().await.working.remove(&self.p.target);
         // The step may have changed the page's title with no navigation.
         self.live.learn_title(&self.p.target).await;
         self.live.tell(
@@ -348,7 +344,6 @@ impl<'a> Context<'a> {
         );
         self.live.publish().await;
         self.live.dirty(&self.p.target);
-        self.live.restore_after_idle(&self.p.target).await;
     }
     /// Lets the page settle after a step in it. A page the step closed (a sign-in window's last
     /// button) leaves the agent on the tab it goes on in, as its next step would.
