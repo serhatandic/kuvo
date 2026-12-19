@@ -1119,6 +1119,8 @@ const SCREENS: &[Screen] = &[
     // What people see first, on a 1440×900 window: everything without scrolling.
     Screen { slug: "p1-paused-plans-1440", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-paused-plans-signed-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_paused_waitlisted) },
+    // A grant's size on sale beside two not on sale yet, the licence not on sale either.
+    Screen { slug: "p1-paused-plans-granted", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-card-none", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_card) },
     Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
@@ -6342,6 +6344,7 @@ fn main() -> anyhow::Result<()> {
                     slug if slug.starts_with("c4-buy-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
+                    "p1-paused-plans-granted" => Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) },
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
