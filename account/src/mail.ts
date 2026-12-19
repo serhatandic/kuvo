@@ -7,6 +7,8 @@ import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
 export interface Mail {
   to: string;
   subject: string;
+  replyTo?: string;
+  idempotencyKey?: string;
   text: string;
   /** The same message for mail apps that show HTML; `text` is always there too. */
   html?: string;
@@ -258,8 +260,9 @@ export class ResendMailer implements Mailer {
   async send(mail: Mail): Promise<void> {
     const response = await fetch(this.#endpoint, {
       method: "POST",
-      headers: { authorization: `Bearer ${this.#apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ from: this.#from, to: [mail.to], subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers }),
+      headers: { authorization: `Bearer ${this.#apiKey}`, "content-type": "application/json",
+        ...(mail.idempotencyKey ? { "Idempotency-Key": mail.idempotencyKey } : {}) },
+      body: JSON.stringify({ from: this.#from, to: [mail.to], reply_to: mail.replyTo, subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw new Error(`Resend refused the mail: ${response.status} ${(await response.text()).slice(0, 200)}`);

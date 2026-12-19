@@ -22,6 +22,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
+import { acceptFeedback, retryFeedback } from "./feedback.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
 import {
   answerToken,
@@ -243,6 +244,11 @@ export function createService(deps: Deps): Service {
       try { granted = grantedPlans(deps, c.signedIn()); } catch (error) { if (!(error instanceof ApiError)) throw error; }
     }
     return json(availability(deps, granted));
+  });
+
+  route("POST", "/v1/feedback", async (c) => {
+    await acceptFeedback(deps, await c.body(), c.ip(), c.header("kuvo-feedback-install"), c.header("idempotency-key"));
+    return json({ accepted: true }, 202);
   });
 
   route("POST", "/v1/signin/start", async (c) => {
@@ -583,6 +589,7 @@ export function createService(deps: Deps): Service {
       pruneAnswerTokens(deps);
       pruneSignIn(deps);
       pruneSpikeData(deps);
+      await retryFeedback(deps);
     },
   };
 }

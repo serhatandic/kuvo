@@ -66,6 +66,7 @@ one only turns rentals (or that provider) off, with one line in the log ([below]
 | `ADMIN_KEY` | The admin API's bearer key. At least 32 characters |
 | `PUBLIC_BASE_URL` | Where the service is reached (`https://api.kuvo.run`); links in mail use it |
 | `ADMIN_EMAIL` | Gets alerts. Optional |
+| `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
 | `MAILER`, `MAIL_FROM`, `RESEND_API_KEY` | `console` (local: prints mail) or `resend`; the sender, e.g. `Kuvo <no-reply@mail.kuvo.run>` |
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
 | `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers |
@@ -96,6 +97,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | Route | Who | What |
 |---|---|---|
 | `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
+| `POST /feedback` | anyone | `{message, replyEmail?, environment?: {version, os}}` with `Idempotency-Key` and `Kuvo-Feedback-Install` (a random 32-digit lowercase hex token specific to feedback). 202 once accepted, including mail queued for retry. |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
 | `POST /signin/holder` | anyone | `{setupId}` returns only the holder hint or null. The hint is base64url SHA-256 of the setup ID followed by the raw computer key. |
@@ -141,6 +143,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Sessions don't expire** (`src/sessions.ts`): a desktop app stays signed in until the person
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
+- **Feedback** (`src/feedback.ts`) accepts 10–5,000 characters after trimming, one optional reply address and optional version and OS. Every 15 minutes allow 5 submissions per installation and 20 per IP. The mailer uses a fixed sender and recipient. SQLite holds content only until mail acceptance or the final failure. A minute job retries failures after 1, 5, 30 and 120 minutes with the same provider key. It logs one generic line on exhaustion. Backups exclude pending mail. Only an opaque duplicate receipt survives for up to a day, with no content or contact information.
 - **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
   waitlist joins and 30 answers to its questions per IP, and 5 licence checkouts per account, every 15 minutes; one inbox gets at
   most 10 codes a day, from however many IPs; nginx has its own per-route limits in front.

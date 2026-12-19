@@ -42,8 +42,13 @@ export function backup(options: BackupOptions): string {
     } finally {
       db.close();
     }
-    const copy = new DatabaseSync(plain, { readOnly: true });
+    const copy = new DatabaseSync(plain);
     try {
+      // Pending private mail lives only on the serving computer, never in a backup.
+      // A restore must not re-send it. Older databases predate the outbox.
+      if (copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feedback'").get()) {
+        copy.exec("PRAGMA secure_delete=ON; DELETE FROM feedback; DELETE FROM feedback_receipts;");
+      }
       const check = copy.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
       if (check.integrity_check !== "ok") throw new Error(`the copy failed its integrity check: ${check.integrity_check}`);
     } finally {
