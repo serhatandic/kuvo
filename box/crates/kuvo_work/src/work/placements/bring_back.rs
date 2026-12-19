@@ -114,18 +114,19 @@ fn failure(code: BringCode, message: impl Into<String>) -> BringFailure {
 }
 
 impl Placements {
-    fn brings(&self) -> Kept {
-        std::fs::read(file(&self.home)).ok()
-            .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
-            .filter(|kept| kept.format_version == 1)
-            .unwrap_or_default()
+    fn brings(&self) -> Option<Kept> {
+        match std::fs::read(file(&self.home)) {
+            Ok(bytes) => serde_json::from_slice::<Kept>(&bytes).ok().filter(|kept| kept.format_version == 1),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Kept::default()),
+            Err(_) => None,
+        }
     }
 
     /// Changes the bring-back `id` (or adds `record` where there's none of its computer and
     /// folder), keeps it and tells the computer it's of. Serialised with the placements.
     fn keep_bring(&self, record: Record) {
         let Ok(_guard) = self.kept.lock() else { return };
-        let mut kept = self.brings();
+        let Some(mut kept) = self.brings() else { return };
         kept.bring_backs.retain(|each| each.back.id != record.back.id && !(each.computer == record.computer && each.directory == record.directory));
         kept.bring_backs.push(record);
         let extra = kept.bring_backs.len().saturating_sub(MOST_KEPT);
@@ -138,7 +139,7 @@ impl Placements {
 
     pub fn bring_back_record(&self, id: &str) -> Option<Record> {
         let _guard = self.kept.lock().ok()?;
-        self.brings().bring_backs.into_iter().find(|each| each.back.id == id)
+        self.brings()?.bring_backs.into_iter().find(|each| each.back.id == id)
     }
 
     /// The names a bring-back's words use here: the computer it's on, and this one.
@@ -167,7 +168,8 @@ impl Placements {
         let here = view.roster.here.ok_or((503, "This computer is still starting: try again in a moment.".to_owned()))?;
         let key = decode_exact::<32>(computer).filter(|key| *key != here && view.roster.member(key).is_some())
             .ok_or((404, "There's no such computer in this setup.".to_owned()))?;
-        let under_way = self.brings().bring_backs.into_iter()
+        let kept = self.brings().ok_or_else(|| (409, "Kuvo Code can’t read the history of changes brought back here. Check for an update.".to_owned()))?;
+        let under_way = kept.bring_backs.into_iter()
             .find(|each| each.computer == computer && each.directory == directory && matches!(each.back.state, BringState::Fetching | BringState::Applying));
         if let Some(record) = under_way.filter(|each| self.running.lock().is_ok_and(|running| running.contains_key(&each.back.id))) {
             return Ok(record);
@@ -427,6 +429,17 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_bring_back_history_survives_a_local_update() {
+        let home = tempfile::tempdir().unwrap();
+        let here = Placements::new(home.path(), super::super::WorkSettings::new(home.path(), &home.path().join("account"), false));
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        let newer = r#"{"formatVersion":2,"newer":[1,2]}"#;
+        std::fs::write(file(home.path()), newer).unwrap();
+        here.keep_bring(fresh_record("computer", "/project", "bb_test".into()));
+        assert_eq!(std::fs::read_to_string(file(home.path())).unwrap(), newer);
+    }
 
     #[test]
     fn a_branch_is_named_for_the_computer_and_the_project() {

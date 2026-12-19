@@ -600,6 +600,9 @@ impl Placements {
 
     async fn ask_facts(&self, placement: &Placement) -> Asked {
         let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(&placement.from)) else { return Asked::Unanswered };
+        // The relay can accept mail for an away computer. It won't answer until it's
+        // back, so use the same reachability rule as the loop that resumes this placement.
+        if !link.reachable(&key) { return Asked::Unanswered; }
         match link.ask(key, json!({"facts": {"directory": placement.source}}), FACTS_WITHIN).await {
             Ok(answer) => match serde_json::from_value::<Option<Facts>>(answer.get("facts").cloned().unwrap_or(Value::Null)) {
                 Ok(Some(facts)) => Asked::Facts(facts),
@@ -1506,8 +1509,30 @@ impl kuvo_engine::ProjectPlaces for Placements {
         })?;
         let folder = self.reserve(&placement.id)
             .ok_or_else(|| refusal(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't make the project's folder here."))?;
-        let ready = self.get(&placement.id).is_some_and(|p| !p.holds());
-        Ok(kuvo_engine::Placed { id: placement.id, folder, ready })
+        Ok(kuvo_engine::Placed { id: placement.id, folder })
+    }
+
+    fn ready_for_worktree<'a>(&'a self, placed: &'a kuvo_engine::Placed) -> futures_util::future::BoxFuture<'a, Result<(), kuvo_server::Refusal>> {
+        Box::pin(async move {
+            let mut changed = self.changed();
+            let ready = async {
+                while let Some(p) = self.get(&placed.id) {
+                    if !p.state.busy() {
+                        return p.state == State::Ready && p.placed.is_some()
+                            && p.directory.as_deref().map(Path::new) == Some(placed.folder.as_path());
+                    }
+                    if changed.changed().await.is_err() { break; }
+                }
+                false
+            };
+            // Keep a long copy running independently. Never create a session after answering
+            // that its worktree couldn't be started.
+            if matches!(tokio::time::timeout(FACTS_WITHIN, ready).await, Ok(true)) {
+                return Ok(());
+            }
+            Err(kuvo_server::Refusal::new(http::StatusCode::CONFLICT,
+                "The project isn’t ready here. Start the session again once the project is ready."))
+        })
     }
 
     fn hold(&self, id: &str, session: &str) {

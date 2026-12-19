@@ -15,8 +15,6 @@ pub struct Placed {
     pub id: String,
     /// The folder it's in here: made, and empty while it's on its way.
     pub folder: PathBuf,
-    /// It's here, up to date as far as it could be brought.
-    pub ready: bool,
 }
 
 /// What puts projects here from your other computers (the box's work).
@@ -24,6 +22,8 @@ pub trait ProjectPlaces: Send + Sync {
     /// `project` (`{from, source, remote?}`) put here, or the one asked for already, brought up to
     /// date where nothing of its own here would be lost.
     fn place(&self, project: &Value) -> Result<Placed, Refusal>;
+    /// A worktree needs the actual checkout before the session can be created.
+    fn ready_for_worktree<'a>(&'a self, placed: &'a Placed) -> futures_util::future::BoxFuture<'a, Result<(), Refusal>>;
     /// `session` works in placement `id`: what's sent to it waits until that's ready.
     fn hold(&self, id: &str, session: &str);
     /// Whether what's sent to `session` waits for its project now.

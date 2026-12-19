@@ -293,7 +293,7 @@ async fn create_as(
         wanted => wanted,
     };
 
-    let projects = disk::read::<Projects>(&engine.home.join("box/projects.json"))
+    let mut projects = disk::read::<Projects>(&engine.home.join("box/projects.json"))
         .await
         .ok()
         .flatten()
@@ -315,18 +315,36 @@ async fn create_as(
     });
     let placed = match elsewhere {
         Some(_) if side.is_some() || flag("chat") => return Err(bad("A side chat or a chat has no project.")),
-        Some(project) => Some(
-            engine.project_places()
-                .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."))?
-                .place(project)?,
-        ),
+        Some(project) => {
+            if flag("worktree") && string("folder").is_some() {
+                return Err(bad("Choose the project from your other computer or a folder here."));
+            }
+            let places = engine.project_places()
+                .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."))?;
+            let placed = places.place(project)?;
+            if flag("worktree") {
+                places.ready_for_worktree(&placed).await?;
+                // The first copy registers this project after we read the list above. Use
+                // its own record, never an enclosing project that also contains the folder.
+                if !placed.folder.join(".git").exists() {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "That folder isn't in a git repository."));
+                }
+                projects = move_projects(engine).await?;
+            }
+            Some(placed)
+        }
         None => None,
     };
     let chats = engine.home.join("chats");
     if flag("chat") && string("folder").is_some() {
         return Err(bad("A chat has no folder: leave out chat to use a folder."));
     }
-    let mut named = None;
+    let mut named = if let Some(placed) = placed.as_ref().filter(|_| flag("worktree")) {
+        Some(projects.iter().find(|project| !project.removed && project.directory == placed.folder)
+            .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "The project is no longer here. Choose it again."))?)
+    } else {
+        None
+    };
     let mut folder = if let Some(main) = &side {
         PathBuf::from(main.directory())
     } else if flag("chat") {
@@ -532,12 +550,11 @@ async fn create_as(
         .unwrap_or_default();
     let skills = named_skills(&engine.home, given.get("skills"), provider, name).map_err(bad)?;
 
-    // (A project still on its way here has no worktree yet: the session works in its folder.)
-    let created_tree = if flag("worktree") && side.is_none() && placed.as_ref().is_none_or(|placed| placed.ready) {
+    let created_tree = if flag("worktree") && side.is_none() {
         let under = under
             .as_ref()
             .ok_or_else(|| bad("A chat has no worktree: give a project."))?;
-        if named.is_some() && &folder != under {
+        if named.is_some() && placed.is_none() && &folder != under {
             return Err(bad(
                 "Give a folder or worktree: true, not both: a new worktree is made from the project.",
             ));

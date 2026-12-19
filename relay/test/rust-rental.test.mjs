@@ -920,7 +920,11 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     // The Mac goes away: the project can't come yet, and the session starts anyway.
     await main.stop();
     await until(async()=>(await guest.ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===mainKey&&row.reach==='away'),'the sandbox saw the Mac away',60000,300);
-    const started=await guest.ask('POST','kuvo/sessions',{project:{from:mainKey,source:made.folder},model:{providerID:'grok-cli',id:'acp-test'},worktree:true});
+    const start={project:{from:mainKey,source:made.folder},model:{providerID:'grok-cli',id:'acp-test'}};
+    const pending=await guest.ask('POST','kuvo/sessions',{...start,worktree:true});
+    assert.equal(pending.status,409,pending.text);
+    assert.equal(pending.json.info,undefined);
+    const started=await guest.ask('POST','kuvo/sessions',start);
     assert.equal(started.status,200,started.text);
     const id=started.json.info?.id??started.json.id;
     assert.ok(id,started.text);
@@ -960,6 +964,20 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     await until(()=>heard()===1,'the first message reached the agent',60000,200);
     await new Promise(resolve=>setTimeout(resolve,3000));
     assert.equal(heard(),1,'exactly once');
+
+    // The same request can now use an actual worktree. Its edits stay out of both projects.
+    const isolated=await guest.ask('POST','kuvo/sessions',{...start,worktree:true});
+    assert.equal(isolated.status,200,isolated.text);
+    const tree=isolated.json.worktree;
+    assert.ok(tree?.folder,isolated.text);
+    assert.equal(isolated.json.info.location.directory,tree.folder);
+    assert.equal(tree.project,ready.directory);
+    assert.notEqual(tree.folder,ready.directory);
+    assert.equal(run(tree.folder,'rev-parse','HEAD'),run(ready.directory,'rev-parse','HEAD'));
+    write(path.join(tree.folder,'README.md'),'isolated edit\n');
+    for(const folder of [ready.directory,made.folder]){
+      assert.equal(fs.readFileSync(path.join(folder,'README.md'),'utf8'),'app, not committed\n');
+    }
   } finally { await pair.cleanup(); }
 });
 
