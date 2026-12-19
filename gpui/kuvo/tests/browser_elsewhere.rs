@@ -160,6 +160,12 @@ fn one_browser_panel_keeps_both_pages_and_closes_only_the_selected_target(app: &
     let first_address = navigate(cx, "First page");
     let first = target(cx).unwrap();
     click(cx, "browser-overview-button".into());
+    cx.simulate_resize(size(px(600.), px(1000.)));
+    cx.run_until_parked();
+    click(cx, "browser-new-tab".into());
+    until(cx, "a fresh browser tab", Duration::from_secs(30), |cx| {
+        target(cx).is_some_and(|id| id != first) && cx.debug_bounds("browser-overview").is_none()
+    });
     let second_address = navigate(cx, "Second page");
     let second = target(cx).unwrap();
     assert_ne!(first, second);

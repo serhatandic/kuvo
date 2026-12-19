@@ -23,6 +23,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `TextInput`: a text field in its frame; `TextField` is the editor inside it.
 - `SearchField`: a field that searches, with its glass and clear button.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
+- `tabs::tab_preview` frames a browser tab preview or the action to open another tab.
 
 ## Rows and lists
 

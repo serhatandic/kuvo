@@ -963,16 +963,8 @@ impl BrowserView {
             if tabs.creating.is_some() {
                 return;
             }
-            if tabs.visible
-                && let Some(connection) = &self.connection
-            {
-                let tab = kuvo_box::ids::browser_tab();
-                if let Ok(id) = connection.ask(&Command::NewPanelTab {
-                    panel: String::new(),
-                    tab: tab.clone(),
-                }) {
-                    tabs.creating = Some(overview::Creating { request: id, tab, preview: None });
-                }
+            if tabs.visible {
+                self.create_tab();
                 return;
             }
         }
@@ -1458,7 +1450,10 @@ impl Render for BrowserView {
             }
             BrowserState::Open => {
                 let refused = self.refused.clone();
-                let body = if self.showing_tabs() {
+                let body = if self.overview.as_ref().is_some_and(|tabs| tabs.creating.is_some()) {
+                    // Keep the field usable while the new page is on its way.
+                    div().flex_1().into_any_element()
+                } else if self.showing_tabs() {
                     self.overview_body(cx).into_any_element()
                 } else if self.pages.pages.is_empty() {
                     div()
