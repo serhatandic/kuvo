@@ -68,7 +68,6 @@ impl Quoting {
             .flex()
             .items_center()
             .gap(space::S1)
-            .p(space::S1)
             .popover_surface(cx)
             // (A press here is the card's: it neither starts a selection nor takes the keyboard.)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
@@ -103,8 +102,7 @@ impl Quoting {
             .id("quote-reply-card")
             .debug_selector(|| "quote-reply-card".into())
             .occlude()
-            .p(space::S3)
-            .popover_surface(cx)
+            .popover_content(cx)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(move |_, _, cx| {
                 let written = composer.read(cx).reply_field().is_some_and(|field| !field.read(cx).text().trim().is_empty()) || !composer.read(cx).reply_attached().is_empty();

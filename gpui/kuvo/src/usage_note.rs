@@ -82,11 +82,7 @@ where
         .flex()
         .flex_col()
         .gap(space::S1_5)
-        .pl(space::S4)
-        .pr(space::S2)
-        .pt(space::S2)
-        .pb(space::S3)
-        .popover_surface(cx)
+        .popover_content(cx)
         .when(hovered, |d| d.border_color(c.border_strong))
         .child(
             div()
@@ -97,15 +93,13 @@ where
                 .child(div().pt(space::S1).text_ui(TypeSize::Body).medium().text_color(c.text).child(words.title.clone()))
                 .child(Button::icon_only("usage-note-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(move |_, window, cx| close(window, cx))),
         )
-        .child(div().pr(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.words.clone()))
+        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words.words.clone()))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .pt(space::S1)
-                // (The card's right edge is the close's; the row keeps the left's margin.)
-                .pr(space::S2)
                 .child(div().children(more))
                 .child(div().flex().items_center().gap(space::S3).child(off).children(keep_on)),
         )

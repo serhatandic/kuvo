@@ -14,7 +14,7 @@
 //! and only the rows in sight are drawn (`uniform_list`), so it opens at once and scrolls through
 //! hundreds; what's typed is matched off the UI thread, and a newer search drops the one before it.
 
-use kuvo_ui::Raised as _;
+use kuvo_ui::{Raised as _, popover};
 use std::{
     ops::Range,
     rc::Rc,
@@ -914,7 +914,7 @@ impl ModelPicker {
         let words = catalog_state_words(rail.name.as_ref(), &state);
         Some(
             div()
-                .px(space::S3)
+                .px(popover::content_side())
                 .pt(space::S2)
                 .child(kuvo_ui::Notice::said("model-catalog-state", kuvo_ui::Tone::Warning, words))
                 .into_any_element(),
@@ -1720,8 +1720,8 @@ impl ModelPicker {
         let switch_icon = switch_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
         Some(
             div()
-                .px(space::S1)
-                .pt(space::S1)
+                .px(popover::CARD_INSET)
+                .pt(popover::CARD_INSET)
                 .child(
                     div()
                         .id("model-account-switch")
@@ -1730,8 +1730,7 @@ impl ModelPicker {
                         .items_center()
                         .gap(space::S1_5)
                         .h(scaled(px(34.)))
-                        .pl(space::S3)
-                        .pr(space::S2)
+                        .px(popover::bordered_row_side())
                         .rounded(radius::NAV)
                         .border_1()
                         .border_color(if open { c.accent } else { c.border })
@@ -1817,7 +1816,7 @@ impl ModelPicker {
         }
         if rows.is_empty() {
             let words = if entry.is_some() { "This model has no reasoning levels." } else { "Pick a model to choose how hard it thinks." };
-            rows.push(div().px(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element());
+            rows.push(div().px(popover::ROW_SIDE).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element());
         }
         Some(
             div()
@@ -1836,14 +1835,14 @@ impl ModelPicker {
                             .w_full()
                             .items_center()
                             .gap(space::S2)
-                            .px(space::S3)
+                            .px(popover::content_side())
                             .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("Reasoning"))
                             .child(div().flex_1())
                             .children(entry.map(|entry| div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(entry.name))),
                         false,
                     ),
                 )
-                .child(div().id("model-efforts").flex().flex_col().p(space::S1).px(space::S1_5).overflow_y_scroll().children(rows))
+                .child(div().id("model-efforts").flex().flex_col().p(popover::CARD_INSET).overflow_y_scroll().children(rows))
                 .into_any_element(),
         )
     }
@@ -1932,8 +1931,7 @@ impl ModelPicker {
                 .flex()
                 .flex_col()
                 .gap(space::S2)
-                .p(space::S3)
-                .popover_surface(cx)
+                .popover_content(cx)
                 .occlude()
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Permissions"))
                 .child(kuvo_ui::Segmented::new("model-permissions").full_width().segments(modes.into_iter().map(|approval| {
@@ -2048,7 +2046,7 @@ impl Render for ModelPicker {
                 .track_scroll(&self.scroll)
                 .w_full()
                 .h(height)
-                .p(space::S1)
+                .p(popover::CARD_INSET)
                 .into_any_element()
         };
         let searching = !self.query.trim().is_empty();
@@ -2057,7 +2055,7 @@ impl Render for ModelPicker {
         let heading = match self.shown {
             Shown::Rail(ix) if !searching && rows > 0 => self.catalog.rails.get(ix).and_then(|rail| rail.group.as_ref()).map(|group| {
                 let selector = format!("model-heading-{}", group.heading);
-                div().debug_selector(move || selector).px(space::S3).pt(space::S2)
+                div().debug_selector(move || selector).px(popover::content_side()).pt(space::S2)
                     .text_ui(TypeSize::Caption).text_color(c.text_muted).truncate().child(group.heading.clone())
             }),
             _ => None,
@@ -2075,16 +2073,16 @@ impl Render for ModelPicker {
                     Some((label, on_action)) => notice.action(label, move |_, window, cx| on_action(window, cx)),
                     None => notice,
                 };
-                div().px(space::S3).pt(space::S2).child(notice)
+                div().px(popover::content_side()).pt(space::S2).child(notice)
             }))
             .children(self.catalog_state_notice())
             .children(heading)
             .children(self.account_switch(cx))
             .children(signed_out)
             .child(div().relative().child(list).children(self.account_list(cx)))
-            .children(self.problem.clone().map(|problem| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
+            .children(self.problem.clone().map(|problem| div().px(popover::content_side()).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
             .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| {
-                div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(space::S3)).child(div().px(space::S3).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
+                div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(popover::content_side())).child(div().px(popover::content_side()).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
             }));
         let reasoning = self.reasoning_column(cx);
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
@@ -2134,7 +2132,7 @@ impl Render for ModelPicker {
             .flex()
             .flex_col()
             .w(px(width))
-            .popover_surface(cx)
+            .popover_shell(cx)
             .overflow_hidden()
             .child(div().flex().child(self.rail(cx)).child(middle).children(reasoning))
             .children(bar)

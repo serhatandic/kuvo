@@ -255,7 +255,7 @@ impl UsageTrack {
             .children(show_reset.then_some("·"))
             .child(percent);
         div()
-            .px(space::S3)
+            .px(crate::popover::ROW_SIDE)
             .pt(space::S3)
             .flex()
             .flex_col()

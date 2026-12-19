@@ -27,7 +27,7 @@ use crate::{
     group::Empty,
     icon::{Icon, IconName},
     path::EndKept,
-    popover::Raised as _,
+    popover::{CARD_INSET, ROW_SIDE, Raised as _},
     small::LoadingLabel,
     state::CouldntLoad,
     theme::{APCA_BODY, APCA_FAINT, ActiveTheme, StyledType, TypeSize, ensure_minimum_contrast, radius, scaled, space},
@@ -254,7 +254,7 @@ impl RenderOnce for PickerItem {
             .items_center()
             .gap(space::S2)
             .map(|d| if two_lines { d.min_h(scaled(PICKER_ROW)).py(space::S1) } else { d.h(scaled(PICKER_ROW)) })
-            .px(space::S2)
+            .px(ROW_SIDE)
             .rounded(radius::NAV)
             .overflow_hidden()
             .text_ui(TypeSize::Small)
@@ -278,7 +278,7 @@ impl RenderOnce for PickerItem {
             .children(item.number.map(|n| div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).child(n.to_string())))
             .children(item.trailing.into_iter().map(|trailing| div().flex_none().flex().items_center().child(trailing)));
         match item.header {
-            Some(header) => div().flex().flex_none().w_full().flex_col().child(div().px(space::S2).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
+            Some(header) => div().flex().flex_none().w_full().flex_col().child(div().px(ROW_SIDE).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
             None => row.into_any_element(),
         }
     }
@@ -416,7 +416,7 @@ impl RenderOnce for PickerList {
         let state: Option<AnyElement> = match self.shown {
             Shown::Items => None,
             Shown::Empty(words) => Some(Empty::new(SharedString::from(format!("{id}-empty")), words).dense().into_any_element()),
-            Shown::Loading(words) => Some(div().p(space::S2).child(LoadingLabel::new(SharedString::from(format!("{id}-loading")), words).compact()).into_any_element()),
+            Shown::Loading(words) => Some(div().px(ROW_SIDE).py(space::S2).child(LoadingLabel::new(SharedString::from(format!("{id}-loading")), words).compact()).into_any_element()),
             Shown::Failed(why) => Some(CouldntLoad::new(SharedString::from(format!("{id}-failed")), why).dense().into_any_element()),
         };
         let list_id = SharedString::from(format!("{id}-rows"));
@@ -424,7 +424,7 @@ impl RenderOnce for PickerList {
         self.base
             .flex()
             .flex_col()
-            .when(!inline, |d| d.occlude().popover_surface(cx))
+            .when(!inline, |d| d.occlude().popover_shell(cx))
             .when(inline, |d| d.gap(space::S2))
             .children(self.search)
             .child(
@@ -439,7 +439,7 @@ impl RenderOnce for PickerList {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .when(!inline, |d| d.p(space::S1))
+                            .when(!inline, |d| d.p(CARD_INSET))
                             .children(rows)
                             .children(state),
                     )
@@ -450,7 +450,7 @@ impl RenderOnce for PickerList {
                         d.child(if inline { fade } else { fade.corners(radius::POPOVER) })
                     }),
             )
-            .children(self.footer.into_iter().map(|footer| div().when(!inline, |d| d.px(space::S3).pb(space::S1)).child(footer)))
+            .children(self.footer.into_iter().map(|footer| div().when(!inline, |d| d.px(crate::popover::content_side()).pb(CARD_INSET)).child(footer)))
     }
 }
 

@@ -1054,6 +1054,7 @@ fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut Tes
     // agent's mark (Claude Code, Codex) or the info icon (the limit) alike.
     for (icon, id) in icons.iter().zip(["ntc_claude", "ntc_codex", "ntc_limit"]) {
         let glyph = bounds(cx, &format!("notice-{id}-glyph")).expect("its glyph");
+        assert_eq!(glyph.left(), heading.left(), "{id}'s mark starts with the heading");
         assert!((icon.size.height - kuvo_ui::notice::listed_slot()).abs() <= px(1.), "{id}'s slot is as tall as its two lines");
         assert!((glyph.size.height - kuvo_ui::notice::LISTED_GLYPH.pixels()).abs() <= px(1.), "{id}'s glyph is the one size: {:?}", glyph.size);
         assert!((glyph.center() - icon.center()).x.abs() <= px(1.) && (glyph.center() - icon.center()).y.abs() <= px(1.), "{id}'s glyph is centred in its slot");

@@ -616,8 +616,7 @@ impl Render for RenamePopover {
             .flex()
             .flex_col()
             .gap(space::S2)
-            .p(space::S3)
-            .popover_surface(cx)
+            .popover_content(cx)
             .child(kuvo_ui::TextInput::new(&self.field).selector("rename-field-box").invalid(has_error))
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("rename-error", kuvo_ui::Tone::Error, error.clone())))
             .child(
@@ -796,8 +795,7 @@ impl Render for ConfirmDeletePopover {
             .flex()
             .flex_col()
             .gap(space::S2)
-            .p(space::S3)
-            .popover_surface(cx)
+            .popover_content(cx)
             .child(
                 div()
                     .debug_selector(|| "delete-confirm-title".into())

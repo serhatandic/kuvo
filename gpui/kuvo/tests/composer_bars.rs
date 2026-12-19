@@ -1003,6 +1003,8 @@ fn activity_dividers_follow_both_edges_of_the_context_bar(cx: &mut TestAppContex
         let line = bounds(cx, selector).unwrap();
         assert_eq!((line.left(), line.size.width), (bar.left(), bar.size.width), "{selector}");
     }
+    let frame = bounds(cx, "conversation-activity-popover").unwrap();
+    assert_eq!(bar.left() - frame.left(), px(1.) + kuvo_ui::popover::content_side());
 }
 
 /// Activity says how full the conversation's context is, in its box's numbers: used of the model's

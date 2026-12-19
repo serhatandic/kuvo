@@ -924,6 +924,14 @@ fn the_rails_cloud_card_stays_on_the_way_to_your_computers(cx: &mut TestAppConte
     onto_the_card(cx, "rail-kuvo-computers-add", "Add Another");
     off_both(cx, "Add Another");
     let row = onto_the_card(cx, "rail-kuvo-rented-key_sb_ci-runner", "a rented one");
+    // The row's hover fill should reach as close to the edge as a menu entry.
+    let frame = bounds(cx, "rail-kuvo-computers-frame").unwrap();
+    let title = bounds(cx, "rail-kuvo-computers-title").unwrap();
+    let edge = px(1.) + kuvo_ui::popover::CARD_INSET;
+    assert_eq!(row.left() - frame.left(), edge, "a rented computer gets just one frame inset");
+    assert_eq!(frame.right() - row.right(), edge);
+    assert_eq!(title.left() - row.left(), kuvo_ui::popover::ROW_SIDE);
+    assert_eq!(title.left(), bounds(cx, "rail-kuvo-rented-key_sb_ci-runner-mark").unwrap().left());
     cx.simulate_click(row.center(), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));

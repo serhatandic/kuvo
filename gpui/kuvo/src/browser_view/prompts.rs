@@ -160,8 +160,7 @@ fn bubble(shown: &Shown, cx: &mut Context<BrowserView>) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(space::S3)
-        .p(space::S4)
-        .popover_surface(cx);
+        .popover_content(cx);
     // Refused: the box's words, and Close (the box takes an answer once).
     if let Some(why) = shown.refused.clone() {
         let title = if matches!(shown.prompt.asks, PromptAsks::Save { .. }) { "Save this password?" } else { "Use a saved password?" };

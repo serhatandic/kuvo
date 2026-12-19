@@ -5,7 +5,7 @@
 //! The computer picks a pull request's one state and its words (`pull.display`); this draws them.
 //! It never works out which state a pull request is in, or what to say of it.
 
-use kuvo_ui::Raised as _;
+use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -300,8 +300,8 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
         .gap(space::S2)
         .w_full()
         .min_w_0()
-        .px(space::S3)
-        .pt(space::S1_5)
+        .px(ROW_SIDE)
+        .pt(ROW_SIDE)
         .pb(space::S3)
         .child(
             div()
@@ -513,7 +513,6 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
     let mut root = div()
         .debug_selector(move || format!("session-card-{session}"))
         .w(px(432.))
-        .p(space::S1_5)
         .flex()
         .flex_col()
         .popover_surface(cx)
@@ -526,7 +525,8 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(space::S3)
-            .p(space::S4)
+            .py(space::S4)
+            .px(kuvo_ui::popover::bordered_row_side())
             .rounded(radius::NAV)
             .border_1()
             .border_color(c.border)
