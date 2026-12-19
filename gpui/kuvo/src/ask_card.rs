@@ -162,7 +162,7 @@ pub struct AskCard {
     /// only then is where each is among them as its box says it (`of`).
     as_told: bool,
     place: AskPlace,
-    expanded: bool,
+    expanded: Option<bool>,
     /// A question's: which of its questions shows, and what's picked for each (by its key).
     question: usize,
     drafts: HashMap<String, QuestionDraft>,
@@ -195,10 +195,10 @@ pub struct AskCard {
     refocus: bool,
     focus: FocusHandle,
     /// A card beside a message box it doesn't take the place of (a group chat's): its keys answer
-    /// only while it has the keyboard (clicked), so its numbers show only then; and its parts are
+    /// only while it has the keyboard (clicked). Its parts are
     /// named under this, so one card is told from another.
     beside: Option<String>,
-    /// Whether its numbers show, as last drawn ([`AskCard::numbered_keys`]).
+    /// Whether the card has number keys, as last drawn ([`AskCard::numbered_keys`]).
     numbers: bool,
     tasks: Vec<Task<()>>,
     _words: Subscription,
@@ -257,7 +257,7 @@ impl AskCard {
             asks: Vec::new(),
             as_told: true,
             place: AskPlace::default(),
-            expanded: false,
+            expanded: None,
             question: 0,
             drafts: HashMap::new(),
             words,
@@ -294,7 +294,7 @@ impl AskCard {
         }
     }
 
-    /// Whether its number keys answer now, so its numbers show: always where it takes the message
+    /// Whether its number keys answer now: always where it takes the message
     /// box's place; beside one, only while the card has the keyboard.
     fn numbered_keys(&self, window: &Window) -> bool {
         (self.beside.is_none() && !self.leaves_composer()) || self.focus.is_focused(window)
@@ -333,7 +333,7 @@ impl AskCard {
         self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if !self.stacked() { self.expanded = false; }
+        if !self.can_fold() || self.place.shown() != before.as_deref() { self.expanded = None; }
         if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         }
@@ -348,6 +348,12 @@ impl AskCard {
     /// Whether anything waits (the card shows in the composer's place).
     pub fn is_asking(&self) -> bool {
         self.place.shown().is_some()
+    }
+
+    /// A posted question can sit beside a later command, even one
+    /// waiting for its own permission. Only the latter needs a warning.
+    pub(crate) fn waits_for_answer(&self) -> bool {
+        self.asks.iter().any(|ask| !matches!(ask, Ask::Question(q) if q.posted))
     }
 
     pub fn place(&self) -> &AskPlace {
@@ -488,7 +494,7 @@ impl AskCard {
         self.as_told &= self.asks.len() == before;
         let before = self.place.shown().map(str::to_owned);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
-        if !self.stacked() { self.expanded = false; }
+        if !self.can_fold() || self.place.shown() != before.as_deref() { self.expanded = None; }
         if self.place.shown() != before.as_deref() {
             self.reset(cx);
         }
@@ -769,7 +775,7 @@ impl AskCard {
             .gap(space::S2)
             .child(div().flex_none().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(c.warning)))
             .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-            .when(self.stacked(), |d| d.child(self.collapse(cx)))
+            .when(self.can_fold(), |d| d.child(self.collapse(cx)))
             .children(pager.map(|p| div().flex_none().child(p)))
             .when(dismiss, |d| d.child(div().flex_none().debug_selector({ let dismiss = self.named("ask-dismiss"); move || dismiss }).child(Button::icon_only("ask-dismiss", IconName::Close, "Don’t Answer").size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| {
                 if this.presentation != presentation {
@@ -796,14 +802,18 @@ impl AskCard {
             .gap(space::S2)
             .text_size(TypeSize::Small)
             .text_color(if busy { c.text_faint } else { c.text });
-        // Its number, only where that key answers it now.
-        if self.numbers {
+        // Keep question shortcuts visible as focus moves between the card
+        // and the composer. Only the focused card receives those keystrokes.
+        if self.numbers || checked.is_some() {
             let key = format!("{selector}-key");
             text_row = text_row.leading(div().flex_none().debug_selector(move || key).child(kuvo_ui::KeyCap::new(number.to_string())));
         }
         if let Some(checked) = checked {
+            let multiple = self.shown_question().is_some_and(|field| field.multiple);
             text_row = text_row.leading(
                 div()
+                    .flex_none()
+                    .when(!multiple && !checked, |slot| slot.invisible())
                     .pt(px(2.))
                     .child(Icon::new(if checked { IconName::Check } else { IconName::Minus }).size(IconSize::Nav).color(if checked { c.accent } else { c.text_faint })),
             );
@@ -962,7 +972,7 @@ impl AskCard {
                     _ => option.label.clone(),
                 };
                 let selected = picked.contains(&option.value);
-                let checked = (asked.multiple || selected).then_some(selected);
+                let checked = Some(selected);
                 let row = AnswerRow { id: SharedString::from(format!("ask-option-{at}")), number: at + 1, title, named: None, after: None, checked, help: None };
                 self.answer_row(row, move |this, _, cx| this.pick(at, cx), cx)
             })

@@ -800,6 +800,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-folded", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-unpicked", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions-first", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions-middle", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -5620,7 +5622,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 929);
+    assert_eq!(screens(&[]).count(), 931);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6160,7 +6162,7 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             },
-            "questions-first" | "questions-middle" | "questions" | "questions-back" => {
+            "questions-folded" | "questions-unpicked" | "questions-first" | "questions-middle" | "questions" | "questions-back" => {
                 use serde_json::json;
                 let mut form = kuvo::stand_in::cms_question();
                 form["questions"].as_array_mut().unwrap().extend([
@@ -7126,14 +7128,19 @@ fn main() -> anyhow::Result<()> {
                         workspace.open_read_at_once(session, window, cx);
                     }
                     if let Some(view) = workspace.conversation() {
-                        if matches!(screen.slug, "questions-middle" | "questions" | "questions-back") {
+                        if screen.slug == "questions-folded" {
+                            view.read(cx).asks().clone().update(cx, |card, cx| card.fold_questions(cx));
+                        }
+                        if matches!(screen.slug, "questions-middle" | "questions-unpicked" | "questions" | "questions-back") {
                             let card = view.read(cx).asks().clone();
                             card.update(cx, |card, cx| {
                                 card.pick(0, cx);
                                 card.pick(1, cx);
                                 if screen.slug != "questions-middle" {
                                     card.next_question(cx);
-                                    card.pick(1, cx);
+                                    if screen.slug != "questions-unpicked" {
+                                        card.pick(1, cx);
+                                    }
                                 }
                                 if screen.slug == "questions-back" {
                                     card.show_question(1, cx);

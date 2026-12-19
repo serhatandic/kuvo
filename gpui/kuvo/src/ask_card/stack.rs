@@ -2,44 +2,47 @@
 use super::*;
 
 impl AskCard {
-    pub(super) fn stacked(&self) -> bool {
-        self.place.count() > 1 && self.asks.iter().all(|ask| matches!(ask, Ask::Question(_)))
+    // Never fold a permission or a private input along with questions.
+    pub(super) fn can_fold(&self) -> bool {
+        self.is_asking() && self.asks.iter().all(|ask| matches!(ask, Ask::Question(_)))
     }
 
     pub(super) fn collapsed(&self) -> bool {
-        self.stacked() && !self.expanded
+        self.can_fold() && !self.expanded.unwrap_or(self.place.count() == 1)
+    }
+
+    pub fn fold_questions(&mut self, cx: &mut Context<Self>) {
+        if self.can_fold() {
+            self.expanded = Some(false);
+            cx.notify();
+        }
     }
 
     pub(super) fn preview(&self, cx: &mut Context<Self>) -> AnyElement {
-        let text = self.shown_question().map(|q| q.question.clone()).unwrap_or_default();
-        let position = self.shown().and_then(Ask::of).filter(|_| self.as_told)
-            .map(str::to_owned).or_else(|| self.place.words()).unwrap_or_default();
-        let c = cx.theme().colors.clone();
-        let row = TextRow::truncated("ask-stack", text)
-            .debug_selector(self.named("ask-stack"))
-            .leading(kuvo_ui::Disclosure::new(false).nav())
-            .trailing(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(position))
-            .into_div(cx)
-            .p(space::S2)
-            .cursor_pointer()
-            .hover(move |style| style.bg(c.hover))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.expanded = true;
-                this.quiet_since = Some(cx.background_executor().now());
-                cx.notify();
-            }));
-        kuvo_ui::Card::new().flush().child(row).into_any_element()
+        let count: usize = self.asks.iter().map(|ask| match ask {
+            Ask::Question(form) => form.questions.len(),
+            _ => 0,
+        }).sum();
+        let label = if count == 1 { "1 question".to_owned() } else { format!("{count} questions") };
+        div().flex().child(
+            Button::new(SharedString::from(self.named("ask-stack")), label)
+                .size(ButtonSize::Small)
+                .outlined()
+                .pill()
+                .icon(IconName::ChevronRight)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.expanded = Some(true);
+                    this.quiet_since = Some(cx.background_executor().now());
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })),
+        ).into_any_element()
     }
 
     pub(super) fn collapse(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selector = self.named("ask-collapse");
-        div().debug_selector(move || selector)
-            .child(Button::icon_only("ask-collapse", IconName::ChevronUp, "Collapse Questions")
-                .size(ButtonSize::Small)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.expanded = false;
-                    cx.notify();
-                })))
+        Button::icon_only(SharedString::from(self.named("ask-collapse")), IconName::ChevronUp, "Collapse Questions")
+            .size(ButtonSize::Small)
+            .on_click(cx.listener(|this, _, _, cx| this.fold_questions(cx)))
             .into_any_element()
     }
 }

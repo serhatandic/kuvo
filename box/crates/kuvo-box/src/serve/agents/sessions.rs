@@ -280,6 +280,7 @@ fn waiting_now(pending: &std::collections::BTreeMap<AskKey, PendingAsk>) -> Vec<
                         resources: permission.resources.clone(),
                     },
                 ),
+                Ask::Question(_) if pending.is_posted() => (key.client_id(true), AgentAsk::PostedQuestion),
                 Ask::Question(_) => (key.client_id(true), AgentAsk::Question),
             };
             AgentWaiting {

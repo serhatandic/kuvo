@@ -3005,3 +3005,84 @@ fn open_questions_expand_and_page_without_losing_the_composer(cx: &mut TestAppCo
     assert!(bounds(cx, "ask-option-0").is_some());
     assert!(bounds(cx, "composer-card").is_some());
 }
+
+#[gpui::test]
+fn one_question_can_fold_without_answering_and_reopen_for_number_keys(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_cms", cx);
+    click(cx, "ask-collapse");
+    assert!(bounds(cx, "ask-option-0").is_none());
+    assert!(bounds(cx, "composer-card").is_some());
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
+    click(cx, "ask-stack");
+    quiet(cx);
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    let sent = stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, Some(json!({"answers":{"q0":"keep"}})));
+}
+
+#[gpui::test]
+fn three_questions_keep_numbers_and_rows_still_on_pick_and_keep_answers_when_folded(cx: &mut TestAppContext) {
+    let stand_in = three_questions();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_cms", cx);
+    let positions = |cx: &mut VisualTestContext| {
+        ["ask-option-0", "ask-option-0-key", "ask-option-0-text", "ask-option-1", "ask-option-1-key", "ask-option-1-text"]
+            .map(|id| bounds(cx, id).unwrap_or_else(|| panic!("Missing {id}")))
+    };
+    let _first = positions(cx);
+    click(cx, "ask-option-1");
+    click(cx, "ask-question-forward");
+    let before = positions(cx);
+    click(cx, "ask-option-0");
+    assert_eq!(positions(cx), before);
+    click(cx, "ask-collapse");
+    assert!(bounds(cx, "ask-answer").is_none());
+    click(cx, "ask-stack");
+    assert_eq!(positions(cx), before);
+    click(cx, "ask-answer");
+    let sent = stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, Some(json!({"answers":{"q0":"keep","q2":"redirect"}})));
+}
+
+#[gpui::test]
+fn a_bots_question_does_not_label_its_running_command_as_waiting(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_running("ses_mira", true);
+    stand_in.add_message("ses_mira", json!({
+        "type": "assistant", "id": "msg_build", "time": { "created": NOW }, "agent": "build",
+        "content": [{ "type": "tool", "id": "prt_build", "name": "bash",
+            "state": { "status": "running", "input": { "command": "make" } } }]
+    }));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    let view = workspace.read_with(cx, |workspace, _| workspace.bot_chat().unwrap().1.clone());
+    let show = |cx: &mut VisualTestContext, mut ask: serde_json::Value| {
+        ask["session"] = json!("ses_mira");
+        if ask["kind"] == "question" { ask["posted"] = json!(true); }
+        stand_in.set_asks("ses_mira", vec![ask]);
+        let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_mira").unwrap());
+        view.update(cx, |view, cx| view.take_asks(asks, cx));
+        cx.run_until_parked();
+    };
+    show(cx, kuvo::stand_in::redis_permission());
+    assert!(bounds(cx, "waits-for-you").is_some());
+    show(cx, kuvo::stand_in::cms_question());
+    assert!(bounds(cx, "ask-option-0").is_some());
+    assert!(bounds(cx, "waits-for-you").is_none());
+    let mut form = kuvo::stand_in::cms_question();
+    for key in ["q1", "q2"] {
+        let mut next = form["questions"][0].clone();
+        next["key"] = json!(key);
+        form["questions"].as_array_mut().unwrap().push(next);
+    }
+    show(cx, form);
+    assert!(bounds(cx, "ask-question-forward").is_some());
+    assert!(bounds(cx, "composer-card").is_some());
+    assert!(bounds(cx, "waits-for-you").is_none());
+}

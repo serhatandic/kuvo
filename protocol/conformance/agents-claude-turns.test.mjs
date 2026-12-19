@@ -12,7 +12,7 @@ import {
   answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, headers, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
   stopFixtureHolders, toolCalls, toolResult,
 } from "./claude.mjs";
-import { request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { openLine, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 
 
 for (const mode of ["edit", "undo", "crash"]) {
@@ -1844,3 +1844,85 @@ test("opening a legacy picture keeps its bytes under attachments, and the next t
     const again=await claude.rows(id);assert.deepEqual(again,final);
   }finally{await claude.close();}
 });
+
+// The app follows the bot's own conversation before the question arrives. Hold
+// the native turn open until the tool has returned and work has continued.
+for (const count of [1, 3]) {
+  test(`a working bot posts ${count} question${count === 1 ? "" : "s"} in one call and hears the answers as a message`, { timeout: 90000 }, async t => {
+    const bot = await scriptedClaude({});
+    t.after(() => bot.close());
+    write(path.join(bot.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
+    write(path.join(bot.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    const listener = await bot.start();
+    const call = (method, route, body) => request(listener, method, route, body, headers, 45000);
+    const model = { providerID: "claude-code", id: "opus" };
+    await until(async () => (await call("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each =>
+      each.providerID === model.providerID && each.id === model.id), "Missing fixture model.");
+    const made = await call("POST", "kuvo/bots", { name: "Scout", model, request: "bot-asks-request" });
+    assert.equal(made.status, 201, made.text);
+    const { id, session } = made.json.bot;
+    await bot.idles(session);
+    const questions = ["Which size?", "Which color?", "Which day?"].slice(0, count).map((question, i) => ({
+      question, header: ["Size", "Color", "Day"][i], multiSelect: false,
+      options: [[ "Small", "Large" ], [ "Blue", "Red" ], [ "Monday", "Friday" ]][i].map(label => ({ label })),
+    }));
+    const input = { questions };
+    const status = "Kuvo showed your question. The user’s answer will arrive as a new message. Continue with other work meanwhile.";
+    bot.script("Make a plan", [
+      { until: "ask" },
+      ...streams("$UUID", [{ type: "tool_use", id: "toolu_plan", name: "AskUserQuestion", input }]),
+      canUse("plan", "AskUserQuestion", input, "toolu_plan"),
+      { reply: "plan", deny: [toolResult("toolu_plan", status, { error: true })] },
+      ...streams("$UUID", [{ type: "text", text: "Still working." }]),
+      { until: "finish" }, result(["$UUID"]),
+    ]);
+    await bot.prompt(session, "Make a plan");
+    const now = async () => (await call("GET", "kuvo/bots")).json.bots.find(row => row.id === id).now;
+    await until(async () => (await now()).working === 1, "The bot never started.");
+    // A newer worktree file prevents the session list from publishing a
+    // fresh inventory. A conversation's own asks must still stream.
+    const file = path.join(bot.home, "box", "worktrees.json");
+    if (count === 3) write(file, '{"formatVersion":999}');
+    const watch = Buffer.from(JSON.stringify({ cards: `kuvo/sessions/${session}/asks/events` })).toString("base64url");
+    const line = await openLine(listener, "?watch=" + watch, undefined, headers, 20000);
+    try {
+      const frames = line.frames();
+      const next = async () => {
+        for (;;) {
+          const { value: frame, done } = await frames.next();
+          assert.equal(done, false, "The ask stream ended.");
+          if (frame.t === "cards") return frame.d.asks;
+        }
+      };
+      assert.deepEqual(await next(), []);
+      bot.go("ask");
+      const [card] = await next();
+      assertMatch(card, { kind: "question", session, posted: true });
+      assert.deepEqual(card.questions.map(q => q.question), questions.map(q => q.question));
+      const rows = await until(async () => {
+        const rows = await bot.rows(session);
+        return texts(rows).includes("Still working.") && rows;
+      }, "The question blocked the bot.");
+      if (count === 3) write(file, '{"formatVersion":1}');
+      assertMatch(await now(), { working: 1, asking: 0 });
+      const reply = bot.heard().find(row => row.type === "control_response" && row.response?.request_id === "plan");
+      assertMatch(reply.response, { subtype: "success", response: { message: status, toolUseID: "toolu_plan" } });
+      assertMatch(toolCalls(rows).at(-1), { name: "question", state: { status: "completed" } });
+      const opened = await call("GET", `kuvo/sessions/${session}/open?limit=50`);
+      const tool = toolCalls(opened.json.data).find(call => call.name === "question");
+      assert.equal(tool.state.status, "completed");
+      assert.equal(tool.failure, undefined);
+      bot.go("finish");
+      await bot.idles(session, 2);
+      await until(async () => (await now()).asking === 1, "The idle bot lost its question.");
+      const answers = Object.fromEntries(card.questions.map(q => [q.key, q.options[0].value]));
+      await answerSessionAsk(listener, session, card.id, { answers });
+      assert.deepEqual(await next(), []);
+      await until(() => bot.heard().some(row => row.type === "user" && row.message.content.some(part =>
+        questions.every(q => part.text?.includes(q.question) && part.text.includes(q.options[0].label)))), "Missing answers.");
+    } finally {
+      line.close();
+      bot.go("finish");
+    }
+  });
+}

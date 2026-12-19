@@ -1470,7 +1470,7 @@
     },
     "GET kuvo/sessions/:id/asks": {
       "area": "sessions",
-      "description": "What a conversation waits on you for, as the cards over its composer show it, oldest first. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617."
+      "description": "The cards over a conversation’s composer, oldest first. A question with `posted` true leaves the agent free to work. The answer goes to it as a message. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617."
     },
     "GET kuvo/sessions/:id/asks/events": {
       "area": "sessions"

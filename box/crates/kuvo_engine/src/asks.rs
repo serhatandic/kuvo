@@ -276,7 +276,7 @@ impl Form {
             (card, Answer::WebSearchConsent)
         } else if let Some(questions) = self.questions() {
             (
-                json!({"kind":"question","title":title,"questions":questions}),
+                json!({"kind":"question","title":title,"questions":questions,"posted":self.metadata["posted"] == true}),
                 Answer::Questions(self.fields, questions),
             )
         } else if let Some((card, request)) = elicitation::card(&self, title) {
@@ -1024,7 +1024,14 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     yield JsonLine::new(answer)?;
                     loop {
                         tokio::select! {
-                            changed = changes.changed() => if changed.is_err() { return; },
+                            // Listen to the same live asks as the session list. A busy
+                            // inventory can go many turns without publishing a snapshot.
+                            changed = async {
+                                match &mut changes {
+                                    Some(asks) => asks.changed().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => if changed.is_err() { changes = None; },
                             changed = sessions.changed_beyond_moments() => if !changed { return; },
                             changed = states.changed() => if changed.is_err() { return; },
                             changed = async {
@@ -1170,7 +1177,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
 pub(crate) struct Pending {
     pub session: String,
     pub at: u64,
-    place: String,
+    pub posted: bool,
     pub asks: Words,
 }
 
@@ -1190,14 +1197,14 @@ pub(crate) fn include_agents(book: &mut Book, asks: &[crate::AgentWaiting]) {
                 let files = resources.iter().map(String::as_str).collect::<Vec<_>>();
                 ("permission", action_words(Some(action), &files))
             }
-            crate::AgentAsk::Question => ("question", "has a question for you".into()),
+            crate::AgentAsk::Question | crate::AgentAsk::PostedQuestion => ("question", "has a question for you".into()),
         };
         book.insert(
             format!("agents:{}", ask.id),
             Pending {
                 session: ask.session.clone(),
                 at: ask.at,
-                place: "agents".into(),
+                posted: matches!(ask.ask, crate::AgentAsk::PostedQuestion),
                 asks: Words {
                     kind: kind.into(),
                     summary,
@@ -1219,7 +1226,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
             Pending {
                 session: ask.session.clone(),
                 at: ask.at,
-                place: kind.into(),
+                posted: false,
                 asks: Words {
                     kind: kind.into(),
                     summary: summary.into(),

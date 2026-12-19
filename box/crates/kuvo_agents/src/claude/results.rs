@@ -35,7 +35,11 @@ pub(super) fn outcome(
     };
     let mut pictures = tool_pictures(&block["content"], raw);
     let mut metadata = Map::new();
-    if block["is_error"] == true {
+    // AskUserQuestion can return a selection or a denial. The latter lets
+    // the turn continue without inventing an answer. Only our own receipt
+    // means success, never a real denial or a different tool's failure.
+    let posted = native == "AskUserQuestion" && text == crate::live_asks::QUESTION_POSTED;
+    if block["is_error"] == true && !posted {
         let content = with_pictures(text.clone(), pictures);
         let message = if text.is_empty() {
             "The tool failed.".into()
