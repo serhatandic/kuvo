@@ -118,6 +118,11 @@ impl StandIn {
 
 fn state(folder: &Path, key: String, kind: protocol::HoldKind) -> State {
     let pid = std::process::id();
+    let mut meta = serde_json::json!({ "askAnswerReceipts": {}, "turns": {} });
+    // (A Claude Code holder this version starts names its asks by itself too.)
+    if kind == protocol::HoldKind::ControlJson {
+        meta["claudeAsksByHolder"] = true.into();
+    }
     let journal_path = folder.join(format!("{ID}.journal"));
     let _ = fs::remove_file(&journal_path);
     State {
@@ -135,10 +140,7 @@ fn state(folder: &Path, key: String, kind: protocol::HoldKind) -> State {
             generation: 0,
             journal_policy: BOUNDED_JOURNAL,
             exited: None,
-            meta: serde_json::json!({ "askAnswerReceipts": {}, "turns": {} })
-                .as_object()
-                .unwrap()
-                .clone(),
+            meta: meta.as_object().unwrap().clone(),
             key,
             identity: Identity {
                 process: ProcessIdentity::read(pid).unwrap().unwrap(),
