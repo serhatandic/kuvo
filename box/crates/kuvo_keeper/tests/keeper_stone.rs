@@ -37,14 +37,22 @@ fn signed(body: &Value) -> String {
 }
 
 fn release(format: &str, version: &str, digest: &str) -> Value {
+    release_at(format, version, digest, "http://127.0.0.1:9")
+}
+
+fn release_at(format: &str, version: &str, digest: &str, base: &str) -> Value {
     let here = kuvo_keeper::manifest::local_target().unwrap();
-    let pack = |name: &str| json!({"url": format!("http://127.0.0.1:9/{name}.tar.gz"), "sha256": digest.repeat(32)});
+    let pack = |name: &str| json!({"url": format!("{base}/{name}.tar.gz"), "sha256": digest.repeat(32)});
     let mut body = json!({"kuvo": format, "version": version, "spreads": true, "launch": "rust",
         "switchAt": "2026-01-01T00:00:00Z", "pack": pack("box"), "packs": {here: pack(here)}});
     if format == "box/2" {
         body["requires"] = "0.8.0".into();
     }
     body
+}
+
+fn public(format: &str, version: &str, digest: &str) -> Value {
+    release_at(format, version, digest, &format!("https://github.com/serhatandic/kuvo/releases/download/v{version}"))
 }
 
 /// GitHub's releases, stood in: `files` by path, anything else "not found"; every path asked.
@@ -171,16 +179,76 @@ fn a_released_keeper_before_0_8_0_refuses_a_box2_release() {
     assert!(!home.join("run/fleet-ready.json").exists(), "nothing was prepared");
 }
 
+/// A private feed serves the public beta's signed manifest unchanged. The public pack is
+/// already prepared locally, so the real updater can select it without contacting GitHub.
+#[test]
+fn a_private_beta_moves_to_the_public_channel_only_on_confirmation() {
+    for confirm in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("state");
+        let run = home.join("run");
+        fs::create_dir_all(&run).unwrap();
+        let private = "/private/boxes.json";
+        let beta = "/releases/download/beta/boxes.json";
+        let version = "0.8.0-beta.68";
+        let envelope = signed(&public("box/1", version, "cd"));
+        let (address, paths) = releases(HashMap::from([
+            (private.into(), envelope.clone()),
+            (beta.into(), envelope.clone()),
+        ]));
+        let base = address.replace("/releases", "/private");
+        let old = "versions/0.8.0-beta.67-abababababab";
+        let new = "versions/0.8.0-beta.68-cdcdcdcdcdcd";
+        fs::create_dir_all(home.join(old).join("bin")).unwrap();
+        fs::write(home.join(old).join("boxes.json"), signed(&release_at("box/1", "0.8.0-beta.67", "ab", &base))).unwrap();
+        let selector = home.join(kuvo_keeper::SELECTOR);
+        fs::write(&selector, format!("{old}/bin")).unwrap();
+        let staged = home.join(new);
+        fs::create_dir_all(staged.join("bin")).unwrap();
+        fs::write(staged.join("bin/kuvo-box"), "").unwrap();
+        fs::write(staged.join("box.json"), public("box/1", version, "cd").to_string()).unwrap();
+        fs::write(run.join("fleet-ready.json"), json!({"version": version, "sha256": "cd".repeat(32)}).to_string()).unwrap();
+
+        let keeper = keeper(dir.path(), &home, &address);
+        let request = || paths.recv_timeout(Duration::from_secs(60)).ok();
+        let first = request();
+        let end = Instant::now() + Duration::from_secs(30);
+        while fs::read_to_string(&selector).unwrap_or_default() != format!("{new}/bin") {
+            if Instant::now() >= end {
+                stop(keeper, &home);
+                panic!("the keeper did not select the public beta via {first:?}");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let previous = run.join("previous");
+        let before = fs::read_to_string(&previous).unwrap();
+        fs::write(run.join("keeper-check-now"), "").unwrap();
+        let trial = request();
+        // Stand in for the resident supervisor's verdict, including its refusal on rollback.
+        if !confirm {
+            fs::write(run.join("update-cannot"), format!("1 {version} cdcdcdcdcdcd\n")).unwrap();
+            fs::write(&selector, &before).unwrap();
+        }
+        fs::remove_file(previous).unwrap();
+        if !confirm {
+            fs::write(run.join("keeper-check-now"), "").unwrap();
+        }
+        let after = request();
+        stop(keeper, &home);
+        assert_eq!(first.as_deref(), Some(private));
+        assert_eq!(before, format!("{old}/bin"));
+        assert_eq!(fs::read_to_string(staged.join("boxes.json")).unwrap(), envelope);
+        assert_eq!(trial.as_deref(), Some(private));
+        assert_eq!(after.as_deref(), Some(if confirm { beta } else { private }));
+        assert_eq!(fs::read_to_string(selector).unwrap(), format!("{}/bin", if confirm { new } else { old }));
+    }
+}
+
 /// The second update: 0.8.0 on trial reads the frozen feed; the moment it's confirmed, the keeper
 /// looks at the live one, well before its next regular check (five minutes on), and keeps what's
 /// newer there as its offer. (Here the confirmed release's keeper is the one already running.)
 #[test]
 fn once_0_8_0_is_confirmed_the_keeper_looks_at_the_live_feed_at_once() {
-    // (Its packs on GitHub, as a public release's are: a pack elsewhere names a private feed.)
-    let public = |format: &str, version: &str, digest: &str| {
-        let body = release(format, version, digest).to_string();
-        serde_json::from_str::<Value>(&body.replace("http://127.0.0.1:9/", &format!("https://github.com/serhatandic/kuvo/releases/download/v{version}/"))).unwrap()
-    };
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("state");
     let digest = "ab";
