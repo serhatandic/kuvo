@@ -1671,3 +1671,36 @@ fn activity_acknowledged_failures_stay_in_history_without_a_red_count(cx: &mut T
         assert!(shown(cx, "activity-session-ses_dark"));
     }
 }
+
+/// Wheels over the open Activity card and says how far the named row moved (0 when it can't scroll).
+fn wheel_moves(cx: &mut VisualTestContext, row: &str) -> Pixels {
+    let before = bounds(cx, row).unwrap().top();
+    let at = bounds(cx, "conversation-activity-popover").unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0., -100.)), ..Default::default() });
+    cx.run_until_parked();
+    before - bounds(cx, row).unwrap().top()
+}
+
+#[gpui::test]
+fn activity_whose_rows_fit_does_not_scroll(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    running(&stand_in);
+    let (_workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    let card = bounds(cx, "conversation-activity-popover").unwrap();
+    assert!(card.bottom() < px(1200.) - px(40.), "the card is shorter than its column");
+    assert_eq!(wheel_moves(cx, "activity-subagents"), px(0.), "rows that fit leave nothing to scroll");
+}
+
+#[gpui::test]
+fn activity_with_more_rows_than_fit_still_scrolls(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    cx.simulate_resize(size(px(1240.), px(820.)));
+    cx.run_until_parked();
+    click(cx, "conversation-activity-button");
+    assert!(wheel_moves(cx, "activity-sessions-header") > px(0.), "more than fits scrolls");
+}
