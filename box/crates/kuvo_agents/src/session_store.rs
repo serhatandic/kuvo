@@ -1192,7 +1192,7 @@ impl SessionStore {
         .await?
     }
 
-    fn folder(&self, id: &str) -> Option<PathBuf> {
+    pub(crate) fn folder(&self, id: &str) -> Option<PathBuf> {
         valid_id(id).then(|| self.root.join(id))
     }
 

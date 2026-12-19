@@ -250,7 +250,7 @@ enum PassOn {
     ChildAnswer {
         parent: String,
         input: Input,
-        accepted: tokio::sync::oneshot::Receiver<io::Result<bool>>,
+        accepted: tokio::sync::oneshot::Receiver<io::Result<crate::subagent::ChildTook>>,
     },
 }
 
@@ -411,12 +411,22 @@ impl Service {
                         let service = self.clone();
                         tokio::spawn(async move {
                             let result = async {
-                                if !accepted.await.map_err(|_| ErrorKind::BrokenPipe)?? {
-                                    return Err(io::Error::other("The subagent didn't take the answer. Try again."));
-                                }
-                                let row = service.record(&session, &input).await?;
+                                use crate::subagent::ChildTook;
+                                // (Kept as it heard it: an answer sent before in other words
+                                // isn't replaced by this one.)
+                                let heard = match accepted.await.map_err(|_| ErrorKind::BrokenPipe)?? {
+                                    ChildTook::No => return Err(io::Error::other("The subagent didn't take the answer. Try again.")),
+                                    ChildTook::Now => None,
+                                    ChildTook::Before(words) if words == input.text => None,
+                                    ChildTook::Before(words) => Some(Input { text: words, ..input.clone() }),
+                                };
+                                let row = service.record(&session, heard.as_ref().unwrap_or(&input)).await?;
+                                crate::subagent::forget_sent_answer(&service.store, &session, &id).await;
                                 service.delivered(&session, &id, row).await;
-                                Ok(())
+                                match heard {
+                                    Some(_) => Err(io::Error::new(ErrorKind::AlreadyExists, "The subagent already had your earlier answer, so this one wasn't sent.")),
+                                    None => Ok(()),
+                                }
                             }.await;
                             if let Some(commands) = service.commands.upgrade() {
                                 let _ = commands.send(Command::ChildInputFinished { parent, id }).await;
@@ -1159,7 +1169,10 @@ impl Service {
             let parent = parent.to_owned();
             tokio::spawn(async move {
                 let taken = match answer {
-                    Ok(answer) => matches!(answer.await, Ok(Ok(true))),
+                    Ok(answer) => matches!(
+                        answer.await,
+                        Ok(Ok(crate::subagent::ChildTook::Now | crate::subagent::ChildTook::Before(_)))
+                    ),
                     Err(_) => false,
                 };
                 if let Some(commands) = commands.upgrade() {

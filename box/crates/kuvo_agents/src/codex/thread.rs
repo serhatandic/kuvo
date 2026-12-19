@@ -33,6 +33,7 @@ use crate::{
         VendorState,
     },
     session_view::Compaction,
+    subagent::{ChildTook, SentAnswer},
     told::instructions_note,
     tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
 };
@@ -108,7 +109,12 @@ enum Command {
     Resolve(SteerReceipt, Reply<Option<bool>>),
     ChildRoute(String, Option<CardAnswer>, Reply<Option<String>>),
     ChildStop(String, Reply<bool>),
-    ChildPrompt(String, Prompt, crate::subagent::ResumeChild, Reply<bool>),
+    ChildPrompt(
+        String,
+        Prompt,
+        crate::subagent::ResumeChild,
+        Reply<crate::subagent::ChildTook>,
+    ),
     Handover(Reply<()>),
     LetGo(TurnNote, Reply<()>),
     /// `signed_out`: its account signed out (a turn under way fails, as Codex stopped);
@@ -2224,14 +2230,14 @@ impl Actor {
         native: &str,
         prompt: Prompt,
         resume: crate::subagent::ResumeChild,
-    ) -> io::Result<bool> {
+    ) -> io::Result<ChildTook> {
         let Some(known) =
             known_spawn(&self.state, native).filter(|known| known.accepts(prompt.card_answer))
         else {
-            return Ok(false);
+            return Ok(ChildTook::No);
         };
         let Some(parent) = self.native.clone() else {
-            return Ok(false);
+            return Ok(ChildTook::No);
         };
         let _used = self.shared.using();
         let retained = self.server.clone().filter(|server| !server.closed());
@@ -2254,51 +2260,129 @@ impl Actor {
         self.server = Some(server.clone());
         self.route();
         server.child_of(native, &parent);
-        let items = codex_input(&prompt.text, &prompt.files);
-        if let Some(turn) = self
-            .children
-            .get(native)
-            .and_then(|child| child.turn_id.as_ref())
-        {
-            match server.rpc.request("turn/steer",Some(json!({"threadId":native,"expectedTurnId":turn,"input":items,"clientUserMessageId":prompt.id})),Some(STEER)).await {
-                Ok(_)=>return Ok(true),
-                Err(Failure::Refused(_))=>{},
-                Err(_)=>return Ok(false),
+        // An answer goes once. One sent before (noted in the subagent's conversation) that wasn't
+        // seen taken is looked up first; a first one goes straight.
+        let answer = prompt.card_answer.is_some();
+        let mut mark = SentAnswer {
+            at: crate::turn_projection::now(),
+            words: SentAnswer::digest(&prompt.text),
+            client: prompt.id.clone(),
+            turned_down: false,
+        };
+        let mut before = None;
+        let earlier = match answer {
+            true => resume.sent_answer(&prompt.id).await?,
+            false => None,
+        };
+        if let Some(earlier) = &earlier {
+            let doubting = mark.at < earlier.at.saturating_add(in_doubt_for());
+            match self.heard_before(&server, native, &prompt.id).await {
+                Heard::Before { words, running } => match running {
+                    // (Its turn goes on as this resident follows it, or is over.)
+                    Some(turn) if !self.children.contains_key(native) => {
+                        before = Some((words, turn));
+                    }
+                    _ => return Ok(ChildTook::Before(words)),
+                },
+                // Codex turned it down and its thread hasn't it: it wasn't taken. (Its holder keeps
+                // Codex's reply to the ID it went with, so these words go with another.)
+                Heard::NotThere if earlier.turned_down => {
+                    mark.client = next_client(&prompt.id, &earlier.client);
+                }
+                // No telling yet. The same words go again as they went: its holder sends one ID once.
+                _ if doubting && earlier.words == mark.words => {
+                    mark.client = earlier.client.clone();
+                    mark.at = earlier.at;
+                }
+                _ if doubting => return Err(answer_in_doubt()),
+                // No telling for too long: these words go, with an ID of their own (its holder may
+                // keep the first one's reply, or wait on it, for good).
+                _ => mark.client = next_client(&prompt.id, &earlier.client),
             }
         }
-        let params = json!({"threadId":native,"input":items,"clientUserMessageId":prompt.id});
+        if answer && before.is_none() {
+            resume.note_sent_answer(&prompt.id, &mark).await?;
+        }
+        // Codex refusing a request it didn't take (by its holder's rule) leaves it untaken; anything
+        // else leaves an answer in doubt.
+        let untaken = |failure: Failure| {
+            let (resume, mark, earlier, message) = (&resume, &mark, &earlier, &prompt.id);
+            async move {
+                if !answer {
+                    return Ok(ChildTook::No);
+                }
+                let Failure::Refused(error) = failure else {
+                    return Err(answer_in_doubt());
+                };
+                if (-32602..=-32600).contains(&error.code) {
+                    // (Not this one: one sent before may still have been taken.)
+                    match earlier {
+                        Some(earlier) => resume.note_sent_answer(message, earlier).await?,
+                        None => {
+                            crate::subagent::forget_sent_answer(&resume.store, &resume.id, message)
+                                .await
+                        }
+                    }
+                    return Ok(ChildTook::No);
+                }
+                // (Codex answered: its thread will say whether it took it.)
+                let refused = SentAnswer { turned_down: true, ..mark.clone() };
+                resume.note_sent_answer(message, &refused).await?;
+                Err(answer_in_doubt())
+            }
+        };
+        let items = codex_input(&prompt.text, &prompt.files);
+        if before.is_none()
+            && let Some(turn) = self
+                .children
+                .get(native)
+                .and_then(|child| child.turn_id.as_ref())
+        {
+            match server.rpc.request("turn/steer",Some(json!({"threadId":native,"expectedTurnId":turn,"input":items,"clientUserMessageId":mark.client})),Some(STEER)).await {
+                Ok(_)=>return Ok(ChildTook::Now),
+                Err(Failure::Refused(_))=>{},
+                Err(failure)=>return untaken(failure).await,
+            }
+        }
+        let params = json!({"threadId":native,"input":items,"clientUserMessageId":mark.client});
         let from = server.rpc.seen();
         server.note_pending_replay(native, Some(from)).await;
         let result = async {
-            let turn = match server
-                .rpc
-                .request("turn/start", Some(params.clone()), Some(STEER))
-                .await
-            {
-                Ok(reply) => reply,
-                Err(Failure::Refused(_)) => {
-                    if server
+            let (turn, took) = match before {
+                Some((words, turn)) => (Some(turn), ChildTook::Before(words)),
+                None => {
+                    let turn = match server
                         .rpc
-                        .request(
-                            "thread/resume",
-                            Some(json!({"threadId":native,"excludeTurns":true})),
-                            Some(LOAD),
-                        )
-                        .await
-                        .is_err()
-                    {
-                        return Ok(false);
-                    }
-                    match server
-                        .rpc
-                        .request("turn/start", Some(params), Some(STEER))
+                        .request("turn/start", Some(params.clone()), Some(STEER))
                         .await
                     {
                         Ok(reply) => reply,
-                        Err(_) => return Ok(false),
-                    }
+                        Err(Failure::Refused(error)) => {
+                            if server
+                                .rpc
+                                .request(
+                                    "thread/resume",
+                                    Some(json!({"threadId":native,"excludeTurns":true})),
+                                    Some(LOAD),
+                                )
+                                .await
+                                .is_err()
+                            {
+                                return untaken(Failure::Refused(error)).await;
+                            }
+                            match server
+                                .rpc
+                                .request("turn/start", Some(params), Some(STEER))
+                                .await
+                            {
+                                Ok(reply) => reply,
+                                Err(failure) => return untaken(failure).await,
+                            }
+                        }
+                        Err(failure) => return untaken(failure).await,
+                    };
+                    (turn["turn"]["id"].as_str().map(str::to_owned), ChildTook::Now)
                 }
-                Err(_) => return Ok(false),
             };
             if let Some(old) = self.children.remove(native) {
                 old.handle.finish(Outcome::Succeeded).await?;
@@ -2325,18 +2409,34 @@ impl Actor {
                         .as_ref()
                         .map(|active| active.id.clone())
                         .unwrap_or_default(),
-                    turn_id: turn["turn"]["id"].as_str().map(str::to_owned),
+                    turn_id: turn,
                     handle,
                     lane,
                 },
             );
             self.note_background().await;
             self.set_busy();
-            Ok(true)
+            Ok(took)
         }
         .await;
         server.note_pending_replay(native, None).await;
         result
+    }
+
+    /// What Codex's thread for its subagent `native` says of the answer `message` sent before.
+    async fn heard_before(&self, server: &Server, native: &str, message: &str) -> Heard {
+        match server
+            .rpc
+            .request(
+                "thread/read",
+                Some(json!({ "threadId": native, "includeTurns": true })),
+                Some(STOP),
+            )
+            .await
+        {
+            Ok(read) => heard_in(&read["thread"], native, message),
+            Err(_) => Heard::Unknown,
+        }
     }
     async fn child_notification(
         &mut self,
@@ -3395,6 +3495,83 @@ fn terminate(server: Arc<Server>, thread: String, process: String, relist: Arc<N
             relist.notify_one();
         })
     })
+}
+
+/// What became of an answer sent before.
+enum Heard {
+    /// Taken in `words`; `running`: the turn it started or joined, still going.
+    Before {
+        words: String,
+        running: Option<String>,
+    },
+    /// Not in its thread.
+    NotThere,
+    /// Its thread couldn't be read.
+    Unknown,
+}
+
+/// How long an answer that can't be told taken stays the only one that may go, and under its ID.
+const IN_DOUBT_FOR: u64 = 2 * 60 * 1000;
+
+fn in_doubt_for() -> u64 {
+    // (A test may say how long, in milliseconds.)
+    std::env::var_os("KUVO_TEST_PATH_ONLY")
+        .filter(|only| only == "1")
+        .and_then(|_| std::env::var("KUVO_TEST_ANSWER_DOUBT_MS").ok()?.parse().ok())
+        .unwrap_or(IN_DOUBT_FOR)
+}
+
+fn heard_in(thread: &Value, native: &str, message: &str) -> Heard {
+    if thread["id"].as_str() != Some(native) {
+        return Heard::Unknown;
+    }
+    // (Sent again under an ID after its own, once Codex turned it down.)
+    let sent_as = |client: &str| {
+        client == message
+            || client
+                .strip_prefix(message)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+    };
+    let found = thread["turns"].as_array().into_iter().flatten().find_map(|turn| {
+        let item = turn["items"].as_array()?.iter().find(|item| {
+            item["type"] == "userMessage" && item["clientId"].as_str().is_some_and(sent_as)
+        })?;
+        let words = item["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let running = (turn["status"] == "inProgress")
+            .then(|| turn["id"].as_str().map(str::to_owned))
+            .flatten();
+        Some((words, running))
+    });
+    match found {
+        Some((words, running)) if !words.is_empty() => Heard::Before { words, running },
+        // (Taken in words it doesn't show: no telling which.)
+        Some(_) => Heard::Unknown,
+        None => Heard::NotThere,
+    }
+}
+
+/// The ID an answer goes with after Codex turned it down under `earlier`.
+fn next_client(message: &str, earlier: &str) -> String {
+    let tries = earlier
+        .strip_prefix(message)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(0);
+    format!("{message}-{}", tries + 1)
+}
+
+fn answer_in_doubt() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "Kuvo couldn't tell yet whether the subagent got your answer. You can send the same answer again now, or a different one in a couple of minutes.",
+    )
 }
 
 /// Native evidence for an async answer is its stable client message ID,
