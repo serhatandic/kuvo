@@ -841,6 +841,94 @@ fn the_rails_cloud_offers_plans_then_lists_your_computers_from_kuvo(cx: &mut Tes
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
 }
 
+/// Lets a card's motion in finish, frame by frame.
+fn settle_motion(cx: &mut VisualTestContext) {
+    for _ in 0..12 {
+        cx.executor().advance_clock(std::time::Duration::from_micros(16_667));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+/// Moves the pointer from `from` to `to` in small steps, as a hand does, a few milliseconds apart.
+fn glide(cx: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) {
+    const STEPS: usize = 12;
+    for step in 1..=STEPS {
+        let t = step as f32 / STEPS as f32;
+        let at = gpui::point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.executor().advance_clock(std::time::Duration::from_millis(15));
+        cx.run_until_parked();
+    }
+}
+
+/// Rests on the cloud until its card opens, then moves straight right onto the card and on to
+/// `target` in it, as a hand does; past the moment a card left would take to close, it's still
+/// open, with the pointer on `target`.
+fn onto_the_card(cx: &mut VisualTestContext, target: &str, on: &str) -> Bounds<Pixels> {
+    let button = bounds(cx, "rail-kuvo-computers").expect("the cloud");
+    cx.simulate_mouse_move(button.center(), None, Modifiers::default());
+    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.run_until_parked();
+    settle_motion(cx);
+    let card = bounds(cx, "rail-kuvo-computers-card").unwrap_or_else(|| panic!("its card opens on hover ({on})"));
+    let target = bounds(cx, target).unwrap_or_else(|| panic!("{target} in its card ({on})"));
+    // (Level with the button, over the card's own padding and into it; then to the target.)
+    let inside = gpui::point(card.left() + px(24.), button.center().y.clamp(card.top() + px(4.), card.bottom() - px(4.)));
+    glide(cx, button.center(), inside);
+    glide(cx, inside, target.center());
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 2);
+    cx.run_until_parked();
+    assert!(shown(cx, "rail-kuvo-computers-card"), "the card stays with the pointer on it ({on})");
+    target
+}
+
+/// Off both the cloud and its card, the card closes.
+fn off_both(cx: &mut VisualTestContext, on: &str) {
+    cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE);
+    cx.run_until_parked();
+    assert!(!shown(cx, "rail-kuvo-computers-card"), "off both, it closes ({on})");
+}
+
+/// The cloud's card, opened on hover, stays as the pointer goes from the button straight onto it
+/// and on to See Plans, whatever page is beside the rail, and See Plans is pressed there; off
+/// both, it closes.
+#[gpui::test]
+fn the_rails_cloud_card_stays_as_the_pointer_moves_onto_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (_workspace, page, cx) = open(cx, stand_in);
+    for area in ["rail-bots", "rail-sessions", "rail-settings"] {
+        click(cx, area);
+        onto_the_card(cx, "rail-kuvo-computers-plans", area);
+        off_both(cx, area);
+    }
+    let plans = onto_the_card(cx, "rail-kuvo-computers-plans", "to press See Plans");
+    cx.simulate_click(plans.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None), "See Plans, pressed on the card");
+    assert!(!shown(cx, "rail-kuvo-computers-card"), "it closes as Plans open");
+}
+
+/// With computers rented, the pointer reaches each row of the cloud's card and Add Another.
+#[gpui::test]
+fn the_rails_cloud_card_stays_on_the_way_to_your_computers(cx: &mut TestAppContext) {
+    let rented = StandIn::at(Replies::Never, NOW);
+    rented.cloud(Cloud::signed_in(three(), Licence::Included));
+    let (workspace, page, cx) = open(cx, rented);
+    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+    cx.run_until_parked();
+    click(cx, "rail-bots");
+    onto_the_card(cx, "rail-kuvo-computers-add", "Add Another");
+    off_both(cx, "Add Another");
+    let row = onto_the_card(cx, "rail-kuvo-rented-key_sb_ci-runner", "a rented one");
+    cx.simulate_click(row.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
+}
+
 #[gpui::test]
 fn the_rails_cloud_stays_once_something_is_rented_and_lists_it(cx: &mut TestAppContext) {
     let rented = StandIn::at(Replies::Never, NOW);
