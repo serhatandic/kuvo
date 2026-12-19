@@ -11,6 +11,7 @@ use crate::queue::{
 use kuvo_engine::ActiveTool;
 use kuvo_peers::directory::ComputerKey;
 use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+use waiting::pending::{self, Outcome};
 
 /// The forwarded acts' area for writes made on the main.
 pub(in crate::queue) const AREA: &str = "work-queue-main";
@@ -156,6 +157,10 @@ impl Writer {
             };
             let seen = writer.store.items()?;
             let Some(item) = writer.refs.find(&seen, &parsed) else {
+                // A different session may still have the provisional ID.
+                if pending::known_id(&writer.store, reference.trim())?.is_some() {
+                    return Ok(Some(false));
+                }
                 return Ok(None);
             };
             Ok(Some(!item.on_main && !item.waiting && writer.unmoved()))
@@ -274,7 +279,10 @@ impl Writer {
         let writer = self.clone();
         blocking(move || {
             let seen = writer.store.items()?;
-            Ok(writer.refs.parse(&reference).and_then(|parsed| writer.refs.find(&seen, &parsed)).map(|item| item.id.clone()))
+            if let Some(item) = writer.refs.parse(&reference).and_then(|parsed| writer.refs.find(&seen, &parsed)) {
+                return Ok(Some(item.id.clone()));
+            }
+            pending::known_id(&writer.store, reference.trim())
         })
         .await
     }
@@ -346,7 +354,7 @@ impl Writer {
         let shown = match name {
             "queue_add" if args.get("issue").is_none() => {
                 let id = waiting::new_id(kuvo_store::now_ms()).map_err(internal)?;
-                // (Its id is the main's to give: until then it can't be changed.)
+                // Changes can name this provisional ID until the main assigns one.
                 Some(Shown {
                     item: format!("wqi_{}", &key(json!(["waiting", id]))[..20]),
                     create: true,
@@ -433,7 +441,17 @@ impl Writer {
         // an empty outbox while its predecessor is deciding whether to stage.
         let mut last = self.main_write_order.clone().lock_owned().await;
         let store = self.store.clone();
-        let tail = blocking(move || Ok(waiting::entries(&store)?.last().map(|entry| entry.at))).await?;
+        let (tail, act, refused) = blocking(move || {
+            // If the create left the queue during admission, its outcome is
+            // already durable. Otherwise this call must stage behind it.
+            let tail = waiting::entries(&store)?.last().map(|entry| entry.at);
+            let mut act = act;
+            let refused = pending::resolve(&store, &mut act)?;
+            Ok((tail, act, refused))
+        }).await?;
+        if let Some(title) = refused {
+            return Err(bad(format!("The main computer couldn't add \"{title}\". Add the item again before changing it.")));
+        }
         // The outbox and the main's receipt cutoff both order by this stamp.
         // Keep it increasing even across equal clock ticks and queued restarts.
         let now = kuvo_store::now_ms().max((*last).max(tail.unwrap_or_default()).saturating_add(1));
@@ -488,6 +506,10 @@ impl Writer {
                 Kind::Route if !shown.create => shown.sender = Some(sender),
                 _ => {}
             }
+        }
+        let mut act = act;
+        if shown.fixed {
+            act["returnItem"] = true.into();
         }
         if !self.forward.main_write_fits_mail(kind.item(), &act, &act_id(&id), now) {
             return Err(Refusal::json(
@@ -660,7 +682,7 @@ impl Writer {
         }
         // (Only writes come here: the Work Queue preference shapes what the reads say, and a read is
         // answered on the computer that asked.)
-        let value = match self.run_tool(name, args, caller, operation, &self.engine, false).await {
+        let mut value = match self.run_tool(name, args, caller, operation.clone(), &self.engine, false).await {
             Ok(answer) => answer,
             Err(error) => {
                 let reply = error.reply();
@@ -672,6 +694,20 @@ impl Writer {
                 tools::refused(value["message"].as_str().unwrap_or("The Work Queue couldn't do that."))
             }
         };
+        // Adding the item and setting its links are separate writes. Even
+        // when a link failed, return the saved item's ID to a waiting sender.
+        if name == "queue_add" && body["returnItem"] == true && let Some(operation) = operation {
+            let store = self.store.clone();
+            let receipt = tokio::task::spawn_blocking(move || {
+                let items = store.committed_items().map_err(storage_refusal)?;
+                tools::kept(&store, &items, &operation)
+            }).await;
+            match receipt {
+                Ok(Ok(Some((_, id)))) => value["createdItem"] = id.into(),
+                Ok(Ok(None)) if value["isError"] == true => {}
+                _ => return Reply { status: 503, value: json!({"message":"The Work Queue couldn't confirm the new item yet."}) },
+            }
+        }
         self.copies.confirm().await;
         Reply { status: 200, value }
     }
@@ -724,6 +760,18 @@ impl Writer {
             if own.named(&entry.shown.item, &entry.act) {
                 break;
             }
+            // Resolve at the head, even when the create and edit were in the
+            // same snapshot. The original bytes stay available for recovery.
+            let store = self.store.clone();
+            let (entry, refused) = tokio::task::spawn_blocking(move || {
+                let mut entry = entry;
+                let refused = pending::resolve(&store, &mut entry.act)?;
+                Ok::<_, Error>((entry, refused))
+            }).await.map_err(io::Error::other)??;
+            if let Some(title) = refused {
+                self.refuse_waiting(&entry, Failure::MissingItem(&title)).await?;
+                continue;
+            }
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
             let reply = match &target {
                 Some((main, computer)) => {
@@ -741,7 +789,7 @@ impl Writer {
                         Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                             let value = refusal_value(error.reply()).await;
                             let message = value["message"].as_str().unwrap_or("That change is too big to send.").to_owned();
-                            self.refuse_waiting(&entry, &message).await?;
+                            self.refuse_waiting(&entry, Failure::Rejected(&message)).await?;
                             continue;
                         }
                         // (Not the main's answer: it's tried again.)
@@ -772,11 +820,18 @@ impl Writer {
                 400..=499 => Some(reply.value["message"].as_str().or(reply.value["text"].as_str()).unwrap_or_default().to_owned()),
                 _ => return Ok(()),
             };
+            let created = entry.shown.fixed && self.remember_created(&entry, &reply.value).await?;
             if let Some(message) = refusal {
                 // Keep both the original text and a notice before releasing
                 // the next write. On a storage failure the entry stays queued.
-                self.refuse_waiting(&entry, &message).await?;
+                let failure = if created { Failure::Partial(&message) } else { Failure::Rejected(&message) };
+                self.refuse_waiting(&entry, failure).await?;
                 continue;
+            }
+            if entry.shown.fixed && !created {
+                // An older main's answer can beat the copy containing its
+                // receipt. Keep the same operation at the head until then.
+                return Ok(());
             }
             let (store, id) = (self.store.clone(), entry.id);
             tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
@@ -784,37 +839,72 @@ impl Writer {
         Ok(())
     }
 
-    async fn refuse_waiting(&self, entry: &Waiting, message: &str) -> Result<(), Error> {
+    async fn remember_created(&self, entry: &Waiting, reply: &Value) -> Result<bool, Error> {
+        let created = reply["createdItem"].as_str().filter(|id| store::item_id(id)).map(str::to_owned);
+        let store = self.store.clone();
+        let id = entry.shown.item.clone();
+        let operation = entry.act["operation"].as_str().or(entry.shown.operation.as_deref())
+            .map(str::to_owned).unwrap_or_else(|| key(json!(["forwarded-tool", self.here_computer(), act_id(&entry.id)])));
+        tokio::task::spawn_blocking(move || {
+            if let Some(item) = created {
+                pending::record(&store, &id, Outcome::Created(item))?;
+                return Ok(true);
+            }
+            // Older mains and previously cached replies omit createdItem.
+            let copy = store.copy_items()?;
+            let own = store.committed_items()?;
+            let Some(item) = copy.iter().chain(own.iter()).find(|row| {
+                row.saved.get("toolReplies").is_some_and(|replies| replies.get(&operation).is_some())
+            }) else { return Ok(false) };
+            pending::record(&store, &id, Outcome::Created(item.id.clone()))?;
+            Ok(true)
+        }).await.map_err(io::Error::other)?
+    }
+
+    async fn refuse_waiting(&self, entry: &Waiting, failure: Failure<'_>) -> Result<(), Error> {
         let (store, id) = (self.store.clone(), entry.id.clone());
         tokio::task::spawn_blocking(move || waiting::keep_refused(&store, &id)).await.map_err(io::Error::other)??;
-        self.tell_refused(entry, message).await?;
+        self.tell_refused(entry, failure).await?;
+        if entry.shown.fixed && !matches!(failure, Failure::Partial(_)) {
+            let store = self.store.clone();
+            let id = entry.shown.item.clone();
+            let title = entry.shown.fields.get("title").and_then(Value::as_str).unwrap_or("Untitled item").to_owned();
+            tokio::task::spawn_blocking(move || pending::record(&store, &id, Outcome::Refused(title)))
+                .await.map_err(io::Error::other)??;
+        }
         let (store, id) = (self.store.clone(), entry.id.clone());
         tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
         Ok(())
     }
 
-    async fn tell_refused(&self, entry: &Waiting, message: &str) -> Result<(), Error> {
+    async fn tell_refused(&self, entry: &Waiting, failure: Failure<'_>) -> Result<(), Error> {
         let title = entry.shown.fields.get("title").and_then(Value::as_str);
         let what = match (entry.shown.create, title) {
             (true, Some(title)) => format!("\"{title}\", added while it was away"),
             _ => "a Work Queue change made while it was away".to_owned(),
         };
         let recovery = self.store.root.join("refused").join(format!("{}.json", entry.id));
-        let line = format!(
-            "{} didn't take {what}: {message} The original change is kept at {}.",
-            entry.main,
-            recovery.display()
-        );
+        let reason = match failure {
+            Failure::Rejected(message) => format!("{} didn't take {what}: {message}", entry.main),
+            Failure::MissingItem(title) => lost_change(entry, title),
+            Failure::Partial(message) => format!("{} added \"{}\" but couldn't save every change. {message}",
+                entry.main, title.unwrap_or("Untitled item")),
+        };
+        let line = format!("{reason} The original change is kept at {}.", recovery.display());
         let home = self.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
         let mut data = serde_json::Map::new();
         data.insert("recovery".into(), recovery.display().to_string().into());
         if let Some(session) = &entry.session {
             data.insert("session".into(), session.clone().into());
-        } else if !entry.shown.create && !entry.shown.item.is_empty() {
+        } else if matches!(failure, Failure::Rejected(_)) && !entry.shown.create && !entry.shown.item.is_empty() {
             data.insert("open".into(), format!("item:{}", entry.shown.item).into());
         }
         if !crate::notices::Notices::new(home).tell(crate::notices::Notice {
-            title: format!("{} didn't take a Work Queue change", entry.main),
+            title: match failure {
+                Failure::MissingItem(_) => "Work Queue item couldn’t be added".into(),
+                Failure::Partial(_) => "Work Queue item added with changes missing".into(),
+                Failure::Rejected(_) => format!("{} didn't take a Work Queue change", entry.main),
+            },
             body: Some(line.clone()),
             category: "work-queue".into(),
             thread: entry.session.clone(),
@@ -845,6 +935,52 @@ impl Writer {
             .await;
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+enum Failure<'a> {
+    Partial(&'a str),
+    Rejected(&'a str),
+    MissingItem(&'a str),
+}
+
+/// Name the missing item and what the caller wanted to do. The full text
+/// (including notes and attachments) stays in the private recovery copy.
+fn lost_change(entry: &Waiting, title: &str) -> String {
+    let args = if entry.act.get("name").is_some() { &entry.act["args"] } else { &entry.act["body"] };
+    let mut changes = Vec::new();
+    if entry.shown.create {
+        let child = args["title"].as_str().unwrap_or("a linked item");
+        changes.push(format!("add \"{child}\""));
+    } else if let Some(removed) = entry.shown.removed {
+        changes.push(if removed { "remove the item" } else { "restore the item" }.to_owned());
+    }
+    if let Some(status) = entry.shown.fields.get("status").and_then(Value::as_str) {
+        changes.push(format!("move it to {}", tools::status_name(status)));
+    }
+    if let Some(working) = args["working"].as_bool() {
+        changes.push(if working { "mark this session as working" } else { "stop working on it" }.to_owned());
+    }
+    if args["note"].is_string() || args["comment"]["text"].is_string() {
+        changes.push("add the note".into());
+    }
+    if changes.is_empty() {
+        let field = [
+            ("title", "the title"), ("body", "the description"), ("priority", "the priority"),
+            ("labels", "the labels"), ("due", "the due date"), ("assignee", "the assignee"),
+            ("files", "the attachments"), ("progress", "the progress"), ("progress_note", "the progress note"),
+            ("parent", "the parent item"), ("before", "the order"), ("after", "the order"),
+            ("sessions", "the linked sessions"), ("unlink", "the linked sessions"),
+        ].into_iter().find_map(|(key, label)| args.get(key).map(|_| label)).unwrap_or("the links");
+        changes.push(format!("change {field}"));
+    }
+    let title = plain_name(title);
+    let mut short = limit(&title, 32);
+    if short != title {
+        short.push('…');
+    }
+    format!("Couldn't {} because \"{short}\" wasn't added. Add the item again and retry the change.",
+        changes.join(" and "))
 }
 
 /// This computer's own items, before they're on the main: what a waiting change names of them.

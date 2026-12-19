@@ -1,6 +1,8 @@
 //! Writes waiting for the main while it's away (`run/work-queue/to-main/<id>.json`): each is sent
 //! once the main is back, in the order they were made, and shows at once, marked as waiting for it.
 
+pub(in crate::queue) mod pending;
+
 use crate::queue::store::{self, Error, Item, Store};
 use kuvo_store::format::{Fields, ObjectFormat};
 use serde::{Deserialize, Serialize};
@@ -35,7 +37,7 @@ pub struct Shown {
     pub item: String,
     #[serde(default)]
     pub create: bool,
-    /// An item made by an agent, whose id the main gives: it can't be changed until it's made.
+    /// An agent's provisional item. The main gives it a different ID.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,9 +166,20 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
 /// waiting for the main (`waitingFor`).
 pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
     let mut pending = std::collections::HashSet::new();
+    let mut accepted_ids = std::collections::HashMap::<String, String>::new();
     for entry in entries(store)? {
         let shown = &entry.shown;
-        let index = items.iter().position(|item| item.id == shown.item);
+        let mut index = items.iter().position(|item| item.id == shown.item);
+        if index.is_none() && !shown.create {
+            let id = match accepted_ids.get(&shown.item) {
+                Some(id) => Some(id.clone()),
+                None => match pending::outcome(store, &shown.item)? {
+                    Some(pending::Outcome::Created(id)) => Some(id),
+                    _ => None,
+                },
+            };
+            index = id.and_then(|id| items.iter().position(|item| item.id == id));
+        }
         // A copy can beat the acknowledgement. Never add a provisional note or
         // item again, or cover a newer edit with an already accepted change.
         if entry.act.get("name").is_some() {
@@ -174,7 +187,12 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
             if let Some(op) = entry.act["operation"].as_str().or(shown.operation.as_deref()) {
                 let accepted = |item: &Item| item.saved.get("toolReplies").is_some_and(|replies| replies.get(op).is_some());
                 let applied = if shown.create {
-                    items.iter().any(accepted)
+                    if let Some(item) = items.iter().find(|item| accepted(item)) {
+                        accepted_ids.insert(shown.item.clone(), item.id.clone());
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     index.is_some_and(|i| accepted(&items[i]))
                 };

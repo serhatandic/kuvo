@@ -127,7 +127,7 @@ pub(in crate::queue::items) fn kept_answer(store: &Store, items: &[Item], operat
 }
 
 /// What a call already made said, and the item it was made on.
-pub(super) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
+pub(in crate::queue::items) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
     for item in items {
         if let Some(answer) = item.saved.get("toolReplies").and_then(|replies| replies.get(operation)) {
             let folder = if item.on_main {
