@@ -61,6 +61,8 @@ export class ProviderError extends Error {
    * settings, and so a restart, can. A passing one (a rate limit, a full provider, an outage) isn't.
    */
   readonly lasting: boolean;
+  /** Confirm an authentication failure before abandoning a paid create. */
+  readonly authentication: boolean;
   /**
    * What the provider answered, for the log and the admin: its status and error code
    * (`403 api_key_action_forbidden action=network.write`), never its body or a secret.
@@ -68,10 +70,13 @@ export class ProviderError extends Error {
   readonly detail: string | null;
   /** The call it answered, in plain words (`stop a machine`), when the provider says. */
   readonly call: string | null;
-  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { lasting?: boolean; detail?: string | null; call?: string } = {}) {
+  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { authentication?: boolean; lasting?: boolean; detail?: string | null; call?: string } = {}) {
     super(`Provider error: ${code}`);
     this.code = code; this.retrySeconds = retrySeconds; this.createUncommitted = createUncommitted;
-    this.lasting = more.lasting ?? false; this.detail = more.detail ?? null; this.call = more.call ?? null;
+    this.lasting = more.lasting ?? false;
+    this.authentication = more.authentication ?? false;
+    this.detail = more.detail ?? null;
+    this.call = more.call ?? null;
   }
 }
 

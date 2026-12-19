@@ -270,7 +270,7 @@ export class BoatClient {
       // Only a refusal says what the key lacks; an outage is the minute's check's to say.
       try { await this.account(path); }
       catch (error) {
-        if (refused(error)) found.push({ kind: "scope", cause: `read ${path}`, reason: `BOAT_ACCOUNT_KEY can't read ${what}: GET ${path} answers ${error.detail}; it needs ${error.action ?? ACCOUNT_READ}` });
+        if (refused(error)) found.push({ kind: "scope", cause: path === "/limits" ? LIMITS_UNREADABLE : `read ${path}`, reason: `BOAT_ACCOUNT_KEY can't read ${what}: GET ${path} answers ${error.detail}; it needs ${error.action ?? ACCOUNT_READ}` });
       }
     }
     try { await this.request("GET", `/sandboxes?${new URLSearchParams({ label: "kuvo-rental=sbx_access_check", limit: "1" })}`); }
@@ -377,7 +377,7 @@ function providerError(error: unknown, call: string, create = false): unknown {
     : status === 404 ? "not_found"
     : status === 409 ? "conflict"
     : "refused";
-  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status), { lasting: lasting(status, code), detail: error.detail, call });
+  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status), { authentication: status === 401, lasting: lasting(status, code), detail: error.detail, call });
 }
 
 /** `call`: what was asked, in plain words, for the log and the admin. */

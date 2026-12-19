@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { it, mock } from "node:test";
 import { FAILED_MAKES } from "../src/rentals.ts";
-import { ADMIN_EMAIL, DAY, HOUR, MINUTE, admin, boat, buy, call, clock, creem, deliver, deps, hold, mail, minuteJob, overview, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, DAY, HOUR, MINUTE, admin, boat, buy, call, clock, creem, deliver, deps, hold, mail, minuteJob, overview, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -47,6 +47,7 @@ it("two paid sandboxes that couldn't be made, for two accounts within a day, pau
   await setCapacity(10);
   const running = await bound("running@example.com");
   await minute();
+  await registerMachine(running.sandboxId);
   const first = await failsForGood("first@example.com");
   assert.equal(row(first.sandboxId).phase, "failed");
   assert.deepEqual(await tripped(), [], "the first alone doesn't pause");

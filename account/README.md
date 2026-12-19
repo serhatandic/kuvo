@@ -140,14 +140,15 @@ Installed boxes read these answers and drop fields they don't know, so add field
 
 - **Sign-in** (`src/signin.ts`): codes from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, typed with any case,
   spaces or hyphens; valid 10 minutes, one use, 5 wrong tries, a new code after 60 seconds (it
-  replaces the old one). Stored as an HMAC with `SIGNIN_SECRET`.
+  replaces the old one in the same flow). Stored as an HMAC with `SIGNIN_SECRET`.
 - **Sessions don't expire** (`src/sessions.ts`): a desktop app stays signed in until the person
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
 - **Feedback** (`src/feedback.ts`) accepts 10–5,000 characters after trimming, one optional reply address and optional version and OS. Every 15 minutes allow 5 submissions per installation and 20 per IP. The mailer uses a fixed sender and recipient. SQLite holds content only until mail acceptance or the final failure. A minute job retries failures after 1, 5, 30 and 120 minutes with the same provider key. It logs one generic line on exhaustion. Backups exclude pending mail. Only an opaque duplicate receipt survives for up to a day, with no content or contact information.
 - **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
   waitlist joins and 30 answers to its questions per IP, and 5 licence checkouts per account, every 15 minutes; one inbox gets at
-  most 10 codes a day, from however many IPs; nginx has its own per-route limits in front.
+  most 10 codes a day per flow. Owner panel codes and app codes have separate email limits
+  and resend timers. IP limits are shared. nginx also limits each route.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
   open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
@@ -157,14 +158,21 @@ Installed boxes read these answers and drop fields they don't know, so add field
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
   repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events
   and answers arriving out of order still end at Creem's latest state. A sandbox exists only once
-  Creem says `active` (a trial has paid nothing). A paid checkout always gets its sandbox, even after its hold
+  Creem says `active` (a trial has paid nothing). A new purchase gets its sandbox even after its hold
   ran out (counted and shown as over capacity). Renewals move the paid period on; a failed
   payment keeps the sandbox running and mails a portal link; when Creem gives up (`unpaid`,
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
   effect on the sandbox at the next renewal, so there's never a refund. The minute job reads back
-  any subscription whose period ended an hour ago without word.
+  any subscription whose period ended an hour ago without word. Payments arriving while the
+  owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
+  to cancel and refund if sales will stay closed. On reopening, the minute job checks the
+  subscription again before fulfilling the order, even if no further webhook arrives.
+  Resubscribe only restores the requested disk. If it can no longer be restored, or an old
+  subscription renews with no live sandboxes left, Kuvo requests immediate cancellation
+  and checks again after an hour if needed. The owner reviews the charge and refunds any
+  unused payment manually. If other sandboxes remain, the owner reviews the quantity too.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
@@ -187,13 +195,13 @@ Installed boxes read these answers and drop fields they don't know, so add field
   because it couldn't be asked for its limits is unpaused by itself once they read again. A
   provider's key that may not make a read the service uses (boat: `BOAT_ACCOUNT_KEY` unset, or
   without `account.read` for `/limits`) pauses nothing: it's the admin's `provider_scope` alert
-  (mail at most daily, and on the overview), naming what's missing. At start the service also
+  (mail at most daily per provider and cause, and on the overview), naming what's missing. At start the service also
   checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
   sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
   each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.
 - **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
   provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
-  never its body. A refusal trying again won't change (401, 403, or a 400 or 422 that isn't a
+  never its body. A refusal trying again won't change (two consecutive 401s, a 403, or a 400 or 422 that isn't a
   rate, limit or funds code) while making the machine stops it: the rental's phase is `failed`
   with its reason stored, its owner's app says it couldn't be made and that Kuvo has been told, the
   admin is mailed, the overview lists it under `failedRentals`, and its provider is paused
@@ -201,7 +209,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   join end the same way, without a pause. A paid one is refunded by itself (`src/refunds.ts`): its
   subscription is cancelled at once at Creem (so it never renews), then each payment for a period
   it never ran in is refunded (`POST /v1/refunds`, whole payments only), chosen once and kept on the
-  rental, read back before each ask and never asked twice while Creem has it on its way. Its owner's
+  rental, including charges still pending at cancellation. Kuvo checks the amount and period
+  when those settle. An unconfirmed cancellation alerts the admin to stop renewal and blocks
+  refunds until cancellation is confirmed. Kuvo reads each payment before requesting a refund
+  and never asks twice while Creem has it on its way. Its owner's
   app says the payment was refunded only once Creem confirms it. A refund Creem won't make is tried
   again (10 minutes, doubling, at most 6 hours) and alerts the admin (`refund_failed`); fix it in
   Creem's dashboard and the next try sees it. Each payment is kept as asked before Creem is asked,
@@ -215,7 +226,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   refund its share in Creem's dashboard. A refusal trying again won't change on any other call (to
   stop, start, renew a lease, delete or read a machine) pauses its provider too, and every
   automatic provider pause mails the admin (`provider_paused`) what was refused, its status and its
-  code; one only the admin ends is mailed each time it opens.
+  code. One only the admin ends is mailed each time it opens. A self-ending pause is
+  mailed at most hourly per cause on opening, with a daily reminder while it lasts.
+  After a restart, an uncertain create is looked up by label until it appears or the
+  claim and its one-hour recovery window expire. The service never resends the old key
+  with changed settings. An unregistered machine whose claim expired or was superseded
+  counts as a failed start. A registered guest waiting for its owner keeps its disk.
   Passing refusals (rate limits, capacity, funds, outages, timeouts) keep their backoff. One
   getting ready for longer than its claim's 30 minutes is listed with `slow: true`, and its owner's
   app says it's taking longer than expected.

@@ -117,11 +117,18 @@ export class Rentals {
   private readonly inFlight = new Map<string, Promise<void>>();
   /** Machines that failed before joining, in a row, per rental, since this service started. */
   private readonly failedMakes = new Map<string, number>();
+  private readonly authenticationFailures = new Set<string>();
+  private readonly inheritedClaims: Set<string>;
   private readonly drainRefusals = new Map<string, string>();
   private readonly deps: Deps;
   private readonly providers: ProviderRegistry;
   constructor(deps: Deps) {
     this.deps = deps; this.providers = deps.providers;
+    // The broker URL, template or other provider settings may have changed.
+    // Only creates started in this process have a reproducible request body.
+    this.inheritedClaims = new Set(deps.db.all<{ claim_hash: string }>(
+      `SELECT claim_hash FROM rentals WHERE create_started = 1 AND machine_id IS NULL
+       AND claim_hash IS NOT NULL AND deleted_at IS NULL`).map(row => row.claim_hash));
     this.privateKey = createPrivateKey({ key: Buffer.concat([X25519_PRIVATE,
       Buffer.from(hmacHex(deps.config.rentals!.brokerSecret, "rental-broker-v1"), "hex")]), format: "der", type: "pkcs8" });
     this.brokerKey = createPublicKey(this.privateKey).export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
@@ -404,6 +411,12 @@ export class Rentals {
    * a restart tries the rest again.
    */
   private async fail(row: Row, provider: SandboxProvider, failure: Failure, detail: string, refusal: ProviderError | null = null) {
+    // The buyer's plan may have ended during provisioning or failed-machine cleanup.
+    if (!this.paid(row)) {
+      this.failedMakes.delete(row.id);
+      if (refusal) await this.pauseFor(provider.id, refusal);
+      return;
+    }
     const refund = this.refundOwed(row.id);
     this.update(row.id, "phase='failed', failure=?, failure_detail=?, failed_at=?, retry_at=0, refund=?", failure, detail, this.deps.clock.now(), refund);
     const why = failure === "refused"
@@ -470,6 +483,9 @@ export class Rentals {
         if (!row.create_started || now >= row.claim_until! + GIVE_UP) this.update(id, FRESH_CREATE);
         throw new Error("Create claim or entitlement expired before provider confirmation");
       }
+      // Keep searching by label until the old create appears or the claim
+      // and its uncertainty window expire. Never reuse its key with new settings.
+      if (row.create_started && (!row.claim_hash || this.inheritedClaims.has(row.claim_hash))) return;
       this.update(id, "create_started=1");
       try {
         // One idempotency key per claim: a retry of this create is the same create, and a fresh
@@ -494,7 +510,7 @@ export class Rentals {
     const can = provider.capabilities;
     const refresh = this.refreshAfter(provider);
     if (paid && row.ended_at !== null) {
-      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase='sleeping'");
+      this.update(id, "ended_at=NULL, reminder_day=-1, erase_held_at=NULL, erase_hold_mailed=0, phase=CASE WHEN phase='failed' THEN phase ELSE 'sleeping' END");
       row = this.row(id);
     }
     if (!paid) {
@@ -508,7 +524,9 @@ export class Rentals {
         now >= ended + EXPORT && now < ended + EXPORT + MAIN_HOLD;
       // One that couldn't be made has nothing to export: it ends at once, without the export mails.
       const neverMade = row.failure !== null && row.machine_id === null && row.create_body === null;
-      const erase = neverMade || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
+      // Grants and shared plans may renew after a short gap and still need their restart retry.
+      const finalFailure = neverMade && row.refund !== null && row.refund !== "manual";
+      const erase = finalFailure || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
       if (held) {
         if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
         if (row.erase_hold_mailed === 0) {
@@ -523,7 +541,7 @@ export class Rentals {
       // Two mails: when it ends, and on its last day.
       const lastDay = EXPORT_DAYS - 1;
       const day = now >= ended + lastDay * DAY ? lastDay : 0;
-      if (!erase && day > row.reminder_day) {
+      if (!erase && !neverMade && day > row.reminder_day) {
         const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
         if (account) try {
           await this.deps.mailer.send(day === 0 ? planEndedMail(account.email,row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day));
@@ -580,17 +598,22 @@ export class Rentals {
           }
         }
         this.update(id, "phase='export'");
-      } else this.update(id, "phase='export'");
+      } else if (!neverMade) this.update(id, "phase='export'");
       return;
     }
     if (!row.machine_id) {
       // It couldn't be made: nothing more is tried until the service restarts.
       if (!row.setup_id || row.phase === "failed" || !this.canStart(row)) return;
+      const confirming = this.authenticationFailures.delete(id);
       try { await this.make(id, row, provider, now); }
       catch (error) {
         // Refused in a way a retry won't change (a key without a scope, a setting the provider
         // won't take): no create every minute forever. Its owner and the admin are told.
         if (!(error instanceof ProviderError && error.lasting)) throw error;
+        if (error.authentication && !confirming) {
+          this.authenticationFailures.add(id);
+          throw new ProviderError(error.code, error.retrySeconds, error.createUncommitted, { detail: error.detail, call: error.call ?? undefined });
+        }
         await this.fail(this.row(id), provider, "refused", error.detail ?? error.code, error);
       }
       return;
@@ -599,7 +622,13 @@ export class Rentals {
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
     // A machine whose setup failed never claims; once joined, its setup's outcome no longer matters.
-    const failed = info.state === "error" || (info.setupFailed === true && row.joined_at === null);
+    // Found by label before this claim was ever sent: the provider made it
+    // despite refusing an older create. It cannot register with this claim.
+    // An expired claim likewise cannot register. A registered guest can still
+    // be waiting for its owner to join it and must keep its disk.
+    const staleClaim = row.guest_key === null && row.joined_at === null && row.create_body !== null &&
+      (!row.create_started || (row.claim_until !== null && row.claim_until <= now));
+    const failed = info.state === "error" || staleClaim || (info.setupFailed === true && row.joined_at === null);
     if (failed || info.state === "gone") {
       if (row.joined_at === null) {
         // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
@@ -608,7 +637,7 @@ export class Rentals {
         const inRow = failed ? (this.failedMakes.get(id) ?? 0) + 1 : 0;
         if (failed) this.failedMakes.set(id, inRow);
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
-        const what = info.state === "error" ? "is error" : info.state === "gone" ? "is gone" : "failed its setup";
+        const what = staleClaim ? "has an obsolete claim" : info.state === "error" ? "is error" : info.state === "gone" ? "is gone" : "failed its setup";
         if (inRow >= FAILED_MAKES) await this.fail(this.row(id), provider, "machine_failed", `its machine ${what} before joining, ${inRow} in a row`);
         else console.error(`Rental ${id}: its machine ${what} before joining; making it again`);
       } else {

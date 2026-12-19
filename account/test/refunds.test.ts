@@ -3,7 +3,7 @@
 // again; and a provider paused for any refused call tells the admin.
 import assert from "node:assert/strict";
 import { it, mock } from "node:test";
-import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, deliver, deps, MINUTE, mail, minuteJob, overview, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, deliver, deps, MINUTE, mail, minuteJob, overview, pay, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -206,4 +206,62 @@ it("a paid rental with nothing to refund tells the admin what Creem listed", asy
   assert.equal(told.length, 1);
   assert.match(told[0]!.text, new RegExp(`Sandbox ${rental.sandboxId} .*Creem listed 1 payment for its subscription \\(1 paid with no amount\\)`));
   assert.match(told[0]!.text, /If nothing was paid, there's nothing to do/);
+});
+
+it("a pending charge at cancellation is refunded once it settles, even after a restart", async () => {
+  await setCapacity(2);
+  const rental = await bound("settling@example.com");
+  const payment = [...creem().payments.values()][0]!;
+  payment.status = "pending";
+  payment.amount_paid = 0;
+  boat().refuseCreates = forbidden;
+  await minute();
+  assert.equal(refundRow(rental.sandboxId).refund, "due");
+  assert.deepEqual(creem().refundsAsked(), []);
+  await restart();
+  payment.status = "paid";
+  payment.amount_paid = 1210;
+  clock.advance(10 * MINUTE);
+  await minute();
+  assert.deepEqual(creem().refundsAsked(), [payment.id]);
+  assert.equal((await rental.sandbox()).refunded, true);
+});
+
+it("an immediate cancellation that leaves billing active needs intervention before refunding", async () => {
+  await setCapacity(2);
+  const rental = await bound("cancel@example.com");
+  boat().refuseCreates = forbidden;
+  creem().ignoreImmediateCancel = true;
+  await minute();
+  assert.deepEqual(creem().refundsAsked(), []);
+  assert.equal(refundRow(rental.sandboxId).refund, "due");
+  assert.equal((await overview()).alerts.some((a: any) => a.kind === "refund_failed"), true);
+  assert.ok(mail.to(ADMIN_EMAIL).some(m => m.text.includes(rental.subscriptionId)));
+  creem().sub(rental.subscriptionId).status = "canceled";
+  clock.advance(10 * MINUTE);
+  await minute();
+  assert.equal(creem().refundsAsked().length, 1);
+  assert.equal((await rental.sandbox()).refunded, true);
+});
+
+it("a failed machine on a shared plan survives a renewal arriving after expiry", async () => {
+  await setCapacity(2);
+  const token = await signIn("renew@example.com");
+  const order = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", count: 2 } });
+  const id = await pay(order.json.checkoutUrl);
+  const sandbox = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].sandbox;
+  await call("POST", `/v1/rentals/${sandbox.id}/bind`, { token, body: { setupId: "setup-team" } });
+  boat().refuseCreates = forbidden;
+  await minute();
+  assert.equal(refundRow(sandbox.id).refund, "manual");
+  clock.advance(30 * DAY + MINUTE);
+  await minute();
+  await deliver(creem().renew(id));
+  boat().refuseCreates = null;
+  await minute();
+  assert.equal(creates(), 1);
+  await restart();
+  await minute();
+  assert.deepEqual([...boat().machines.values()].map(m => m.env.KUVO_RENTAL_ID), [sandbox.id]);
+  assert.deepEqual(creem().refundsAsked(), []);
 });

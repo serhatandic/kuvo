@@ -12,7 +12,7 @@ export const RATE_RULES = {
   feedback_ip: { limit: 20, windowMs: FIFTEEN_MINUTES },
   feedback_install: { limit: 5, windowMs: FIFTEEN_MINUTES },
   signin_start_email: { limit: 5, windowMs: FIFTEEN_MINUTES },
-  // From however many IPs the asks come, one inbox gets at most this many codes a day.
+  // From however many IPs the asks come, one inbox gets at most this many codes a day per flow (app or owner panel).
   signin_start_email_day: { limit: 10, windowMs: DAY },
   signin_start_ip: { limit: 20, windowMs: FIFTEEN_MINUTES },
   signin_check_ip: { limit: 30, windowMs: FIFTEEN_MINUTES },

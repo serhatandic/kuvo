@@ -6,7 +6,7 @@
 // applied (applySubscription). The minute job reads back any subscription whose period ended
 // without word, so a lost webhook only delays things.
 
-import { paidSalesOpen } from "./owner-settings.ts";
+import { paidAudience, paidSalesOpen } from "./owner-settings.ts";
 import { HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
@@ -20,7 +20,7 @@ import { buyerRefusal, createHold, endSandbox, planFits, recordSale, requestEras
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
-import { afterCheckout, afterDispute } from "./spikes.ts";
+import { afterCheckout, afterDispute, raiseAlert } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
 type Kind = Product["kind"];
@@ -31,6 +31,8 @@ type Effect =
   | { kind: "plan_ended"; accountId: string; plan: PlanId | null }
   | { kind: "stop_licence_renewal"; subscriptionId: string }
   | { kind: "room_freed" }
+  | { kind: "deferred_sale"; subscriptionId: string }
+  | { kind: "unmatched_sale"; subscriptionId: string; cancel: boolean; first: boolean }
   | { kind: "dispute"; subscriptionId: string };
 
 // ---------------------------------------------------------------------------------------------
@@ -270,22 +272,35 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         checkout.hold_id,
       );
       let sandboxes = holdSandboxes();
-      if (!sandboxes.length && sub.status === "active") {
-        if (deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND state = 'sold'", checkout.hold_id)) {
-          // Sold, but its sandbox has moved to a later hold (brought back by a resubscribe once this
-          // subscription was cancelled): it bills nothing of ours now. Recorded, never refused.
-          console.warn(`Creem subscription ${sub.id} is ${sub.status}, but its sandbox has moved to another subscription: left alone`);
+      const hold = deps.db.get<{ state: string; quantity: number }>("SELECT state, quantity FROM holds WHERE id = ?", checkout.hold_id);
+      if (!sandboxes.length && sub.status === "active" && hold?.state !== "sold") {
+        // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
+        // A link issued before closing can still be paid. Commit the subscription and
+        // receipt together. Its unsold hold tells the minute job to recheck on reopening.
+        if (deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
+        if (!paidSalesOpen(deps, checkout.account_id)) {
+          if (known?.status !== "active" || known.period_end !== sub.periodEnd) {
+            effects.push({ kind: "deferred_sale", subscriptionId: sub.id });
+          }
           return;
         }
-        // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
-        // A checkout link issued before closing can still complete at Creem.
-        // Roll back the webhook receipt too, so the provider can retry later.
-        if (!paidSalesOpen(deps, checkout.account_id)) throw new ApiError("payments_unavailable");
         recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
       }
-      if (!sandboxes.length) return;
+      // A sold hold can lose its sandbox to a later subscription, or be paid
+      // too late to restore its disk. A renewal after erasure has the same problem.
+      const checkCoverage = () => {
+        if (sub.status !== "active" || !hold || deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
+        const live = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes WHERE subscription_id = ? AND state = 'live'", sub.id)!.n;
+        if (live >= hold.quantity) return;
+        const first = known?.status !== "active" || known.period_end !== sub.periodEnd || hold.state !== "sold";
+        if (first || !live) effects.push({ kind: "unmatched_sale", subscriptionId: sub.id, cancel: !live, first });
+      };
+      if (!sandboxes.length) {
+        checkCoverage();
+        return;
+      }
       let freed = false;
       let ended = false;
       for (const sandbox of sandboxes) {
@@ -296,8 +311,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         if (sandbox.ended_reason === "chargeback") {
           // Stays stopped whatever Creem says next.
         } else if (isRunning && deps.db.get("SELECT 1 FROM rentals WHERE sandbox_id=? AND (erase_requested=1 OR deleted_at IS NOT NULL OR ended_at<=?)", sandbox.id, now - EXPORT_WINDOW)) {
-          // A payment after irreversible disk expiry cannot revive the old computer. Leave it ended
-          // for support to resolve the billing; never present a blank replacement as the old disk.
+          // Keep the old disk ended. Check billing once every sibling has been considered.
           endSandbox(deps, sandbox.id, "plan_ended");
         } else if (isRunning && sandbox.state === "ended") {
           // Renewed within the window: it comes back with its data, outside the capacity check.
@@ -312,6 +326,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
             sandbox.id, now - EXPORT_WINDOW);
         }
       }
+      checkCoverage();
       // Said once for the subscription, however many sandboxes it bills.
       if (freed) effects.push({ kind: "room_freed" });
       if (ended) effects.push({ kind: "plan_ended", accountId: checkout.account_id, plan });
@@ -390,6 +405,22 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
       switch (effect.kind) {
         case "stop_licence_renewal":
           await stopLicenceRenewal(deps, effect.subscriptionId);
+          break;
+        case "unmatched_sale":
+          // No rental owns these charges. Earlier periods may have run under a
+          // different hold, so a whole-payment refund needs the owner's review.
+          await raiseAlert(deps, "refund_failed", "A subscription no longer covers all its sandboxes",
+            `Check subscription ${effect.subscriptionId} in Creem and refund any payments for service the buyer did not receive. ` +
+            (effect.cancel ? "No sandbox remains on this plan. Kuvo is requesting immediate cancellation. Check that it ends."
+              : "Other sandboxes still use this plan. Adjust its quantity before renewal."), effect.first ? 0 : HOUR);
+          if (effect.cancel) {
+            await endSubscriptionNow(deps, effect.subscriptionId).catch(() =>
+              console.error(`Cancellation of unmatched subscription ${effect.subscriptionId} unconfirmed. Will recheck.`));
+          }
+          break;
+        case "deferred_sale":
+          await raiseAlert(deps, "refund_failed", "A sandbox payment arrived while paid rentals were off",
+            `Subscription ${effect.subscriptionId} is active. Kuvo will check it again when paid rentals reopen. If sales will stay closed, cancel the subscription and refund the payment in Creem.`, 0);
           break;
         case "room_freed":
           await notifyWaitlist(deps);
@@ -569,7 +600,11 @@ export async function endSubscriptionNow(deps: Deps, subscriptionId: string): Pr
   let ended: CreemSubscription | null = null;
   await readBack(deps, subscriptionId, async () => {
     const now = await deps.creem.subscription(subscriptionId);
+    if (now.id !== subscriptionId) throw new Error("Unexpected subscription");
     ended = now.status === "canceled" ? now : await deps.creem.cancel(subscriptionId, "immediate");
+    if (ended.id !== subscriptionId || ended.customerId !== now.customerId || ended.status !== "canceled") {
+      throw new Error("Subscription cancellation unconfirmed");
+    }
     return ended;
   });
   return ended!;
@@ -859,10 +894,20 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
   );
   await runEffects(deps, pending.map(row => ({ kind: "stop_licence_renewal", subscriptionId: row.subscription_id })));
   const due = deps.db.all<{ id: string }>(
-    `SELECT id FROM subscriptions WHERE status <> 'canceled' AND period_end < ?1 AND checked_at < ?1 AND grant_id IS NULL
-     ORDER BY checked_at LIMIT ?2`,
+    `SELECT s.id FROM subscriptions s
+     WHERE s.grant_id IS NULL AND s.status <> 'canceled' AND (
+       (s.period_end < ?1 AND s.checked_at < ?1) OR
+       (s.kind = 'sandbox' AND s.status = 'active' AND (?3 = 'all' OR s.account_id = ?3)
+        AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state <> 'sold')
+        AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)) OR
+       (s.kind = 'sandbox' AND s.status = 'active' AND s.checked_at < ?1
+        AND EXISTS (SELECT 1 FROM holds h WHERE h.id = s.request_id AND h.state = 'sold')
+        AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.subscription_id = s.id)
+        AND NOT EXISTS (SELECT 1 FROM sandboxes b WHERE b.subscription_id = s.id AND b.state = 'live')))
+     ORDER BY s.checked_at LIMIT ?2`,
     now - HOUR,
     limit,
+    paidAudience(deps),
   );
   for (const { id } of due) {
     try {

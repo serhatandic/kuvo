@@ -6,6 +6,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.
+
+- Resubscribe no longer gives you a blank computer if payment arrives after your data is gone. Kuvo cancels a renewed plan that no longer covers any computers and alerts the owner to review the charge.
+
+- Kuvo checks payments received during a sales pause when rentals reopen. Requesting an app sign-in code no longer invalidates the owner panel’s code.
+
+- If a sandbox can’t be made, Kuvo waits for cancellation to be confirmed and refunds payments that were still pending when the plan ended.
+
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.

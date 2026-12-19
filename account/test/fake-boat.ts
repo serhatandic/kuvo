@@ -34,6 +34,7 @@ export class FakeBoat {
   exportStaleNewest = false;
   base = "";
   loseCreate = false;
+  refuseAfterCreate = false;
   hideMachines = false;
   /** Sandboxes per list page (boat's default is 100, at most 200). */
   pageSize = 200;
@@ -56,6 +57,13 @@ export class FakeBoat {
   private files = new Map<string, Map<string, Buffer>>();
   /** What was written into a sandbox through the file API, by path. */
   written(id: string) { if (!this.files.has(id)) this.files.set(id, new Map()); return this.files.get(id)!; }
+  private createGate: { arrived: () => void; release: Promise<void> } | null = null;
+  pauseNextCreate() {
+    let arrived!: () => void, release!: () => void;
+    const received = new Promise<void>(resolve => { arrived = resolve; });
+    this.createGate = { arrived, release: new Promise<void>(resolve => { release = resolve; }) };
+    return { received, release };
+  }
   private resumeGate: { arrived:()=>void; release:Promise<void> } | null = null;
   private stopGate: { arrived:()=>void; release:Promise<void> } | null = null;
   pauseNextStop() {
@@ -144,6 +152,12 @@ export class FakeBoat {
       assert.equal((body.from === undefined) !== (body.setupScript === undefined), true, "a template or a setup script");
       if (body.setupScript !== undefined) assert.ok(Buffer.byteLength(body.setupScript) <= 64 * 1024, "boat's setup script limit");
       assert.ok(body.files.reduce((n: number, f: any) => n + Buffer.byteLength(f.content), 0) <= 256 * 1024, "boat's limit on files at create");
+      if (this.createGate) {
+        const gate = this.createGate;
+        this.createGate = null;
+        gate.arrived();
+        await gate.release;
+      }
       if (this.refuseCreate) { const code = this.refuseCreate; this.refuseCreate = null; return fail(400, code); }
       if (this.refuseCreates) { const { status, code, retryAfter, message, details } = this.refuseCreates; return fail(status, code, retryAfter, message, details); }
       // What the guest reads from its file, kept as `env` for the scenarios.
@@ -151,6 +165,7 @@ export class FakeBoat {
       // A setup script (INTERIM, BOAT_SETUP_*) runs in the background once the machine is up; a scenario sets how it ends.
       const machine = { id, state: "provisioning", ...body, env, setupStatus: body.setupScript === undefined ? null : "running" };
       this.machines.set(id, machine);
+      if (this.refuseAfterCreate) { this.refuseAfterCreate = false; return fail(402, "billing_required"); }
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
       return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
     }

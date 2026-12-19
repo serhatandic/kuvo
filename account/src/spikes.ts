@@ -59,7 +59,7 @@ export function clearAlert(deps: Deps, kind: AlertKind): void {
  * Notes the alert and mails the admin, at most once an hour (`every`) while it goes on. It is
  * logged when it opens or changes, not on every check.
  */
-export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR): Promise<void> {
+export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR, causes: string[] = []): Promise<void> {
   const now = deps.clock.now();
   const due = deps.db.get<{ kind: string }>(
     `INSERT INTO alerts (kind, summary, seen_at) VALUES (?1, ?2, ?3)
@@ -71,14 +71,26 @@ export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, t
     every,
   )?.kind;
   logAlert(deps, kind, summary);
-  if (!due) return;
+  // The overview shows the latest alert of each kind. Provider mail limits
+  // apply separately to each cause, including several in one startup report.
+  const rule = `alert_${kind}`;
+  const subjects = [...new Set(causes)].map(cause => deps.hasher.hmac("rate", `${rule}:${cause}`));
+  if (subjects.length ? subjects.every(subject => deps.db.get(
+    "SELECT 1 FROM rate_counters WHERE rule = ? AND subject = ? AND window_start > ?", rule, subject, now - every,
+  )) : !due) return;
   const to = deps.config.adminEmail;
   if (!to) return;
   deps.db.run("UPDATE alerts SET mailed_at = ?2 WHERE kind = ?1", kind, now);
+  for (const subject of subjects) {
+    deps.db.run("INSERT OR IGNORE INTO rate_counters (rule, subject, window_start, count) VALUES (?, ?, ?, 1)", rule, subject, now);
+  }
   try {
     await deps.mailer.send(adminAlertMail(to, summary, text));
   } catch (error) {
     deps.db.run("UPDATE alerts SET mailed_at = NULL WHERE kind = ?1 AND mailed_at = ?2", kind, now);
+    for (const subject of subjects) {
+      deps.db.run("DELETE FROM rate_counters WHERE rule = ? AND subject = ? AND window_start = ?", rule, subject, now);
+    }
     console.error("alert mail failed", error);
   }
 }
