@@ -764,16 +764,16 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 kind("row-notify-skill-updates", "Skill updates", "Newer versions found in Marketplace.", NoticeKind::SkillUpdates),
             ];
             let mut how = vec![
-                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "Off: none while you’re using Kuvo.", yours_switch(now.in_front(), Change::InFront)),
+                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "", yours_switch(now.in_front(), Change::InFront)),
                 Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
             ];
             // (Only a Mac has a Dock to count on; a system with no notification settings of its
             // own to open has no row for them.)
             if cfg!(target_os = "macos") {
-                how.push(Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you.", yours_switch(now.dock, Change::Dock)));
+                how.push(Row::new("row-notify-dock", "Count on the Dock icon", "", yours_switch(now.dock, Change::Dock)));
             }
             if let Some(opens) = facts.notification_settings {
-                how.push(Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(opens.to_owned()))])));
+                how.push(Row::new("row-notify-system", "System notification settings", "", Control::Buttons(vec![Push::new("Open", Act::Open(opens.to_owned()))])));
             }
             let note = facts.plan_notices.extend(&mut kinds, facts.computers);
             let mut groups = vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right. Choose plan notices once for all your computers.".into(), kinds)];
