@@ -91,8 +91,8 @@ pub(super) async fn answer(
                             Err(io::Error::other(params["turn"]["error"]["message"].as_str().unwrap_or("Codex couldn't answer.").to_owned()))
                         };
                     }
-                    Event::Request { server, id, .. } => {
-                        server.rpc.respond(id, Err(RpcError::new(-32601, "This one-off answer doesn't run tools."))).await;
+                    Event::Request { server, id, sequence, .. } => {
+                        server.rpc.answer(crate::rpc::Asked { id, sequence }, Err(RpcError::new(-32601, "This one-off answer doesn't run tools."))).await;
                     }
                     Event::Stopped { .. } => return Err(io::Error::other("Codex stopped before it answered.")),
                     _ => {}

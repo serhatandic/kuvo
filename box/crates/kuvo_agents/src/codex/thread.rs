@@ -1587,11 +1587,17 @@ impl Actor {
             .filter(|native| self.native.as_deref() != Some(*native));
         let (sink, changes, planning) = if let Some(native) = child {
             let Some(lane) = self.children.get(native) else {
-                server.rpc.respond(id, asks::unasked(&method)).await;
+                server
+                    .rpc
+                    .answer(Asked { id, sequence }, asks::unasked(&method))
+                    .await;
                 return Ok(());
             };
             let Some(sink) = lane.handle.direct_asks() else {
-                server.rpc.respond(id, asks::unasked(&method)).await;
+                server
+                    .rpc
+                    .answer(Asked { id, sequence }, asks::unasked(&method))
+                    .await;
                 return Ok(());
             };
             (
@@ -1601,7 +1607,10 @@ impl Actor {
             )
         } else {
             let Some(active) = self.active.as_ref().filter(|active| !active.stopping) else {
-                server.rpc.respond(id, asks::unasked(&method)).await;
+                server
+                    .rpc
+                    .answer(Asked { id, sequence }, asks::unasked(&method))
+                    .await;
                 return Ok(());
             };
             let sink: Arc<dyn crate::session::AskSink> = active.sink.clone();

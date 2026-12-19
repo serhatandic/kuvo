@@ -4,7 +4,7 @@ use crate::{
         Replay,
         stand_in::{StandIn, Wire},
     },
-    rpc::{Asked, Failure, Incoming, Options, Rpc},
+    rpc::{Asked, Failure, Incoming, Options, Rpc, RpcError},
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -296,6 +296,28 @@ async fn an_answer_for_a_withdrawn_request_never_reaches_one_that_took_its_numbe
     rpc.answer(second, Ok(json!("not the second"))).await;
     let heard = agent.hear().await;
     assert_eq!(heard, json!({ "id": 17, "result": "not the second" }));
+    hears_a_new_request(&rpc, &mut agent).await;
+    assert!(agent.heard.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_decline_for_a_withdrawn_request_never_reaches_one_that_took_its_number() {
+    let (_wire, mut agent, rpc, mut incoming) = connect().await;
+    ask(&agent, "first").await;
+    let first = told(&mut incoming, "first").await;
+    agent
+        .say(r#"{"method":"serverRequest/resolved","params":{"requestId":17}}"#)
+        .await;
+    ask(&agent, "second").await;
+    assert_eq!(said(next(&mut incoming).await), json!({ "requestId": 17 }));
+    let second = told(&mut incoming, "second").await;
+
+    // Turned down at once, as one asked with no conversation to show it is, but only now sent.
+    let declined = RpcError::new(-32601, "No session for approve.");
+    rpc.answer(first, Err(declined)).await;
+    rpc.answer(second, Ok(json!("run the second"))).await;
+    let heard = agent.hear().await;
+    assert_eq!(heard, json!({ "id": 17, "result": "run the second" }));
     hears_a_new_request(&rpc, &mut agent).await;
     assert!(agent.heard.try_recv().is_err());
 }

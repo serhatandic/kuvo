@@ -1109,9 +1109,9 @@ impl Actor {
             Incoming::Exited { code, signal } => {
                 self.on_worker_gone(code == -1 && signal.as_deref() != Some("lost")).await;
             }
-            Incoming::Request { id, method, .. } => {
+            Incoming::Request { id, method, sequence, .. } => {
                 if let Some(w) = self.worker.as_ref() {
-                    w.rpc.respond(id, Err(RpcError::not_found(&method))).await;
+                    w.rpc.answer(crate::rpc::Asked { id, sequence }, Err(RpcError::not_found(&method))).await;
                 }
             }
             _ => {}

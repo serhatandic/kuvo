@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{Controller, Directory, Metadata},
-    rpc::{Framing, Incoming, Options, Rpc, RpcError},
+    rpc::{Asked, Framing, Incoming, Options, Rpc, RpcError},
 };
 
 use super::{
@@ -830,7 +830,7 @@ impl Shared {
                 // A tool of the app's: it gives Codex none.
                 if method == "item/tool/call" {
                     let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo Code has no such tool."}]});
-                    return server.rpc.respond(id, Ok(answer)).await;
+                    return server.rpc.answer(Asked { id, sequence }, Ok(answer)).await;
                 }
                 let thread = params["threadId"]
                     .as_str()
@@ -868,7 +868,7 @@ impl Shared {
                     } else {
                         Err(RpcError::new(-32601, format!("No session for {method}.")))
                     };
-                    server.rpc.respond(id, answer).await;
+                    server.rpc.answer(Asked { id, sequence }, answer).await;
                 }
             }
             Incoming::Stray { .. } | Incoming::Answer { .. } => {}
