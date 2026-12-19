@@ -438,6 +438,9 @@ test("the current TypeScript beta's durable records survive opening at layout 23
         vault_header: { item: "v_sample", header: "Authorization", bearer: true },
       }],
     }));
+    write(path.join(home, "run/feedback/local.json"), JSON.stringify({
+      format: 1, install: "a".repeat(32), key: "b".repeat(32), draft: { message: "Unsent feedback" },
+    }));
     write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
     write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
       id: "sample", original: "sample.txt", until: 4102444800000, signature: "unverified",

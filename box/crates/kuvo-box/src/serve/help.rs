@@ -266,6 +266,7 @@ impl Help {
         let systems: Vec<System> = view.systems().into_iter().filter_map(|(kind, said)| System::of(kind, said)).collect();
         let shown = version.clone().unwrap_or_else(|| "dev".to_owned());
         json!({
+            "feedbackForm": true,
             "version": shown,
             "links": {
                 "changelog": format!("{REPOSITORY}/blob/main/CHANGELOG.md"),

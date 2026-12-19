@@ -1484,6 +1484,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    DataDeclaration {
+        kind: "privateFeedback",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Private feedback"],
+        shared: None,
+        external: None,
+    },
     // The resident atomically saves and syncs tab order and verified
     // addresses in run/pages.json for the next launch on this computer.
     DataDeclaration {

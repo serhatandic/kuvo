@@ -1,0 +1,228 @@
+//! Private to this computer. A draft and its retry key survive closing the sheet or restarting.
+//! Only an explicit send reaches the account service. No account or analytics identifier is used.
+use kuvo_peers::setup_lists::Reader;
+use kuvo_protocol::{
+    feedback::{Draft, Environment, Outcome, State},
+    routes::{get_kuvo_feedback, post_kuvo_feedback},
+};
+use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_store::{files, home::Home};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Deserialize, Serialize)]
+struct Local {
+    format: u8,
+    install: String,
+    key: String,
+    last_sent: Option<String>,
+    draft: Draft,
+}
+
+fn random() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("Feedback ID unavailable"))?;
+    Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
+}
+
+struct Form {
+    path: PathBuf,
+    environment: Environment,
+    endpoint: Option<(reqwest::Client, reqwest::Url)>,
+}
+
+impl Form {
+    fn read(&self) -> io::Result<Local> {
+        let mut local = match files::read_json::<Local>(&self.path)? {
+            Some(local) if local.format == 1 => local,
+            Some(_) => return Err(io::Error::other("Newer feedback format")),
+            None => Local {
+                format: 1,
+                install: random()?,
+                key: random()?,
+                last_sent: None,
+                draft: Draft::default(),
+            },
+        };
+        // An upgrade never changes the details someone chose to share without asking again.
+        if local.draft.environment.as_ref().is_some_and(|old| old != &self.environment) {
+            local.key = random()?;
+            local.draft.environment = None;
+        }
+        Ok(local)
+    }
+
+    async fn keep(&self, local: &Local) -> io::Result<()> {
+        let path = self.path.clone();
+        let bytes = serde_json::to_vec(local)?;
+        tokio::task::spawn_blocking(move || files::write_secret(&path, &bytes))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn submit(&self, mut draft: Draft, send: bool, attempt: Option<String>) -> io::Result<Outcome> {
+        let mut local = self.read()?;
+        let outcome = |state| Outcome {
+            state,
+            retry_after_seconds: None,
+        };
+        // The desktop may have lost the reply after this computer cleared the draft.
+        if send && attempt.is_some() && local.last_sent == attempt {
+            return Ok(outcome(State::Sent));
+        }
+        let changed = draft.environment.as_ref().is_some_and(|env| env != &self.environment);
+        if changed {
+            draft.environment = None;
+        }
+        if draft != local.draft {
+            local.key = random()?;
+            local.draft = draft;
+            self.keep(&local).await?;
+        }
+        if changed && send {
+            return Ok(outcome(State::DetailsChanged));
+        }
+        if !send {
+            return Ok(outcome(State::Saved));
+        }
+        if !local.draft.valid() {
+            return Ok(outcome(State::Invalid));
+        }
+        let Some((client, url)) = &self.endpoint else {
+            return Ok(outcome(State::Unavailable));
+        };
+        let response = client
+            .post(url.clone())
+            .header("Kuvo-Feedback-Install", &local.install)
+            .header("Idempotency-Key", &local.key)
+            .json(&local.draft)
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => {
+                use std::error::Error;
+                let mut cause = error.source();
+                while let Some(source) = cause {
+                    if let Some(err) = source.downcast_ref::<io::Error>()
+                        && matches!(err.kind(), io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable)
+                    {
+                        return Ok(outcome(State::Offline));
+                    }
+                    cause = source.source();
+                }
+                return Ok(outcome(State::Unavailable));
+            }
+            Err(_) => return Ok(outcome(State::Uncertain)),
+        };
+        Ok(match response.status().as_u16() {
+            202 => {
+                if !response
+                    .json::<serde_json::Value>()
+                    .await
+                    .ok()
+                    .is_some_and(|body| body["accepted"] == true)
+                {
+                    return Ok(outcome(State::Uncertain));
+                }
+                local.draft = Draft::default();
+                local.last_sent = attempt;
+                self.keep(&local).await?;
+                outcome(State::Sent)
+            }
+            400 | 413 => outcome(State::Invalid),
+            429 => Outcome {
+                state: State::Limited,
+                retry_after_seconds: response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok()?.parse().ok()),
+            },
+            _ => outcome(State::Unavailable),
+        })
+    }
+}
+
+fn internal(_: impl std::fmt::Display) -> Refusal {
+    Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, "Couldn’t access the feedback draft.")
+}
+
+pub(super) fn register(
+    home: &Path,
+    peers: Reader,
+    account: &super::account_plans::Account,
+    routes: &mut Registry,
+) -> io::Result<()> {
+    let home = Home::new(home.to_owned())?;
+    let path = home.run().join("feedback").join("local.json");
+    let endpoint = account.feedback_endpoint();
+    let form = Arc::new(move || Form {
+        path: path.clone(),
+        endpoint: endpoint.clone(),
+        environment: Environment {
+            version: peers
+                .view()
+                .running_version()
+                .map(str::to_owned)
+                .or_else(|| kuvo_keeper::update_status::version(&home).ok().flatten())
+                .unwrap_or_else(|| "dev".into()),
+            os: match std::env::consts::OS {
+                "macos" => "macOS",
+                "windows" => "Windows",
+                _ => "Linux",
+            }
+            .into(),
+        },
+    });
+    let read = form.clone();
+    routes.register::<get_kuvo_feedback::Spec, _, _>(Access::LocalApp, move |_| {
+        let form = read();
+        async move {
+            let draft = form.read().map_err(internal)?.draft;
+            serde_json::from_value(json!({"draft": draft, "version": form.environment.version, "os": form.environment.os}))
+                .map(RouteReply::json::<200>)
+                .map_err(internal)
+        }
+    });
+    let writes = Arc::new(tokio::sync::Mutex::new(()));
+    routes.register::<post_kuvo_feedback::Spec, _, _>(Access::LocalApp, move |call| {
+        let form = form.clone();
+        let writes = writes.clone();
+        async move {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Input {
+                send: bool,
+                attempt: Option<String>,
+                draft: Draft,
+            }
+            let input: Input = serde_json::from_slice(&call.request.body)
+                .map_err(|_| Refusal::new(http::StatusCode::BAD_REQUEST, "Invalid feedback."))?;
+            if input
+                .attempt
+                .as_ref()
+                .is_some_and(|id| id.is_empty() || id.len() > 128 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+            {
+                return Err(Refusal::new(http::StatusCode::BAD_REQUEST, "Invalid attempt."));
+            }
+            // Keep the write ordered through a disconnect, including the clear after acceptance.
+            let guard = writes.lock_owned().await;
+            let result = tokio::spawn(async move {
+                let _guard = guard;
+                form().submit(input.draft, input.send, input.attempt).await
+            })
+            .await
+            .map_err(internal)?
+            .map_err(internal)?;
+            serde_json::from_value(json!(result))
+                .map(RouteReply::json::<200>)
+                .map_err(internal)
+        }
+    });
+    Ok(())
+}

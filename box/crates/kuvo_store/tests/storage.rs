@@ -546,6 +546,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
         "localWorkQueuePreferences",
         "the local app's Work Queue visibility is mirrored for agents on this computer",
     ),
+    ("privateFeedback", "the native app keeps its private feedback draft on this computer"),
     ("browserTabs", "the native browser keeps tab order, pins and verified restore addresses"),
     ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
     ("usageDataRunState", "usage data's IDs, queue and run marks came after the TypeScript box was frozen"),
@@ -584,9 +585,10 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 62);
+    assert_eq!(families.len(), 63);
 
     for (kind, family) in [
+        ("privateFeedback", "Private feedback"),
         ("browserTabs", "Browser tabs"),
         ("deletedBrowserDownloads", "Deleted browser downloads"),
         ("skillUpdateCheck", "Skill update check"),

@@ -242,6 +242,11 @@ fn random_id() -> Option<String> {
 }
 
 impl Account {
+    /// Feedback is sent from this computer directly, without account credentials.
+    pub(super) fn feedback_endpoint(&self) -> Option<(reqwest::Client, reqwest::Url)> {
+        Some((self.http.clone()?, self.endpoint.as_ref()?.join("/v1/feedback").ok()?))
+    }
+
     pub fn new(
         home: &Path,
         peers: Reader,

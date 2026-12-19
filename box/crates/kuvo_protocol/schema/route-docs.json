@@ -444,6 +444,14 @@
       "area": "box",
       "description": "The app's own events, sent from here; only the app's events on the published list are taken."
     },
+    "GET kuvo/feedback": {
+      "area": "box",
+      "description": "The local app's private feedback draft and the version and OS it may include."
+    },
+    "POST kuvo/feedback": {
+      "area": "box",
+      "description": "Keep a local draft. Only send it to Kuvo when send is true. Reuse attempt for retries until the draft changes. States are saved, sent, unavailable, offline, uncertain, invalid, detailsChanged and limited."
+    },
     "GET kuvo/help": {
       "area": "box",
       "description": "The Help menu's links and What's New, as this computer's release has them."
