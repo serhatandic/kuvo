@@ -26,9 +26,34 @@ pub(super) fn fill_within(page: &mut Value, around: Around) {
     }
 }
 
+/// Accounts on the conversation's computer owns installation, updates and sign-in.
+/// An older failed start may have only the diagnostic, without a model.
+fn engine_failure(error: &Value) -> Option<String> {
+    let reason = error["message"].as_str().unwrap_or_default().trim();
+    let program = error["model"]["providerID"] == "opencode-agent" || reason.starts_with("OpenCode ");
+    if error["type"] != "engine" && !(error["type"] == "agent" && program) {
+        return None;
+    }
+    Some(if let Some(required) = reason.strip_suffix(" is required. Update OpenCode.") {
+        format!("This turn needs {required}. Update OpenCode in Accounts.")
+    } else if reason.is_empty() {
+        "OpenCode stopped without reporting a reason. Check its setup in Accounts.".to_owned()
+    } else {
+        format!("{reason} Check OpenCode in Accounts.")
+    })
+}
+
 fn row_words(row: &mut Value) {
     match row["type"].as_str() {
         Some("idle") => {
+            if row["outcome"] == "failed" && let Some(why) = engine_failure(&row["error"]) {
+                row["line"] = json!(why);
+                row["tone"] = json!("danger");
+                kuvo_marks(row).insert("stop".into(), json!({
+                    "kind": "engine", "actions": [{"id": "openAccounts", "label": "Open Accounts"}]
+                }));
+                return;
+            }
             // (Always said, `null` where a turn's end shows nothing: a box before #5615 says no
             // `line` at all.)
             let (line, tone) = match row["outcome"].as_str() {
@@ -116,7 +141,11 @@ fn limits(rows: &mut [Value]) {
                         if limited {
                             said["again"] = json!(true);
                         } else {
-                            said["said"] = json!({ "title": "Usage limit reached", "past": "went on" });
+                            let rate = error.is_some_and(|error| {
+                                let words = error["message"].as_str().unwrap_or_default().to_ascii_lowercase();
+                                error["status"] == 429 || words.contains("rate limit") || words.contains("too many requests")
+                            });
+                            said["said"] = json!({ "title": if rate { "Rate limit reached" } else { "Usage limit reached" } });
                             newest = Some(at);
                         }
                         kuvo_marks(&mut rows[at]).insert("limit".into(), said);
@@ -134,7 +163,10 @@ fn limits(rows: &mut [Value]) {
                         }
                         limited = true;
                     }
-                    None if rows[at]["outcome"] == "succeeded" => limited = false,
+                    None if rows[at]["outcome"] == "succeeded" => {
+                        limited = false;
+                        newest = None;
+                    }
                     None => {}
                 }
                 last_words = None;
@@ -147,21 +179,64 @@ fn limits(rows: &mut [Value]) {
     }
 }
 
-/// A conversation's limit ends, as the box serves its page (#5631): each names the account the
-/// conversation runs on, as Usage names it; and where it was stopped by the person since, the
-/// newest says nothing of going on.
-pub(crate) fn limit_marks(page: &mut Value, account: Option<&str>, stopped: bool) {
-    let Some(rows) = page.get_mut("data").and_then(Value::as_array_mut) else { return };
-    for row in rows {
-        let Some(said) = row.pointer_mut("/metadata/kuvo/limit/said").filter(|said| said.is_object()) else {
-            continue;
-        };
-        if let Some(account) = account {
-            said["account"] = json!(account);
+/// The first model that actually answered after each stop. A model selection,
+/// a failed start and another attempt that only hit the limit are not replies.
+pub(crate) fn limit_marks(
+    rows: &mut [Value],
+    held: Option<&str>,
+    model_name: impl Fn(&str, &str) -> String,
+    account: impl Fn(&str) -> Option<String>,
+) {
+    let mut reply = None;
+    let mut failed = false;
+    for at in oldest_first(rows).into_iter().rev() {
+        let row = &mut rows[at];
+        match row["type"].as_str() {
+            Some("assistant") if !failed && row["error"].is_null()
+                && row["content"].as_array().is_some_and(|parts| !parts.is_empty()) => {
+                let model = &row["model"];
+                reply = model["providerID"].as_str().zip(model["id"].as_str())
+                    .filter(|(_, id)| !id.is_empty())
+                    .and_then(|(provider, id)| {
+                        if id == "default" {
+                            return agent_name(provider);
+                        }
+                        let name = model_name(provider, id);
+                        Some(if provider.split('@').next() == Some("claude-code") && !name.starts_with("Claude") {
+                            format!("Claude {name}")
+                        } else {
+                            name
+                        })
+                    });
+            }
+            Some("idle") => {
+                failed = row["outcome"] != "succeeded";
+                let provider = row["error"]["model"]["providerID"].as_str().map(str::to_owned);
+                let Some(said) = row.pointer_mut("/metadata/kuvo/limit/said") else { continue };
+                let source = held.filter(|_| said["live"] == true && reply.is_none()).map(str::to_owned)
+                    .or_else(|| provider.as_deref().and_then(|id| account(id).or_else(|| agent_name(id))));
+                if let Some(source) = source {
+                    said["account"] = json!(source);
+                }
+                if let Some(name) = reply.take() {
+                    said["past"] = json!(format!("continued with {name}"));
+                }
+            }
+            _ => {}
         }
-        if stopped && said["live"] == true {
-            said.as_object_mut().expect("an object").remove("past");
-        }
+    }
+}
+
+fn agent_name(provider: &str) -> Option<String> {
+    let base = provider.split('@').next()?;
+    match base {
+        "claude-code" => Some("Claude Code".into()),
+        "codex-cli" => Some("Codex".into()),
+        "opencode-agent" => Some("OpenCode".into()),
+        "grok-cli" => Some("Grok".into()),
+        "cursor" => Some("Cursor".into()),
+        "antigravity" => Some("Antigravity".into()),
+        _ => None,
     }
 }
 
@@ -798,7 +873,7 @@ mod tests {
         let rows = page["data"].as_array().unwrap();
         let marks = |at: usize| rows[at]["metadata"]["kuvo"].clone();
         let said = |live: bool| {
-            let mut said = json!({ "title": "Usage limit reached", "past": "went on" });
+            let mut said = json!({ "title": "Usage limit reached" });
             if live {
                 said["live"] = json!(true);
             }
@@ -813,11 +888,11 @@ mod tests {
         // goes on while it's held; words that answered aren't the limit's.)
         assert_eq!(marks(9)["limit"], json!({ "scope": "model", "said": said(true) }));
         assert!(marks(7)["limitWords"].is_null());
-        // As it's served: the account named, and nothing of going on once you stopped it.
+        // Only a held limit gets its account from the queue.
         let plain = rows[3].clone();
-        super::limit_marks(&mut page, Some("Claude Code · Max"), true);
+        super::limit_marks(page["data"].as_array_mut().unwrap(), Some("Claude Code · Max"), |_, id| id.to_owned(), |_| None);
         let rows = page["data"].as_array().unwrap();
-        assert_eq!(rows[2]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached", "past": "went on", "account": "Claude Code · Max" }));
+        assert_eq!(rows[2]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached" }));
         assert_eq!(rows[9]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached", "live": true, "account": "Claude Code · Max" }));
         // A row without a limit keeps no empty limit mark.
         assert_eq!(rows[3], plain);

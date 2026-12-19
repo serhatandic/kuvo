@@ -1700,7 +1700,7 @@ fn idle(id: String, at: u64, result: &TurnResult, ran_on: &ModelRef) -> Value {
         row["error"] = reason(error);
         // The failure may precede the first step. Keep the account it ran on
         // here, even after the conversation's model has changed.
-        if error.kind == kuvo_store::plan_refusal::KIND {
+        if matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent") {
             row["error"]["model"] = model(ran_on);
         }
     }
@@ -2230,6 +2230,22 @@ mod tests {
         turn(&store, child, &input("msg_task"), "The tests are fine.", vec![], true).await;
         let agent: Value = serde_json::from_slice(&std::fs::read(home.path().join(child).join("agent.json")).unwrap_or_default()).unwrap_or(Value::Null);
         assert!(agent.pointer(&format!("/threads/{}/seen", crate::accounts::Provider::slot(&claude))).is_none(), "{agent}");
+    }
+
+    #[tokio::test]
+    async fn a_limit_before_the_first_step_keeps_its_original_model() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let mut input = input("first");
+        input.model.provider = "cursor".into();
+        let mut projection = Projection::start(store, "ses_bot".into(), "build".into(), &input, None, None).await.unwrap();
+        let rows = projection.rows(&TurnEvent::Finished(TurnResult {
+            outcome: Outcome::Failed(TurnError {
+                kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None,
+            }),
+            took_prompt: false, missed: vec![],
+        }));
+        assert_eq!(rows.last().unwrap()["error"]["model"]["providerID"], "cursor");
     }
 
     #[tokio::test]
