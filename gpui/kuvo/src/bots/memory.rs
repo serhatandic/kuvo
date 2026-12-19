@@ -74,6 +74,7 @@ impl BotsView {
                 .in_frame()
                 .tab_stop()
                 .multi_line(8, 18)
+                .markdown()
                 .submits_on_enter(false);
             field.set_text_at_start(row.detail.clone(), cx);
             field.set_read_only(read_only, cx);

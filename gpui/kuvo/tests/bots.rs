@@ -172,6 +172,37 @@ fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn job_and_memory_preview_keep_the_markdown_source_until_saved(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    bot(&workspace, cx, "bot_mira");
+    let route = "kuvo/bots/bot_mira";
+    for (tab, field, text) in [
+        ("bot-tab-job", "bot-job-details", "# Review **releases**"),
+        ("bot-tab-memory", "bot-memory-field", "Remember *Monday*."),
+    ] {
+        click(cx, tab);
+        click(cx, field);
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(text);
+        let before = bodies(&stand_in, "PATCH", route);
+        click(cx, "markdown-preview");
+        assert!(shown(cx, "markdown-rendered"));
+        click(cx, "markdown-write");
+        assert!(!shown(cx, "markdown-rendered"));
+        assert_eq!(bodies(&stand_in, "PATCH", route), before);
+        if tab == "bot-tab-job" {
+            cx.simulate_keystrokes("cmd-enter");
+            cx.run_until_parked();
+            assert_eq!(bodies(&stand_in, "PATCH", route).last().unwrap()["jobDetails"], text);
+        } else {
+            click(cx, "bot-memory-save");
+            assert_eq!(bodies(&stand_in, "PATCH", route).last().unwrap()["memory"]["text"], text);
+        }
+    }
+}
+
+#[gpui::test]
 fn memory_starts_on_the_new_bots_first_file_even_after_folding_a_topic(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_memory("bot_release", Some("Release notes"));

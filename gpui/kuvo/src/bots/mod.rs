@@ -378,6 +378,7 @@ impl BotsView {
                 .in_frame()
                 .tab_stop()
                 .multi_line(2, 10)
+                .markdown()
                 .submits_on_enter(false)
                 .placeholder("What to do, when to do it, and what to report")
         });
@@ -589,6 +590,7 @@ impl BotsView {
         if self.shown != shown {
             self.queue_profile(&ProfileField::ALL, false, cx);
             self.profile_shown = None;
+            self.details.update(cx, |field, cx| field.set_preview(false, cx));
             if let Some(editor) = &self.editor {
                 self.disable_editor_fields(editor, false, cx);
                 self.wants_focus = None;
