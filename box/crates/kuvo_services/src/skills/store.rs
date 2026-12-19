@@ -114,8 +114,30 @@ fn read_package(folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFail
             SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md.")
         }
     })?;
+    read_pinned_package(&dir, folder, kind)
+}
+
+/// Walk from the recognized agent root again for each read. Keep every
+/// parent pinned until the last file has been read, including on Windows.
+pub(crate) fn import_package(root: &Path, folder: &Path) -> Result<SkillPackage, SkillFailure> {
+    use kuvo_os::files::PinnedDirectory;
+    let changed = || SkillFailure::new(409, "The skill folder changed. Open Import again.")
+        .because(SkillFailureReason::Unreadable);
+    let relative = folder.strip_prefix(root).map_err(|_| changed())?;
+    if !root.is_absolute() || relative.as_os_str().is_empty() { return Err(changed()); }
+    let mut dirs = vec![PinnedDirectory::open(root).map_err(|_| changed())?];
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else { return Err(changed()) };
+        let name = name.to_str().ok_or_else(changed)?;
+        let dir = dirs.last().unwrap().open_dir(name).map_err(|_| changed())?;
+        dirs.push(dir);
+    }
+    read_pinned_package(dirs.last().unwrap(), folder, ReadKind::Folder)
+}
+
+fn read_pinned_package(dir: &kuvo_os::files::PinnedDirectory, folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFailure> {
     let (mut files, mut size) = (Vec::new(), 0usize);
-    read_local_dir(&dir, "", &mut files, &mut size, kind)?;
+    read_local_dir(dir, "", &mut files, &mut size, kind)?;
     let fb = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     named_package(&fb, files)
 }

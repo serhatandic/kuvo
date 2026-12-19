@@ -4118,3 +4118,26 @@ async fn a_member_can_resend_a_missing_file_named_in_the_main_list() {
     a.stop().await;
     b.stop().await;
 }
+
+#[tokio::test]
+async fn import_from_a_member_cannot_erase_an_unseen_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, reqwest::Client::new(), Some(member.handle())).await;
+    let skill = install_notes(&studio).await;
+    remove_notes(&studio, &skill).await;
+    let deleted = studio.read_state().unwrap();
+    assert!(removal_for(&deleted, &skill.name).is_some());
+    let source = desk.account_home.join(".cursor/skills/kept-notes");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("SKILL.md"), "---\nname: kept-notes\ndescription: Desk\n---\nDifferent").unwrap();
+    let (status, result) = desk.skill_import_apply_with_env(
+        &json!({"picks":[{"agent":"cursor","skill":"kept-notes"}]}), kuvo_os::platform::Environment::new()
+    ).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["failed"][0]["name"], "kept-notes");
+    assert_eq!(studio.read_state().unwrap(), deleted);
+    a.stop().await;
+    b.stop().await;
+}

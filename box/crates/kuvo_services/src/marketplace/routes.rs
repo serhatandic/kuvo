@@ -791,7 +791,11 @@ impl MarketplaceService {
                 let skill: InstalledSkill = serde_json::from_value(body.get("skill").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_skill(&skill) { return Err(no(422, "The skill’s files are invalid or too large.")); }
                 let old = state.skills.iter().find(|s| s.name == skill.name);
-                if body["rejectTaken"] == true && (old.is_some() || self.files_on_this_box(&skill.name) || stored_skills(&self.home, &self.skills.skills_dir, None).iter().any(|f| f.id == skill.name)) { return Err(no(409, "A skill already uses that name.")); }
+                if body["rejectTaken"] == true && (old.is_some()
+                    || removal_for(&state, &skill.name).is_some()
+                    || self.files_on_this_box(&skill.name)
+                    || stored_skills(&self.home, &self.skills.skills_dir, None).iter().any(|f| f.id == skill.name))
+                { return Err(no(409, "A skill already uses that name.")); }
                 if old.is_some_and(|o| skill_revision(o) == skill_revision(&skill)) { return Err((200, json!({ "installed": true }))); }
                 // A card supplies the installation revision. Older clients
                 // still send the package revision when saving an update.
