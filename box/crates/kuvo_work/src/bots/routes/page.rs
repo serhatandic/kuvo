@@ -59,28 +59,36 @@ fn saved(here: &BotHere) -> BTreeSet<String> {
         .collect()
 }
 
-fn details(here: &BotHere, list: &Value, selected_file: Option<&str>) -> [Value; 3] {
-    let mut ids = saved(here);
+/// The bots a bot takes work from (`ids` saved), and the bots that could be added.
+fn split_sources(all: &[Value], ids: &mut BTreeSet<String>) -> (Vec<Value>, Vec<Value>) {
     let mut selected = vec![];
     let mut choices = vec![];
-    for bot in candidates(list, &here.id) {
+    let names: Vec<&str> = all.iter().filter(|bot| bot["id"].as_str().is_some_and(|id| !ids.contains(id))).filter_map(|bot| bot["name"].as_str()).collect();
+    for bot in all {
         let Some(id) = bot["id"].as_str() else { continue };
-        let detail = [bot["computer"].as_str().or(bot["machine"].as_str()), bot["job"].as_str()]
-            .into_iter()
-            .flatten()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut row = json!({"id":id,"kind":"source","title":bot["name"],"detail":detail,"meta":""});
+        let computer = bot["computer"].as_str().or(bot["machine"].as_str());
+        let mut row = json!({"id":id,"kind":"source","title":bot["name"],"meta":""});
         if ids.remove(id) {
+            // (A chosen source keeps its computer and job.)
+            let detail = [computer, bot["job"].as_str()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            row["detail"] = json!(detail);
             row["action"] = json!("remove");
             row["label"] = json!("Remove");
             selected.push(row);
         } else {
+            // A job and a computer are no help picking a bot: only a name two share shows its computer.
+            let twin = names.iter().filter(|name| Some(**name) == bot["name"].as_str()).count() > 1;
+            row["detail"] = json!(if twin { computer.unwrap_or_default() } else { "" });
             row["action"] = json!("add");
             choices.push(row);
         }
     }
+    (selected, choices)
+}
+
+fn details(here: &BotHere, list: &Value, selected_file: Option<&str>) -> [Value; 3] {
+    let mut ids = saved(here);
+    let (mut selected, choices) = split_sources(&candidates(list, &here.id), &mut ids);
     for id in ids {
         selected.push(
             json!({"id":id,"kind":"source","title":"Bot unavailable","detail":id,"meta":"","action":"remove","label":"Remove"}),
@@ -289,6 +297,27 @@ mod tests {
         assert!(change_source(&read(), "bot_lead".into(), false).is_ok());
         assert!(!allows("bot_lead"));
         assert_eq!(read().field("job"), Some("job1"));
+    }
+
+    #[test]
+    fn add_bot_rows_have_no_description_and_only_twins_name_their_computer() {
+        let all = [
+            json!({"id":"a","name":"Docs","computer":"Mac","job":"Writes docs"}),
+            json!({"id":"b","name":"Docs","computer":"Mini","job":"Writes more docs"}),
+            json!({"id":"c","name":"Mira","computer":"Mac","job":"Looks after the website"}),
+            json!({"id":"d","name":"Docs","machine":"Old","job":"Takes work"}),
+        ];
+        let (selected, choices) = split_sources(&all[..3], &mut BTreeSet::new());
+        assert!(selected.is_empty());
+        let details: Vec<&str> = choices.iter().map(|row| row["detail"].as_str().unwrap()).collect();
+        assert_eq!(details, ["Mac", "Mini", ""], "twins say their computer, a lone name says nothing, and no job");
+        // A twin already chosen is a source, not a pick: the one left is the only Docs to choose.
+        let mut chosen = BTreeSet::from(["a".to_owned()]);
+        let (selected, choices) = split_sources(&all[..3], &mut chosen);
+        assert_eq!(selected[0]["detail"], "Mac · Writes docs", "a chosen source keeps its line");
+        assert_eq!(choices[0]["detail"], "");
+        let (_, choices) = split_sources(&[all[0].clone(), all[3].clone()], &mut BTreeSet::new());
+        assert_eq!(choices[1]["detail"], "Old", "a computer named machine counts too");
     }
 
     #[test]
