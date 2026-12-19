@@ -122,12 +122,13 @@ pub fn check_install_media(_home: &Home, source: &Path, key: &[String]) -> io::R
 }
 
 /// Probe the new programs in a private folder and leave the selected release in place.
-pub fn prepare(
+pub(crate) fn prepare(
     home: &Home,
     signed: &SignedRelease,
     target: &str,
     bytes: &[u8],
     envelope: &[u8],
+    keys: &[String],
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
     prepare_pack(
@@ -136,7 +137,7 @@ pub fn prepare(
         target,
         Cursor::new(bytes),
         envelope,
-        StageFor::Fleet,
+        StageFor::Fleet(keys),
         step,
     )
 }
@@ -151,7 +152,8 @@ pub(crate) fn prepare_file(
     envelope: &[u8],
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
-    prepare_pack(home, signed, target, file, envelope, StageFor::Fleet, step)
+    let keys = crate::fleet::trusted_keys(home);
+    prepare_pack(home, signed, target, file, envelope, StageFor::Fleet(&keys), step)
 }
 
 pub(crate) fn verify_pack(reader: &mut (impl Read + Seek), expected: &str) -> io::Result<()> {
@@ -211,8 +213,8 @@ pub(crate) fn signed_file_list(
     found.map(Some).ok_or_else(damaged)
 }
 
-enum StageFor {
-    Fleet,
+enum StageFor<'a> {
+    Fleet(&'a [String]),
     Install,
     /// An install whose media this installer made in place from this very release, on a computer
     /// with nothing of an earlier Kuvo's: taken as made (`select_install`).
@@ -226,16 +228,18 @@ fn prepare_pack(
     target: &str,
     mut archive: impl Read + Seek,
     envelope: &[u8],
-    purpose: StageFor,
+    purpose: StageFor<'_>,
     step: impl Fn(crate::update_status::Step),
 ) -> io::Result<ReleaseRef> {
     // Every release prepared here, from the feed, media or by hand: never a box/2 release before
     // this computer runs the version it requires (an installer's own fresh folder always takes it,
     // and so does media it made in place from this release once it was found fresh).
-    if !matches!(purpose, StageFor::Made) {
-        crate::stone::admit(home, signed, &crate::fleet::trusted_keys(home))?;
+    match purpose {
+        StageFor::Fleet(keys) => crate::stone::admit(home, signed, keys)?,
+        StageFor::Install => crate::stone::admit(home, signed, &crate::fleet::trusted_keys(home))?,
+        StageFor::Made => {}
     }
-    let _awake = (matches!(purpose, StageFor::Fleet) && kuvo_os::rental::rented(home.root()))
+    let _awake = (matches!(purpose, StageFor::Fleet(_)) && kuvo_os::rental::rented(home.root()))
         .then(|| kuvo_store::rental::prepare(home.root()))
         .transpose()?;
     let pack = signed.pack_for(target)?;
@@ -250,7 +254,7 @@ fn prepare_pack(
     let lock = match crate::lease::Lease::take(home, crate::lease::STAGING) {
         Err(error)
             if error.kind() == io::ErrorKind::WouldBlock
-                && matches!(purpose, StageFor::Fleet)
+                && matches!(purpose, StageFor::Fleet(_))
                 && signed
                     .switch_at()
                     .is_some_and(|at| at <= crate::updater::clock_now(home))
@@ -324,7 +328,7 @@ fn prepare_pack(
     })?;
     lock.pulse()?;
     keep_signed(&folder, envelope)?;
-    if matches!(purpose, StageFor::Fleet) {
+    if matches!(purpose, StageFor::Fleet(_)) {
         files::write_secret(
             &home.run().join("fleet-ready.json"),
             &serde_json::to_vec(&reference)?,
@@ -476,7 +480,7 @@ fn prepare_install_selection_for(
     signed: &SignedRelease,
     source: &Path,
     envelope: &[u8],
-    purpose: StageFor,
+    purpose: StageFor<'_>,
 ) -> io::Result<Release> {
     let target = crate::manifest::local_target()?;
     let pack = signed.pack_for(target)?;

@@ -102,12 +102,7 @@ pub fn admit(home: &Home, signed: &SignedRelease, keys: &[String]) -> io::Result
 /// The same gate for installers, which also need the version to offer for download.
 pub fn required_first(home: &Home, signed: &SignedRelease, keys: &[String]) -> Option<Behind> {
     let requires = signed.requires()?;
-    let past = |at: &str| version_order(at) >= version_order(requires) && version_order(requires).is_some();
-    match running(home, keys) {
-        Running::Nothing => None,
-        Running::Rust(version) if past(&version) => None,
-        Running::Rust(_) | Running::Other => Some(Behind { requires: requires.to_owned() }),
-    }
+    (standing(home, keys) == Standing::Behind).then(|| Behind { requires: requires.to_owned() })
 }
 
 /// Where this computer stands against [`STONE`].
@@ -477,9 +472,60 @@ mod tests {
         };
         assert!(refused(&|body| { body.as_object_mut().unwrap().remove("requires"); }), "box/2 without requires");
         assert!(refused(&|body| body["requires"] = "soon".into()), "requires no version");
+        assert!(refused(&|body| body["requires"] = "0.7.2".into()));
         assert!(refused(&|body| { body.as_object_mut().unwrap().remove("launch"); }), "box/2 is only Rust");
         assert!(refused(&|body| body["kuvo"] = BOX1.into()), "box/1 with requires");
         assert!(refused(&|body| body["kuvo"] = "box/3".into()), "a format to come");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offline_prepare_trusts_the_same_scratch_key_through_staging() {
+        use sha2::{Digest, Sha256};
+
+        let (dir, home) = running("0.8.0", RUST, &body(BOX1, "0.8.0", RUST));
+        let program = b"#!/bin/sh\nexit 0\n".as_slice();
+        let version = b"0.8.1\n".as_slice();
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let record = json!({"kuvo":"box/1", "version":"0.8.1", "launch":"rust",
+            "files":{"bin/kuvo-box":digest(program), "bin/box-version":digest(version)}}).to_string();
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for (name, bytes) in [("box.json", record.as_bytes()), ("bin/kuvo-box", program), ("bin/box-version", version)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, name, bytes).unwrap();
+        }
+        let pack = tar.into_inner().unwrap().finish().unwrap();
+        let target = local_target().unwrap();
+        let mut newer = body(BOX2, "0.8.1", "cd");
+        newer["packs"][target]["sha256"] = digest(&pack).into();
+        fs::write(dir.path().join(format!("{target}.tar.gz")), pack).unwrap();
+        fs::write(dir.path().join("boxes.json"), signed(&newer)).unwrap();
+        let answer = crate::prepare_command::prepare_update(&home, dir.path(), Some(&keys()[0])).unwrap();
+        assert_eq!(answer["result"], "waiting", "{answer}");
+        assert!(home.run().join("fleet-ready.json").is_file());
+    }
+
+    #[test]
+    fn box1_cannot_hide_an_invalid_requirement() {
+        for requires in [json!("garbage"), Value::Null] {
+            let mut record = body(BOX1, "0.8.0", RUST);
+            record["requires"] = requires;
+            assert!(SignedRelease::verify(signed(&record).as_bytes(), &keys()).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_release_record_that_cannot_be_read_is_not_absent() {
+        for record in [crate::SELECTOR, "run/previous"] {
+            let (_dir, home) = fresh();
+            fs::create_dir_all(home.run()).unwrap();
+            std::os::unix::fs::symlink("missing", home.root().join(record)).unwrap();
+            assert!(behind(admit(&home, &release(BOX2, "0.8.1"), &keys())));
+        }
     }
 
     /// GitHub's releases, stood in on this computer: `files` by path, anything else not found.
@@ -576,7 +622,7 @@ mod tests {
         // (The trusted keys here are Kuvo's own: what this computer runs is refused before them.)
 
         // Preparation, from the feed's download or a release given whole.
-        let prepared = crate::staging::prepare(&home, &newer, target, b"not read", envelope.as_bytes(), |_| {});
+        let prepared = crate::staging::prepare(&home, &newer, target, b"not read", envelope.as_bytes(), &keys(), |_| {});
         assert!(prepared.is_err_and(|error| is_behind(&error)), "prepare");
 
         // An installer's media, put in place of an older box.

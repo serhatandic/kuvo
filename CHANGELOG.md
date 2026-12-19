@@ -18,6 +18,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When you hold a queue, waiting messages stay put as the current turn ends. A saved draft you choose to send next goes first.
 - If you reinstall Kuvo after keeping data from an older version, Kuvo still checks whether you need 0.8.0 first.
+- Kuvo checks for the next update as soon as 0.8.0 finishes moving your files.
+
 - If you reinstall Kuvo after keeping data from an older version, Kuvo still checks whether you need 0.8.0 first. On Windows and Linux, it gives you the download for your computer.
 
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.

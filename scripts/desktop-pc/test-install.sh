@@ -108,7 +108,7 @@ mkdir "$work/open" && cp -R "$site/new" "$site/manifest" && tar -xzf "$site/new/
 python3 -I - "$work/open/kuvo/box-release/boxes.json" <<'PYTHON'
 import base64, json, sys
 signed = json.load(open(sys.argv[1])); manifest = base64.b64decode(signed["manifest"])
-assert manifest.count(b'"kuvo":"box/1"') == 1
+assert json.loads(manifest)["kuvo"] in ("box/1", "box/2")
 at = manifest.index(b'"sha256":"') + len(b'"sha256":"')
 changed = bytearray(manifest); changed[at] = ord("0") if changed[at] != ord("0") else ord("1")
 signed["manifest"] = base64.b64encode(bytes(changed)).decode(); json.dump(signed, open(sys.argv[1], "w"))

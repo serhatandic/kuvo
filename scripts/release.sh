@@ -615,7 +615,7 @@ live_name() {
 
 # Whether two signed manifests are the same release, signed at other times.
 same_release() {
-    node scripts/release-check.mjs scheduled "$1" "$2"
+    node scripts/release-check.mjs scheduled "$1" "$2" "$R"
 }
 
 # Every file the plan puts on a tag, as it goes there: $R/out/own/<name> and $R/out/channel/<name>. The
@@ -833,8 +833,8 @@ publish() {
             [[ -z "$(asset "$said")" ]] || said_on+=("$GITHUB/download/beta/$said")
         done
     fi
-    if ((stable)) && [[ "$LANE" == after ]] && curl -fsSL -o /dev/null "$GITHUB/latest/download/boxes-current.json" 2>/dev/null; then
-        said_on+=("$GITHUB/latest/download/boxes-current.json")
+    if ((stable)) && [[ "$LANE" == after ]]; then
+        said_on+=("$GITHUB/latest/download/boxes-current.json" "$GITHUB/latest/download/appcast-current.xml")
     fi
     for where in ${said_on[@]+"${said_on[@]}"}; do
         said=${where##*/}
@@ -848,7 +848,7 @@ const text = fs.readFileSync(file, "utf8");
 const versions = file.endsWith(".xml")
   ? [...text.matchAll(/<sparkle:shortVersionString>([^<]+)</g)].map(match => match[1].trim())
   : [JSON.parse(Buffer.from(JSON.parse(text).manifest, "base64")).version];
-process.exit(versions.every(version => version === mine || newerVersion(mine, version)) ? 0 : 1);
+process.exit(versions.length && versions.every(version => version === mine || newerVersion(mine, version)) ? 0 : 1);
 EOF
     done
     [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $target): the beta channel's fixed tag")

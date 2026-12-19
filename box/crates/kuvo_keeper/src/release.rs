@@ -57,14 +57,12 @@ impl Release {
     }
 
     pub(crate) fn read(path: &Path) -> io::Result<Option<Self>> {
-        files::read(path)?
-            .map(|bytes| {
-                std::str::from_utf8(&bytes)
-                    .map_err(io::Error::other)?
-                    .trim_end_matches(['\r', '\n'])
-                    .parse()
-            })
-            .transpose()
+        files::read_record(path, |bytes| {
+            std::str::from_utf8(bytes)
+                .map_err(io::Error::other)?
+                .trim_end_matches(['\r', '\n'])
+                .parse()
+        })
     }
 
     pub(crate) fn write(&self, path: &Path) -> io::Result<()> {
