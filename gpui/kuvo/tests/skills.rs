@@ -152,9 +152,9 @@ fn what_you_write_is_kept_as_its_typed_and_created_for_every_computer(cx: &mut T
     assert!(!stand_in.seen_at("GET", "kuvo/marketplace/skill-name").is_empty());
     assert!(!shown(cx, "skill-editor-name-problem"));
     // Preview draws the Markdown.
-    click(cx, "skill-editor-preview");
+    click(cx, "markdown-preview");
     assert!(shown(cx, "skill-editor-rendered") && !shown(cx, "skill-editor-instructions"));
-    click(cx, "skill-editor-write");
+    click(cx, "markdown-write");
     click(cx, "skill-editor-save");
     let saved = sent(&stand_in).pop().unwrap();
     assert_eq!(saved["action"], json!("save"));

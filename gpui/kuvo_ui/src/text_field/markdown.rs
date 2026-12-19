@@ -96,7 +96,10 @@ impl TextField {
         let field = div().flex().flex_col().w_full().gap(space::S1);
         let field = if preview || self.disabled { field } else {
             field.cursor_text().on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                if !window.default_prevented() { window.focus(&this.focus, cx); }
+                if !window.default_prevented() {
+                    window.focus(&this.focus, cx);
+                    window.prevent_default();
+                }
             }))
         };
         field.child(content)

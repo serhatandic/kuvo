@@ -1528,7 +1528,7 @@ impl SettingsView {
                     let (masked, placeholder, value, lines) = (*masked, placeholder.clone(), value.clone(), *lines);
                     let field = cx.new(|cx| {
                         let mut field = TextField::new(cx).in_frame().placeholder(placeholder);
-                        if let Some((min, max)) = lines { field = field.multi_line(min, max).submits_on_enter(false); }
+                        if let Some((min, max)) = lines { field = field.multi_line(min, max).markdown().submits_on_enter(false); }
                         if masked {
                             field = field.masked();
                         }

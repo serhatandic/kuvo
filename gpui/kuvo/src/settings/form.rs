@@ -285,6 +285,11 @@ impl FormSheet {
             FieldKind::Text | FieldKind::Lines | FieldKind::Folder => {
                 let multi = wraps(field);
                 let entity = self.text_field_set(field.placeholder.clone().unwrap_or_default(), multi, false, field.mono, text_of(field.value.as_ref()), is_locked(field), cx);
+                // Skill instructions also arrive marked mono. Other mono lines are literal
+                // commands, permission patterns or keys. Secrets have their own arm below.
+                if field.kind == FieldKind::Lines && (!field.mono || field.id == "instructions") {
+                    entity.update(cx, |text, cx| text.set_markdown(true, cx));
+                }
                 self.texts.insert(field.id.clone(), entity);
             }
             // Opens empty, its placeholder showing; hidden as it's typed (a note's lines aren't).

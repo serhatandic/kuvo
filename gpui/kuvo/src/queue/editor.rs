@@ -61,7 +61,7 @@ impl QueueView {
     }
 
     /// The description field's pictures and links, drawn in it; `page` for one written in place on
-    /// an item's page (as tall as it needs), else New Item's.
+    /// an item's page (up to the page height), else New Item's.
     pub(super) fn decorate_editor(&mut self, new: bool, suggestions: bool, page: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (body, composer) = match self.page_words().filter(|_| page) {
             Some(words) => (words.body.clone(), words.composer.clone()),
@@ -106,7 +106,7 @@ impl QueueView {
         let reserve = if self.enlarged { 318. } else { 271. };
         let reserve = reserve + if suggestions { 170. } else { 0. } + if !extras.is_empty() { 70. } else { 0. }
             + if self.sheet_error.is_some() { 48. } else { 0. };
-        let limit = if page { 4000. } else if self.enlarged { (height - reserve).max(72.) } else { (height - reserve - 32.).clamp(76., 455.) };
+        let limit = if page { (height - reserve).clamp(120., 520.) } else if self.enlarged { (height - reserve).max(72.) } else { (height - reserve - 32.).clamp(76., 455.) };
         let enlarged = self.enlarged && !page;
         body.update(cx, |field, _| {
             field.set_editor_height(px(if !enlarged && text.is_empty() { limit.min(76.) } else { limit }), enlarged);

@@ -187,7 +187,7 @@ impl BranchesView {
     pub fn write_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = self.place.clone() else { return };
         let title = cx.new(|cx| TextField::new(cx).within("the pull request").placeholder("Title"));
-        let body = cx.new(|cx| TextField::new(cx).within("the pull request").placeholder("Description (optional)").multi_line(3, 8).submits_on_enter(false));
+        let body = cx.new(|cx| TextField::new(cx).within("the pull request").placeholder("Description (optional)").multi_line(3, 8).markdown().submits_on_enter(false));
         window.focus(&title.focus_handle(cx), cx);
         self.writing = Some(Writing { draft: Load::Loading, title, body, sending: false });
         self.said = None;
