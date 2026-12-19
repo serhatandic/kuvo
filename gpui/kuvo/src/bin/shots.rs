@@ -1074,6 +1074,7 @@ const SCREENS: &[Screen] = &[
     // #5065: a rented sandbox as its box says it: on standby (available), waking where it was
     // opened, its plan ended (the days to export, the banner, the export), and a granted plan.
     Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
@@ -2576,14 +2577,16 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
     let ended = |line: &str, tone: &str, banner: &str, export: Option<serde_json::Value>| {
         let line_words = export.as_ref().filter(|export| matches!(export["state"].as_str(), Some("exporting" | "verifying"))).and_then(|export| export["short"].as_str().map(str::to_owned)).unwrap_or_else(|| line.to_owned());
         let short = line.strip_prefix("Ended · ").filter(|_| line_words == line);
-        let mut said = json!({ "exportUntil": "2026-12-18T09:00:00.000Z", "line": { "words": line_words, "short": short, "tone": tone },
+        let mut said = json!({ "exportUntil": "2026-12-18T09:00:00.000Z", "line": { "words": line_words, "tone": tone },
             "banner": { "title": banner, "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+        if let Some(short) = short { said["line"]["short"] = json!(short); }
         if tone == "urgent" && export.is_none() { said["banner"]["heading"] = json!(line); }
         if let Some(export) = export { said["export"] = export; }
         (said, json!({ "reach": "away", "title": line_words, "reachTitles": { "away": line_words }, "atWork": [], "working": 0 }))
     };
     let twelve = "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)";
     let (state, (said, row)) = match slug {
+        "r5065-renewal-failed" => ("renewal_failed", (json!({}), json!({}))),
         "r5065-standby" | "r5065-standby-page" => ("ready", standby),
         "r5065-waking-row" => ("ready", (json!({}), json!({ "reach": "connecting", "title": "Waking…", "reachTitles": { "away": "Waking…", "connecting": "Waking…" }, "atWork": [], "working": 0 }))),
         "r5065-ended" | "r5065-ended-page" | "r5065-ended-conversation" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, None)),
@@ -6374,6 +6377,9 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") => {
+                if screen.slug == "settings1129-devbox-overview" {
+                    stand_in.peer_box("key_devbox").expect("devbox").set_computer(|computer| computer.version = "0.8.0".into());
+                }
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
                 // agents and the vault.
                 for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
@@ -6390,7 +6396,13 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("settings-this-mac") => {
                 use kuvo::stand_in::permissions::Permissions;
-                // (All put off, so the page is seen without the heads-up over it.)
+                if matches!(screen.slug, "settings-this-mac" | "settings-this-mac-allowed" | "settings-this-mac-narrow") {
+                    stand_in.set_computer(|computer| computer.version = kuvo::stand_in::areas::HERE_KUVO.into());
+                    stand_in.setup_update(serde_json::json!({
+                        "state": "up-to-date", "version": kuvo::stand_in::areas::HERE_KUVO, "behind": [], "away": []
+                    }));
+                }
+                // Put off the prompts so the Overview shows just its permission rows.
                 let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
                 match screen.slug {
                     "settings-this-mac-attention" | "settings-this-mac-narrow" => {
@@ -6398,7 +6410,8 @@ fn main() -> anyhow::Result<()> {
                         stand_in.set_computer(|computer| computer.updating = true);
                     }
                     "settings-this-mac-restart" => stand_in.set_computer(|computer| computer.working = true),
-                    "settings-this-mac" | "settings-this-mac-devices-off" => {}
+                    "settings-this-mac" => stand_in.set_permissions(|permissions| *permissions = Permissions { later, ..Permissions::nothing_allowed() }),
+                    "settings-this-mac-devices-off" => {}
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
                 }
             },
@@ -8126,6 +8139,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             if own {
                 stand_in.own_update_waits(if slug == "update-own-running" { "updating" } else { "waiting" }, 2);
             } else if let Some(state) = slug.strip_prefix("page-update-") {
+                stand_in.peer_box("key_devbox").expect("devbox").set_computer(|computer| computer.version = "0.8.0".into());
                 stand_in.bring_up_to_date("key_devbox", if state == "running" { "updating" } else { state }, false, 2);
             } else if slug == "page-older-offer" {
                 // (Shown from devbox's window, whose box can't bring old-mini up: the list's can.)
