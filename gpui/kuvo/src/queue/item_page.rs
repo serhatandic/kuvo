@@ -122,7 +122,7 @@ enum Held {
     /// On their way to be saved.
     Saving,
     /// To be saved after this item's outstanding change, even if its page has closed.
-    Waiting { remote: bool },
+    Waiting { remote: bool, unchanged: bool },
     /// Refused: the item changed meanwhile.
     Meanwhile,
     /// Not saved, and why.
@@ -161,6 +161,14 @@ impl ItemWords {
                 {
                     words.files = count;
                     this.note_words(&at_files, Spot::Body, cx);
+                }
+                if !composer.read(cx).waiting_for_item_files()
+                    && let Some(words) = this.pages.get(&at_files)
+                    && matches!(words.spots[Spot::Body.at()].held, Some(Held::Waiting { .. }))
+                {
+                    // Its page may be gone by the time a paste finishes.
+                    words.keep_on_disk(&at_files, Spot::Body, cx);
+                    this.send_waiting(&at_files, cx);
                 }
                 cx.notify();
             }),
@@ -544,7 +552,9 @@ impl QueueView {
         };
         let text = words.field(spot).read(cx).text().trim().to_owned();
         let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
-        if text == saved && !files {
+        let waiting_for_files = spot == Spot::Body && words.composer.read(cx).waiting_for_item_files();
+        let unchanged = text == saved && !files;
+        if unchanged && !waiting_for_files {
             // Nothing changed: the item's again, and a problem saving it is over.
             words.spots[spot.at()] = Unsaved::default();
             if spot == Spot::Body {
@@ -557,8 +567,8 @@ impl QueueView {
             return;
         }
         let remote = whole.item.computer.is_some() || whole.told;
-        if self.busy.contains(&id) {
-            words.spots[spot.at()] = Unsaved { kept: true, since: base, held: Some(Held::Waiting { remote }) };
+        if self.busy.contains(&id) || waiting_for_files {
+            words.spots[spot.at()] = Unsaved { kept: true, since: base, held: Some(Held::Waiting { remote, unchanged }) };
             if spot == Spot::Body {
                 words.editing_body = false;
             }
@@ -705,7 +715,14 @@ impl QueueView {
         if let Some(words) = self.pages.get_mut(id) {
             for spot in [Spot::Title, Spot::Body] {
                 let state = &mut words.spots[spot.at()];
-                let Some(Held::Waiting { remote }) = state.held else { continue };
+                let Some(Held::Waiting { remote, unchanged }) = state.held else { continue };
+                if spot == Spot::Body && words.composer.read(cx).waiting_for_item_files() { continue; }
+                // An otherwise unchanged field may have just had its file picker canceled.
+                if unchanged && words.composer.read(cx).item_attachments().next().is_none() {
+                    *state = Unsaved::default();
+                    words.keep_on_disk(id, spot, cx);
+                    continue;
+                }
                 state.held = None;
                 if self.shown == Shown::Item(id.to_owned()) && self.page.writing == Some(spot)
                     || spot == Spot::Title && words.parked.is_some()

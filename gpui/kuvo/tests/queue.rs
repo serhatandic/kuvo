@@ -2198,6 +2198,31 @@ mod live {
         assert_ne!(item_said(&stand_in, "wqi_234")["status"], "done");
     }
 
+    #[gpui::test]
+    fn item_save_leaving_while_a_picture_is_being_pasted_keeps_it_with_the_words(cx: &mut TestAppContext) {
+        use gpui::{Image, ImageFormat};
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| cx.set_global(kuvo::pasted::PastedFolder(folder.path().to_owned())));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Evidence");
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(3, 2).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let picture = kuvo_ui::Pasted::Picture(Image::from_bytes(ImageFormat::Png, out.into_inner()));
+        cx.update(|_, cx| {
+            let composer = page.read(cx).item_composer().clone();
+            composer.update(cx, |composer, cx| composer.paste(picture, cx));
+            page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        });
+        cx.run_until_parked();
+        let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["files"].as_array().map(Vec::len), Some(1));
+        assert!(sent[0]["body"].as_str().unwrap().starts_with("Evidence"));
+    }
+
     /// What an item's page fields say now: its title and its description.
     fn written(page: &Entity<QueueView>, cx: &mut VisualTestContext) -> (String, String) {
         page.read_with(cx, |page, cx| {
