@@ -48,6 +48,10 @@ impl PinnedDirectory {
         Ok(())
     }
 
+    pub fn publish(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
+        self.publish_checked(name, bytes, replace, None, || Ok(()))
+    }
+
     fn check_child(&self, name: &str) -> io::Result<()> {
         if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(':') {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -193,6 +197,21 @@ pub fn node_loop_error(at: &Path) -> Option<io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_publish_leaves_a_concurrent_edit_and_cleans_the_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = PinnedDirectory::open(root.path()).unwrap();
+        let file = root.path().join("notes.md");
+        fs::write(&file, "before").unwrap();
+        let result = dir.publish_checked("notes.md", b"mine", true, None, || {
+            fs::write(&file, "another edit")?;
+            Err(io::ErrorKind::AlreadyExists.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(file).unwrap(), "another edit");
+        assert_eq!(dir.entries().unwrap().len(), 1);
+    }
 
     #[test]
     fn removing_a_link_leaves_what_it_points_at_and_refuses_a_real_entry() {

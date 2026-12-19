@@ -20,7 +20,14 @@ pub(super) struct Overview {
     pub failed: bool,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
-    pub memory: bool,
+    pub memory: MemorySelection,
+}
+
+#[derive(Default)]
+pub(super) struct MemorySelection {
+    pub file: Option<String>,
+    pub loading: bool,
+    pub folded: bool,
 }
 
 impl BotsView {
@@ -95,17 +102,27 @@ impl BotsView {
             self.editor = None;
         }
         let requested = key.clone();
+        let file = self.overview.memory.file.clone();
         self.run_on(
             self.owner_client(),
             "read-page",
-            move |client| client.bot_page(&requested.1),
+            move |client| client.bot_page_with_memory(&requested.1, file.as_deref()),
             move |this, answer, cx| {
                 if this.page_key().as_ref() != Some(&key) {
                     return;
                 }
+                this.overview.memory.loading = false;
                 this.overview.failed = answer.is_err();
                 match answer {
                     Ok(page) => {
+                        // A file can disappear between reads. Keep the owner's fallback
+                        // instead of requesting the missing file again on every refresh.
+                        if let Some(file) = &this.overview.memory.file
+                            && let Some(section) = page.sections.iter().find(|s| s.id == "memory")
+                            && !section.rows.iter().any(|row| &row.title == file)
+                        {
+                            this.overview.memory = Default::default();
+                        }
                         this.overview.cache.insert(key, (page, this.now()));
                     }
                     Err(_) if key.0.is_empty() => {
@@ -134,11 +151,15 @@ impl BotsView {
         );
     }
 
+    #[cfg(feature = "shots")]
+    pub fn show_bot_text(&mut self, memory: bool, cx: &mut Context<Self>) {
+        self.pick_tab(if memory { Tab::Memory } else { Tab::Job }, cx);
+    }
+
     pub(super) fn pick_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.queue_profile(&ProfileField::ALL, false, cx);
         self.overview.tab = tab;
         self.overview.confirm = None;
-        self.overview.memory = false;
         self.list.scroll_to(gpui::ListOffset::default());
         self.rebuild(cx);
     }
@@ -241,37 +262,45 @@ impl BotsView {
                     last: true,
                 });
             }
+            Tab::Job => items.push(Item::Job),
+            Tab::Memory if self.overview.memory.loading => items.push(Item::Note {
+                key: "memory-loading".into(),
+                words: "Loading memory…".into(),
+                busy: true,
+            }),
             tab => {
-                if tab == Tab::Job {
-                    items.push(Item::Prose {
-                        memory: false,
-                        text: bot.job_details.clone(),
-                    });
-                }
                 if let Some(page) = self.snapshot() {
                     for section in &page.sections {
-                        if section.id == "choices"
-                            || (section.id == "memory") != (tab == Tab::Memory)
-                            || (tab == Tab::Job && section.id != "sources")
-                        {
+                        if section.id == "choices" || (section.id == "memory") != (tab == Tab::Memory) {
                             continue;
                         }
+                        let memory_rows = section.id == "memory" && !section.rows.is_empty();
                         if let Some(words) = section.failed.clone() {
-                            // (Its read failed: the error state, and Try Again reads the page again.)
                             items.push(Item::Heading(section.id.clone(), section.title.clone(), None));
                             items.push(Item::Failed {
                                 key: format!("{}-failed", section.id),
                                 words,
                             });
-                            continue;
+                            // A failed file read still leaves the other memory files available.
+                            if !memory_rows {
+                                continue;
+                            }
                         }
-                        if section.id == "memory"
-                            && let Some(file) = section.rows.first()
-                        {
-                            items.push(Item::Prose {
-                                memory: true,
-                                text: file.detail.clone(),
-                            });
+                        if memory_rows {
+                            if section.failed.is_none() && self.overview.failed && self.offline_line().is_none() {
+                                items.push(Item::Failed { key: "memory-failed".into(), words: "Couldn’t refresh memory.".into() });
+                            }
+                            if let Some(words) = self.section_line(&section.id) {
+                                items.push(Item::Note { key: "memory-note".into(), words, busy: false });
+                            }
+                            for (i, row) in section.rows.iter().enumerate() {
+                                let last = i + 1 == section.rows.len();
+                                let open = !self.overview.memory.folded && matches!(row.action.as_deref(), Some("edit" | "open"));
+                                items.push(Item::MemoryFile { file: row.title.clone(), first: i == 0, last: last && !open, open });
+                                if open {
+                                    items.push(Item::MemoryEditor { last });
+                                }
+                            }
                             continue;
                         }
                         let limit = match section.id.as_str() {
@@ -304,8 +333,6 @@ impl BotsView {
                             items.push(Item::Expand(section.id.clone(), label))
                         }
                     }
-                } else if tab == Tab::Job {
-                    // The job is also in the ordinary bot list on older computers.
                 } else if self.overview.failed && tab == Tab::Work {
                     items.extend(self.legacy_sessions());
                 } else if self.overview.failed {

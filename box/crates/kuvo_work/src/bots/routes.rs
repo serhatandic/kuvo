@@ -182,15 +182,22 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;
-            if body_of(&call).get("takesWorkFrom").is_some() {
+            let given = body_of(&call);
+            if given.get("takesWorkFrom").is_some() {
                 return Err(Refusal::new(StatusCode::FORBIDDEN,"Use the bot’s page to choose who can give it work."));
             }
-            if bots.lives_elsewhere(&id) {
-                let given = held::Given::Change(body_of(&call));
+            if given.get("memory").is_some() {
+                if !Access::Desktop.admits(&call.request.caller) {
+                    return Err(Refusal::new(StatusCode::FORBIDDEN, "Edit memory on the bot’s page."));
+                }
+                if bots.lives_elsewhere(&id) {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "Open the bot on its current computer to edit memory."));
+                }
+            } else if bots.lives_elsewhere(&id) {
+                let given = held::Given::Change(given);
                 let (_, held) = hold(&bots, &id, given, &call).await?;
                 return Ok(RouteReply::json::<202>(typed(held)?));
             }
-            let given = body_of(&call);
             // (Before the change is told, so no names from before it word it.)
             if given.get("model").is_some() {
                 bots.forget_model_names();

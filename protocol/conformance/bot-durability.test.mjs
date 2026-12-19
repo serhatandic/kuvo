@@ -181,3 +181,99 @@ test("deleting a bot retires an existing session schedule with it", opts, async 
   assert.equal(fs.existsSync(own),false);
   assert.equal(fs.existsSync(path.join(sibling,"watches/Check1/check")),true);
 });
+
+test("bot page memory lists files, opens one at a time and saves only that revision",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-page");
+  const topic="memory/restore + backup.md";
+  write(path.join(folder,"memory/work.md"),"Work");
+  write(path.join(folder,topic),"First\n");
+  write(path.join(folder,"memory/other.txt"),"ignore");
+  write(path.join(folder,"memory/deep/other.md"),"ignore");
+  const record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  const page=async file=>{
+    const reply=await request(record,"GET",route+"/page"+(file?"?memoryFile="+encodeURIComponent(file):""),undefined,headers);
+    assert.equal(reply.status,200,reply.text);
+    return reply.json.sections.find(s=>s.id==="memory");
+  };
+  const save=(file,revision,text,extra={})=>request(record,"PATCH",route,{memory:{file,revision,text},...extra},headers);
+  const {rows}=await page();
+  assert.deepEqual(rows.map(r=>r.title),["MEMORY.md",topic,"memory/work.md"]);
+  assert.equal(rows[0].detail,"# Scout's memory\n");
+  assert.equal(rows[1].detail,"");
+  const fallback=await page("memory/missing.md");
+  assert.equal(fallback.note,undefined);
+  assert.deepEqual(fallback.rows,rows);
+  const selected=(await page(topic)).rows[1];
+  assert.equal(selected.detail,"First\n");
+  const text="Takes work from bot_lead\n";
+  assert.equal((await request(record,"PATCH",route,{memory:{file:topic,revision:selected.meta,text}})).status,403);
+  assert.equal((await save(topic,selected.meta,text,{jobDetails:"mixed"})).status,400);
+  const saved=await save(topic,selected.meta,text);
+  assert.equal(saved.status,200,saved.text);
+  assert.equal(saved.json.memorySaved,topic);
+  assert.equal((await page(topic)).rows[1].detail,text);
+  assert.equal((await save(topic,selected.meta,"stale")).status,409);
+  assert.equal(fs.readFileSync(path.join(folder,topic),"utf8"),text);
+  assert.equal((await save("MEMORY.md",rows[0].meta,text,{takesWorkFrom:["bot_lead"]})).status,403);
+  assert.equal((await save("MEMORY.md",rows[0].meta,text)).status,200);
+  assert.equal((await page()).rows[0].detail,text);
+  assert.equal((await request(record,"PATCH",route,{jobDetails:text},headers)).status,200);
+  assert.equal(readJSON(path.join(folder,"bot.json")).takesWorkFrom,undefined);
+  for(const bad of ["bot.json","memory/../MEMORY.md","memory/other.txt","memory/deep/other.md","memory/..\\MEMORY.md","/MEMORY.md"]){
+    assert.equal((await save(bad,rows[0].meta,"bad")).status,400,bad);
+  }
+  fs.renameSync(path.join(folder,"MEMORY.md"),path.join(folder,"old.md"));
+  const topics=(await page("MEMORY.md")).rows;
+  assert.deepEqual(topics.map(r=>r.title),[topic,"memory/work.md"]);
+  assert.equal(topics[0].detail,text);
+});
+
+test("bot page memory preserves permissions and line endings when saving",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-format");
+  const file="MEMORY.md", target=path.join(folder,file);
+  const record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  for(const [original,edited,expected] of [
+    ["A\r\nB\nC\r\n","A\nedited\nC\n","A\r\nedited\nC\r\n"],
+    ["A\r\nB\nC\r\n","A\nextra\nB\nC\n","A\r\nextra\nB\nC\r\n"],
+    ["A\r\nB\nC\r\n","A\nC\n","A\r\nC\r\n"],
+    ["A\r\nB\r\nC\r\n","A\nedited\nC\n","A\r\nedited\r\nC\r\n"],
+    ["A\nB\nC\n","A\nedited\nC\n","A\nedited\nC\n"]
+  ]){
+    write(target,original);
+    if(process.platform!=="win32") fs.chmodSync(target,0o640);
+    const page=await request(record,"GET",route+"/page",undefined,headers);
+    const row=page.json.sections.find(s=>s.id==="memory").rows[0];
+    const saved=await request(record,"PATCH",route,{memory:{file,revision:row.meta,text:edited}},headers);
+    assert.equal(saved.status,200,saved.text);
+    assert.equal(fs.readFileSync(target,"utf8"),expected);
+    if(process.platform!=="win32") assert.equal(fs.statSync(target).mode & 0o777,0o640);
+  }
+});
+
+test("bot page memory refuses linked files and folders even after opening",opts,async t=>{
+  const {here,id,folder}=await bot(t,"linked-memory");
+  const other=path.join(here.home,"bots/bot_other");
+  const file="memory/notes.md";
+  for(const dir of [folder,other]) write(path.join(dir,file),"original");
+  const record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  const page=async()=> (await request(record,"GET",route+"/page?memoryFile=memory%2Fnotes.md",undefined,headers)).json.sections.find(s=>s.id==="memory");
+  const revision=(await page()).rows.find(r=>r.title===file).meta;
+  const index=async()=> (await request(record,"GET",route+"/page",undefined,headers)).json.sections.find(s=>s.id==="memory");
+  const first=(await index()).rows[0];
+  const saveIndex=()=>request(record,"PATCH",route,{memory:{file:"MEMORY.md",revision:first.meta,text:"bad"}},headers);
+  write(path.join(other,"MEMORY.md"),first.detail);
+  fs.renameSync(path.join(folder,"MEMORY.md"),path.join(folder,"old.md"));
+  fs.symlinkSync(path.join(other,"MEMORY.md"),path.join(folder,"MEMORY.md"),"file");
+  assert.ok(!(await index()).rows.some(r=>r.title==="MEMORY.md"));
+  assert.ok((await saveIndex()).status>=400);
+  assert.equal(fs.readFileSync(path.join(other,"MEMORY.md"),"utf8"),first.detail);
+  for(const [name,type] of [[file,"file"],["memory","dir"]]){
+    fs.renameSync(path.join(folder,name),path.join(folder,name+".old"));
+    fs.symlinkSync(path.join(other,name),path.join(folder,name),type);
+    const section=await page();
+    assert.ok(section.note);
+    assert.ok(!section.rows.some(r=>r.detail==="original"));
+    assert.ok((await request(record,"PATCH",route,{memory:{file,revision,text:"bad"}},headers)).status>=400);
+    assert.equal(fs.readFileSync(path.join(other,file),"utf8"),"original");
+  }
+});

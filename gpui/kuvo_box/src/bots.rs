@@ -396,6 +396,14 @@ pub struct Made {
     pub first_message: Option<String>,
 }
 
+/// An edit of the file and revision selected by the bot's own computer.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct MemoryEdit {
+    pub file: String,
+    pub revision: String,
+    pub text: String,
+}
+
 /// A change to a bot, as `PATCH kuvo/bots/<id>` takes it: only the fields given.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BotChange {
@@ -410,6 +418,7 @@ pub struct BotChange {
     pub job: Option<(String, String)>,
     pub job_line: Option<String>,
     pub job_details: Option<String>,
+    pub memory: Option<MemoryEdit>,
 }
 
 /// A box that keeps New Bot's typed job (over a template's) and takes a null personality says this.
@@ -488,6 +497,9 @@ impl BotChange {
         }
         if let Some(line) = &self.job_line {
             body.insert("jobLine".into(), json!(line));
+        }
+        if let Some(memory) = &self.memory {
+            body.insert("memory".into(), json!(memory));
         }
         if let Some(details) = &self.job_details {
             body.insert("jobDetails".into(), json!(details));
@@ -707,12 +719,20 @@ impl BoxClient {
             bot: Option<Bot>,
             #[serde(default, deserialize_with = "lenient")]
             held: Option<Held>,
+            #[serde(rename = "memorySaved")]
+            memory_saved: Option<String>,
         }
         let response = self.send(&request)?;
         if !response.is_success() {
             return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
         }
         let answer: Answer = decode(&response)?;
+        // An older owner can accept a PATCH while ignoring fields it doesn't know.
+        if let Some(file) = request.body.as_ref().and_then(|body| body["memory"]["file"].as_str())
+            && answer.memory_saved.as_deref() != Some(file)
+        {
+            return Err(Error::BadAnswer("This computer didn’t confirm saving the memory file.".into()));
+        }
         Ok(match (response.status, answer.held) {
             (202, Some(held)) => Outcome::Held(Box::new(held)),
             _ => Outcome::Done(answer.bot.map(Box::new)),
@@ -908,7 +928,16 @@ pub struct PageRow {
 
 impl BoxClient {
     pub fn bot_page(&self, id: &str) -> Result<BotPage> {
-        let page: BotPage = self.get(&format!("kuvo/bots/{}/page", crate::paths::segment(id)))?;
+        self.bot_page_with_memory(id, None)
+    }
+
+    pub fn bot_page_with_memory(&self, id: &str, file: Option<&str>) -> Result<BotPage> {
+        let mut path = format!("kuvo/bots/{}/page", crate::paths::segment(id));
+        if let Some(file) = file {
+            path.push_str("?memoryFile=");
+            path.push_str(&crate::paths::query_value(file));
+        }
+        let page: BotPage = self.get(&path)?;
         if page.bot.id != id {
             return Err(Error::BadAnswer("The computer answered for another bot.".into()));
         }

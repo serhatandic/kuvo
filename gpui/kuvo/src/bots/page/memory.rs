@@ -1,0 +1,76 @@
+use super::*;
+
+impl BotsView {
+    pub(super) fn memory_file(
+        &self,
+        file: String,
+        first: bool,
+        last: bool,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let saving = self.is_busy("memory");
+        let id = format!("bot-file-{file}");
+        let mut row = ListRow::new(SharedString::from(id.clone()), file.clone())
+            .selector(id)
+            .in_card(first, last);
+        if open
+            && let Some(draft) = self.memory_draft()
+            && draft.changed(cx)
+            && (saving || !draft.field.read(cx).is_read_only())
+        {
+            row = row.end_slot(
+                Button::new("bot-memory-save", "Save")
+                    .outlined()
+                    .size(ButtonSize::Small)
+                    .loading(saving)
+                    .disabled(self.bot().is_none_or(|bot| self.change_pending(&bot.id)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.save_memory(cx);
+                    })),
+            );
+        }
+        row = row.end_slot(kuvo_ui::Disclosure::new(open));
+        if !saving
+            && (!self.read_only()
+                || self.memory_section().is_some_and(|section| {
+                    section
+                        .rows
+                        .iter()
+                        .any(|r| r.title == file && matches!(r.action.as_deref(), Some("edit" | "open")))
+                }))
+        {
+            row = row
+                .tab_stop()
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_memory(file.clone(), cx)));
+        } else if !open {
+            row = row.muted(true);
+        }
+        div().when(first, |d| d.pt(space::S5)).child(row).into_any_element()
+    }
+
+    pub(super) fn memory_editor(&self, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(draft) = self.memory_draft() else {
+            return div().into_any_element();
+        };
+        let mut body = div().flex().flex_col().gap(space::S3).child(
+            kuvo_ui::TextInput::new(&draft.field)
+                .selector("bot-memory-field")
+                .multi_line(8),
+        );
+        if let Some(error) = &draft.error {
+            body = body.child(
+                Notice::said("bot-memory-error", NoticeTone::Error, error.clone()).trailing(
+                    Button::new("bot-memory-reload", "Discard edits and reload")
+                        .disabled(self.read_only() || self.is_busy("memory"))
+                        .on_click(cx.listener(|this, _, _, cx| this.reload_memory(cx))),
+                ),
+            );
+        }
+        ListRow::new("bot-memory", "")
+            .in_card(false, last)
+            .body(body)
+            .into_any_element()
+    }
+}

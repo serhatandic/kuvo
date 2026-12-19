@@ -185,9 +185,13 @@
       "area": "bots",
       "description": "Tells each bot here what it is now (its instructions from the box's words), after they changed."
     },
+    "GET kuvo/bots/:id/page": {
+      "area": "bots",
+      "description": "The bot’s page on its own computer. Memory lists MEMORY.md and memory/*.md. Pass memoryFile with a listed title to select it. The editable row has action edit, its text in detail and its revision in meta."
+    },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
-      "description": "Changes a bot as Edit Bot does; one on another of your computers is held for it (202)."
+      "description": "Changes a bot. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",

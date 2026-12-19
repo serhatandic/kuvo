@@ -1426,15 +1426,18 @@ impl TextField {
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(self.kind.size.line_height());
-        if self.markdown.is_some() {
+        if self.lines.is_some() || self.markdown.is_some() {
             let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) else { return };
             let max = (layout.content_height - bounds.size.height).max(px(0.));
             let next = (self.scroll - delta.y).clamp(px(0.), max);
-            if next == self.scroll { return; }
+            if next == self.scroll {
+                return;
+            }
             self.scroll = next;
+            // The enclosing list handles the wheel only once the field can't move.
             cx.stop_propagation();
         } else {
-            self.scroll -= if self.lines.is_some() { delta.y } else { delta.x };
+            self.scroll -= delta.x;
         }
         cx.notify();
     }
@@ -1791,6 +1794,43 @@ mod pasted_tests {
 mod scroll_tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn multiline_scroll_reaches_the_page_only_at_an_edge(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, ScrollDelta, ScrollHandle, StatefulInteractiveElement};
+        struct Page(gpui::Entity<TextField>, ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().id("page").w(px(320.)).h(px(140.)).overflow_y_scroll().track_scroll(&self.1)
+                    .child(self.0.clone()).child(div().h(px(500.)))
+            }
+        }
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let page = ScrollHandle::new();
+        let field = cx.new(|cx| TextField::new(cx).multi_line(2, 4));
+        field.update(cx, |field, cx| field.set_text_at_start("line\n".repeat(30), cx));
+        let (_, cx) = cx.add_window_view(|_, _| Page(field.clone(), page.clone()));
+        cx.run_until_parked();
+        let position = field.read_with(cx, |field, _| field.bounds.unwrap().center());
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        let mut wheel = |y| {
+            cx.run_until_parked();
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(y))), ..Default::default() });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            field.read_with(cx, |field, _| field.scroll)
+        };
+        assert!(wheel(-20.) > px(0.));
+        assert_eq!(page.offset().y, px(0.));
+        let bottom = wheel(-2000.);
+        assert_eq!(page.offset().y, px(0.));
+        assert_eq!(wheel(-10.), bottom);
+        assert!(page.offset().y < px(0.));
+        assert_eq!(wheel(2000.), px(0.));
+        assert!(page.offset().y < px(0.));
+        wheel(20.);
+        assert_eq!(page.offset().y, px(0.));
+    }
 
     /// The user's (11-17): a long description opened scrolled to its end, and a selection dragged
     /// past its bottom didn't scroll it. Opened to be read, it's at its top, the caret there; a drag

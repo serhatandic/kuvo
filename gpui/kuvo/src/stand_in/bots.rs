@@ -4,7 +4,7 @@
 //! what deleting each takes with it, in its words; and a bot's sessions
 //! (`kuvo/work?bot=`). As a box does, it decides what a bot may be: the app draws what it says.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
@@ -34,8 +34,8 @@ pub struct Bots {
     /// The bots of your other computers, as each last told this box: a change to one is held for
     /// its computer.
     pub elsewhere: Vec<Value>,
-    /// A bot's MEMORY.md, where a test changed it: `None` is one with no memory file yet.
-    pub memory: HashMap<String, Option<String>>,
+    /// Each bot's memory files, indexed by the names on its page.
+    pub memory: HashMap<String, BTreeMap<String, String>>,
     /// New Bot requests answered, by their id.
     made: HashMap<String, Value>,
     edited_personality: Option<Value>,
@@ -356,11 +356,17 @@ impl Bots {
                     "rows":[]
                 });
                 let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
-                let memory = match self.memory.get(*id) {
-                    Some(Some(text)) => json!({"id":"memory","title":"Memory","rows":[{"id":"memory","title":"MEMORY.md","kind":"file","detail":text,"meta":"","action":"open","label":"Open Memory"}]}),
-                    Some(None) => json!({"id":"memory","title":"Memory","empty":"Nothing saved in memory yet.","rows":[]}),
-                    None => json!({"id":"memory","title":"Memory","rows":[{"id":"memory","title":"MEMORY.md","kind":"file","detail":"# Notes","meta":"","action":"open","label":"Open Memory"}]}),
-                };
+                let files = self.memory.entry(id.to_string()).or_insert_with(sample_memory);
+                let selected = query("memoryFile").filter(|file| files.contains_key(file)).or_else(|| files.keys().next().cloned());
+                let rows: Vec<_> = files.iter().map(|(file, text)| {
+                    let open = Some(file) == selected.as_ref();
+                    json!({"id":file,"title":file,"kind":"file","detail":if open {text.as_str()} else {""},
+                        "meta":if open {format!("revision-{text}")} else {String::new()},"action":if open {"edit"} else {"select"}})
+                }).collect();
+                let mut memory = json!({"id":"memory","title":"Memory","rows":rows});
+                if files.is_empty() {
+                    memory["empty"] = json!("Nothing saved in memory yet.");
+                }
                 answer["sections"].as_array_mut().unwrap().extend([sources, picker, memory]);
                 (200,answer)
             }
@@ -590,6 +596,17 @@ impl Bots {
         let Some(bot) = self.bots.iter_mut().find(|bot| bot["id"] == json!(id)) else {
             return (404, json!({ "message": "There’s no such bot here." }));
         };
+        if let Some(edit) = change.get("memory") {
+            let files = self.memory.entry(id.to_owned()).or_insert_with(sample_memory);
+            let Some(text) = files.get_mut(edit["file"].as_str().unwrap_or_default()) else {
+                return (400, json!({"message":"Choose a memory file."}));
+            };
+            if edit["revision"] != format!("revision-{text}") {
+                return (409, json!({"message":"This file changed."}));
+            }
+            *text = edit["text"].as_str().unwrap().to_owned();
+            return (200, json!({"bot":said(bot),"memorySaved":edit["file"]}));
+        }
         // An effort is one of its model's own (the one it has, or the one the change names).
         if let Some(effort) = change.get("effort") {
             let model = change.get("model").unwrap_or(&bot["model"]).clone();
@@ -815,4 +832,11 @@ pub fn conversation(session: &str, now: f64) -> Option<Vec<Value>> {
         ]),
         _ => None,
     }
+}
+
+fn sample_memory() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("MEMORY.md".into(), "# Notes".into()),
+        ("memory/releases.md".into(), "Ship on Friday.".into()),
+    ])
 }

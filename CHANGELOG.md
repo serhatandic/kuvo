@@ -23,6 +23,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings no longer says a sandbox is behind when it already runs the current release. The update menu also flags a different build of the same version.
 - Instructions, Work Queue descriptions and comments, new bot jobs and pull request descriptions now highlight Markdown as you type. Choose Preview to see how it reads, then Write to keep editing.
 
+- Edit a bot’s Job and each Memory file right in their tabs, even on another computer. “Takes work from” appears only in Work. Multi-line fields scroll to their edge before the page moves.
 - A bot can't be deleted while it's moving to another computer: Delete says “This bot is moving to <computer>. You can delete it once the move finishes.”, on every computer. A delete you made on another computer before the move started waits for the move to end, and is done on the computer that has the bot then.
 - A computer's Work Queue that's still starting no longer asks you to try again: the app retries by itself.
 - An answer to a Codex subagent's question that Codex was slow to take, or that was being sent as Kuvo stopped, is no longer lost or sent twice: answering again first checks whether the subagent already has it. If it does, the conversation shows the answer it got, and a different one isn't sent. If that can't be told yet, Kuvo says so: the same answer can be sent again at once, and a different one after a couple of minutes.

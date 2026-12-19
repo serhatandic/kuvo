@@ -315,6 +315,14 @@ impl Bots {
         if here.moving() || self.delete_intent(id).map_err(|error| (503, error.to_string()))?.is_some() {
             return no(409, MOVING);
         }
+        if let Some(memory) = given.get("memory") {
+            if as_of.is_some() || !given.as_object().is_some_and(|fields| fields.len() == 1) {
+                return no(400, "Save a memory file separately from other changes.");
+            }
+            super::memory::save(&here, memory.clone())?;
+            self.changed();
+            return Ok(json!({ "bot": self.listed_one(id), "memorySaved": memory["file"] }));
+        }
         let Some(kit) = self.kit() else {
             return no(409, NO_KIT);
         };

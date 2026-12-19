@@ -692,7 +692,10 @@ impl super::PinnedDirectory {
         fs::remove_file(self.path.join(name))
     }
 
-    pub fn publish(&self, name: &str, bytes: &[u8], replace_existing: bool) -> io::Result<()> {
+    /// Recheck the target after syncing the temporary file, just before publishing.
+    pub fn publish_checked(
+        &self, name: &str, bytes: &[u8], replace_existing: bool, _permissions: Option<u16>, check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         use std::io::Write;
         self.check_child(name)?;
         let mut draft = tempfile::NamedTempFile::new_in(&self.path)?;
@@ -700,6 +703,7 @@ impl super::PinnedDirectory {
         draft.as_file().sync_all()?;
         let draft = draft.into_temp_path();
         self.check()?;
+        check()?;
         let target = self.path.join(name);
         if replace_existing {
             replace(&draft, &target)
