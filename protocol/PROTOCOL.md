@@ -378,6 +378,11 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   minutes at most. After a lost answer, the joining computer retries with the same code for 24 h. A
   computer already in another setup must unlink first. Only the sign-ins and keys you picked are
   carried; those already at the destination stay.
+- **Short code** (`computers.add.short-code`). Keep the ticket private to the issuing view. A
+  request spends the code immediately. Replace it with the computer, source address and number
+  to compare in the terminal. Send the exact request ID with a decision. Only show joined once
+  the returned key appears in the roster. Switching to the long code spends an unclaimed short
+  code. Without a ticket, the returned code is the private long form.
 - **Merge** (`setup.merge`). The main you keep stays main, and every computer of the joining setup
   becomes a member, with its data left on its own disk. Joining Work Queue items get a new block of
   numbers and keep their ids, with `set_<origin>:#<n>` aliases. Revocations beat stale grants,

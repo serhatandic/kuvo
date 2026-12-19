@@ -1,0 +1,451 @@
+//! The long invite stays on the issuing computer until a decision. The relay
+//! knows a lookup digest, two unrelated poll secrets, and, on approval only,
+//! an invite sealed to the requesting installer's new key.
+use hmac::{Hmac, Mac};
+use kuvo_wire::{
+    keys::{Identity, decode, decode_exact, encode},
+    noise,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use super::{Code, INVITE_LIFETIME, hash};
+use crate::{Error, edits::Submitter, lease::wall, random};
+
+fn endpoint() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(value) = std::env::var("KUVO_TEST_SETUP_PORT")
+        && let Ok(port) = value.parse::<u16>()
+    {
+        return format!("http://127.0.0.1:{port}/setup-code");
+    }
+    "https://link.kuvo.run/setup-code".into()
+}
+
+const ALPHABET: &[u8; 31] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const INVALID: &str = "That’s not a setup code. Check the letters and numbers and try again.";
+const EXPIRED: &str = "That code is wrong or expired. Get a new one in Add a Computer.";
+const USED: &str = "Someone already used that code. Get a new one in Add a Computer.";
+const DENIED: &str = "The other computer denied this request. Check which computer you’re adding and get a new code.";
+const LIMITED: &str = "Too many tries. Wait 15 minutes and get a new code in Add a Computer.";
+const OFFLINE: &str =
+    "Couldn’t check the code. Check your connection and get a new code in Add a Computer.";
+
+fn problem(words: &str) -> Error {
+    Error::Installer(words.to_owned())
+}
+
+// A prime modulus with distinct nonzero weights catches every substitution
+// and every swap of distinct symbols, including the check character.
+fn checksum(digits: &[u8]) -> u8 {
+    (digits
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (i + 1) * usize::from(*d))
+        .sum::<usize>()
+        % 31) as u8
+}
+
+fn generate() -> Result<String, Error> {
+    let mut digits = Vec::new();
+    while digits.len() < 11 {
+        let byte = random::<1>()?[0];
+        if byte < 248 {
+            digits.push(byte % 31);
+        }
+    }
+    // Weight -1 for the last symbol.
+    digits.push(checksum(&digits));
+    Ok(digits
+        .into_iter()
+        .map(|d| ALPHABET[d as usize] as char)
+        .collect())
+}
+
+fn grouped(code: &str) -> String {
+    format!("{}-{}-{}", &code[..4], &code[4..8], &code[8..])
+}
+
+fn parse(text: &str) -> Result<String, Error> {
+    let text = text.trim();
+    let code = text.to_ascii_uppercase().replace('-', "");
+    if code.len() != 12 || !code.is_ascii() {
+        return Err(problem(INVALID));
+    }
+    if text.len() != 12 && !text.eq_ignore_ascii_case(&grouped(&code)) {
+        return Err(problem(INVALID));
+    }
+    let mut digits = [0; 12];
+    for (d, c) in digits.iter_mut().zip(code.bytes()) {
+        *d = ALPHABET
+            .iter()
+            .position(|b| *b == c)
+            .ok_or_else(|| problem(INVALID))? as u8;
+    }
+    if checksum(&digits[..11]) != digits[11] {
+        return Err(problem(INVALID));
+    }
+    Ok(code)
+}
+
+fn index(code: &str) -> String {
+    hash(&format!("kuvo short setup v1 {code}"))
+}
+fn public(key: [u8; 32]) -> [u8; 32] {
+    Identity::from_bytes(key, [0; 32]).public()
+}
+
+fn proof(code: &str, key: &str, name: &str, system: &str) -> Hmac<Sha256> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(code.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(format!("kuvo applicant v1\n{key}\n{name}\n{system}").as_bytes());
+    mac
+}
+
+fn number(key: &str) -> String {
+    let bytes = Sha256::digest(key);
+    let n = u32::from_be_bytes(bytes[..4].try_into().unwrap()) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
+#[derive(Clone)]
+struct Relay {
+    url: String,
+    client: reqwest::Client,
+}
+
+impl Relay {
+    fn new(url: &str) -> Result<Self, Error> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|_| problem(OFFLINE))?;
+        Ok(Self {
+            url: url.to_string(),
+            client,
+        })
+    }
+
+    async fn send(&self, body: Value) -> Result<Value, Error> {
+        let mut response = self
+            .client
+            .post(&self.url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| problem(OFFLINE))?;
+        if response.status().as_u16() == 429 {
+            return Err(problem(LIMITED));
+        }
+        if !response.status().is_success() {
+            return Err(problem(OFFLINE));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| problem(OFFLINE))? {
+            if bytes.len() + chunk.len() > 8192 {
+                return Err(problem(OFFLINE));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let result: Value = serde_json::from_slice(&bytes).map_err(|_| problem(OFFLINE))?;
+        match result["state"].as_str() {
+            Some("expired") => Err(problem(EXPIRED)),
+            Some("used") => Err(problem(USED)),
+            Some("limited") => Err(problem(LIMITED)),
+            Some("wrong") => Err(problem(INVALID)),
+            Some("waiting" | "request" | "approved" | "denied" | "long") => Ok(result),
+            _ => Err(problem(OFFLINE)),
+        }
+    }
+}
+
+struct Offer {
+    code: String,
+    invite: String,
+    expires: u64,
+    owner: String,
+    scope: (String, u64),
+    by: Submitter,
+    relay: Relay,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Offers(Arc<Mutex<HashMap<String, Arc<Offer>>>>);
+
+impl Offers {
+    pub(crate) async fn start(
+        &self,
+        answer: Value,
+        scope: Option<(String, u64)>,
+        by: Submitter,
+    ) -> Value {
+        match self.register(&answer, scope, by).await {
+            Ok(short) => short,
+            Err(e) => {
+                json!({"code":answer["code"],"expires":answer["expires"],"problem":e.to_string()})
+            }
+        }
+    }
+
+    async fn register(
+        &self,
+        answer: &Value,
+        scope: Option<(String, u64)>,
+        by: Submitter,
+    ) -> Result<Value, Error> {
+        let invite = field(answer, "code")?;
+        let (full, _) = Code::read(invite).ok_or_else(|| problem(INVALID))?;
+        let scope = scope
+            .filter(|(id, _)| id == &full.setup)
+            .ok_or_else(|| problem(EXPIRED))?;
+        let expires = full.expires;
+        let code = generate()?;
+        let owner = encode(&random::<32>()?);
+        let ticket = encode(&random::<32>()?);
+        let relay = Relay::new(&endpoint())?;
+        let result = relay
+            .send(json!({"action":"register","id":index(&code),"owner":owner,"expires":expires}))
+            .await?;
+        if result["state"] != "waiting" {
+            return Err(problem(OFFLINE));
+        }
+        let response = json!({"code":grouped(&code),"ticket":ticket,"expires":expires});
+        let offer = Offer {
+            code,
+            invite: invite.to_owned(),
+            expires,
+            owner,
+            scope,
+            by,
+            relay,
+        };
+        let mut offers = self.0.lock().unwrap();
+        if offers.len() >= 64 {
+            return Err(problem(LIMITED));
+        }
+        offers.insert(ticket.clone(), Arc::new(offer));
+        let weak = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(
+                expires.saturating_sub(wall()).min(INVITE_LIFETIME),
+            ))
+            .await;
+            if let Some(offers) = weak.upgrade() {
+                offers.lock().unwrap().remove(&ticket);
+            }
+        });
+        Ok(response)
+    }
+
+    pub(crate) async fn answer(
+        &self,
+        input: &Value,
+        scope: Option<(String, u64)>,
+        by: Submitter,
+    ) -> Result<Value, Error> {
+        let ticket = field(input, "ticket")?;
+        let offer = self
+            .0
+            .lock()
+            .unwrap()
+            .get(ticket)
+            .cloned()
+            .ok_or_else(|| problem(EXPIRED))?;
+        if offer.by != by || Some(&offer.scope) != scope.as_ref() || offer.expires <= wall() {
+            return Err(problem(EXPIRED));
+        }
+        let action = field(input, "action")?;
+        let result = offer.answer(action, input).await?;
+        if action != "poll" {
+            self.0.lock().unwrap().remove(ticket);
+        }
+        Ok(result)
+    }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
+    value[key].as_str().ok_or_else(|| problem(INVALID))
+}
+
+impl Offer {
+    async fn answer(&self, action: &str, input: &Value) -> Result<Value, Error> {
+        let id = index(&self.code);
+        let mut msg = json!({"action":action,"id":id,"owner":self.owner});
+        if action == "long" {
+            if self.relay.send(msg).await?["state"] != "long" {
+                return Err(problem(USED));
+            }
+            return Ok(json!({"state":"long","code":self.invite}));
+        }
+        let poll = self
+            .relay
+            .send(json!({"action":"poll","id":id,"owner":self.owner}))
+            .await?;
+        if poll["state"] == "waiting" && action == "poll" {
+            return Ok(json!({"state":"waiting"}));
+        }
+        let key = field(&poll, "key")?;
+        let name = field(&poll, "name")?;
+        let system = field(&poll, "system")?;
+        let source = field(&poll, "source")?
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| problem(INVALID))?;
+        let proof_bytes =
+            decode_exact::<32>(field(&poll, "proof")?).ok_or_else(|| problem(INVALID))?;
+        proof(&self.code, key, name, system)
+            .verify_slice(&proof_bytes)
+            .map_err(|_| problem(INVALID))?;
+        let remote = decode_exact(key).ok_or_else(|| problem(INVALID))?;
+        let request = hash(&format!("{key} {name} {system} {source}"));
+        if action == "poll" {
+            return Ok(
+                json!({"state":"request","request":request,"name":name,"system":system,"source":source,"number":number(key)}),
+            );
+        }
+        if field(input, "request")? != request || self.expires <= wall() {
+            return Err(problem(EXPIRED));
+        }
+        msg["key"] = json!(key);
+        let expected = match action {
+            "approve" => {
+                let local = random::<32>()?;
+                let (sealed, _) = noise::seal_one_way(
+                    self.invite.as_bytes(),
+                    &local,
+                    &remote,
+                    self.code.as_bytes(),
+                )
+                .map_err(|_| problem(INVALID))?;
+                msg["sealed"] = json!(encode(&[&public(local)[..], &sealed].concat()));
+                "approved"
+            }
+            "deny" => "denied",
+            _ => return Err(problem(INVALID)),
+        };
+        if self.relay.send(msg).await?["state"] != expected {
+            return Err(problem(OFFLINE));
+        }
+        Ok(json!({"state":expected,"name":name,"key":key}))
+    }
+}
+
+pub struct ResolvedCode {
+    pub invite: String,
+    pub(super) key: Option<[u8; 32]>,
+}
+
+impl From<String> for ResolvedCode {
+    fn from(invite: String) -> Self {
+        Self { invite, key: None }
+    }
+}
+
+/// Run before a fresh or kept install changes anything. Scripts and older
+/// computers sending a full invitation never contact the short-code service.
+pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode, Error> {
+    if input.trim().starts_with("kuvo-add-") {
+        return Ok(input.into());
+    }
+    let code = parse(&input)?;
+    let relay = Relay::new(&endpoint())?;
+    let code = code.as_str();
+    let name: String = name
+        .chars()
+        .take(100)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || ".-_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let system = match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        os => os,
+    };
+    let id = index(code);
+    let local = random::<32>()?;
+    let key = encode(&public(local));
+    let reader = encode(&random::<32>()?);
+    let tag = encode(&proof(code, &key, &name, system).finalize().into_bytes());
+    let claim = relay.send(json!({"action":"claim","id":id,"reader":reader,"key":key,"name":name,"system":system,"proof":tag})).await?;
+    if claim["state"] != "waiting" {
+        return Err(problem(INVALID));
+    }
+    eprintln!(
+        "Check that Add a Computer shows {name} and {}. Approve there only if both match.",
+        number(&key)
+    );
+    let end = tokio::time::Instant::now() + Duration::from_millis(INVITE_LIFETIME);
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if tokio::time::Instant::now() >= end {
+            return Err(problem(EXPIRED));
+        }
+        let answer = relay
+            .send(json!({"action":"collect","id":id,"reader":reader}))
+            .await?;
+        match field(&answer, "state")? {
+            "waiting" => continue,
+            "denied" => return Err(problem(DENIED)),
+            "approved" => (),
+            _ => return Err(problem(INVALID)),
+        }
+        let bytes = decode(field(&answer, "sealed")?).ok_or_else(|| problem(INVALID))?;
+        let (remote, cipher) = bytes
+            .split_first_chunk::<32>()
+            .ok_or_else(|| problem(INVALID))?;
+        let (payload, _) = noise::open_one_way(cipher, &local, remote, code.as_bytes())
+            .map_err(|_| problem(INVALID))?;
+        let invite = String::from_utf8(payload).map_err(|_| problem(INVALID))?;
+        super::check_join_code(&invite, false)?;
+        return Ok(ResolvedCode {
+            invite,
+            key: Some(local),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn every_single_typo_and_swap_is_refused_before_contacting_the_relay() {
+        let code = "K7QF2MXDAB2G".to_owned();
+        assert_eq!(parse(&grouped(&code).to_lowercase()).unwrap(), code);
+        for i in 0..12 {
+            for ch in b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
+                if *ch == code.as_bytes()[i] {
+                    continue;
+                }
+                let mut typo = code.clone();
+                typo.replace_range(i..i + 1, &(*ch as char).to_string());
+                assert_eq!(
+                    resolve_join_code(typo, "studio")
+                        .await
+                        .err()
+                        .unwrap()
+                        .to_string(),
+                    INVALID
+                );
+            }
+            for j in 0..i {
+                if code.as_bytes()[i] == code.as_bytes()[j] {
+                    continue;
+                }
+                let mut typo = code.as_bytes().to_vec();
+                typo.swap(i, j);
+                assert!(parse(std::str::from_utf8(&typo).unwrap()).is_err());
+            }
+        }
+    }
+}

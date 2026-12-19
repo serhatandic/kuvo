@@ -207,15 +207,35 @@ impl SetupHandle {
             },
         );
         let setup = self.clone();
+        let offers = crate::installer::short::Offers::default();
+        let active = offers.clone();
+        routes.register::<post_kuvo_computers_add_pairing::Spec, _, _>(
+            Access::Desktop,
+            move |call| {
+                let setup = setup.clone();
+                let active = active.clone();
+                async move {
+                    let input = read(&call.request.body)?;
+                    let by = submitter(&call.request.caller)?;
+                    let answer = active
+                        .answer(&input, setup.config_receipt_scope(), by)
+                        .await
+                        .map_err(|e| Refusal::new(StatusCode::CONFLICT, e.to_string()))?;
+                    typed::<post_kuvo_computers_add_pairing::Spec, 200>(answer)
+                }
+            },
+        );
+        let setup = self.clone();
         routes.register::<post_kuvo_computers_add_code::Spec, _, _>(
             Access::DesktopOrPaired,
             move |call| {
                 let setup = setup.clone();
+                let offers = offers.clone();
                 async move {
                     let by = submitter(&call.request.caller)?;
-                    let credentials = serde_json::from_slice::<Value>(&call.request.body)
-                        .ok()
-                        .and_then(|mut given| given.as_object_mut()?.shift_remove("credentials"));
+                    let mut input = serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
+                    let short = input["short"] == true && Access::Desktop.admits(&call.request.caller);
+                    let credentials = input.as_object_mut().and_then(|map| map.shift_remove("credentials"));
                     let selection = Selection::read(credentials).ok_or_else(|| {
                         Refusal::new(
                             StatusCode::BAD_REQUEST,
@@ -223,11 +243,16 @@ impl SetupHandle {
                         )
                     })?;
                     let answer = setup
-                        .installer_on_main(selection, by)
+                        .installer_on_main(selection, by.clone())
                         .await
                         .map_err(refusal)?;
                     if answer.status == 201 {
-                        typed::<post_kuvo_computers_add_code::Spec, 201>(answer.value)
+                        let value = if short {
+                            offers.start(answer.value, setup.config_receipt_scope(), by).await
+                        } else {
+                            answer.value
+                        };
+                        typed::<post_kuvo_computers_add_code::Spec, 201>(value)
                     } else {
                         Err(response_refusal(answer))
                     }

@@ -206,6 +206,15 @@ pub async fn join(home: &Home, name: String, input: &str) -> Result<Joined, Erro
     join_and_reinstall(home, name, input, false, None).await
 }
 
+pub async fn join_resolved(home: &Home, name: String, code: &super::ResolvedCode) -> Result<Joined, Error> {
+    join_and_reinstall(home, name, &code.invite, false, code.key.map(JoiningKey::Approved)).await
+}
+
+enum JoiningKey {
+    Rental([u8; 32]),
+    Approved([u8; 32]),
+}
+
 pub async fn join_ssh(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
     join_and_reinstall(home, name, input, true, None).await
 }
@@ -224,7 +233,7 @@ pub fn unfinished(home: &std::path::Path, adopted: bool) -> bool {
 /// Joins the Kuvo whose data Remove Kuvo kept, with what it has. It left its setup then, or wasn't
 /// running to, and then leaves it now. It may have stopped before its main computer said it had heard so:
 /// that isn't waited for, as it's added again.
-pub async fn join_kept(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
+pub async fn join_kept(home: &Home, name: String, input: &super::ResolvedCode) -> Result<Joined, Error> {
     let files = Files::new(home.root().to_owned());
     if crate::leaving::kept_whole(home.root()) {
         if crate::leaving::in_a_setup(home.root()) {
@@ -243,7 +252,7 @@ pub async fn join_kept(home: &Home, name: String, input: &str) -> Result<Joined,
         link.extra.shift_remove("localUnlink");
         SavedLink { files: &files, previous }.write(&link)?;
     }
-    join(home, name, input).await
+    join_resolved(home, name, input).await
 }
 
 /// Join a fresh rental using the computer key that was bound to its broker claim.
@@ -251,7 +260,7 @@ pub async fn join_kept(home: &Home, name: String, input: &str) -> Result<Joined,
 pub async fn join_rental(home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32]) -> Result<Joined, Error> {
     let (code, _) = read_join_code(input)?;
     if code.setup != expected_setup { return Err(Error::Invalid("rental setup")); }
-    join_and_reinstall(home, name, input, false, Some(key)).await
+    join_and_reinstall(home, name, input, false, Some(JoiningKey::Rental(key))).await
 }
 
 async fn join_and_reinstall(
@@ -259,9 +268,9 @@ async fn join_and_reinstall(
     name: String,
     input: &str,
     staged: bool,
-    rental_key: Option<[u8; 32]>,
+    joining_key: Option<JoiningKey>,
 ) -> Result<Joined, Error> {
-    let (joined, prior) = join_at(home, name, input, staged, rental_key).await?;
+    let (joined, prior) = join_at(home, name, input, staged, joining_key).await?;
     if let Some(receipt) = prior.receipt()
         && let Err(error) = wipe::finish_reinstall(home.root(), receipt)
     {
@@ -314,7 +323,7 @@ async fn join_at(
     name: String,
     input: &str,
     staged: bool,
-    rental_key: Option<[u8; 32]>,
+    joining_key: Option<JoiningKey>,
 ) -> Result<(Joined, wipe::InstallerWipe), Error> {
     let (code, primary) = read_join_code(input)?;
     let prior = wipe::installer_wipe(home.root(), true).map_err(|source| Error::File {
@@ -362,7 +371,7 @@ async fn join_at(
         .transpose()
         .map_err(|_| Error::Invalid("installer link"))?
         .unwrap_or_default();
-    if let Some(key) = rental_key
+    if let Some(JoiningKey::Rental(key)) = joining_key
         && link.key.as_deref().is_some_and(|stored| kuvo_wire::keys::decode_exact::<32>(stored) != Some(key)) {
         return Err(Error::Invalid("rental already has another computer identity"));
     }
@@ -440,7 +449,10 @@ async fn join_at(
             } else {
                 let previous_shared = link.shared.clone();
                 let standalone = link.setup.take();
-                link.key = Some(encode(&match rental_key { Some(key) => key, None => random::<32>()? }));
+                link.key = Some(encode(&match joining_key {
+                    Some(JoiningKey::Rental(key) | JoiningKey::Approved(key)) => key,
+                    None => random::<32>()?,
+                }));
                 link.sign = Some(encode(&random::<32>()?));
                 link.secret = Some(encode(&random::<32>()?));
                 // The old bootstrap certificate belongs to the old signer.

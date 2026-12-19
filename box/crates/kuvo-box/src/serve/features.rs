@@ -149,6 +149,7 @@ pub(super) fn advertised(
         "computers.add",
         "computers.add.credentials",
         "computers.add.from-any-client",
+        "computers.add.short-code",
         "computers.facts",
         "computers.reach",
         "computers.reach-words",

@@ -223,11 +223,12 @@ kuvo_server() {
     # The script itself comes in on standard input.)
     { true </dev/tty; } 2>/dev/null || stop 'There’s no terminal here to type the setup code in. Run this in one; over SSH, with ssh -t.'
     if [ "$kept" = joining ]; then
-        say 'This server was being added to your computers, and that wasn’t finished. Type the same setup code again, or press Enter to go on without.'
+        say 'This server was being added to your computers, and that wasn’t finished. Enter a new setup code, reuse your long code, or press Enter to go on without.'
     else
         [ -z "$kept" ] || say 'Kuvo was removed here and its data kept. It goes on with that: its sessions, bots and settings.'
-        say 'In Kuvo on another of your computers, choose Add a Computer for a setup code.'
+        say 'Open Add a Computer in Kuvo on your other computer. Keep it open to approve this request.'
     fi
+    say 'Only enter a code you made yourself. Someone else’s code gives them access to this computer.'
     tries=0
     while :; do
         printf 'Setup code: ' >/dev/tty
@@ -239,7 +240,7 @@ kuvo_server() {
             return
         fi
         say 'Adding this server to your computers…'
-        answer=$(printf '%s\n' "$code" | sh "$installer" join 2>"$work/said" | tail -n 1) || :
+        answer=$(printf '%s\n' "$code" | sh "$installer" join 2>/dev/tty | tail -n 1) || :
         code=''
         [ "$(kuvo_said result)" != done ] || break
         message=$(kuvo_said message)

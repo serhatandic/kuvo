@@ -207,7 +207,11 @@
     },
     "POST kuvo/computers/add/code": {
       "area": "box",
-      "description": "A private join code from the main for `kuvo-install join` on the new computer; unused, it ends in 15 min."
+      "description": "A private join code from the main for `kuvo-install join` on the new computer; unused, it ends in 15 min. With short:true on a desktop, returns a short code and private ticket, or a problem with the long fallback."
+    },
+    "POST kuvo/computers/add/pairing": {
+      "area": "box",
+      "description": "With the private ticket, poll for the joining computer, approve or deny that exact request, or switch an unclaimed code to long."
     },
     "GET kuvo/computers/add": {
       "area": "box",
