@@ -65,8 +65,10 @@ boat early; with another provider set up (`account/src/providers.ts`), new renta
 there, and sales pause only when every provider is paused. A create refused in a way trying again
 won't change (the key's scopes, a setting) stops: the rental is failed with its reason, boat is
 paused, the admin is mailed, and the app says it couldn't be made and that Kuvo has been told; a
-restart of the account service tries it again. A key that can't read boat's limits alerts the
-admin and pauses nothing. If boat is down or full, queue work and show retry status. If renewal fails or
+restart of the account service tries it again. Two boat keys: the sandbox key makes and
+manages machines and never reads the account; the account key (the Vault item
+`BOAT_SUPER_KEY` on the server) reads boat's limits and never touches a sandbox. Without it, or
+when it can't read them, the admin is alerted and nothing is paused. If boat is down or full, queue work and show retry status. If renewal fails or
 the plan ends, refuse new turns and checkpoint/stop at expiry, interrupt unfinished
 turns without silently replaying. Keep the machine for a 3-day export window from
 expiry regardless of last stop date (renew/export only, no normal wakes; emails days

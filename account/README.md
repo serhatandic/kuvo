@@ -178,10 +178,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
   Only the admin ends a pause, except one whose cause a check can see has passed: boat paused
   because it couldn't be asked for its limits is unpaused by itself once they read again. A
-  provider's key that may not make a read the service uses (boat: `account.read` for `/limits`)
-  pauses nothing: it's the admin's `provider_scope` alert (mail at most daily, and on the
-  overview), naming what the key lacks; at start the service also tries `/limits` and `/me` and
-  logs one line for each it may not read.
+  provider's key that may not make a read the service uses (boat: `BOAT_ACCOUNT_KEY` unset, or
+  without `account.read` for `/limits`) pauses nothing: it's the admin's `provider_scope` alert
+  (mail at most daily, and on the overview), naming what's missing. At start the service also
+  checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
+  sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
+  each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.
 - **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
   provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
   never its body. A refusal trying again won't change (401, 403, or a 400 or 422 that isn't a
@@ -410,7 +412,7 @@ which the stand-in `test/fake-boat.ts` answers with):
 | Start | `POST /sandboxes/:id/resume {type, ttlSeconds}` → 202; `409 sandbox_stopping` while a stop finishes |
 | Delete | `DELETE /sandboxes/:id` with `X-Ascii-Confirm-Delete: <id>` → 202, can't be undone |
 | Export | `GET /sandboxes/:id/snapshots/latest`, then `GET /snapshots/:id/download` (signed chunk links, an hour); each generation becomes one file of the export, `generation-NNNNNN.tar.zst`, base first; the whole chain with every chunk's size and digest, or nothing; boat's inventory (no size or digest) is left out |
-| Alarms | `GET /limits`: `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
+| Alarms | `GET /limits` (with `BOAT_ACCOUNT_KEY`): `canStart`, `startWindowFull`, `starts.{minute,hour,day}`, `wallet.balanceDollars`, `planIncluded.vmHoursRemaining` |
 
 Errors are `{ok: false, code, error: {code, message, details}}`; every 429 carries `Retry-After`,
 which the service waits out (5 seconds to 10 minutes). `402 billing_required`, `429 rate_limited`
@@ -464,7 +466,8 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `RENTAL_RELAY_WAKE_SECRET` | 32+ random characters, the relay's `CUSTODY_WAKE_SECRET` too. Older name `BOAT_RELAY_WAKE_SECRET` |
 | `BOAT_LIVE` | `1` to use a real boat (`BOAT_API_BASE` not on loopback). A loopback stand-in runs without it |
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
-| `BOAT_API_KEY` | A boat key (`boat_…`) for this service only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete`, `snapshot.read`, `network.write` (a create asks for inbound only from boat unless `BOAT_INBOUND=open`; without it boat refuses every create, `403 api_key_action_forbidden`) and `account.read` (`/limits`, for the funds and start checks; without it they're off and the admin is alerted): no `exec`, `file.*`, `ssh`, `agent.prompt` or other account scopes. boat can't say what a key may do without making a machine, so the service only checks `account.read` at start. Rotate it through this file |
+| `BOAT_API_KEY` | A boat key (`boat_…`) for this service's sandbox calls only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete`, `snapshot.read` and `network.write` (a create asks for inbound only from boat unless `BOAT_INBOUND=open`; without it boat refuses every create, `403 api_key_action_forbidden`): no `account.*`, `exec`, `file.*`, `ssh` or `agent.prompt`. It's never used for the account's reads, and boat refusing it there is expected. Rotate it through this file |
+| `BOAT_ACCOUNT_KEY` | A boat key that can read the account (`account.read`): `GET /limits` (the funds, start and capacity checks each minute), `GET /me`, and at start `GET /api-keys` (whether `BOAT_API_KEY` has `network.write`). Only ever read calls, and never a sandbox call. On the server it's the Vault item `BOAT_SUPER_KEY`. Unset: those checks are off, nothing is paused for it, and the admin gets one alert, `boat account key not set: limits unchecked` |
 | `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`). The production path: when it's set, the `BOAT_SETUP_*` below are ignored |
 | `BOAT_SETUP_PACK_URL` | **Interim, testing only**, read only while `BOAT_TEMPLATE` is unset ([below](#interim-rentals-without-a-template-testing-only)): the published Linux pack's https address, `https://sandbox-broker.kuvo.run/v1/rental-pack/<its name>`, named as in the release |
 | `BOAT_SETUP_PACK_SHA256` | Interim, with the one above: the pack's SHA-256 (hex), as the release names it |
@@ -687,7 +690,7 @@ unless it says root):
 1. On boat: the $20 plan, wallet auto top-up, EU location. Make the service key (scopes above,
    a year) and a build key (a day).
 2. Build the template: `BOAT_BUILD_KEY=… node account/boat-template/build.mjs`. Give the VPS
-   Manager the service key and the template's name.
+   Manager the service key, the account key (the Vault item `BOAT_SUPER_KEY`) and the template's name.
 
 **The VPS Manager:**
 
@@ -696,12 +699,13 @@ unless it says root):
    `sandbox-broker.kuvo.run` (its HTTP block serves the ACME challenge); `nginx -t`; reload.
 4. `docker network create --internal kuvo-custody` if it isn't there.
 5. Make two secrets (`openssl rand -base64 48`). In `account/.env`: every `BOAT_*` above with
-   `BOAT_LIVE=1`, `BOAT_API_BASE=https://boat.dev/api/v1`, `RENTAL_BROKER_URL=https://sandbox-broker.kuvo.run`,
+   `BOAT_LIVE=1`, `BOAT_ACCOUNT_KEY` set to the Vault item `BOAT_SUPER_KEY`, `BOAT_API_BASE=https://boat.dev/api/v1`, `RENTAL_BROKER_URL=https://sandbox-broker.kuvo.run`,
    the first secret as `RENTAL_BROKER_SECRET`, the second as `RENTAL_RELAY_WAKE_SECRET` (a `.env` that
    still has the `BOAT_BROKER_*` names keeps working). In
    `relay/.env`: `CUSTODY_WAKE_URL=http://kuvoaccount-custody:8791/v1/rentals/wake-from-relay` and
    the second secret as `CUSTODY_WAKE_SECRET`.
-6. Recreate both containers. The account log says `rentals on (boat)` and no `Rentals are off` line.
+6. Recreate both containers. The account log says `rentals on (boat)`, no `Rentals are off` line,
+   and no `Provider boat: …` line naming a key that can't do its part.
 7. From outside: `https://sandbox-broker.kuvo.run/v1/admin/overview` and `/health` answer 404;
    `POST https://api.kuvo.run/v1/rentals/sbx_x/claim` and `…/v1/rentals/wake-from-relay` answer 404.
 8. Keep sales paused (`POST /v1/admin/pauses {"reason":"rentals in acceptance"}`), set capacity to

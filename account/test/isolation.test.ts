@@ -110,7 +110,7 @@ it("inbound is opened only when BOAT_INBOUND=open says so", async () => {
   await fake.start();
   try {
     fake.expectNetwork = undefined;
-    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, start: { from: "kuvo-test" }, inboundBoatOnly: false, exportHosts: [] });
+    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, accountKey: fake.accountKey, start: { from: "kuvo-test" }, inboundBoatOnly: false, exportHosts: [] });
     await client.create("sbx_inbound", "small", 60, "claim", "https://broker.test/", "sbx_inbound.1");
     assert.equal(fake.calls.at(-1)!.body.network, undefined, "no network field: boat's default");
   } finally { await fake.stop(); }

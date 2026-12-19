@@ -124,7 +124,8 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
     humanCheck.accepted = null;
     const boat = withBoat ? new FakeBoat() : null;
     await boat?.start();
-    const config: Config = parseConfig(testEnv({ ...env, ...(boat ? { BOAT_API_BASE: boat.base,
+    // The account key first, so a scenario can leave it out (BOAT_ACCOUNT_KEY: "").
+    const config: Config = parseConfig(testEnv({ ...(boat ? { BOAT_ACCOUNT_KEY: boat.accountKey } : {}), ...env, ...(boat ? { BOAT_API_BASE: boat.base,
       BOAT_API_KEY: boat.key, BOAT_TEMPLATE: "kuvo-test",
       BOAT_BROKER_URL: "https://broker.test", BOAT_BROKER_SECRET: "test-broker-secret-0123456789abcdefgh", BOAT_RELAY_WAKE_SECRET: "test-wake-secret-0123456789abcdefgh" } : {}) }));
     const folder = mkdtempSync(join(tmpdir(), "kuvo-account-test-"));

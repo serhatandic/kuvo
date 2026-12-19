@@ -135,8 +135,9 @@ async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[])
   const scope = alarms.filter((alarm) => alarm.kind === "scope");
   if (!scope.length) return;
   const text = [...scope.map((alarm) => `${alarm.reason}.`.replace(/\.\.$/, ".")),
-    `Give the ${provider} key what it lacks and restart the service. Nothing is paused for it: sales go on.`].join("\n\n");
-  await raiseAlert(deps, "provider_scope", `${provider}'s key lacks a scope the service uses`, text, DAY);
+    "Fix it and restart the service. Nothing is paused for it: sales go on."].join("\n\n");
+  const summary = scope.find((alarm) => alarm.summary)?.summary ?? `${provider}'s key lacks a scope the service uses`;
+  await raiseAlert(deps, "provider_scope", summary, text, DAY);
 }
 
 /** Ends the provider's automatic pauses whose cause its latest check no longer raises. */

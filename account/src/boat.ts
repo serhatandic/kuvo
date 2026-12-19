@@ -22,7 +22,13 @@ export interface BoatConfig {
   /** A real provider (BOAT_LIVE=1), not a loopback stand-in. */
   live: boolean;
   base: URL;
+  /** BOAT_API_KEY: the sandbox calls (make, find, sleep, wake, delete), and nothing on the account. */
   apiKey: string;
+  /**
+   * BOAT_ACCOUNT_KEY: the account reads (`/me`, `/limits`: funds and start checks), and never a
+   * sandbox call. None: those checks are off and the admin is alerted; sales go on.
+   */
+  accountKey: string | null;
   /**
    * How a rental's machine starts: from the saved snapshot (scripts: account/boat-template/), the
    * production path, or (INTERIM, test-time only) from boat's default image with a setup script.
@@ -81,6 +87,13 @@ function actionIn(body: any): string | null {
 const ACCOUNT_READ = "account.read";
 /** Why a pause opened when boat's limits couldn't be read: it ends once they can be. */
 const LIMITS_UNREADABLE = "limits_unreadable";
+/** The alarm while there's no account key to read the limits with. */
+const NO_ACCOUNT_KEY: ProviderAlarm = {
+  kind: "scope", cause: LIMITS_UNREADABLE, summary: "boat account key not set: limits unchecked",
+  reason: "BOAT_ACCOUNT_KEY isn't set, so boat's limits, funds and start rates go unchecked. Set it to a boat key that can read the account (account.read)",
+};
+/** Which key a call goes with: the sandbox key, or the account key for the account's reads. */
+type Key = "sandbox" | "account";
 
 /** Answers that mean boat won't make or start a machine now: sales pause until they clear. */
 const REFUSALS = new Set(["billing_required", "credit_required", "limit_reached", "rate_limited", "no_ready_machine", "service_unavailable", "trial_machine_class_not_allowed", "machine_class_plan_required"]);
@@ -97,8 +110,10 @@ export class BoatClient {
   private readonly weeklySpend: () => number;
   constructor(config: BoatConfig, weeklySpend = () => 0) { this.config = config; this.weeklySpend = weeklySpend; }
 
-  private async request(method: string, path: string, body?: object, headers: Record<string, string> = {}): Promise<any> {
-    const sent = new Headers({ authorization: `Bearer ${this.config.apiKey}`, accept: "application/json", ...headers });
+  private async request(method: string, path: string, body?: object, headers: Record<string, string> = {}, key: Key = "sandbox"): Promise<any> {
+    const bearer = key === "account" ? this.config.accountKey : this.config.apiKey;
+    if (bearer === null) throw new Error("No boat key for this call");
+    const sent = new Headers({ authorization: `Bearer ${bearer}`, accept: "application/json", ...headers });
     if (body !== undefined) sent.set("content-type", "application/json");
     let response: Response;
     try {
@@ -230,32 +245,66 @@ export class BoatClient {
     });
     return checkExportManifest({ format: EXPORT_FORMAT, entries });
   }
+  /** An account read, with the account key only. */
+  private account(path: string): Promise<any> { return this.request("GET", path, undefined, {}, "account"); }
+
   /**
-   * The reads the service makes that the key may not (boat: `account.read` covers `/me` and
-   * `/limits`), by read-only calls alone. What a create needs (`sandbox.create`, and
-   * `network.write` while inbound is boat-only) boat gives no way to read without making a
-   * machine, so it isn't checked: a refused create says it (rentals.ts).
+   * At start, by read-only calls alone: the account key reads the account (`/limits`, `/me`), and
+   * the sandbox key lists sandboxes (`sandbox.read`). The sandbox key isn't asked for the account
+   * (boat refuses it there, as it should). What a create needs (`sandbox.create`, and
+   * `network.write` while inbound is boat-only) boat lets no key read of itself without making a
+   * machine: the account key's list of keys is asked whether the sandbox key has `network.write`,
+   * and when it can't tell, the log says so. A refused create says the rest (rentals.ts).
    */
   async checkAccess(): Promise<ProviderAlarm[]> {
     const found: ProviderAlarm[] = [];
-    for (const [path, what] of [["/limits", "its limits (funds and start checks)"], ["/me", "its account"]] as const) {
-      try { await this.request("GET", path); }
+    const refused = (error: unknown): error is BoatError => error instanceof BoatError && (error.status === 401 || error.status === 403);
+    if (this.config.accountKey === null) found.push(NO_ACCOUNT_KEY);
+    else for (const [path, what] of [["/limits", "its limits (funds and start checks)"], ["/me", "its account"]] as const) {
+      // Only a refusal says what the key lacks; an outage is the minute's check's to say.
+      try { await this.account(path); }
       catch (error) {
-        // Only a refusal says what the key lacks; an outage is the minute's check's to say.
-        if (error instanceof BoatError && (error.status === 401 || error.status === 403)) {
-          found.push({ kind: "scope", cause: `read ${path}`, reason: `Boat's key can't read ${what}: GET ${path} answers ${error.detail}; it needs ${error.action ?? ACCOUNT_READ}` });
-        }
+        if (refused(error)) found.push({ kind: "scope", cause: `read ${path}`, reason: `BOAT_ACCOUNT_KEY can't read ${what}: GET ${path} answers ${error.detail}; it needs ${error.action ?? ACCOUNT_READ}` });
       }
     }
+    try { await this.request("GET", `/sandboxes?${new URLSearchParams({ label: "kuvo-rental=sbx_access_check", limit: "1" })}`); }
+    catch (error) {
+      if (refused(error)) found.push({ kind: "scope", cause: "list sandboxes", reason: `BOAT_API_KEY can't list sandboxes: GET /sandboxes answers ${error.detail}; it needs ${error.action ?? "sandbox.read"}` });
+    }
+    if (this.config.inboundBoatOnly && this.config.accountKey !== null) {
+      const network = await this.networkWrite();
+      if (network === false) found.push({ kind: "scope", cause: "network.write", reason: "BOAT_API_KEY lacks network.write, so boat refuses every create while inbound is boat-only (BOAT_INBOUND)" });
+      else if (network === null) console.warn("Provider boat: whether BOAT_API_KEY has network.write couldn't be checked (boat lists no key that is plainly it); a refused create will say");
+    }
     return found;
+  }
+
+  /**
+   * Whether the sandbox key may write a create's network, from the account's list of keys: only
+   * when exactly one listed key is plainly it (its shown prefix and last four), else null. boat
+   * documents neither the match nor the actions' wildcards, so only a plain list is read.
+   */
+  private async networkWrite(): Promise<boolean | null> {
+    let keys: unknown;
+    try { keys = (await this.account("/api-keys")).apiKeys; } catch { return null; }
+    if (!Array.isArray(keys)) return null;
+    const key = this.config.apiKey;
+    const mine = keys.filter((listed) => typeof listed?.keyPrefix === "string" && listed.keyPrefix.length >= 4 &&
+      typeof listed.keyLastFour === "string" && listed.keyLastFour.length === 4 &&
+      key.startsWith(listed.keyPrefix) && key.endsWith(listed.keyLastFour));
+    const actions = mine.length === 1 ? mine[0].scope?.actions : undefined;
+    if (!Array.isArray(actions) || !actions.every((action) => typeof action === "string")) return null;
+    if (actions.includes("network.write")) return true;
+    return actions.some((action: string) => action.includes("*")) ? null : false;
   }
 
   /** `GET /limits`: whether boat can start more, the wallet, and the start windows. */
   async alarms(): Promise<ProviderAlarm[]> {
     const alarms: ProviderAlarm[] = this.refused ? [{ kind: "refused", reason: "Boat refused provisioning" }] : [];
     this.refused = false;
+    if (this.config.accountKey === null) return [...alarms, NO_ACCOUNT_KEY];
     try {
-      const limits = await this.request("GET", "/limits");
+      const limits = await this.account("/limits");
       if (limits.canStart !== true || limits.startWindowFull === true ||
           (Number.isFinite(limits.maxActiveSandboxes) && limits.activeSandboxes >= limits.maxActiveSandboxes)) {
         alarms.push({ kind: "refused", reason: "Boat cannot start more machines" });
@@ -275,7 +324,7 @@ export class BoatClient {
       // is alerted, nothing is paused (and a pause opened while they couldn't be read ends).
       if (error instanceof BoatError && (error.status === 401 || error.status === 403)) {
         alarms.push({ kind: "scope", cause: LIMITS_UNREADABLE,
-          reason: `Boat's key can't read its limits (GET /limits answers ${error.detail}): it needs ${error.action ?? ACCOUNT_READ}. Funds and start checks are off until it can.` });
+          reason: `BOAT_ACCOUNT_KEY can't read boat's limits (GET /limits answers ${error.detail}): it needs ${error.action ?? ACCOUNT_READ}. Funds and start checks are off until it can` });
       } else {
         // boat can't be asked (an outage): paused until it can, and then not.
         alarms.push({ kind: "unreachable", cause: LIMITS_UNREADABLE, reason: `Boat limits could not be checked${error instanceof BoatError ? ` (${error.detail})` : ""}` });
@@ -448,6 +497,10 @@ export function parseBoat(env: Record<string, string | undefined>): { config: Bo
   const apiKey = env.BOAT_API_KEY ?? "";
   if (!/^\S{16,512}$/.test(apiKey)) problems.push("BOAT_API_KEY is missing");
   else if (!standIn && !/^(boat|box)_/.test(apiKey)) problems.push("BOAT_API_KEY isn't a boat key (boat_…)");
+  // Optional: without it the account's reads are off and the admin is alerted (alarms, checkAccess).
+  const accountKey = env.BOAT_ACCOUNT_KEY || null;
+  if (accountKey !== null && !/^\S{16,512}$/.test(accountKey)) problems.push("BOAT_ACCOUNT_KEY must be a boat key or unset");
+  else if (accountKey !== null && !standIn && !/^(boat|box)_/.test(accountKey)) problems.push("BOAT_ACCOUNT_KEY isn't a boat key (boat_…)");
   // The saved template is the production path, and wins whenever it's set. Without it, the
   // INTERIM test-time path (BOAT_SETUP_*) sets each rental up from boat's default image.
   const template = env.BOAT_TEMPLATE ?? "";
@@ -468,12 +521,12 @@ export function parseBoat(env: Record<string, string | undefined>): { config: Bo
   for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
 
   if (problems.length || !base || !start) return { config: null, problem: problems.join("; ") };
-  return { config: { live: !standIn, base, apiKey, start, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
+  return { config: { live: !standIn, base, apiKey, accountKey, start, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
 }
 
 export const boatAdapter: ProviderAdapter<BoatConfig> = {
   id: "boat",
-  settings: ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_TEMPLATE", "BOAT_INBOUND", "BOAT_EXPORT_HOSTS", ...SETUP_SETTINGS],
+  settings: ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_ACCOUNT_KEY", "BOAT_TEMPLATE", "BOAT_INBOUND", "BOAT_EXPORT_HOSTS", ...SETUP_SETTINGS],
   // The broker's settings had boat's names before there was more than one provider.
   brokerAliases: { url: "BOAT_BROKER_URL", secret: "BOAT_BROKER_SECRET", relayWakeSecret: "BOAT_RELAY_WAKE_SECRET" },
   parse: parseBoat,

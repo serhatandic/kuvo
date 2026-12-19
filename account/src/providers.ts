@@ -79,9 +79,10 @@ export type ProviderPauseKind = "admin" | "balance" | "refused" | "rate_limit" |
  * What a provider's check found. A pause kind pauses the provider; `scope` (its key may not make a
  * call the service uses, as reading its limits) only alerts the admin, since it isn't the provider
  * refusing anything. With a `cause`, the pause it opened ends by itself once a check no longer
- * raises a pause for that cause.
+ * raises a pause for that cause. A `summary` is the admin alert's one line, when it says more than
+ * the provider's own.
  */
-export interface ProviderAlarm { kind: Exclude<ProviderPauseKind, "admin"> | "scope"; reason: string; cause?: string }
+export interface ProviderAlarm { kind: Exclude<ProviderPauseKind, "admin"> | "scope"; reason: string; cause?: string; summary?: string }
 
 export type ReleaseReason = "expired" | "chargeback" | "refund" | "failed_init";
 

@@ -416,7 +416,7 @@ it("each kind of create refusal: lasting ones stop, passing ones keep their back
   assert.deepEqual((await overview()).failedRentals.map((r: any) => r.detail), lasting.map(r => `${r.status} ${r.code}`));
 });
 
-it("boat's limits the key can't read alert the admin, naming the scope, and never stop sales; a pause they opened ends by itself", async () => {
+it("boat's limits the account key can't read alert the admin, naming the scope, and never stop sales; a pause they opened ends by itself", async () => {
   await setCapacity(4);
   const open = async () => (await overview()).providerPauses.filter((p: any) => p.endedAt === null).map((p: any) => p.kind);
   const onSale = async () => (await call("GET", "/v1/availability")).json.plans.some((p: any) => p.available === true);
@@ -425,10 +425,13 @@ it("boat's limits the key can't read alert the admin, naming the scope, and neve
   openProviderPause(deps(), "boat", "refused", "Boat limits could not be checked", "limits_unreadable");
   assert.equal(await onSale(), false);
   boat().forbidden.add("/limits"); boat().forbidden.add("/me");
-  // At start: each read the key may not make, named with what it lacks; nothing made to find out.
+  // At start: each read the account key may not make, named with what it lacks; nothing made to
+  // find out. The sandbox key's own refusals there are expected, and say nothing.
   const log = await logged(checkAccess);
-  assert.match(log, /boat: Boat's key can't read its limits .*GET \/limits answers 403 api_key_action_forbidden; it needs account\.read/);
-  assert.match(log, /boat: Boat's key can't read its account: GET \/me answers 403 api_key_action_forbidden; it needs account\.read/);
+  assert.match(log, /boat: BOAT_ACCOUNT_KEY can't read its limits .*GET \/limits answers 403 api_key_action_forbidden; it needs account\.read/);
+  assert.match(log, /boat: BOAT_ACCOUNT_KEY can't read its account: GET \/me answers 403 api_key_action_forbidden; it needs account\.read/);
+  assert.doesNotMatch(log, /BOAT_API_KEY/);
+  assert.equal(boat().calls.some(c => ["/limits", "/me"].includes(c.path) && c.headers.authorization === `Bearer ${boat().key}`), false, "the sandbox key never reads the account");
   assert.equal(boat().calls.some(c => c.method !== "GET"), false);
   assert.equal(scopeMails().length, 1);
   assert.match(scopeMails()[0]!.text, /GET \/me .*account\.read/s);
