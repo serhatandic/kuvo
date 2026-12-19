@@ -22,6 +22,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Answered questions appear once in a session, with the answer and who gave it. Older questions show “Answered” when Kuvo can’t verify the details.
 
 - Sessions can open screenshots and other files attached to Work Queue items, even when another computer keeps the queue.
+- When your main computer is away, changes from any session to a new Work Queue item now follow it in order. If the item can’t be added, Kuvo tells you which changes it couldn’t save.
+
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.
 

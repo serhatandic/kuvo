@@ -9,7 +9,7 @@ mod relate;
 
 pub(super) use mutate::{deleted, keep_reply};
 pub(super) use read::item_name;
-pub(super) use receipt::{InFlight, kept_answer};
+pub(super) use receipt::{InFlight, kept, kept_answer};
 
 use super::*;
 use kuvo_engine::{ActiveTool, QueueToolOrigin};
@@ -688,7 +688,7 @@ pub(super) fn actor(caller: &ActiveTool) -> Value {
     json!({"session":caller.root,"name":caller.name.as_deref().unwrap_or("An agent")})
 }
 
-fn status_name(status: &str) -> &str {
+pub(super) fn status_name(status: &str) -> &str {
     STATUSES
         .iter()
         .find(|known| known.id == status)

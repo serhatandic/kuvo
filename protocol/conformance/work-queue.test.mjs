@@ -2092,6 +2092,93 @@ test("edits with empty file lists cannot overtake a queued comment", { timeout: 
   assert.equal(new Set(landed.map(note => note.id)).size, 10);
 });
 
+async function pendingAgentItem(t, title, extra, operation) {
+  const author = { id: "ses_LabAuthor", title: "Author" };
+  const worker = { id: "ses_LabWorker", title: "Worker" };
+  const { studio, lab, primary, member, relay, studioAddress, labKey, labProcess } =
+    await mainAndMember(t, { agents: true, sessions: [author, worker] });
+  await primary.stop();
+  await until(() => !relay.has(studioAddress), "Studio is still on the relay.", 15000, 100);
+  const call = async (session, name, args, operation, ask = member) => {
+    await lab.agents.holdTurn(session.id, { name, args });
+    const reply = await ask("POST", "kuvo/work-queue/tools", { name, arguments: args, session: session.id, operation });
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.json.isError, false, reply.text);
+    await lab.agents.finishTurn(session.id);
+  };
+  await call(author, "queue_add", { title, ...extra }, operation);
+  const pendingId = async title => {
+    const list = await member("GET", "kuvo/work-queue?owner=all&glance=1");
+    const pending = list.json.items.find(row => row.title === title);
+    assert.deepEqual([pending.waitingFor, pending.number], ["Studio", undefined]);
+    return pending.id;
+  };
+  const drain = async () => {
+    await connectQueue(studio, await studio.start().ready());
+    await until(() => !toMain(lab).length, "Lab did not finish replay.", 90000, 100);
+    return queueRows(ownQueues(studio));
+  };
+  return { lab, labProcess, labKey, author, worker, item: await pendingId(title), pendingId, call, drain };
+}
+
+test("two sessions change a pending agent item in order while the main is away", { timeout: 180000 }, async t => {
+  const { lab, labProcess, labKey, author, worker, item, pendingId, call, drain } =
+    await pendingAgentItem(t, "Check the build", {}, "offline-build");
+  await call(author, "queue_update", { item, status: "In progress", note: "First" });
+  await call(worker, "queue_add", { title: "Another task" });
+  const otherId = await pendingId("Another task");
+  await call(worker, "queue_update", { item, working: true, note: item });
+  assert.equal(toMain(lab).length, 4);
+  const rows = await drain();
+  const task = rows.find(row => row.title === "Check the build");
+  const other = rows.find(row => row.title === "Another task");
+  assert.ok(task.number < other.number);
+  assert.deepEqual(task.notes.map(note => [note.text, note.by.session]), [["First", author.id], [item, worker.id]]);
+  assert.equal(task.status, "in-progress");
+  assert.deepEqual(task.sessions.map(link => [link.session, link.computer, link.onIt]), [[worker.id, labKey, true]]);
+  // Another session can still have the IDs it saw before the restart.
+  await labProcess.stop();
+  const restarted = await connectQueue(lab, await lab.start().ready());
+  await call(author, "queue_update", { item: otherId, parent: item }, "link-after-restart", restarted);
+  await until(() => !toMain(lab).length, "Lab did not replay the link.", 30000, 100);
+  await until(async () => (await restarted("GET", "kuvo/work-queue/items/" + other.id)).json?.item
+    ?.itemRelations?.some(link => link.id === task.id && link.kind === "sub-of"), "Lab did not get the saved link.", 15000, 100);
+  assert.deepEqual(jsonFiles(path.join(queueRoot(lab), "refused")), []);
+});
+
+test("a pending agent item still gets edits when the main saves it but refuses a second parent", { timeout: 180000 }, async t => {
+  const { lab, author, worker, item, pendingId, call, drain } = await pendingAgentItem(t, "First parent", {});
+  await call(author, "queue_add", { title: "Second parent" });
+  const other = await pendingId("Second parent");
+  await call(author, "queue_add", { title: "Child", parent: item, relate: [{ item: other, kind: "sub-of" }] });
+  await call(worker, "queue_update", { item: await pendingId("Child"), note: "Keep this" });
+  const rows = await drain();
+  assert.deepEqual(rows.find(row => row.title === "Child").notes.map(note => note.text), ["Keep this"]);
+  assert.equal(jsonFiles(path.join(queueRoot(lab), "refused")).length, 1);
+});
+
+test("a refused pending agent item names the lost changes and keeps the originals", { timeout: 180000 }, async t => {
+  const { lab, author, worker, item, call, drain } =
+    await pendingAgentItem(t, "Plan delivery", { due: "tomorrow" });
+  await call(author, "queue_update", { item, status: "In progress" });
+  await call(worker, "queue_update", { item, working: true });
+  await call(worker, "queue_add", { title: "Still goes through" });
+  const before = toMain(lab).sort().slice(0, 3).map(file => [file, readFileSync(path.join(queueRoot(lab), "to-main", file))]);
+  const rows = await drain();
+  assert.deepEqual(rows.map(row => row.title), ["Still goes through"]);
+  const refused = path.join(queueRoot(lab), "refused");
+  assert.deepEqual(jsonFiles(refused).sort(), before.map(([file]) => file));
+  const notices = readJSON(path.join(lab.home, "run", "notices", "told.json"));
+  const bodies = before.map(([file, bytes]) => {
+    const recovery = path.join(refused, file);
+    assert.deepEqual(readFileSync(recovery), bytes);
+    return notices.find(entry => entry.notice?.data?.recovery === recovery).notice.body;
+  });
+  assert.match(bodies[0], /Plan delivery.*due/);
+  assert.match(bodies[1], /In progress.*Plan delivery/);
+  assert.match(bodies[2], /working.*Plan delivery/);
+});
+
 test("a waiting Work Queue change the main refuses is kept locally and reported to its conversation", {
   timeout: 180000,
 }, async t => {
