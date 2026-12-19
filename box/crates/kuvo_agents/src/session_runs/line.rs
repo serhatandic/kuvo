@@ -941,11 +941,14 @@ impl Service {
             }
         }
         let id = input.id.clone();
-        let line = self
-            .store
-            .line(session)
-            .await?
-            .ok_or_else(|| missing(session))?;
+        let (line, leave_queued) = if state.closing && input.delivery == Delivery::Queue {
+            // A late arrival must follow the same order as the handover.
+            let (line, _, in_turn) = self.store.admitted_line(session).await?
+                .ok_or_else(|| missing(session))?;
+            (line, in_turn)
+        } else {
+            (self.store.line(session).await?.ok_or_else(|| missing(session))?, false)
+        };
         // Sent twice (a retry after a timeout): once is enough.
         let starting = match &state.conversation(session).doing {
             Doing::Starting { id: starting, .. } => starting == &id,
@@ -976,7 +979,7 @@ impl Service {
             return Ok(None);
         }
         // (Sent as the resident makes way: kept for the next, which sends it.)
-        if state.closing {
+        if state.closing && !leave_queued {
             input.keep_for_next();
         }
         let routine = input.is_routine();
@@ -1005,7 +1008,7 @@ impl Service {
         input.delivery = if into.is_some()
             || input.held
             || (!nothing_runs && input.delivery == Delivery::Steer)
-            || (nothing_runs && (input.delivery != Delivery::Queue || line.iter().all(Input::is_routine)))
+            || (nothing_runs && !leave_queued && (input.delivery != Delivery::Queue || line.iter().all(Input::is_routine)))
         {
             Delivery::Steer
         } else {
@@ -1015,7 +1018,7 @@ impl Service {
         let mut saved = input.clone();
         // The ordinary idle send is selected immediately. Keep its restart
         // marker in the same durable write, not a second write at startup.
-        if !saved.is_compaction()
+        if !leave_queued && !saved.is_compaction()
             && (nothing_runs && line.is_empty()
                 || (ended || after_stop)
                     && input.delivery == Delivery::Steer
@@ -3095,7 +3098,7 @@ impl Service {
             } else if let Err(error) = crate::codex::read_kept_title(&self.store, &session).await {
                 eprintln!("Kuvo could not read Codex's citations in {session}: {error}");
             }
-            let mut line = match self.store.line(&session).await {
+            let line = match self.store.line(&session).await {
                 Ok(Some(line)) => line,
                 Ok(None) => continue,
                 Err(error) => {
@@ -3124,10 +3127,6 @@ impl Service {
                     .await
                 {
                     eprintln!("Kuvo could not release the edited message in {session}: {error}");
-                }
-                for input in &mut line {
-                    input.edit_hold = false;
-                    input.edit_lease = 0;
                 }
             }
             for input in &line {
@@ -3159,6 +3158,14 @@ impl Service {
                     }
                 }
             }
+            let (line, held) = match self.store.restore_admission(&session).await {
+                Ok(Some(restored)) => restored,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("Kuvo could not restore the queue in {session}: {error}");
+                    continue;
+                }
+            };
             if line
                 .iter()
                 .any(|input| input.can_steer_now() && input.delivery == Delivery::Steer)
@@ -3168,14 +3175,12 @@ impl Service {
             if line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input)) {
                 self.check_steers_soon(state, &session);
             }
-            if let Ok(Some((_, held, _))) = self.store.admitted_line(&session).await {
-                for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !input.edit_hold && !held.contains(&input.id)) {
-                    // In a recovered active turn, use its normal step boundary rather
-                    // than interrupting work merely because the resident restarted.
-                    let now = matches!(state.conversation(&session).doing, Doing::Idle);
-                    if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
-                        eprintln!("Kuvo could not resume Send Now in {session}: {error}");
-                    }
+            for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !input.edit_hold && !held.contains(&input.id)) {
+                // In a recovered active turn, use its normal step boundary rather
+                // than interrupting work merely because the resident restarted.
+                let now = matches!(state.conversation(&session).doing, Doing::Idle);
+                if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
+                    eprintln!("Kuvo could not resume Send Now in {session}: {error}");
                 }
             }
             if let Some(at) = line.iter().filter_map(Input::routine_at).min() {

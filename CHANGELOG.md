@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If an update interrupts a turn, waiting messages keep the order you chose.
+
 - When you hold a queue, waiting messages stay put as the current turn ends. A saved draft you choose to send next goes first.
 
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.

@@ -1,7 +1,7 @@
 //! The conversation's line of waiting messages, kept in `agent.json`.
 
 use super::{SessionStore, read_agent, read_header, slots};
-use crate::inbox::Input;
+use crate::inbox::{Delivery, Input};
 use kuvo_store::files;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -61,10 +61,39 @@ struct QueueAdmission {
 }
 
 impl SessionStore {
+    pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
+        self.edit_admitted_line(session, |line, held, in_turn, _| {
+            ((line.inputs.clone(), held, in_turn), false)
+        }).await
+    }
+
+    /// Earlier residents promoted the whole line to steers on handover. Only undo
+    /// that for messages with a saved queue position and no start or handoff.
+    pub(crate) async fn restore_admission(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>)>> {
+        self.edit_admitted_line(session, |line, held, _, order| {
+            let mut changed = false;
+            for input in &mut line.inputs {
+                if input.held && input.delivery == Delivery::Steer
+                    && !input.send_now && input.start_state.is_none()
+                    && input.steer_receipt.is_none() && order.contains(&input.id)
+                {
+                    input.delivery = Delivery::Queue;
+                    input.held = false;
+                    changed = true;
+                }
+            }
+            ((line.inputs.clone(), held), changed)
+        }).await
+    }
+
     /// COMPAT(2027-03-11): The resident's committed queue index decides which messages may start.
     /// The older per-agent fields remain only a projection for older readers.
     /// Goes when all supported peers, clients and rollback releases use the replacement.
-    pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
+    pub(crate) async fn edit_admitted_line<T: Send + 'static>(
+        &self,
+        session: &str,
+        edit: impl FnOnce(&mut Line, Vec<String>, bool, &[String]) -> (T, bool) + Send + 'static,
+    ) -> io::Result<Option<T>> {
         let index = self.root.ends_with("agents/sessions")
             .then(|| self.root.parent().unwrap().parent().unwrap().join("run/queues.json"));
         let id = session.to_owned();
@@ -76,7 +105,7 @@ impl SessionStore {
                     }).transpose()?,
                     None => None,
                 };
-                let (held, in_turn) = match canonical {
+                let (held, in_turn, order) = match canonical {
                     Some(mut queues) => {
                         let state = queues.remove(&id).unwrap_or_default();
                         kuvo_store::format::check_version("Conversation queue", state.version.as_ref(), 0, 1)
@@ -92,13 +121,16 @@ impl SessionStore {
                             held.extend(line.inputs.iter().filter(|input| input.is_routine())
                                 .map(|input| input.id.clone()));
                         }
-                        (held, in_turn)
+                        (held, in_turn, state.order)
                     }
-                    None => (line.held.clone(), line.in_turn),
+                    None => (line.held.clone(), line.in_turn, Vec::new()),
                 };
-                Ok::<_, io::Error>((line.inputs.clone(), held, in_turn))
+                Ok::<_, io::Error>(edit(line, held, in_turn, &order))
             })();
-            (result, false)
+            match result {
+                Ok((value, changed)) => (Ok(value), changed),
+                Err(error) => (Err(error), false),
+            }
         }).await?.transpose()
     }
 

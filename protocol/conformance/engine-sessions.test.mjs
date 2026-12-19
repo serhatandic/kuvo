@@ -906,6 +906,36 @@ test("a queue reordered during a turn drains in the displayed order without a St
   assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", ...expected]);
 });
 
+test("a reordered queue survives an older resident handing every waiting message over as a steer", { timeout: 60000 }, async t => {
+  const session = "ses_reorderUpdate";
+  const { here, record, box } = await busyOnAgents(t, "reorder-update", session);
+  const base = `kuvo/sessions/${session}`;
+  for (const id of ["msg_a", "msg_b", "msg_c"]) {
+    const sent = await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop);
+    assert.equal(sent.status, 200, sent.text);
+  }
+  const ordered = await request(record, "POST", base + "/queue/reorder", { item: "msg_c", anchor: "msg_a", before: true }, desktop);
+  assert.equal(ordered.status, 200, ordered.text);
+  const expected = ["msg_c", "msg_a", "msg_b"];
+  assert.deepEqual(ordered.json.items.map(item => item.id), expected);
+  await box.stop();
+  // The interrupted request can appear in the next prompt's context.
+  here.agents.forget("Keep busy");
+  // Reproduce the earlier resident's handover when the turn can't be carried over.
+  const file = path.join(here.home, "agents/sessions", session, "agent.json");
+  const saved = readJSON(file);
+  assert.deepEqual(saved.inbox.map(item => item.id), ["msg_a", "msg_b", "msg_c"]);
+  for (const item of saved.inbox) Object.assign(item, { held: true, delivery: "steer" });
+  write(file, JSON.stringify(saved));
+  const after = await here.start().ready();
+  await until(() => here.agents.prompts().length >= 4,
+    () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
+  // The first prompt after restart can include the previous turn's context.
+  assert.deepEqual(here.agents.prompts().map(text => text.split("\n").at(-1)), ["Keep busy", ...expected]);
+  await until(async () => (await queueItems(after, session)).length === 0, "The queue did not empty.", 20000);
+  assert.deepEqual(await here.agents.users(after, session), ["msg_keepBusy", ...expected]);
+});
+
 test("the global queue line starts with a snapshot and reports holds and resumes", { timeout: 45000 }, async t => {
   const session = "ses_queueLine";
   // (A Hold holds what waits for a conversation at work.)

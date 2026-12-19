@@ -690,15 +690,16 @@ impl Service {
         futures_util::future::join_all(waiting).await.into_iter().flatten().collect()
     }
 
-    /// What waits in `session`'s line kept for a resident that starts: it goes first there. Not
-    /// what's being handed to the agent (`handing`).
+    /// Only promote queued inputs when this line chooses what goes next. Where
+    /// the resident owns selection, its startup scan drains the saved queue.
     async fn keep_line(&self, session: &str, handing: BTreeSet<String>) {
         let kept = self
             .store
-            .edit_line(session, move |line| {
+            .edit_admitted_line(session, move |line, _, in_turn, _| {
                 let mut kept = false;
                 for input in &mut line.inputs {
-                    if input.steer_receipt.is_some()
+                    if in_turn && input.delivery == crate::inbox::Delivery::Queue
+                        || input.steer_receipt.is_some()
                         || handing.contains(&input.id)
                         || input.is_compaction()
                     {

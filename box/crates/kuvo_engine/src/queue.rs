@@ -946,9 +946,13 @@ impl Queue {
         };
         let fixed = |id: &str| {
             !self.held.iter().any(|held| held == id)
-                && inbox
-                    .iter()
-                    .any(|row| row.id == id && row.delivery == Delivery::Steer)
+                // The startup scan can run before the agent restores an older
+                // handover's ranked messages to queued delivery.
+                && inbox.iter().any(|row| {
+                    row.id == id && row.delivery == Delivery::Steer
+                        && (row.send_now || row.preparing || row.unconfirmed
+                            || !self.order.iter().any(|ranked| ranked == id))
+                })
         };
         let mut available = base
             .iter()
