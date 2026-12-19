@@ -1,13 +1,11 @@
 // A bridge hands an in-flight request to its successor over the real holder socket.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, holderAddress, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
 
 const id = "0123456789ab";
 const key = "fixture-only-key";
@@ -87,7 +85,7 @@ async function withHolder(t, settings, scenario) {
     }
     capture("original", "holder", ready);
 
-    const address = windows ? windowsAddress() : path.join(folder, id + ".sock");
+    const address = holderAddress(folder, id);
     function connect(controller) {
       const socket = net.createConnection(address);
       sockets.push(socket);
@@ -567,12 +565,4 @@ async function finish(controller) {
   assert.deepEqual(await controller.read(), { x: { code: 0, signal: null } });
   controller.send({ bye: true });
   assert.equal((await controller.closed()).done, true);
-}
-
-function windowsAddress() {
-  const whoami = path.join(process.env.SystemRoot, "System32", "whoami.exe");
-  const user = execFileSync(whoami, ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
-  const sid = user.match(/"((?:S-1-)(?:\d+-)*\d+)"/)[1];
-  return "\\\\.\\pipe\\kuvo-" + createHmac("sha256", homeKey)
-    .update(`kuvo-local-ipc-v1\0${sid}\0holder:${id}`).digest("hex");
 }

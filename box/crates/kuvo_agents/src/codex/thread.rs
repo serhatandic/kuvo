@@ -338,7 +338,6 @@ struct Loaded {
     servers: String,
     compaction: String,
     subagents: Map<String, Value>,
-    #[cfg(unix)]
     ssh_socket: Option<PathBuf>,
     skills: Option<PathBuf>,
     disabled_skills: Vec<PathBuf>,
@@ -873,7 +872,6 @@ impl Actor {
             config.insert("memories.use_memories".into(), json!(false));
             config.insert("memories.generate_memories".into(), json!(false));
         }
-        #[cfg(unix)]
         let ssh_socket = if let Some(process) = server.holder_process.clone() {
             let home = self.shared.program.home.root();
             let registration = kuvo_store::vault_ssh::Registration::Thread {
@@ -929,7 +927,6 @@ impl Actor {
             servers: servers_key,
             compaction: compaction.id(),
             subagents,
-            #[cfg(unix)]
             ssh_socket,
             skills,
             disabled_skills,

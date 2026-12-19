@@ -48,7 +48,6 @@ pub(super) struct Server {
     pub id: u64,
     pub holder_id: String,
     pub holder_generation: u64,
-    #[cfg(unix)]
     pub holder_process: Option<kuvo_os::process::ProcessIdentity>,
     pub rpc: Rpc,
     pub(super) resume_from: Option<u64>,
@@ -678,7 +677,6 @@ impl Shared {
             .unwrap_or_default();
         let holder_id = controller.holder_id.clone();
         let holder_generation = controller.welcome.generation;
-        #[cfg(unix)]
         let holder_process = kuvo_os::process::ProcessIdentity::read(controller.welcome.pid).ok().flatten();
         let kept_skills: BTreeSet<PathBuf> = controller.welcome.meta.get("codexSkills").cloned()
             .and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
@@ -703,7 +701,6 @@ impl Shared {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             holder_id,
             holder_generation,
-            #[cfg(unix)]
             holder_process,
             rpc,
             resume_from,

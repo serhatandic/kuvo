@@ -22,7 +22,6 @@ mod replay;
 mod routes;
 mod session_asks;
 mod signed;
-#[cfg(unix)]
 mod ssh_agent;
 mod ssh_keys;
 mod store;

@@ -10,7 +10,6 @@ use kuvo_store::vault_ssh::{self, Registration};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs, io,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -20,7 +19,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
     sync::{Notify, Semaphore, mpsc},
     task::JoinHandle,
     time::Instant,
@@ -379,98 +377,35 @@ fn reconcile(
     retry
 }
 
-struct Folder {
-    path: PathBuf,
-}
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix::{Folder, Socket};
+
+#[cfg(windows)]
+type Socket = kuvo_os::ipc::Listener;
+
+#[cfg(windows)]
+struct Folder(PathBuf);
+
+#[cfg(windows)]
 impl Folder {
     fn new(home: &Path) -> io::Result<Self> {
-        let path = vault_ssh::socket_folder(home);
-        if path != home.join("run/ssh-agents") {
-            private(
-                path.parent()
-                    .ok_or_else(|| io::Error::other("Missing SSH agent parent"))?,
-            )?;
-        }
-        private(&path)?;
-        for entry in fs::read_dir(&path)?.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_socket()) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-        Ok(Self { path })
+        Ok(Self(home.to_owned()))
     }
 
     fn listen(&self, name: &str) -> io::Result<Socket> {
-        let path = self.path.join(vault_ssh::socket_name(name));
-        let random = super::crypto::random::<6>().map_err(io::Error::other)?;
-        let temporary = self.path.join(format!(".{}", hex::encode(*random)));
-        let listener = UnixListener::bind(&temporary)?;
-        let install = (|| {
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
-            let meta = fs::symlink_metadata(&temporary)?;
-            fs::rename(&temporary, &path)?;
-            Ok((meta.dev(), meta.ino()))
-        })();
-        match install {
-            Ok(identity) => Ok(Socket {
-                listener,
-                path,
-                identity,
-            }),
-            Err(error) => {
-                let _ = fs::remove_file(temporary);
-                Err(error)
-            }
-        }
-    }
-}
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
+        vault_ssh::pipe(&self.0, name)?.bind()
     }
 }
 
-fn private(path: &Path) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => (),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(error) => return Err(error),
-    }
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir()
-        || Some(meta.uid()) != kuvo_os::platform::user_id()
-        || meta.mode() & 0o077 != 0
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "SSH agents need a private socket folder.",
-        ));
-    }
-    Ok(())
-}
-
-struct Socket {
-    listener: UnixListener,
-    path: PathBuf,
-    identity: (u64, u64),
-}
-impl Drop for Socket {
-    fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path)
-            .is_ok_and(|meta| (meta.dev(), meta.ino()) == self.identity)
-        {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-async fn accept(socket: Socket, source: Arc<Source>) {
+async fn accept(mut socket: Socket, source: Arc<Source>) {
     let mut connections = tokio::task::JoinSet::new();
     let limit = Arc::new(Semaphore::new(16));
     loop {
         tokio::select! {
-            result = socket.listener.accept() => {
-                let Ok((stream, _)) = result else { break };
+            result = socket.accept() => {
+                let Ok(stream) = result else { break };
                 if let Ok(permit) = limit.clone().try_acquire_owned() {
                     let source = source.clone();
                     connections.spawn(async move { let _permit = permit; let _ = connection(stream, source).await; });
@@ -481,8 +416,8 @@ async fn accept(socket: Socket, source: Arc<Source>) {
     }
 }
 
-async fn connection(stream: UnixStream, source: Arc<Source>) -> io::Result<()> {
-    let (mut reader, mut writer) = stream.into_split();
+async fn connection(stream: kuvo_os::ipc::LocalStream, source: Arc<Source>) -> io::Result<()> {
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let active = Semaphore::new(4);
     let (send, mut queue) = mpsc::channel(4);
     let cancel = CancellationToken::new();
@@ -743,5 +678,67 @@ impl Source {
             .await
             .ok()
             .flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::Who;
+
+    #[tokio::test]
+    async fn a_live_stream_rechecks_permission_before_signing_with_a_listed_key() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let resident = Resident::new_fixture(home, home.into(), home, None);
+        let given = serde_json::json!({"kind":"key", "name":"Fixture", "generate":"ed25519"});
+        let item = resident
+            .with(|local| {
+                local.vault.make()?;
+                local
+                    .vault
+                    .add_logged(given.as_object().unwrap().clone(), 1, Some("test".into()))
+            })
+            .unwrap();
+        let source = Arc::new(Source {
+            caller: Caller::Registered(Registration::Clone {
+                id: "0123456789ab".into(),
+                process: ProcessIdentity::read(std::process::id()).unwrap().unwrap(),
+            }),
+            resident: resident.clone(),
+            keys: Arc::default(),
+        });
+        // Smaller than either packet, to force fragmented reads and writes.
+        let (mut client, server) = tokio::io::duplex(8);
+        let task = tokio::spawn(connection(Box::new(server), source));
+        let list = exchange(&mut client, &[11]).await;
+        assert_eq!(&list[..5], &[12, 0, 0, 0, 1]);
+        let mut sign = vec![13];
+        put(&mut sign, read_string(&mut &list[5..]).unwrap());
+        put(&mut sign, b"fixture");
+        sign.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(exchange(&mut client, &sign).await[0], 14);
+        resident
+            .with(|local| {
+                local
+                    .vault
+                    .set_grant(&item.id, Who::Bots { bots: true }, None, 2, vec![])
+            })
+            .unwrap();
+        assert_eq!(exchange(&mut client, &sign).await, [5]);
+        assert_eq!(exchange(&mut client, &[11]).await, [12, 0, 0, 0, 0]);
+        client.write_u32(MAX_PACKET as u32 + 1).await.unwrap();
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    async fn exchange(client: &mut tokio::io::DuplexStream, packet: &[u8]) -> Vec<u8> {
+        client.write_u32(packet.len() as u32).await.unwrap();
+        client.write_all(packet).await.unwrap();
+        let mut answer = vec![0; client.read_u32().await.unwrap() as usize];
+        client.read_exact(&mut answer).await.unwrap();
+        answer
     }
 }

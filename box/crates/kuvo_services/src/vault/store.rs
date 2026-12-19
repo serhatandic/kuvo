@@ -818,11 +818,8 @@ impl Vault {
     pub fn state(&mut self, agents: bool) -> Result<State> {
         self.recover_if_pending()?;
         let pause = self.effective_pause()?;
-        #[cfg(unix)]
         let ssh_agent = kuvo_store::vault_ssh::path_supported(&self.home);
-        #[cfg(not(unix))]
-        let ssh_agent = false;
-        let ssh_agent_reason = (!ssh_agent).then_some(if cfg!(unix) { "Kuvo's run folder is too long for an SSH socket." } else { "SSH-agent use is not available on native Windows yet." });
+        let ssh_agent_reason = (!ssh_agent).then_some("Kuvo's run folder is too long for an SSH socket.");
         let (key_kept, key_account) = self.key_kept();
         Ok(State {
             made: self.made(),

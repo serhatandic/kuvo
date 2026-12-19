@@ -22,6 +22,7 @@ pub enum Channel {
     Ssh,
     Keeper,
     Holder(String),
+    VaultAgent(String),
 }
 
 impl Channel {
@@ -29,6 +30,7 @@ impl Channel {
         match self {
             Self::Ssh => Ok("ssh".into()),
             Self::Keeper => Ok("keeper-stop".into()),
+            Self::VaultAgent(name) => Ok(format!("vault-agent:{name}")),
             Self::Holder(id)
                 if id.len() == 12
                     && id

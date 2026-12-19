@@ -69,7 +69,6 @@ pub mod projects;
 
 pub mod link;
 
-#[cfg(unix)]
 pub mod vault_ssh;
 pub mod skills;
 
