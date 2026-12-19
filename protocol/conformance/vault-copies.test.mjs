@@ -59,6 +59,47 @@ async function connect(t, bench, main, primary, name, old, { mainHears = true } 
   return { other, process, ask, key };
 }
 
+test("an add during first sync succeeds once and both computers keep all items", { timeout: 90000 }, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const before = await add(primary, "Before", secret("before"));
+  const second = await add(primary, "Second", secret("second"));
+  const member = await connect(t, fixture, main, primary, "Desk");
+  const during = await add(member.ask, "During", secret("during"));
+  const after = await add(primary, "After", secret("after"));
+  const expected = [before, second, during, after].map(item => item.id).sort();
+  for (const ask of [primary, member.ask]) {
+    await until(async () => (await listed(ask)).filter(item => item.availableHere).length === expected.length,
+      "all four items should be available", 45000);
+    assert.deepEqual((await listed(ask)).map(item => item.id).sort(), expected);
+    for (const [entry, label] of [[before, "before"], [second, "second"], [during, "during"], [after, "after"]]) {
+      assert.ok(await same(ask, entry.id, secret(label)));
+    }
+  }
+});
+
+test("a joining computer checks new names against the main's older items before saving", { timeout: 90000 }, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const first = await add(primary, "First", secret("first"));
+  const existing = await add(primary, "Existing", secret("original"));
+  const member = await connect(t, fixture, main, primary, "Desk", { name: "Desk item", value: secret("private"), onlyHere: true });
+  const conflict = await member.ask("POST", VAULT + "/items", item("Existing", secret("other")), header);
+  assert.equal(conflict.status, 409);
+  const local = await listed(member.ask);
+  assert.equal(local.length, 3);
+  const kept = local.find(entry => entry.name === "Desk item");
+  assert.equal(kept.onlyOnComputer, member.key);
+  assert.ok(await same(member.ask, kept.id, secret("private")));
+  assert.deepEqual((await listed(primary)).map(entry => entry.id).sort(), [first.id, existing.id, kept.id].sort());
+  assert.ok(await same(primary, existing.id, secret("original")));
+  assert.ok(!fs.existsSync(itemPath(main, kept.id)));
+});
+
 test("an edit forwarded to the only computer keeping a value is conditional there too", {timeout:90000}, async t => {
   const fixture = await bench(t);
   const main = await fixture.computer("Main");
@@ -314,39 +355,53 @@ test("joined computers keep independent sealed copies, local-only items stay put
   assert.ok(await same(local, olderPrivate.id, secret("old-private")), "local-only copy opens without main");
 });
 
-// A main computer older than `vault.run` (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, a released kuvo-box
-// that keeps vault copies) would give a new item its default, My Bots: so an add that says who may
-// use it, even nobody, is refused plainly, and a restore says so once, before adding anything.
-test("an older main computer is never sent who may use a new item: an add and a restore are refused plainly", {
-  skip: !hasWire() || !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, timeout: 180000,
+// Before vault.run a main gives new items to My Bots. A choice of nobody
+// must travel intact or be refused before adding anything, including imports.
+test("an older main computer respects who may use new and imported items or refuses them", {
+  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, timeout: 180000,
 }, async t => {
   const fixture = await bench(t);
   const main = await fixture.computer("Main", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
-  const started = main.start();
-  const primary = main.connect(await started.ready());
+  const primary = main.connect(await main.start().ready());
   main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  // Import needs a confirmed catalogue, even on an otherwise empty member.
+  const initial = await add(primary, "Existing", secret("initial"));
   const b = await connect(t, fixture, main, primary, "devbox", undefined, { mainHears: false });
+  await until(async () => (await listed(b.ask)).some(item => item.id === initial.id),
+    "the main's existing catalogue did not reach the member", 30000);
+  const computers = (await b.ask("GET", "kuvo/computers")).json.computers;
+  const chosen = computers.find(row => row.key === main.key).features.includes("vault.run");
+  const added = await b.ask("POST", VAULT + "/items", {
+    kind: "note", name: "Nobody's note", values: { text: secret("nobody") }, who: [],
+  }, header);
+  assert.equal(added.status, chosen ? 200 : 409);
 
-  const refused = await b.ask("POST", VAULT + "/items", { kind: "note", name: "Nobody's note", values: { text: secret("nobody") }, who: [] }, header);
-  assert.equal(refused.status, 409, refused.text);
-  assert.match(refused.json.message, /^Main can take who may use it as it’s added once its Kuvo Code updates/);
-  assert.ok(!(await listed(b.ask)).some(entry => entry.name === "Nobody's note"), "nothing was added");
-
-  // A restore of another computer's backup is refused once, before anything is added.
   const source = await fixture.computer("Source");
   const sourceAsk = source.connect(await source.start().ready());
-  await add(sourceAsk, "Backed-up login", secret("backed-up"));
-  const file = path.join(path.dirname(source.home), "source.kuvobackup");
-  const password = "fixture-backup-password";
-  const backed = await sourceAsk("POST", VAULT + "/backup", { path: file, password }, header);
-  assert.equal(backed.status, 200, backed.text);
-  const opened = await b.ask("POST", VAULT + "/backup/open", { path: file, password }, header);
-  assert.equal(opened.status, 200, opened.text);
-  const restore = await b.ask("POST", VAULT + "/backup/restore", { token: opened.json.token }, header);
-  assert.equal(restore.status, 409, restore.text);
-  assert.equal(restore.json.code, "main_needs_update");
-  assert.equal(restore.json.message, "Main can take a restore once its Kuvo Code updates, which it does by itself. Restore again then.");
-  assert.ok(!(await listed(b.ask)).some(entry => entry.name.startsWith("Backed-up login")), "nothing was restored");
+  const sourceItem = await sourceAsk("POST", VAULT + "/items", {
+    ...item("Imported", secret("imported")), sites: ["import.example.test"],
+  }, header);
+  assert.equal(sourceItem.status, 200);
+  const file = path.join(path.dirname(source.home), "source.json");
+  const exported = await sourceAsk("POST", VAULT + "/export", { path: file }, header);
+  assert.equal(exported.status, 200);
+  assert.equal(exported.json.items, 1);
+  const preview = await b.ask("POST", VAULT + "/import/read", { path: file }, header);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.items.length, 1);
+  const ids = [preview.json.items[0].id];
+  const imported = await b.ask("POST", VAULT + "/import/add", { token: preview.json.token, ids, who: [] }, header);
+  assert.equal(imported.status, 200);
+  assert.deepEqual(imported.json.failed.map(item => item.sourceId), chosen ? [] : ids);
+  assert.deepEqual(imported.json.added.map(item => item.sourceId), chosen ? ids : []);
+  const expected = [initial.id];
+  if (chosen) expected.push(added.json.item.id, imported.json.added[0].id);
+  for (const ask of [primary, b.ask]) {
+    assert.deepEqual((await listed(ask)).map(item => item.id).sort(), expected.slice().sort());
+    const grants = await ask("GET", VAULT + "/grants", undefined, header);
+    assert.equal(grants.status, 200);
+    assert.deepEqual(grants.json.grants.filter(grant => grant.item !== initial.id), []);
+  }
 });
 
 async function onlyHereWhileUpdating(ask) {

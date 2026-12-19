@@ -54,6 +54,13 @@ offsets, length, page stream digest and individual file digests.
 
 ### Released computers
 
+Some earlier computers check in without a `marketplaceSequence`. While one is present,
+the main includes a compatible inline copy in signed replicas if it fits the 110 KiB
+budget. Updated members keep that signed copy to pass on while the main is away.
+They still follow `marketplaceHead` and verify the full library before switching.
+A computer already at the current revision can confirm that without receiving any
+skill bytes, so it can show a local integration sign-in.
+
 A beta.67 member advertises `largeSkills` but lacks `skillFiles`. When behind,
 it receives a signed inline v1 copy with apps, removals and skill packages that
 fit its limits (64 KiB and 100 files for local skills, 3 MiB and 160 files for

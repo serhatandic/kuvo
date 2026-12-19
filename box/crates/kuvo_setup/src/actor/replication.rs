@@ -28,9 +28,19 @@ use crate::{
 pub(super) struct HeldDocuments {
     received: Instant,
     hashes: HashMap<Kind, [u8; 8]>,
+    // An authenticated availability report predating Marketplace revisions.
+    legacy_marketplace: Option<Instant>,
 }
 
 impl HeldDocuments {
+    fn empty() -> Self {
+        Self { received: Instant::now(), hashes: HashMap::new(), legacy_marketplace: None }
+    }
+
+    fn needs_inline(&self) -> bool {
+        self.legacy_marketplace.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
+    }
+
     fn recent(&self) -> bool {
         self.received.elapsed() < Duration::from_secs(120)
     }
@@ -610,6 +620,13 @@ impl Owner {
         Ok(())
     }
 
+    pub(super) fn note_marketplace_reader(&mut self, key: [u8; 32], message: &Value) {
+        if message["kind"] == "available" {
+            let held = self.member_documents.entry(key).or_insert_with(HeldDocuments::empty);
+            held.legacy_marketplace = message.get("marketplaceSequence").is_none().then(Instant::now);
+        }
+    }
+
     async fn receive_digest(
         &mut self,
         from: &str,
@@ -636,12 +653,14 @@ impl Owner {
                 self.send_doc(&peer, doc).await;
             }
         } else if setup.role == Role::Primary {
-            self.member_documents.retain(|_, held| held.recent());
+            self.member_documents.retain(|_, held| held.recent() || held.needs_inline());
             let hashes = given.iter()
                 .filter(|entry| entry.0 == setup.sign)
                 .filter_map(|entry| Some((entry.1, decode_exact(&entry.3)?)))
                 .collect();
-            self.member_documents.insert(peer.key, HeldDocuments { received: Instant::now(), hashes });
+            let held = self.member_documents.entry(peer.key).or_insert_with(HeldDocuments::empty);
+            held.received = Instant::now();
+            held.hashes = hashes;
             self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
@@ -795,6 +814,11 @@ impl Owner {
                 .map_err(|_| Error::Invalid("Marketplace replica"))?;
         }
         membership(&replica.replica, &setup.position, &setup.sign)?;
+        // A signed head means the inline copy is for forwarding to older
+        // computers. Fetch and verify the whole library before switching here.
+        if head.is_some() {
+            replica.replica.remove(&SharedKind::MarketplaceInstallations);
+        }
         // Settled apart: an older main's list can be behind or disagree for as long as it leads.
         let kept = self.link.take_marketplace(&mut replica.replica, false);
         if replica.replica.keys().any(|kind| !kind.published())
@@ -932,7 +956,22 @@ impl Owner {
         peer: &Host,
         marketplace_sequence: Option<u64>,
     ) -> Result<documents::Envelope, Error> {
-        self.replica_with(peer, self.link.marketplace_copy(marketplace_sequence))
+        let mut copy = self.link.marketplace_copy(marketplace_sequence);
+        // Readers before marketplaceSequence never request a snapshot on
+        // check-in. While one is present, every member needs a small signed
+        // copy it can pass on if the main goes away, as for inline libraries.
+        if copy.is_none()
+            && self.member_documents.values().any(HeldDocuments::needs_inline)
+            && let Some(entry) = self.link.shared.get(&SharedKind::MarketplaceInstallations)
+            && crate::marketplace_data::blobs::separate(&entry.value)
+            && let Ok(value) = crate::marketplace_data::blobs::inline(self.files.root(), &entry.value, false)
+        {
+            let legacy = crate::model::Entry { value, ..entry.clone() };
+            if super::marketplace::fits_legacy(&legacy) {
+                copy = Some(legacy);
+            }
+        }
+        self.replica_with(peer, copy)
     }
 
     fn replica_with(&self, peer: &Host, copy: Option<crate::model::Entry>) -> Result<documents::Envelope, Error> {
