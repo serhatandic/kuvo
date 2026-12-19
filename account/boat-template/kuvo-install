@@ -1,0 +1,50 @@
+#!/usr/bin/python3 -I
+"""Install named packages from the sandbox's fixed Ubuntu archive."""
+import os
+import re
+import subprocess
+import sys
+
+names = sys.argv[1:]
+if os.geteuid() != 0:
+    os.execv("/usr/bin/sudo", ["sudo", "-n", "--", "/usr/local/bin/kuvo-install", *names])
+
+# Validate here, even on direct invocation through sudo. A trailing '-' or '+' is
+# an apt operation. Keep real C++ package names, subject to exact lookup below.
+if not names or any(not re.fullmatch(r"[a-z0-9][a-z0-9.+-]{1,127}", name)
+                    or name.endswith(("-", ".deb"))
+                    or (name.endswith("+") and not name.endswith("++")) for name in names):
+    print("Usage: kuvo-install <package> ... (Ubuntu package names only)", file=sys.stderr)
+    sys.exit(2)
+
+os.chdir("/")
+options = [
+    "-o", "Dir::Etc::sourcelist=/opt/kuvo-rental/ubuntu.list",
+    "-o", "Dir::Etc::sourceparts=-",
+    "-o", "Dir::State::lists=/var/lib/kuvo-apt/lists",
+    "-o", "Dir::Cache::pkgcache=",
+    "-o", "Dir::Cache::srcpkgcache=",
+    "-o", "DPkg::Lock::Timeout=600",
+    "-o", "Dpkg::Use-Pty=0",
+    "-o", "Acquire::Retries=3",
+]
+env = dict(PATH="/usr/sbin:/usr/bin:/sbin:/bin", HOME="/root", LC_ALL="C",
+           DEBIAN_FRONTEND="noninteractive", NEEDRESTART_MODE="l")
+
+
+def apt(*argv, capture=False):
+    result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, text=True,
+                            stdout=subprocess.PIPE if capture else None)
+    if result.returncode:
+        sys.exit(1)
+    return result.stdout
+
+
+apt("/usr/bin/apt-get", "update", "--error-on=any", *options)
+# apt-get may interpret an unknown name containing a dot as a regular expression.
+known = set(apt("/usr/bin/apt-cache", "pkgnames", *options, capture=True).splitlines())
+for name in names:
+    if name not in known:
+        sys.exit(f"No Ubuntu package named {name}")
+apt("/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "--no-remove", "--no-upgrade",
+    "-o", "DPkg::Pre-Install-Pkgs::=/opt/kuvo-rental/check-debs", *options, "--", *names)

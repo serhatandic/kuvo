@@ -6,6 +6,8 @@
 !account/src/**
 !account/boat-template/setup-script.ts
 !account/boat-template/prepare
+!account/boat-template/kuvo-install
+!account/boat-template/tools.sh
 !account/boat-template/run
 !account/boat-template/firewall.nft
 !account/boat-template/kuvo-rental.service

@@ -70,10 +70,12 @@ describe("template build", () => {
       assert.ok(script.includes("install-linux hold"));
       assert.equal(script.includes(boat.key), false, "the build key never goes into the template");
       assert.equal(/KUVO_RENTAL_CLAIM=|kuvo-1-|token/i.test(script), false, "no claim, invitation or sign-in in the template");
-      // Kuvo runs as `kuvo`, made without sudo; boat's own `user` home is closed to it.
+      // Kuvo runs as `kuvo`, made without general sudo; boat's own `user` home is closed to it.
       assert.match(script, /useradd --create-home --shell \/bin\/bash --user-group kuvo/);
       assert.match(script, /chmod 0700 \/home\/user/);
-      assert.equal(/usermod[^\n]*-aG|adduser kuvo sudo|sudoers\.d\/kuvo[^\n]*tee|NOPASSWD/.test(script), false, "kuvo is never given sudo");
+      assert.doesNotMatch(script, /usermod[^\n]*-aG|adduser kuvo sudo/);
+      assert.deepEqual(script.split("\n").filter(line => line.startsWith("kuvo ALL=")),
+        ["kuvo ALL=(root) NOPASSWD: /usr/local/bin/kuvo-install"]);
       assert.match(script, /^User=kuvo$/m);
       assert.match(script, /^Environment=KUVO_HOME=\/home\/kuvo\/\.kuvo-code$/m);
       assert.equal(/^User=user$/m.test(script), false);

@@ -1,7 +1,7 @@
 # A rented computer's Kuvo, supervised by systemd so every process it starts stays in this
 # service's cgroup (the idle check counts them). Installed and enabled by the template build
 # (account/boat-template/build.mjs); nothing in it is the computer's own until first start.
-# It runs as `kuvo`, a user without sudo who can't read boat's own `user` home (and boat's key there);
+# It runs as `kuvo`, a user without general sudo who can't read boat's own `user` home (and boat's key there);
 # the outbound rules (kuvo-firewall.service) must be in place first.
 [Unit]
 Description=Kuvo on this rented computer

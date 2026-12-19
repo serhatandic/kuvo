@@ -75,9 +75,24 @@ service holds billing, mapping, deadlines and lifecycle-only boat credentials
 authenticated broker allows own-rental claims/heartbeats/deadlines and setup-authorized
 wakes. The web is open like a person's own computer: boat blocks direct SMTP/25 on the
 host, even for guest root, and each sandbox is its own VM. Kuvo and its agents run as
-`kuvo` (no sudo, boat's `user` closed to it); root's nftables rules, reapplied on every
-boot and Kuvo start, keep it off private, metadata and CGNAT addresses. The account API
-is public and guarded by its own checks.
+`kuvo`, with no general sudo, no access to boat's `user` home and no access to the
+system Docker socket. Root applies the nftables rules at boot before the user manager
+and again on each Kuvo start. They block private, metadata and CGNAT destinations
+with the existing loopback and DNS exceptions. The account API has its own checks.
+
+Docker and Compose use a rootless daemon in `kuvo`'s user service. Container root
+maps to `kuvo`. RootlessKit gives the daemon a separate network namespace and
+`slirp4netns` opens outbound sockets as `kuvo` on the host, so nftables sees the
+same socket owner as for the agent. Setup also applies the same policy to the
+subordinate UIDs in case a process uses one directly on the host network.
+
+The sole sudo grant is the root-owned `kuvo-install`. It accepts exact package
+names, clears the environment for apt and uses Ubuntu's archive key and separate
+Noble indexes for main and universe. It forbids removals and checks packages and
+dependencies for privileged files such as system services and sudo rules before
+installation. Ubuntu's package maintainers and their root installation scripts
+remain trusted. Setup installs this policy and `/opt/kuvo-rental/prepare` once.
+The latter runs as root on each service start. Keeper updates replace neither.
 
 **Updates.** Never wake just to update. On wake refresh stale announcements,
 prepare the latest signed release and switch/roll back through the existing keeper

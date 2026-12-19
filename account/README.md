@@ -422,7 +422,7 @@ Worth knowing about boat:
   `inbound: "boat-only"`) needs boat's $500 plan unless the account is older. Inbound only from
   boat is the default, so a plan without host limits fails a create loudly rather than opening
   inbound: check `GET /limits?include=features` before setting `BOAT_INBOUND=open`.
-- **Inside, Kuvo runs as `kuvo`**, a user without sudo, and boat's own `user` (passwordless sudo,
+- **Inside, Kuvo runs as `kuvo`**, a user without general sudo, and boat's own `user` (passwordless sudo,
   boat's key, boat's tunnel) is closed to it. Root's rules (`boat-template/firewall.nft`, applied
   by `kuvo-firewall.service` on every boot and again each time Kuvo starts) refuse port 25 for
   everyone, and for `kuvo` private, metadata, link-local, CGNAT, multicast and reserved addresses,
@@ -500,17 +500,18 @@ it installs from the template's release; its keeper only checks for updates late
 
 It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
 makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
-packages, makes the `kuvo` user (no sudo; boat's `user` home closed to it), downloads the Linux
+packages, makes the `kuvo` user (no general sudo; boat's `user` home closed to it), downloads the Linux
 pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, checked with
 `nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
-helpers, all enabled; only the rules start. It stops the builder, saves its disk under the name and deletes
-the builder. `BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
+helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
+The script stops the builder, saves its disk under the name and deletes the builder.
+`BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
 stop and delete and snapshot read and write (and `file.write` for a feed on this machine); it
 never goes in the template or the service.
 
 **Baseline packages** (`BASELINE_PACKAGES` at the top of `setup-script.ts`, the script `build.mjs` runs; proposed, the owner
 confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus
-`nftables` for the rules. `kuvo` can't `apt install`, so whatever building needs must be here;
+`nftables` for the rules. Use `kuvo-install <package> ...` for extra Ubuntu build packages.
 rustup and Node install into kuvo's home without root.
 
 **Coding agents.** Both the template builder and the interim setup remove Boat's copies of
@@ -520,6 +521,7 @@ after the rental joins. A failed vendor install leaves Install available in Acco
 Kuvo puts these directories first even when Boat restores tools on resume. Cursor uses
 Kuvo's pinned SDK, so the setup leaves both Cursor commands alone.
 
+
 The template holds the verified release and the service, and nothing of any computer: no Kuvo
 home, identity, sign-in, key or user data. At a rental's first start, `prepare` (root) keeps the
 settings boat wrote to `/tmp/kuvo-rental.env` in `/var/lib/kuvo-rental/` (readable only by `kuvo`); `run install` installs
@@ -528,6 +530,9 @@ Kuvo from the template's release (`kuvo-box install-linux hold`) and runs `kuvo-
 computer to send the invitation; then `run keep` runs the keeper in the foreground. systemd keeps
 all of it in one cgroup, so the box can tell when nothing is running
 (`KUVO_RENTAL_CGROUP_CONFINED=1`; `--unconfined` leaves it off, and the rental never sleeps).
+Docker runs separately in `kuvo`'s user service. A detached container alone does
+not keep the rental awake. The service sets `DOCKER_HOST` for Kuvo and its sessions.
+See [sandbox security](../docs/architecture/sandboxes-boat.md) for the network and package rules.
 Cron is masked on rented computers: its rescue jobs would start a second keeper outside the
 service.
 
@@ -616,7 +621,7 @@ service's admin or other routes, or port 25. What enforces it:
   sandbox can't act on the account or other sandboxes), each sandbox its own VM, and `inbound:
   boat-only` unless `BOAT_INBOUND=open`. Tested here: the create body (`test/isolation.test.ts`).
 - **Root's rules inside** (`boat-template/firewall.nft`): port 25 for everyone; for `kuvo`, the
-  user Kuvo and its agents run as (no sudo), private, metadata, link-local, CGNAT, multicast and
+  user Kuvo and its agents run as (no general sudo), private, metadata, link-local, CGNAT, multicast and
   reserved ranges in IPv4 and IPv6. Applied on every boot and each time Kuvo starts; Kuvo doesn't
   start without them. Checked on the builder with `nft -c`; the template test checks they're
   installed and required.
@@ -639,7 +644,9 @@ unless it says root):
    also as root; `nc -vz -w 5 smtp.gmail.com 587` connects.
 3. `curl -m 5 http://169.254.169.254/` and `curl -m 5 http://10.0.0.1/` (and the machine's gateway
    from `ip route`) fail as `kuvo`; DNS still resolves (`getent hosts github.com`).
-4. As `kuvo`: `sudo -n true` fails, `ls /home/user` is refused, and boat's key can't be read.
+4. As `kuvo`, `sudo -n true`, `ls /home/user` and `docker -H unix:///run/docker.sock info` fail.
+   Check `kuvo-install tree`, `docker compose version` and `docker info` (rootless).
+   Repeat check 3 inside a container and verify public HTTPS still works there.
 5. `curl -s https://sandbox-broker.kuvo.run/v1/admin/overview` answers 404.
 6. Stop and resume it (idle-stop, then open it): `sudo nft list table inet kuvo_rental` shows the
    rules again, and checks 2 and 3 still fail.

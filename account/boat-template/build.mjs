@@ -13,7 +13,7 @@
 //    needs file.write too): for a feed the builder can't reach.
 // 2. Makes a builder sandbox on boat (no account secrets) whose one-time setup script, running as
 //    boat's `user`, installs the baseline packages (BASELINE_PACKAGES), makes `kuvo` (the user
-//    Kuvo and its agents run as: no sudo, and boat's `user` home closed to it), downloads that
+//    Kuvo and its agents run as: no general sudo, and boat's `user` home closed to it), downloads that
 //    pack (or waits for it to be sent), checks its SHA-256 and size, and installs the outbound
 //    rules (firewall.nft, kuvo-firewall.service) and Kuvo's service (kuvo-rental.service, prepare, run) without
 //    starting it. No Kuvo home, identity, sign-in, key or user data is made: a rental's own comes
