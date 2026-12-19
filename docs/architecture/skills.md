@@ -111,10 +111,13 @@ is. Unmarked folders and that record are never marked, moved, changed or removed
 the name of a skill Kuvo delivers, Kuvo's goes beside it under another (`<name>-kuvo-2`). Copies
 from those releases therefore stay, and `agy` still lists them, until the user removes them.
 
-A skill removed in Marketplace is no longer delivered to any agent. Claude Code also leaves out
-its own copy by that name: it is started with `--settings {"skillOverrides": …}` turning off the name and
-`anthropic-skills:<name>` (its built-in skills and `~/.claude/skills` are found by Claude Code
-itself). Its files stay where they are. Antigravity can still find a separate copy by that name
+Kuvo stops delivering a skill removed in Marketplace. It starts Claude Code with
+`--settings` and sets `skillOverrides` to `off` for both the plain name and
+`anthropic-skills:<name>`. The plain copy in `~/.claude/skills` disappears
+from the command list. A separate plugin that the user enabled can still
+list the command. Claude Code 2.1.353 manages those skills together, so
+Kuvo leaves that plugin and its other commands enabled. The files stay in place.
+Antigravity can still find a separate copy by that name
 (an unmarked one in its profile, or a project's): Google documents no setting that turns off one
 skill. A change of the removed names starts the next turn's
 Claude Code process again.
