@@ -354,6 +354,8 @@ pub enum AgentAsk {
     /// To do `action` (`edit`, `bash`, ...) with these files.
     Permission { action: String, resources: Vec<String> },
     Question,
+    /// The card stays up while the agent works. Its answer starts a message.
+    PostedQuestion,
 }
 
 pub trait AgentSessionSource: Send + Sync {

@@ -2729,7 +2729,7 @@ impl Render for ConversationView {
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
                     parties: true,
-                    waiting: this.asks.read(cx).is_asking() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
+                    waiting: this.asks.read(cx).waits_for_answer() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
                     now: this.now(),
                 };
                 let shown = this.row_pictures.get(entry.key()).map(|(_, _, pictures)| pictures.as_slice()).unwrap_or(&[]);

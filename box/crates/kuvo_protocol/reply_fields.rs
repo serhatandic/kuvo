@@ -336,7 +336,12 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
         add(card, &[], "group", r#""string""#)?;
         match named["object"]["kind"]["literal"].as_str() {
             Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
-            Some("question" | "browser") => add(card, &["questions", "*"], "of", r#""string""#)?,
+            Some("question" | "browser") => {
+                add(card, &["questions", "*"], "of", r#""string""#)?;
+                if named["object"]["kind"]["literal"] == "question" {
+                    add(card, &[], "posted", r#""bool""#)?;
+                }
+            }
             _ => {}
         }
     }

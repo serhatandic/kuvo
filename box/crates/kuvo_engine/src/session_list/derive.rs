@@ -646,6 +646,12 @@ fn decorate(
     let mut direct = BTreeMap::<&str, (&str, u64)>::new();
     let mut external = BTreeSet::new();
     for (key, ask) in asks {
+        // Posted questions stay on the conversation's own stream. Count
+        // them as needing attention when the turn ends. Permissions and
+        // other blocking requests still take precedence during the turn.
+        if ask.posted && base.get(&ask.session).is_some_and(|row| row.row.running) {
+            continue;
+        }
         let entry = direct.entry(&ask.session).or_insert((key, ask.at));
         if (ask.at, key.as_str()) < (entry.1, entry.0) {
             *entry = (key, ask.at);

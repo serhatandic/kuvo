@@ -207,6 +207,7 @@ pub(crate) fn card(key: &AskKey, pending: &PendingAsk) -> Value {
             let mut context = Map::<String, Value>::new();
             context.insert("kind".into(), "question".into());
             context.extend(ask.metadata.clone());
+            context.insert("posted".into(), pending.is_posted().into());
             if let Some(tool) = &ask.tool_call_id {
                 context.insert("tool".into(), json!({"id":tool}));
             }

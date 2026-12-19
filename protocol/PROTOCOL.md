@@ -896,7 +896,9 @@ One rule, the box's (`asked`): a permission or question from the session or its 
 a vault ask, a browsing ask, or a work ask. Older computers may still send a sandbox card. `needsYou`, a
 project's `asking`, a bot's `now.asking` and `kuvo/waiting` all come from it. Each box counts its
 own. A client adds them up across computers, but never adds the three areas together. A session
-that waits on you is never counted as at work.
+that waits on you is never counted as at work. A posted question stays on the conversation's
+ask stream while its turn runs and counts toward `asked` only once the turn ends. A blocking
+request alongside it still counts immediately.
 
 ### What's at work
 

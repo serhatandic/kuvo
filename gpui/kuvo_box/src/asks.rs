@@ -291,6 +291,9 @@ pub struct Question {
     pub session: String,
     pub title: String,
     pub questions: Vec<Asked>,
+    /// Its answer will arrive as a message. Older computers omit this.
+    #[serde(default)]
+    pub posted: bool,
     #[serde(default)]
     pub of: Option<String>,
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.

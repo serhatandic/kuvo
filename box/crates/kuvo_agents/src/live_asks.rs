@@ -60,6 +60,15 @@ pub struct PendingAsk {
     pub at: u64,
 }
 
+impl PendingAsk {
+    pub fn is_posted(&self) -> bool {
+        self.posted
+    }
+}
+
+/// The no-selection acknowledgement sent only once the card is safely posted.
+pub(crate) const QUESTION_POSTED: &str = "Kuvo showed your question. The user’s answer will arrive as a new message. Continue with other work meanwhile.";
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Reply {
@@ -371,7 +380,7 @@ impl TurnAsks {
         // Release the provider through its no-selection response, with a status in
         // place of a choice. No user answer is invented or saved here.
         Ok(Answer::Dismissed {
-            reason: Some("Kuvo showed your question. The user’s answer will arrive as a new message. Continue with other work meanwhile.".into()),
+            reason: Some(QUESTION_POSTED.into()),
         })
     }
 

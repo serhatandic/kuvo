@@ -57,7 +57,7 @@ pub struct LocalSessions {
     pulls: watch::Sender<PullUpdate>,
     /// Asks the list to keep what it has now (`flush`).
     flush: mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
-    ask_changes: watch::Receiver<Arc<crate::asks::Book>>,
+    ask_changes: Option<watch::Receiver<Arc<Vec<crate::AgentWaiting>>>>,
     _tasks: Arc<ListTasks>,
 }
 
@@ -327,8 +327,6 @@ impl<'a> ListedRow<'a> {
 struct ListTasks {
     list: tokio::task::JoinHandle<()>,
     limits: tokio::task::JoinHandle<()>,
-    /// What's asked of you on the engine's own conversations: none now.
-    _asks: watch::Sender<Arc<crate::asks::Book>>,
     stop: CancellationToken,
 }
 
@@ -535,16 +533,15 @@ impl LocalSessions {
         let (pulls, mut pull_updates) = watch::channel(PullUpdate::default());
         let stop = CancellationToken::new();
         let (agent_revision, revisions) = watch::channel(0);
-        let (ask_updates, mut ask_changes) = watch::channel(Arc::new(crate::asks::Book::default()));
         let (moments, mut thought) = watch::channel(Arc::new(Moments::default()));
         let (listed, listed_changes) = watch::channel(0u64);
         let (flush, mut flushes) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(1);
         let events = engine.agent_sessions.get().and_then(|source| source.events());
         let following = stop.clone();
         let limits = crate::queue::watch_limits(engine.clone(), stop.clone());
-        let known_asks = ask_changes.clone();
         let mut external = engine.external_asks.as_ref().map(|source| source.waiting());
         let mut agent_asks = engine.agent_sessions.get().and_then(|source| source.waiting());
+        let known_asks = agent_asks.clone();
         let mut agent_runs = engine
             .agent_sessions
             .get()
@@ -686,9 +683,6 @@ impl LocalSessions {
                         read_again = true;
                         continue;
                     },
-                    changed = ask_changes.changed() => {
-                        if changed.is_err() { break; }
-                    },
                     changed = thought.changed() => {
                         if changed.is_err() { break; }
                         if !first && last.apply_moments(&thought.borrow_and_update()) {
@@ -754,16 +748,14 @@ impl LocalSessions {
                     },
                 }
                 let Some((began, inventory, facts)) = &inventory else {
-                    // Mark an ask heard even while there is no complete engine inventory.
-                    ask_changes.borrow_and_update();
                     continue;
                 };
-                let mut book = ask_changes.borrow_and_update().clone();
+                let mut book = crate::asks::Book::default();
                 if let Some(external) = &external {
-                    crate::asks::include_external(Arc::make_mut(&mut book), &external.borrow());
+                    crate::asks::include_external(&mut book, &external.borrow());
                 }
                 if let Some(asks) = &agent_asks {
-                    crate::asks::include_agents(Arc::make_mut(&mut book), &asks.borrow());
+                    crate::asks::include_agents(&mut book, &asks.borrow());
                 }
                 let (projects, worktrees) = tokio::join!(
                     read_projects(&engine.home),
@@ -813,16 +805,15 @@ impl LocalSessions {
             _tasks: Arc::new(ListTasks {
                 list,
                 limits,
-                _asks: ask_updates,
                 stop,
             }),
         }
     }
 
-    pub(crate) fn ask_changes(&self) -> watch::Receiver<Arc<crate::asks::Book>> {
-        let mut changes = self.ask_changes.clone();
+    pub(crate) fn ask_changes(&self) -> Option<watch::Receiver<Arc<Vec<crate::AgentWaiting>>>> {
+        let mut changes = self.ask_changes.clone()?;
         changes.mark_unchanged();
-        changes
+        Some(changes)
     }
 
     /// The owner says whether this local row can still be opened. Moving and departed rows
