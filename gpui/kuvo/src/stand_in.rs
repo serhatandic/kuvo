@@ -2675,7 +2675,7 @@ impl StandIn {
             ] }));
         // (As the box says its end: its words, the newest live while it's held.)
         stand_in.add_message(session, json!({ "type": "idle", "id": "msg_lim_i", "time": { "created": now - 559_000. }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
-            "metadata": { "kuvo": { "limit": { "scope": "plan", "said": { "title": "Usage limit reached", "account": account, "past": "went on", "live": true } } } } }));
+            "metadata": { "kuvo": { "limit": { "scope": "plan", "said": { "title": "Usage limit reached", "account": account, "past": (state == "went").then_some("continued with Claude Opus 5.5"), "live": state != "went" } } } } }));
         if state == "went" {
             stand_in.add_message(session, json!({ "type": "assistant", "id": "msg_lim_b", "time": { "created": now - 60_000., "completed": now - 50_000. }, "agent": "build", "finish": "stop",
                 "content": [{ "type": "text", "text": "Back at it: the settings page now reads its colors from the dark mode tokens." }] }));

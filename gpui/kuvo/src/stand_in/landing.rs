@@ -350,7 +350,7 @@ impl StandIn {
                     text(notice),
                 ] }),
             json!({ "type": "idle", "id": "msg_n_i1", "time": { "created": now - 559_000.0 }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
-                "metadata": { "kuvo": { "limit": { "scope": "plan", "said": { "title": "Usage limit reached", "account": account, "past": "went on", "live": true } } } } }),
+                "metadata": { "kuvo": { "limit": { "scope": "plan", "said": { "title": "Usage limit reached", "account": account, "live": true } } } } }),
         ]);
         drop(state);
         let said = json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 18m" });

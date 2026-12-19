@@ -2698,7 +2698,7 @@ impl Render for ConversationView {
                         if this.problem.is_none() && this.away.is_none() {
                             let buttons = actions.iter().enumerate().map(|(index, action)| {
                                 let label = match action {
-                                    StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } => label,
+                                    StopAction::OpenAccounts { label } | StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } => label,
                                 };
                                 let (view, action) = (list_view.downgrade(), action.clone());
                                 let key = format!("continue-{id}-{index}");
@@ -2874,6 +2874,7 @@ impl Render for ConversationView {
 impl ConversationView {
     fn continue_on(&mut self, action: &StopAction, cx: &mut Context<Self>) {
         match action {
+            StopAction::OpenAccounts { .. } => self.composer.update(cx, |composer, cx| composer.take_model_action(cx)),
             StopAction::UseModel { model, .. } => self.composer.update(cx, |composer, cx| composer.pick(model.clone(), cx)),
             StopAction::SignInAgain { account, name, label, side } => {
                 use kuvo_box::accounts::Side;
