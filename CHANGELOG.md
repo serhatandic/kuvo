@@ -13,6 +13,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo checks payments received during a sales pause when rentals reopen. Requesting an app sign-in code no longer invalidates the owner panel’s code.
 
 - If a sandbox can’t be made, Kuvo waits for cancellation to be confirmed and refunds payments that were still pending when the plan ended.
+- Settings keeps the last known data read-only while it reconnects to another computer.
+- Messages waiting for a computer to wake stay queued if the relay temporarily can’t check which computers are linked.
 
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - Opening the model picker now checks Claude Code for your account’s models before your first message. It shows versions and includes Fable when your account offers it.

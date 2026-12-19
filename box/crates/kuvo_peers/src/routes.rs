@@ -292,7 +292,8 @@ fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now:
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     let known = |row: &GetKuvoComputersStatus200ComputersItem| match row.reach {
         Reach::Away => Known::Offline,
-        _ => Known::Answering,
+        Reach::Connecting => Known::Connecting,
+        Reach::Connected => Known::Answering,
     };
     let seen_of = |row: &GetKuvoComputersStatus200ComputersItem| row.last_seen.as_ref().and_then(|seen| seen.as_i64());
     let lines: Vec<serde_json::Value> = match query(path, "computer") {
@@ -1428,6 +1429,56 @@ mod stale_tests {
         assert_eq!(failed["lines"][0]["tried"], "Tried just now");
         assert_eq!(one("computer=k_here&seen=failed").err().map(|refusal| refusal.status()), Some(StatusCode::NOT_FOUND));
         assert_eq!(one("computer=k_up&seen=maybe").err().map(|refusal| refusal.status()), Some(StatusCode::BAD_REQUEST));
+    }
+
+    #[test]
+    fn retrying_a_computer_keeps_its_data_read_only_until_it_answers() {
+        use std::sync::Arc;
+        use crate::{
+            directory::{Announcement, Member, PreparedRelease, Roster},
+            manage::TRY_FOR,
+            session::ComputerKind,
+            setup_lists::{BridgeAdmission, controlled_reader},
+        };
+
+        let run = tempfile::tempdir().unwrap();
+        let now = 1_796_547_600_000;
+        let key = [7; 32];
+        let id = encode(&key);
+        let peer = Member { id: None, key, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+        let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![peer] };
+        let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+        let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, now);
+        let mut view = (*reader.view()).clone();
+        let check = |view: &View, at, expected, writes: bool| {
+            let (reach, _) = peer_reach(view, &key, at);
+            assert_eq!(reach, expected);
+            let row = computer_row(id.clone(), "Other".into(), reach, false, "Here");
+            for seen in ["failed", "slow", "never"] {
+                let path = format!("kuvo/computers/stale?computer={id}&seen={seen}&since={now}");
+                let answer = stale_lines(&path, std::slice::from_ref(&row), at).ok().expect("a line");
+                let line = &answer["lines"][0];
+                assert_eq!(line["computer"], id);
+                assert_eq!(line["writes"], writes, "{reach:?} after {seen}");
+                if reach == Reach::Connected {
+                    assert_ne!(line["state"], "offline");
+                }
+            }
+        };
+        Arc::make_mut(&mut view.announced).insert(id.clone(), Announcement { heard: Some(now), ..Default::default() });
+        Arc::make_mut(&mut view.reach).unreachable(run.path(), &id, now + 1).unwrap();
+        check(&view, now + 1, Reach::Away, false);
+        Arc::make_mut(&mut view.reaching).insert(key, now + 2);
+        check(&view, now + 2, Reach::Connecting, false);
+        check(&view, now + 2 + TRY_FOR, Reach::Away, false);
+
+        let retry = now + 3 + TRY_FOR;
+        Arc::make_mut(&mut view.reaching).insert(key, retry);
+        check(&view, retry, Reach::Connecting, false);
+        Arc::make_mut(&mut view.reach).heard(run.path(), &id).unwrap();
+        Arc::make_mut(&mut view.announced).get_mut(&id).unwrap().heard = Some(retry + 1);
+        check(&view, retry + 1, Reach::Connected, true);
+        check(&view, retry + TRY_FOR, Reach::Connected, true);
     }
 
     /// A rented computer on standby is available, and one whose plan ended says so with its own line

@@ -367,5 +367,5 @@ test('a record and roster of an earlier relay are taken as they are', async t =>
   assert.equal(renewed.lease.term, 7);
   assert.equal(renewed.lease.high, 900);
   assert.deepEqual(f.record(), record, 'nothing written for it');
-  assert.equal(f.leases().signingKey(f.setup, f.c.computer), f.c.sign);
+  assert.deepEqual(f.leases().signingRoster(f.setup), f.roster);
 });

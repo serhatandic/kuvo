@@ -2,7 +2,7 @@
 // opaque payloads stand in for peer-encrypted frames; time is injected.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -43,7 +43,7 @@ async function fixture(t: TestContext, limits: CustodyLimits = {}, wake?: WakeRe
   assert.equal((await post(sender,'claim',{term:0,bootstrap:true,high:0,roster},'/setup-lease')).status,200);
   t.after(async()=>{await relay?.close();rmSync(root,{recursive:true,force:true});});
   const hold = (id:string,payload:Buffer,who=sender) => post(who,'hold',{id,recipient:receiver.computer,payload:payload.toString('base64url')});
-  return {sender,receiver,stranger,post,hold,start,wakePending:()=>custody.wakePending(),advance:(ms:number)=>{now+=ms;}};
+  return {record:join(root,'setup-leases',setup+'.json'),sender,receiver,stranger,post,hold,start,wakePending:()=>custody.wakePending(),advance:(ms:number)=>{now+=ms;}};
 }
 
 test('custody survives sender departure and relay restart; only the intended member can take and acknowledge',async t=>{
@@ -148,4 +148,38 @@ test('explicit view wake is signed, coalesced and leaves no held message', async
   assert.equal(calls,1);
   assert.deepEqual((await f.post(f.receiver,'take')).messages,[]);
   f.advance(10_000);assert.equal((await wake()).status,202);assert.equal(calls,2);
+});
+
+test('a temporarily unreadable roster delays wakes and delivery without losing custody', async t => {
+  let wakes = 0;
+  const f = await fixture(t, {}, async () => { wakes++; return false; });
+  const bytes = sealed(80);
+  const receipt = await f.hold('message_1', bytes);
+  assert.equal(receipt.status, 201);
+  const record = readFileSync(f.record);
+  const before = wakes;
+  writeFileSync(f.record, '{');
+  await f.wakePending();
+  assert.equal(wakes, before);
+  const unavailable = await f.post(f.receiver, 'take');
+  writeFileSync(f.record, record);
+  await f.wakePending();
+  assert.equal(wakes, before + 1);
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual((await f.post(f.receiver, 'take')).messages, [
+    { sender: f.sender.computer, id: 'message_1', payload: bytes.toString('base64url'), expires: receipt.expires },
+  ]);
+});
+
+test('a wake round discards messages for a removed recipient even if it rejoins', async t => {
+  const f = await fixture(t, {}, async () => false);
+  assert.equal((await f.hold('message_1', sealed(80))).status, 201);
+  const roster = { [f.sender.computer]: f.sender.sign };
+  f.advance(1);
+  assert.equal((await f.post(f.sender, 'renew', {term:1, high:0, roster}, '/setup-lease')).status, 200);
+  await f.wakePending();
+  f.advance(1);
+  roster[f.receiver.computer] = f.receiver.sign;
+  assert.equal((await f.post(f.sender, 'renew', {term:1, high:0, roster}, '/setup-lease')).status, 200);
+  assert.deepEqual((await f.post(f.receiver, 'take')).messages, []);
 });

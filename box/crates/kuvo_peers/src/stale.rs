@@ -3,8 +3,8 @@
 //! state of a page with nothing kept yet. Every word is this box's: a client keeps the last data
 //! it read, says what it saw (`seen`) and when that data is from (`since`), and draws the answer.
 //!
-//! The box knows more than the client: whether the computer is away. A computer this box knows is
-//! away is offline whatever the client saw, and only then are its changes off (`writes: false`).
+//! Only a connected computer allows changes. While connecting, the client can still report
+//! a slow or failed refresh without claiming the computer is offline.
 //! Times are said on the client's clock (`zone`), with the day where it isn't today.
 
 use jiff::{Timestamp, tz::TimeZone};
@@ -39,7 +39,9 @@ pub enum Known {
     Offline,
     /// It's a sandbox that sleeps until it's opened or sent work.
     Asleep,
-    /// Nothing says it's away: connected, or being reached.
+    /// Waiting for a first answer or trying again after it went away.
+    Connecting,
+    /// This computer has answered.
     Answering,
 }
 
@@ -64,16 +66,19 @@ pub fn line(asked: &Asked<'_>) -> Value {
     let away = match asked.known {
         Known::Offline => Some("offline"),
         Known::Asleep => Some("asleep"),
-        Known::Answering => None,
+        Known::Connecting | Known::Answering => None,
     };
-    let mut line = json!({"computer": asked.key, "name": name});
+    let mut line = json!({
+        "computer": asked.key,
+        "name": name,
+        "writes": asked.known == Known::Answering,
+    });
     match (away, asked.seen) {
         (_, Seen::Never) => {
             line["state"] = json!("unreached");
             line["words"] = json!(format!("Can’t reach {name} yet"));
             line["title"] = json!(format!("Can’t reach {name} yet"));
             line["detail"] = json!("Make sure it’s online, then try again.");
-            line["writes"] = json!(away.is_none());
         }
         (Some(away), _) => {
             let words: Vec<String> = [Some(format!("{name} is {away}")), from, Some(format!("changes aren’t available while it’s {away}"))].into_iter().flatten().collect();
@@ -82,18 +87,15 @@ pub fn line(asked: &Asked<'_>) -> Value {
             // (On a row that already names it and changes nothing: "Offline · data from 09:53".)
             let short: Vec<String> = [Some(capital(away)), asked.since.map(|since| format!("data from {}", when(since, asked.now, asked.zone)))].into_iter().flatten().collect();
             line["short"] = json!(short.join(" · "));
-            line["writes"] = json!(false);
         }
         (None, Seen::Slow) => {
             line["state"] = json!("updating");
             line["words"] = json!(format!("Updating from {name}…"));
-            line["writes"] = json!(true);
         }
         (None, Seen::Failed) => {
             let words: Vec<String> = [Some(format!("Couldn’t refresh from {name}")), from].into_iter().flatten().collect();
             line["state"] = json!("failed");
             line["words"] = json!(words.join(" · "));
-            line["writes"] = json!(true);
         }
     }
     // (Updating needs no button: it's under way.)
