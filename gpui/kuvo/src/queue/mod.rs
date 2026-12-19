@@ -302,7 +302,7 @@ pub struct QueueView {
     /// Parents whose sub-items are folded under them, by hand (open unless folded).
     folded_parents: std::collections::HashSet<String>,
     /// Items with a change on its way.
-    busy: Vec<String>,
+    busy: std::collections::HashSet<String>,
     /// What the box last refused, over the page until closed.
     problem: Option<String>,
     sheet: Option<Sheet>,
@@ -448,7 +448,7 @@ impl QueueView {
             show_deleted: false,
             folds: HashMap::new(),
             folded_parents: std::collections::HashSet::new(),
-            busy: Vec::new(),
+            busy: Default::default(),
             problem: None,
             sheet: None,
             saving: false,
@@ -808,7 +808,7 @@ impl QueueView {
                         this.read_whole(&value, cx);
                         Reading::Ready(value)
                     }
-                    (Err(_), Reading::Ready(value)) => Reading::Ready(value.clone()),
+                    (Err(_), Reading::Ready(value)) if !value.partial => Reading::Ready(value.clone()),
                     (Err(kuvo_box::Error::NeedsUpdating { .. }), _) => {
                         this.scope = Scope::All;
                         this.shown = Shown::List(Scope::All);
@@ -1253,13 +1253,20 @@ impl QueueView {
                 self.show_deleted = on;
                 self.search(cx);
             }
-            Act::Set { item, change } => {
+            Act::Set { item, mut change } => {
                 // One at a time for an item: while one is on its way, the latest wanted waits
                 // behind it (what's said later wins, field by field) and goes when it answers.
                 if self.busy.contains(&item) {
                     let waiting = self.waiting.entry(item).or_default();
                     merge(waiting, &change);
                 } else {
+                    // A guarded change can advance drafts over its own write without
+                    // concealing an intervening edit from another computer.
+                    if let Some(whole) = self.whole().filter(|whole| whole.item.id == item)
+                        && self.editing_words()
+                    {
+                        change.if_updated = Some(whole.item.updated.at);
+                    }
                     self.flying.insert(item.clone(), (*change).clone());
                     let asked = item.clone();
                     self.change(&item, move |client| client.change_work_item(&asked, &change), cx);
@@ -1356,25 +1363,22 @@ impl QueueView {
     /// A change to one item: busy while it goes, then the box's answer drawn, or its refusal over
     /// the page. One at a time for an item.
     fn change(&mut self, item: &str, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<Item> + Send + 'static, cx: &mut Context<Self>) {
-        if self.busy.iter().any(|busy| busy == item) {
+        if self.busy.contains(item) {
             return;
         }
         self.problem = None;
-        self.busy.push(item.to_owned());
+        self.busy.insert(item.to_owned());
         let id = item.to_owned();
         self.run(
             format!("change-{item}"),
             work,
             move |this, answer, cx| {
-                this.busy.retain(|busy| busy != &id);
-                this.flying.remove(&id);
+                this.busy.remove(&id);
+                let base = this.flying.remove(&id).and_then(|change| change.if_updated);
                 match answer {
                     Ok(now) => {
+                        this.advance_drafts(&id, base, now.updated.at, cx);
                         this.took(now, cx);
-                        // What was wanted of it meanwhile goes now.
-                        if let Some(change) = this.waiting.remove(&id) {
-                            this.act(Act::Set { item: id.clone(), change: Box::new(change) }, cx);
-                        }
                     }
                     Err(error) => {
                         // (What waited behind a change the box refused isn't sent after it.)
@@ -1386,6 +1390,7 @@ impl QueueView {
                         }
                     }
                 }
+                this.send_waiting(&id, cx);
             },
             cx,
         );

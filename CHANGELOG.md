@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Quick changes to a Work Queue item’s properties and text save in turn. Reopening a description after attaching a file uses the saved text.
+
 - Work Queue descriptions keep their attached files with the draft when you restart Kuvo.
 
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.
