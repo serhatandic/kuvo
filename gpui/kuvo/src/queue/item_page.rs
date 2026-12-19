@@ -175,13 +175,40 @@ impl ItemWords {
         let mut words = ItemWords { title, composer, body, editing_body: false, spots: Default::default(), parked: None, files: 0, _subscriptions: subscriptions };
         // What was written and not saved before the app restarted (or this window closed).
         for spot in [Spot::Title, Spot::Body] {
-            let Some((since, kept)) = crate::unsent::words_under(&kept_key(&at_body_kept, spot), cx) else { continue };
-            let field = words.field(spot).clone();
-            field.update(cx, |field, cx| field.set_text(kept, cx));
+            let Some((since, kept)) = crate::unsent::draft_under(&kept_key(&at_body_kept, spot), cx) else { continue };
+            if spot == Spot::Body && !kept.files.is_empty() {
+                words.composer.update(cx, |composer, cx| composer.restore_item_files(&kept, cx));
+                words.files = words.composer.read(cx).item_attachments().count();
+            }
+            words.field(spot).update(cx, |field, cx| field.set_text(kept.words, cx));
             words.spots[spot.at()] = Unsaved { kept: true, since: since.parse().ok(), held: None };
             words.editing_body |= spot == Spot::Body;
         }
         words
+    }
+
+    fn text<'a>(&'a self, spot: Spot, cx: &'a gpui::App) -> &'a str {
+        if spot == Spot::Title && let Some(title) = &self.parked {
+            return title;
+        }
+        self.field(spot).read(cx).text()
+    }
+
+    /// Replace the whole draft together, including when just its base version changed.
+    fn keep_on_disk(&self, id: &str, spot: Spot, cx: &mut gpui::App) {
+        let prefix = kept_key(id, spot);
+        let state = &self.spots[spot.at()];
+        crate::unsent::forget_words(&prefix, |_| false, cx);
+        if !state.kept { return; }
+        let mut draft = crate::unsent::Written { words: self.text(spot, cx).to_owned(), ..Default::default() };
+        if spot == Spot::Body {
+            for (key, path) in self.composer.read(cx).item_attachments() {
+                draft.files.push(path.clone());
+                draft.names.push((path.clone(), key.to_string()));
+            }
+        }
+        let version = state.since.map(|at| at.to_string()).unwrap_or_default();
+        crate::unsent::keep_draft(format!("{prefix}{version}"), Some(draft), cx);
     }
 
     fn field(&self, spot: Spot) -> &Entity<TextField> {
@@ -218,15 +245,6 @@ impl ItemWords {
 /// Where an item's field's words are kept on disk: under this, then the moment they were written over.
 fn kept_key(id: &str, spot: Spot) -> String {
     format!("work-item:{id}:{}@", spot.name())
-}
-
-/// Keeps a field's words on disk (none: they're the item's, or saved).
-fn keep_on_disk(id: &str, spot: Spot, since: Option<f64>, words: Option<&str>, cx: &mut gpui::App) {
-    let key = kept_key(id, spot);
-    crate::unsent::forget_words(&key, |_| false, cx);
-    if let Some(words) = words {
-        crate::unsent::keep_words(format!("{key}{}", since.map(|at| at.to_string()).unwrap_or_default()), words, cx);
-    }
 }
 
 /// Whether an item may be written from here, as its box says.
@@ -407,7 +425,7 @@ impl QueueView {
                 let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
                 if state.kept && state.held.is_none() && writing != Some(spot) && !files && words.field(spot).read(cx).text().trim() == saved[spot.at()].trim() {
                     words.spots[spot.at()] = Unsaved::default();
-                    keep_on_disk(&id, spot, None, None, cx);
+                    words.keep_on_disk(&id, spot, cx);
                 }
             }
         }
@@ -435,8 +453,7 @@ impl QueueView {
         if kept && state.since.is_none() {
             state.since = Some(at);
         }
-        let since = state.since;
-        keep_on_disk(id, spot, since, kept.then_some(text.as_str()), cx);
+        words.keep_on_disk(id, spot, cx);
     }
 
     /// Whether something on the page is being written, or a change to an item is on its way.
@@ -538,7 +555,7 @@ impl QueueView {
             if words.failed().is_none() {
                 self.problem = None;
             }
-            keep_on_disk(&id, spot, None, None, cx);
+            words.keep_on_disk(&id, spot, cx);
             return;
         }
         let remote = whole.item.computer.is_some() || whole.told;
@@ -611,8 +628,7 @@ impl QueueView {
                     other.since = Some(item.updated.at);
                     // (Kept on disk over it too, so a restart saves them over the same.)
                     if other.kept {
-                        let (since, text) = (other.since, words.field(spot.other()).read(cx).text().to_owned());
-                        keep_on_disk(&id, spot.other(), since, Some(&text), cx);
+                        words.keep_on_disk(&id, spot.other(), cx);
                     }
                 }
                 let more = words.field(spot).read(cx).text().trim() != sent;
@@ -622,8 +638,8 @@ impl QueueView {
                     // Written further meanwhile: that goes too, over the item as this left it.
                     state.since = Some(item.updated.at);
                     again = !writing;
-                    let (since, text) = (state.since, words.field(spot).read(cx).text().to_owned());
-                    keep_on_disk(&id, spot, since, Some(&text), cx);
+                    state.kept = true;
+                    words.keep_on_disk(&id, spot, cx);
                 } else {
                     // Saved: the item's words now, and anything written next is over it as it is.
                     *state = Unsaved { since: Some(item.updated.at), ..Unsaved::default() };
@@ -633,7 +649,7 @@ impl QueueView {
                         words.files = 0;
                         words.composer.update(cx, |composer, cx| composer.clear_attachments(cx));
                     }
-                    keep_on_disk(&id, spot, None, None, cx);
+                    words.keep_on_disk(&id, spot, cx);
                 }
                 // (Its own problem is over with it.)
                 if shown && words.failed().is_none() {

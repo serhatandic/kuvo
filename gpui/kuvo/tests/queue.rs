@@ -2038,6 +2038,45 @@ mod live {
         assert!(!shown(cx, "queue-sheet"));
     }
 
+    #[gpui::test]
+    fn item_save_restores_files_with_their_keys_and_keeps_new_files_distinct(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Evidence");
+        let first = folder.path().join("one.txt");
+        let second = folder.path().join("two.txt");
+        std::fs::write(&first, "one").unwrap();
+        std::fs::write(&second, "two").unwrap();
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.update(cx, |composer, cx| {
+            composer.attach_named([first.clone(), second.clone()], cx);
+            composer.detach(0, cx);
+        });
+        cx.run_until_parked();
+        let before = written(&page, cx).1;
+        let page = restart(cx, &stand_in, folder.path());
+        show(&page, cx, Some("item:wqi_234"));
+        assert_eq!(written(&page, cx).1, before);
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.read_with(cx, |composer, _| assert_eq!(composer.item_attachments().collect::<Vec<_>>(), [(1, &second)]));
+        let third = folder.path().join("three.txt");
+        std::fs::write(&third, "three").unwrap();
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        composer.update(cx, |composer, cx| composer.attach_named([third], cx));
+        cx.run_until_parked();
+        assert!(written(&page, cx).1.contains("draft/2/three.txt"));
+        keys(cx, "cmd-enter");
+        let item = item_said(&stand_in, "wqi_234");
+        assert_eq!(item["files"].as_array().unwrap().len(), 2);
+        assert!(!item["body"].as_str().unwrap().contains("draft/"));
+        assert!(!kept_on_disk(cx, folder.path()).contains("two.txt"));
+    }
+
     /// What an item's page fields say now: its title and its description.
     fn written(page: &Entity<QueueView>, cx: &mut VisualTestContext) -> (String, String) {
         page.read_with(cx, |page, cx| {

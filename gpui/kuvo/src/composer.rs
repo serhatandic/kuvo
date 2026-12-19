@@ -2253,6 +2253,21 @@ impl Composer {
         self.item_attaching
     }
 
+    /// Restore an item editor's files under the same keys as in its text. Removing a file
+    /// can leave gaps, so the next key follows the greatest one still in use.
+    pub(crate) fn restore_item_files(&mut self, draft: &crate::unsent::Written, cx: &mut Context<Self>) {
+        for (path, name) in &draft.names {
+            let Ok(key) = name.parse::<usize>() else { continue };
+            let Some(next) = key.checked_add(1) else { continue };
+            if draft.files.contains(path) && !self.item_keys.contains(&key) {
+                self.item_key = self.item_key.max(next);
+                self.item_keys.push(key);
+                self.attached.push(path.clone());
+            }
+        }
+        cx.notify();
+    }
+
     pub fn item_attachments(&self) -> impl Iterator<Item = (usize, &PathBuf)> {
         self.item_keys.iter().copied().zip(&self.attached)
     }
