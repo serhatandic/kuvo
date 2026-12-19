@@ -4040,3 +4040,19 @@ fn flow_new_sessions_shows_the_confirmed_account_start_separately_from_the_fallb
     assert!(cards.contains(&("New Sessions".into(), vec!["row-new-model".into()])));
     assert!(cards.contains(&("Session Titles and Subagents".into(), vec!["row-title-model".into(), "row-subagent-model".into()])));
 }
+
+/// The switch belongs to the window's computer, even after looking at a peer.
+#[gpui::test]
+fn general_shows_and_hides_the_local_icon(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    side(&workspace, cx, Side::Computer);
+    pick(&workspace, cx, "devbox");
+    click(cx, "setting-general");
+    click(cx, "row-tray-switch");
+    click(cx, "setting-appearance");
+    click(cx, "setting-general");
+    click(cx, "row-tray-switch");
+    assert_eq!(bodies(&stand_in, "PUT", "kuvo/box/tray"), vec![json!({"enabled":false}), json!({"enabled":true})]);
+    assert!(stand_in.peer_box("key_devbox").unwrap().seen_at("PUT", "kuvo/box/tray").is_empty());
+}

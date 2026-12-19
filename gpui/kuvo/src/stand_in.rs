@@ -4572,6 +4572,7 @@ impl StandIn {
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }
+                features.push("box.tray");
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }
                 if !state.before_update_here { features.push("computers.update.here"); }

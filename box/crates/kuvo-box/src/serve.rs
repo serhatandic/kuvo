@@ -1228,7 +1228,7 @@ pub async fn run(
     });
     stamp("insights watchers");
     let _ = limits.answer(kuvo_services::usage::limits::now());
-    crate::box_at_work::register(
+    let tray = crate::box_at_work::register(
         &mut routes,
         home,
         kind == ComputerKind::Mac,
@@ -1606,6 +1606,7 @@ pub async fn run(
             }
         })
         .await;
+    if let Some(tray) = tray { tray.abort(); }
     queue_stop.cancel();
     // (What it didn't sweep yet is swept at the next start.)
     attachments_swept.abort();

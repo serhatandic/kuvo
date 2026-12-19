@@ -10,6 +10,8 @@ mod lists;
 mod main_view;
 mod rail;
 mod ring;
+#[cfg(feature = "shots")]
+pub mod tray;
 
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement, Pixels, Render, SharedString, Size, Styled, Window,

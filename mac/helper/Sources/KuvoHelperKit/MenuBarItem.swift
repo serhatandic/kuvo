@@ -50,6 +50,12 @@ public final class MenuBarItem: NSObject {
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
         drawn()
+        item.isVisible = false
+        feed.followIcon { [weak self] visible in
+            guard let self else { return }
+            if !visible { self.popover.performClose(nil) }
+            self.item.isVisible = visible
+        }
         feed.start()
     }
 

@@ -361,6 +361,18 @@
     "GET kuvo/box/at-work/events": {
       "area": "box"
     },
+    "GET kuvo/box/tray": {
+      "area": "box",
+      "description": "Whether this computer shows Kuvo in its tray or menu bar. Enabled by default."
+    },
+    "GET kuvo/box/tray/events": {
+      "area": "box",
+      "description": "The local tray setting now and as it changes, even while hidden."
+    },
+    "PUT kuvo/box/tray": {
+      "area": "box",
+      "description": "Show or hide Kuvo on this computer only. Running work continues."
+    },
     "POST kuvo/box/stop": {
       "area": "box",
       "description": "Stop Kuvo on this Mac until it next starts; only from this Mac's helper or app."
