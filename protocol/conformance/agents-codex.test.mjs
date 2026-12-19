@@ -2883,8 +2883,11 @@ test("Codex receives Kuvo skills, with a switch taking effect without a new app-
   });
 });
 
-async function childQuestion(check, asynchronous = false) {
+/** `kept`: Codex keeps its threads' history on disk, as a next process reads it. */
+async function childQuestion(check, asynchronous = false, kept = false, env = {}) {
   const codex = await scriptedCodex();
+  Object.assign(codex.env, env);
+  if (kept) write(path.join(codex.root, "codex-rewind-mode"), "unsupported");
   const parent = "ses_childAsk", native = "native-child-ask", childTurn = "child-ask-turn";
   const call = {
     type: "collabAgentToolCall", id: "spawn-ask", tool: "spawnAgent", prompt: "Check the notes",
@@ -2943,9 +2946,13 @@ for (const asynchronous of [false, true]) {
   test(`a posted child question starts the next turn on the asking thread (async=${asynchronous})`,
     { timeout: 90000 }, () => childQuestion(async ({ codex, parent, native, form, starts }) => {
       const answer = asynchronous ? { q0: "SQLite" } : { db: "SQLite" };
+      const reads = () => codex.sent("thread/read").filter(line => line.params.threadId === native).length;
+      const read = reads();
       assert.equal((await codex.replyForm(parent, form.id, answer)).status, 200);
       const sent = await until(() => starts()[0], "The answer never started a turn.");
       assert.equal(sent.params.threadId, native);
+      // A first answer goes straight: nothing to look up.
+      assert.equal(reads(), read);
     }, asynchronous));
 }
 
@@ -2969,6 +2976,156 @@ test("a refused child answer stays retryable across restart", { timeout: 90000 }
     assert.equal(new Set(starts().map(line => line.params.clientUserMessageId)).size, 1);
     assert.deepEqual(await codex.forms(parent), []);
   }));
+
+// An answer sent while Codex was slow to take it, or as the box stopped, is looked up before it's
+// sent again: the child hears it once, and its transcript says what it heard.
+for (const [how, replaced] of [["Codex takes too long", false], ["the box stops", false], ["the box stops and its holder goes", true]]) {
+  test(`a child answer in doubt is sent once and kept as it was heard: ${how}`, { timeout: 120000 }, () =>
+    childQuestion(async ({ codex, parent, child, native, form, starts }) => {
+      codex.script("SQLite", [{ ackAfterFile: "ack-child" }, ["item/completed", { item: { type: "agentMessage", id: "done", text: "Done" } }]]);
+      const first = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
+      const sent = await until(() => starts()[0], "The answer never reached the child.");
+      assert.equal(sent.params.threadId, native);
+      const message = sent.params.clientUserMessageId;
+      if (how === "Codex takes too long") {
+        assert.ok((await first).status >= 400, "Codex hadn't said it took it");
+        // While neither Codex's history nor its holder can tell, another answer waits.
+        const withheld = path.join(codex.root, "codex-withhold-history");
+        write(withheld, "");
+        const waits = await codex.replyForm(parent, form.id, { db: "Postgres" });
+        assert.equal(waits.status, 503, waits.text);
+        assert.match(waits.text, /couldn't tell yet/);
+        fs.rmSync(withheld);
+      } else {
+        const cut = first.catch(() => null);
+        await codex.crash();
+        await cut;
+      }
+      codex.go("ack-child");
+      // Codex took it: its holder notes so.
+      const hold = path.join(codex.home, "run/agents/hold");
+      await until(() => fs.readdirSync(hold).filter(name => name.endsWith(".json")).some(name => {
+        try { return JSON.parse(fs.readFileSync(path.join(hold, name), "utf8")).meta?.askAnswerReceipts?.[message] === "accepted"; } catch { return false; }
+      }), "Codex never took the answer.");
+      if (replaced) await stopFixtureHolders(codex.home);
+      if (how !== "Codex takes too long") await codex.start();
+      assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+      // Another answer, given while the first is in doubt, doesn't replace it.
+      const again = await codex.replyForm(parent, form.id, { db: "Postgres" });
+      assert.equal(again.status, 404, again.text);
+      assert.match(again.text, /answered already/);
+      assert.deepEqual(await codex.forms(parent), []);
+      const rows = (await codex.rows(child)).filter(row => row.id === message);
+      assert.deepEqual(rows.map(row => row.text), ["Child database?\nSQLite"]);
+      assert.equal(starts().filter(line => line.params.clientUserMessageId === message).length, 1);
+    }, false, true));
+}
+
+// With the box stopped mid-answer and Codex's thread unreadable, a different answer waits, and the
+// same one goes again as it went: its holder sends it once.
+test("a child answer in doubt can be given again in the same words, and only those", { timeout: 120000 }, () =>
+  childQuestion(async ({ codex, parent, child, native, form, starts }) => {
+    codex.script("SQLite", [{ ackAfterFile: "ack-child" }, ["item/completed", { item: { type: "agentMessage", id: "done", text: "Done" } }]]);
+    const first = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
+    const message = (await until(() => starts()[0], "The answer never reached the child.")).params.clientUserMessageId;
+    const cut = first.catch(() => null);
+    await codex.crash();
+    await cut;
+    await codex.start();
+    write(path.join(codex.root, "codex-withhold-history"), "");
+    const other = await codex.replyForm(parent, form.id, { db: "Postgres" });
+    assert.equal(other.status, 503, other.text);
+    assert.match(other.text, /couldn't tell yet/);
+    const again = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
+    codex.go("ack-child");
+    assert.equal((await again).status, 200);
+    assert.deepEqual(await codex.forms(parent), []);
+    const rows = (await codex.rows(child)).filter(row => row.id === message);
+    assert.deepEqual(rows.map(row => row.text), ["Child database?\nSQLite"]);
+    assert.deepEqual(starts().map(line => line.params.clientUserMessageId), [message]);
+  }, false, true));
+
+test("a child answer in doubt is refused while its holder is new and Codex's thread can't be read", { timeout: 120000 }, () =>
+  childQuestion(async ({ codex, parent, form, starts }) => {
+    codex.script("SQLite", [{ ackAfterFile: "ack-child" }, ["item/completed", { item: { type: "agentMessage", id: "done", text: "Done" } }]]);
+    const first = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
+    const message = (await until(() => starts()[0], "The answer never reached the child.")).params.clientUserMessageId;
+    const cut = first.catch(() => null);
+    await codex.crash();
+    await cut;
+    codex.go("ack-child");
+    const hold = path.join(codex.home, "run/agents/hold");
+    await until(() => fs.readdirSync(hold).filter(name => name.endsWith(".json")).some(name => {
+      try { return JSON.parse(fs.readFileSync(path.join(hold, name), "utf8")).meta?.askAnswerReceipts?.[message] === "accepted"; } catch { return false; }
+    }), "Codex never took the answer.");
+    await stopFixtureHolders(codex.home);
+    write(path.join(codex.root, "codex-withhold-history"), "");
+    await codex.start();
+    const other = await codex.replyForm(parent, form.id, { db: "Postgres" });
+    assert.equal(other.status, 503, other.text);
+    assert.match(other.text, /couldn't tell yet/);
+    assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+    assert.deepEqual(starts().map(line => line.params.clientUserMessageId), [message]);
+  }, false, true));
+
+test("a child answer Codex fails to start with is sent again, not refused for good", { timeout: 120000 }, () =>
+  childQuestion(async ({ codex, parent, child, form, starts }) => {
+    write(path.join(codex.root, "codex-fails-next-start"), "");
+    const failed = await codex.replyForm(parent, form.id, { db: "SQLite" });
+    assert.equal(failed.status, 503, failed.text);
+    const message = starts()[0].params.clientUserMessageId;
+    assert.deepEqual((await codex.forms(parent)).map(card => card.id), [form.id]);
+    const again = await codex.replyForm(parent, form.id, { db: "Postgres" });
+    assert.equal(again.status, 200, again.text);
+    assert.deepEqual(await codex.forms(parent), []);
+    // (Its holder keeps Codex's failure for the first ID: the answer goes with the next.)
+    assert.deepEqual(starts().map(line => line.params.clientUserMessageId), [message, message + "-1"]);
+    await until(async () => (await codex.rows(child)).some(row => row.id === message), "The answer never reached the transcript.");
+    const rows = (await codex.rows(child)).filter(row => row.id === message);
+    assert.deepEqual(rows.map(row => row.text), ["Child database?\nPostgres"]);
+  }, false, true));
+
+// However long its holder keeps the first send's outcome (Codex's failure, or no reply at all),
+// the same answer goes again under an ID of its own once it's been in doubt long enough.
+const doubtFor = { KUVO_TEST_ANSWER_DOUBT_MS: "1500" };
+
+test("a child answer Codex failed and can't be read back goes again in the same words, in time", { timeout: 120000 }, () =>
+  childQuestion(async ({ codex, parent, child, form, starts }) => {
+    write(path.join(codex.root, "codex-fails-next-start"), "");
+    const failed = await codex.replyForm(parent, form.id, { db: "SQLite" });
+    assert.equal(failed.status, 503, failed.text);
+    const message = starts()[0].params.clientUserMessageId;
+    write(path.join(codex.root, "codex-withhold-history"), "");
+    // (Its holder tells it Codex's failure again.)
+    const soon = await codex.replyForm(parent, form.id, { db: "SQLite" });
+    assert.equal(soon.status, 503, soon.text);
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    const later = await codex.replyForm(parent, form.id, { db: "SQLite" });
+    assert.equal(later.status, 200, later.text);
+    assert.deepEqual(starts().map(line => line.params.clientUserMessageId), [message, message + "-1"]);
+    const rows = (await codex.rows(child)).filter(row => row.id === message);
+    assert.deepEqual(rows.map(row => row.text), ["Child database?\nSQLite"]);
+  }, false, true, doubtFor));
+
+test("a child answer Codex never replied to goes again in the same words, in time", { timeout: 120000 }, () =>
+  childQuestion(async ({ codex, parent, child, form, starts }) => {
+    codex.script("SQLite", [{ ackAfterFile: "ack-child" }, ["item/completed", { item: { type: "agentMessage", id: "done", text: "Done" } }]]);
+    const first = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
+    const message = (await until(() => starts()[0], "The answer never reached the child.")).params.clientUserMessageId;
+    const cut = first.catch(() => null);
+    await codex.crash();
+    await cut;
+    await codex.start();
+    write(path.join(codex.root, "codex-withhold-history"), "");
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    const later = codex.replyForm(parent, form.id, { db: "SQLite" }, 60000);
+    await until(() => starts().length === 2, "The answer never went again.");
+    codex.go("ack-child");
+    assert.equal((await later).status, 200);
+    assert.deepEqual(starts().map(line => line.params.clientUserMessageId), [message, message + "-1"]);
+    const rows = (await codex.rows(child)).filter(row => row.id === message);
+    assert.deepEqual(rows.map(row => row.text), ["Child database?\nSQLite"]);
+  }, false, true, doubtFor));
 
 test("dismissing an idle child's question leaves it idle", { timeout: 90000 }, () =>
   childQuestion(async ({ codex, parent, form, starts }) => {

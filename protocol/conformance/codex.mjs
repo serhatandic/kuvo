@@ -352,6 +352,11 @@ process.stdin.on("data", (chunk) => {
       const turnId = "u" + ++turns + "-" + process.pid;
       const text = params.input?.[0]?.text ?? "";
       if (rewindMode) heard({ incoming: params.clientUserMessageId, context: recordedContext(params.threadId), outputs: recordedOutputs(params.threadId), threadId: params.threadId, turnId });
+      // (A subagent's thread, never resumed here, keeps what it takes too.)
+      if (!threads.has(params.threadId)) threads.set(params.threadId, rewindMode ? read("codex-history-" + params.threadId + ".json", []) : []);
+      // (A turn that fails to start, once, with an error that doesn't say Codex didn't take it.)
+      const failing = path.join(root, "codex-fails-next-start");
+      if (fs.existsSync(failing)) { fs.rmSync(failing); refuse(-32603, "turn failed to start"); continue; }
       threads.get(params.threadId)?.push({ id: turnId, status: "inProgress", items: [{ type: "userMessage", id: "m" + turnId, clientId: params.clientUserMessageId, content: params.input }] });
       saveHistory(params.threadId);
       running = { threadId: params.threadId, turnId, input: params.input, client: params.clientUserMessageId };
@@ -466,7 +471,8 @@ process.stdin.on("data", (chunk) => {
       if (kept) kept.terminals = method.endsWith("clean") ? [] : kept.terminals.filter((terminal) => terminal.processId !== params.processId);
       answer({});
     } else if (method === "thread/read") {
-      const kept = threads.get(params.threadId);
+      // (A thread kept on disk reads without being loaded.)
+      const kept = threads.get(params.threadId) ?? (rewindMode ? read("codex-history-" + params.threadId + ".json", undefined) : undefined);
       const steered = path.join(root, "codex-steered-" + params.threadId + ".json");
       if (fs.existsSync(path.join(root, "codex-withhold-history"))) refuse(-32603, "history unavailable");
       else if (fs.existsSync(steered)) answer({ thread: { id: params.threadId, turns: [JSON.parse(fs.readFileSync(steered, "utf8"))] } });
@@ -655,8 +661,8 @@ export async function scriptedCodex(fixture = {}) {
       return request(listener, "DELETE", `${codex.route(id)}/form/${form}`, undefined, headers);
     },
     saved: (id) => readJSON(path.join(home, "agents/sessions", id, "session.json")),
-    async replyForm(id, form, answers) {
-      return request(listener, "POST", `${codex.route(id)}/form/${form}/reply`, { answer: answers }, headers);
+    async replyForm(id, form, answers, timeout) {
+      return request(listener, "POST", `${codex.route(id)}/form/${form}/reply`, { answer: answers }, headers, timeout);
     },
     /** The box's answer to the stand-in's ask about item `item`. */
     answeredFor: (item) => until(() => {

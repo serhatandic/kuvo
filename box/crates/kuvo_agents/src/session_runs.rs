@@ -915,7 +915,21 @@ impl SessionRuns {
         // An answer wakes the waiting turn even if the resident is replaced
         // before it can hand the message over. Use the same receipt as Send Now.
         input.send_now = true;
-        self.prompt(child.unwrap_or_else(|| key.session.clone()), input, None).await?;
+        let target = child.unwrap_or_else(|| key.session.clone());
+        let sent = self.prompt(target.clone(), input, None).await;
+        // (One the agent had already, in other words: its card goes all the same, and you're told.)
+        let kept = match &sent {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                self.store.has_message(&target, &message).await?
+            }
+            _ => false,
+        };
+        let sent = if kept {
+            sent
+        } else {
+            sent?;
+            Ok(())
+        };
         // The message is durable in the line or in the accepting child's
         // transcript. The marker suppresses a duplicate card after restart.
         if let Err(error) = self
@@ -924,7 +938,8 @@ impl SessionRuns {
                 key,
                 AskReply::Question(Answer::Queued {
                     message,
-                    dismissed: kind != CardAnswer::Submitted,
+                    // (Kept: it heard an answer you gave before, not this one.)
+                    dismissed: kind != CardAnswer::Submitted && !kept,
                 }),
             )
             .await
@@ -933,7 +948,7 @@ impl SessionRuns {
         {
             eprintln!("Kuvo could not mark a queued answer: {error}");
         }
-        Ok(())
+        sent
     }
 
     pub async fn reply_permission(

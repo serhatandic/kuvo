@@ -699,16 +699,83 @@ impl ResumeChild {
         Ok(())
     }
 }
+/// What a subagent did with a message passed to it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChildTook {
+    /// It took it now.
+    Now,
+    /// It had an answer under this ID already, in these words: one it wasn't seen to take before,
+    /// never sent again.
+    Before(String),
+    /// It didn't: it can be sent again.
+    No,
+}
+
+/// An answer to a subagent's question, noted in its conversation before each time it's sent:
+/// one noted is looked up before anything goes again, and one never noted goes straight.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SentAnswer {
+    /// When these words were first sent, in Unix milliseconds.
+    pub at: u64,
+    /// The words' digest.
+    pub words: String,
+    /// The ID they went with: the answer's own, or one after it once the agent turned that down.
+    pub client: String,
+    /// The agent turned that send down: it isn't in its thread, it wasn't taken.
+    #[serde(default)]
+    pub turned_down: bool,
+}
+
+impl SentAnswer {
+    pub(crate) fn digest(text: &str) -> String {
+        hex::encode(Sha1::digest(text.as_bytes()))
+    }
+}
+
+const SENT_ANSWERS: &str = "sent-answers-v1";
+
+fn sent_path(store: &SessionStore, child: &str, message: &str) -> io::Result<std::path::PathBuf> {
+    let folder = store.folder(child).ok_or(ErrorKind::InvalidInput)?;
+    if message.is_empty() || !message.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(folder.join(SENT_ANSWERS).join(format!("{message}.json")))
+}
+
+impl ResumeChild {
+    pub(crate) async fn sent_answer(&self, message: &str) -> io::Result<Option<SentAnswer>> {
+        let path = sent_path(&self.store, &self.id, message)?;
+        tokio::task::spawn_blocking(move || kuvo_store::files::read_json(&path)).await?
+    }
+
+    pub(crate) async fn note_sent_answer(&self, message: &str, sent: &SentAnswer) -> io::Result<()> {
+        let path = sent_path(&self.store, &self.id, message)?;
+        let bytes = serde_json::to_vec(sent)?;
+        tokio::task::spawn_blocking(move || kuvo_store::files::write_secret(&path, &bytes)).await?
+    }
+}
+
+/// Once its transcript has it, an answer needs no note.
+pub(crate) async fn forget_sent_answer(store: &SessionStore, child: &str, message: &str) {
+    if let Ok(path) = sent_path(store, child, message)
+        && let Err(error) = tokio::fs::remove_file(path).await
+        && error.kind() != ErrorKind::NotFound
+    {
+        eprintln!("Kuvo could not remove a subagent answer's note: {error}");
+    }
+}
+
 /// Queue the native message before returning its eventual acknowledgement.
 /// This orders a concurrent Stop after the prompt without blocking the inbox
-/// actor on the agent's reply.
+/// actor on the agent's reply. An error: whether it took it couldn't be told.
 pub type ChildSender = Box<
     dyn FnOnce(
             Prompt,
             ResumeChild,
         ) -> futures_util::future::BoxFuture<
             'static,
-            io::Result<oneshot::Receiver<io::Result<bool>>>,
+            io::Result<oneshot::Receiver<io::Result<ChildTook>>>,
         > + Send,
 >;
 
