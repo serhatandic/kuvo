@@ -77,6 +77,19 @@ fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<S
 }
 
 #[gpui::test]
+fn try_again_on_a_failed_integration_reopens_its_details(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::Fresh);
+    click(cx, "rail-marketplace");
+    stand_in.set_down(true);
+    click(cx, "market-button-github");
+    assert!(shown(cx, "market-sheet-failed"));
+    stand_in.set_down(false);
+    click(cx, "market-sheet-failed-retry");
+    assert!(shown(cx, "market-field-token"));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/github/add").is_empty());
+}
+
+#[gpui::test]
 fn apps_show_each_apps_own_logo_as_the_box_serves_it(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, Sample::InUse);
     click(cx, "rail-marketplace");

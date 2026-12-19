@@ -98,7 +98,7 @@ fn a_reason_every_computer_shares_is_said_once_over_them(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::Busy);
     right_click(cx, "bot-bot_mira");
-    let why = "menu-header-Mira has a command running. Wait for it to finish, or stop it, then move Mira.";
+    let why = "menu-failed-Mira has a command running. Wait for it to finish, or stop it, then move Mira.";
     let header = cx.debug_bounds(why).expect("the reason, once");
     let first = cx.debug_bounds("menu-item-Studio").expect("each computer, still listed");
     assert!(header.bottom() <= first.top(), "over the computers, not under the first of them");
@@ -130,8 +130,11 @@ fn a_reason_one_computer_has_stays_under_it(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, &stand_in, Scenario::Ready);
     right_click(cx, "bot-bot_mira");
     let air = cx.debug_bounds("menu-item-MacBook Air").expect("MacBook Air");
-    let why = cx.debug_bounds("menu-header-MacBook Air isn’t connected. Connect to it, then try again.").expect("its own reason");
+    let why = cx.debug_bounds("menu-failed-MacBook Air isn’t connected. Connect to it, then try again.").expect("its own reason");
     assert!(why.top() >= air.bottom(), "under it");
+    click(cx, "menu-failed-MacBook Air isn’t connected. Connect to it, then try again.-retry");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/moves/places").len(), 2);
+    assert!(stand_in.seen_at("POST", "kuvo/moves").is_empty());
 }
 
 #[gpui::test]

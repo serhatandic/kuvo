@@ -1096,6 +1096,7 @@ impl FirstRun {
         // (The folder this one is opened from, by the box's own name for it.)
         self.browsed_from = match &self.browsing {
             Some((_, Listed::Ready(folder))) if folder.path != path => Some(folder.path.clone()),
+            Some((at, _)) if *at == path => self.browsed_from.clone(),
             _ => None,
         };
         self.browsing = Some((path.clone(), Listed::Reading));
@@ -1894,10 +1895,12 @@ impl FirstRun {
         let folders = PickerList::new("first-run-browse").inline().max_height(px(f32::MAX));
         match listed {
             Listed::Reading => body.push(folders.loading("Reading this folder…").into_any_element()),
-            Listed::Failed(why) => body.push(folders.failed(why).into_any_element()),
+            Listed::Failed(why) => body.push(kuvo_ui::CouldntLoad::new("first-run-browse-failed", why)
+                .on_retry(cx.listener(move |this, _, _, cx| this.browse(Some(path.clone()), cx))).dense().into_any_element()),
             Listed::Unreadable(unreadable) => body.push(
                 kuvo_ui::CouldntLoad::new("first-run-browse-unreadable", unreadable.message)
                     .then(unreadable.reason.unwrap_or_default())
+                    .on_retry(cx.listener(move |this, _, _, cx| this.browse(Some(path.clone()), cx)))
                     .line()
                     .into_any_element(),
             ),
