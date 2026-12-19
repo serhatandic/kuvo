@@ -1474,8 +1474,31 @@ fn a_page_section_that_failed_has_try_again_and_a_partial_one_says_who_didnt_ans
 
     // Every computer answered: no line at all.
     stand_in.bot_page_queue(Some(json!({"items":[],"statuses":[],"pendingComputers":[]})));
-    bot(&workspace, cx, "bot_mira");
+    let reads = stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len();
+    click(cx, "bot-section-queue-retry");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len(), reads + 1);
+    assert!(!shown(cx, "bot-section-queue-retry"));
     assert!(shown(cx, "queue-empty") && !shown(cx, "bot-section-queue-meta") && !shown(cx, "queue-failed"));
+}
+
+#[gpui::test]
+fn a_partial_bot_page_fills_in_when_another_computer_returns(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_page_queue(Some(json!({"items":[],"statuses":[],"pendingComputers":[{"id":"key_windows","name":"Windows PC"}]})));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let page = bot(&workspace, cx, "bot_mira");
+    let computer = |away: bool| kuvo_box::models::RunsOnComputer {
+        computer: kuvo_box::models::NamedComputer { id: "key_windows".into(), name: "Windows PC".into() },
+        here: false, away, last_seen: None, updating: false,
+    };
+    page.update(cx, |page, cx| page.set_runs_on(vec![computer(true)], NOW, cx));
+    assert!(shown(cx, "bot-section-queue-meta") && !shown(cx, "queue-empty"));
+    stand_in.bot_page_queue(Some(json!({"items":[{"id":"back","title":"From Windows","status":"todo"}],
+        "statuses":[{"id":"todo","name":"Todo","closed":false}],"pendingComputers":[]})));
+    page.update(cx, |page, cx| page.set_runs_on(vec![computer(false)], NOW, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "work-back"), "the open page should fill in without a click");
+    assert!(!shown(cx, "bot-section-queue-meta") && !shown(cx, "bot-section-queue-retry"));
 }
 
 #[gpui::test]
@@ -1545,6 +1568,24 @@ mod live {
         page.update(cx, |page, cx| page.set_said(Reading::Ready(said), cx));
         cx.run_until_parked();
         (page, cx)
+    }
+
+    #[gpui::test]
+    fn a_partial_bot_page_rechecks_a_late_answer_until_complete(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.bot_page_queue(Some(json!({"items":[],"pendingComputers":[{"id":"key_windows","name":"Windows PC"}]})));
+        let (page, cx) = host(cx, &stand_in);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "bot-section-queue-meta") && !shown(cx, "queue-empty"));
+        stand_in.bot_page_queue(None);
+        cx.executor().advance_clock(std::time::Duration::from_secs(30));
+        cx.run_until_parked();
+        assert!(shown(cx, "queue-empty") && !shown(cx, "bot-section-queue-meta"));
+        let reads = stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len();
+        cx.executor().advance_clock(std::time::Duration::from_secs(60));
+        cx.run_until_parked();
+        assert_eq!(stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len(), reads);
     }
 
     #[gpui::test]

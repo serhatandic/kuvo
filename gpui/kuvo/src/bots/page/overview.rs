@@ -111,7 +111,7 @@ impl BotsView {
             .into_any_element()
     }
 
-    pub(super) fn heading(&self, id: String, title: String, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn heading(&mut self, id: String, title: String, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let mut header = ListHeader::new(SharedString::from(format!("bot-section-{id}")), title).meta(note.unwrap_or_default());
         if let Some(section) = self.snapshot().and_then(|p| p.sections.iter().find(|s| s.id == id))
             && !section.rows.is_empty()
@@ -119,6 +119,16 @@ impl BotsView {
             && id != "sessions"
         {
             header = header.count(section.rows.len().to_string());
+        }
+        // The source picker shares its heading with the saved sources.
+        let origin = if id == "sources" { "choices" } else { &id };
+        if self.snapshot().is_some_and(|page| page.sections.iter().any(|s| s.id == origin && s.partial.is_some())) {
+            self.follow_partial(cx);
+            header = header.end_slot(
+                Button::new(SharedString::from(format!("bot-section-{id}-retry")), "Try Again")
+                    .ghost().size(ButtonSize::Small).loading(self.overview.reading).disabled(self.overview.reading)
+                    .on_click(cx.listener(|this, _, _, cx| this.read_overview(cx))),
+            );
         }
         if id == "sources"
             && let Some(picker) = self.snapshot().and_then(|p| p.sections.iter().find(|s| s.id == "choices"))

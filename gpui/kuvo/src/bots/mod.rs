@@ -503,7 +503,16 @@ impl BotsView {
         if self.runs_on == computers {
             return;
         }
+        // A bot may be here while its incomplete section depends on another
+        // computer. The owner's own reachability doesn't change in that case.
+        let returned = self.partial_page() && computers.iter().any(|row| {
+            !row.here && !row.away && !row.updating
+                && !self.runs_on.iter().any(|old| old.computer.id == row.computer.id && !old.away && !old.updating)
+        });
         self.runs_on = computers;
+        if returned {
+            self.read_overview(cx);
+        }
         self.rebuild(cx);
     }
 
