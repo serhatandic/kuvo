@@ -13,6 +13,8 @@ Keep new paid rentals **off** for the public beta. The account service starts cl
 
 ## Reopening after failures
 
+The paid rentals switch keeps its setting during a failure pause. If it is on, **Turn off paid rentals** keeps sales closed even after someone ends the pause through the admin API. Turning the switch off leaves the pause in place.
+
 When paid rentals fail for two different accounts within 24 hours, the service pauses new rental sales across providers. Rentals shows the reason and start time in UTC, each recorded failure and its refund status. Confirm the cause is fixed before using **Reopen paid rentals**. This opens the switch and ends only that failure run across providers. Other pauses still apply, including separate provider refusals. A stale form cannot end a later run. The test payment restrictions still apply. The panel never requests a refund.
 
 ## Edge

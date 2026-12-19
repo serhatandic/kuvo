@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 import { createService } from "../src/app.ts";
+import { Turnstile } from "../src/human-check.ts";
 import { checkFailureRun, openProviderPause } from "../src/pauses.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
@@ -64,6 +65,50 @@ describe("owner panel", () => {
     assert.equal((await hold(token, "starter")).json.error, "sales_paused");
     assert.equal((await call("GET", "/v1/availability", { token })).json.sales, "paused");
     assert.equal(creem().calls.length, before);
+  });
+
+  it("marks owner pages and redirects no-store even before the HTTP server adds its defaults", async () => {
+    const service = createService(deps());
+    let cookie = "";
+    async function visit(path: string, status: number, fields?: Record<string, string>) {
+      const response = await service.handle(new Request(origin + path, {
+        method: fields ? "POST" : "GET", headers: { cookie, origin },
+        body: fields && new URLSearchParams(fields),
+      }), "198.51.100.1");
+      assert.equal(response.status, status, path);
+      assert.equal(response.headers.get("cache-control"), "no-store", path);
+      return response;
+    }
+    await visit(login, 200);
+    const sent = await visit(login, 200, { email: ADMIN_EMAIL, "cf-turnstile-response": "human" });
+    const signed = await visit(login, 303, { challenge: field(await sent.text(), "challenge"), code: mail.codeFor(ADMIN_EMAIL) });
+    cookie = signed.headers.get("set-cookie")!.split(";")[0]!;
+    await visit("/admin", 200);
+    await visit("/admin/health", 200);
+    const rentals = await visit("/admin/rentals", 200);
+    const csrf = field(await rentals.text(), "csrf");
+    await visit("/admin/rentals", 303, { csrf, enabled: "on" });
+    await visit("/admin/signout", 303, { csrf });
+  });
+
+  it("accepts Turnstile answers only for the configured host of each form", async () => {
+    const answer = (hostname?: string, success = true) => {
+      const json = JSON.stringify({ success, hostname });
+      deps().humanCheck = new Turnstile("test", "data:application/json," + encodeURIComponent(json));
+    };
+    const join = () => call("POST", "/v1/waitlist", { body: { email: "guest@example.test", plan: "starter", turnstileToken: "human" } });
+    for (const host of ["kuvo.run", "www.kuvo.run", "localhost.example.test", undefined]) {
+      answer(host);
+      assert.match((await start(ADMIN_EMAIL)).text, /human check failed/);
+    }
+    answer("localhost", false);
+    assert.match((await start(ADMIN_EMAIL)).text, /human check failed/);
+    assert.equal(mail.sent.length, 0);
+    answer("localhost");
+    await browser();
+    assert.equal((await join()).json.error, "human_check_failed");
+    answer("www.kuvo.run");
+    assert.equal((await join()).status, 202);
   });
 
   it("only mails the owner after the human check and hides recipients and resend limits", async () => {
@@ -142,6 +187,51 @@ describe("owner panel", () => {
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
   });
 
+  it("keeps a saved Reopen successful if the waitlist notification fails", async (t) => {
+    const { get, cookie, csrf } = await browser();
+    await setCapacity(4);
+    openProviderPause(deps(), "boat", "failures", "Check rentals");
+    const join = await call("POST", "/v1/waitlist", { body: { email: "guest@example.test", plan: "starter" } });
+    assert.equal(join.status, 202);
+    // Ordinary send failures are already handled. Fail the claim before the mail goes out.
+    db().sqlite.exec(`CREATE TEMP TRIGGER fail_claim BEFORE UPDATE OF notified_at ON waitlist
+      BEGIN SELECT RAISE(ABORT, 'private failure detail'); END`);
+    const errors: string[] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => errors.push(args.join(" ")));
+    const path = "/admin/rentals";
+    const failureRun = field((await get(path)).text, "failureRun");
+    const reopened = await form(path, { csrf, enabled: "on", failureRun }, cookie);
+    assert.equal(reopened.status, 303);
+    assert.equal(reopened.headers.get("location"), path);
+    const page = (await get(path)).text;
+    assert.match(page, /New paid rentals are on/);
+    assert.doesNotMatch(page, /Reopen paid rentals/);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
+    assert.match(errors.join(" "), /waitlist/i);
+    assert.doesNotMatch(errors.join(" "), /private failure detail|guest@example/);
+  });
+
+  it("lets the owner turn off paid rentals without ending a failure pause", async () => {
+    const { toggle, get, cookie, csrf } = await browser();
+    await toggle("on");
+    openProviderPause(deps(), "boat", "failures", "Check rentals");
+    const path = "/admin/rentals";
+    const paused = (await get(path)).text;
+    assert.match(paused, /New paid rentals are on, but sales are paused/);
+    assert.match(paused, /name="enabled" value="off">Turn off paid rentals/);
+    assert.match(paused, /name="enabled" value="on">Reopen paid rentals/);
+    const failureRun = field(paused, "failureRun");
+    assert.equal((await form(path, { csrf, enabled: "off", failureRun }, cookie)).status, 303);
+    const off = (await get(path)).text;
+    assert.match(off, /New paid rentals are off/);
+    assert.match(off, /Sales paused at .*Check rentals/);
+    assert.doesNotMatch(off, /Turn off paid rentals/);
+    assert.match(off, /name="enabled" value="on">Reopen paid rentals/);
+    assert.equal(field(off, "failureRun"), failureRun);
+    assert.equal((await admin("POST", "/pauses/" + failureRun + "/end")).status, 200);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+  });
+
   it("reopens only the failure run the owner saw, leaving other pauses and refunds alone", async () => {
     const { toggle, get, cookie, csrf } = await browser();
     await toggle("on");
@@ -160,7 +250,7 @@ describe("owner panel", () => {
     clock.advance(1000);
     openProviderPause(deps(), "second", "failures", "Same failure run");
     const page = (await get("/admin/rentals")).text;
-    assert.match(page, /New paid rentals are off. Grants still start./);
+    assert.match(page, /New paid rentals are on, but sales are paused/);
     assert.match(page, /Sales paused at 2026-12-01 09:00 UTC. Paid sandboxes couldn't be made for 2 different accounts/);
     assert.match(page, /Reopen paid rentals/);
     assert.match(page, /data-label="Last refusal">403 api_key_action_forbidden action=network.write/);

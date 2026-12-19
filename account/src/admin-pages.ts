@@ -29,6 +29,7 @@ h2{font-size:1.15rem;letter-spacing:-.02em;margin:0}
 .line{margin:2.5rem 0 1.5rem}
 .switch p{font-weight:400;overflow-wrap:anywhere}
 .switch>div{min-width:0;flex:1 1 20rem}
+.switch form{display:grid;gap:.75rem}
 .summary{margin-bottom:1.6rem;font-size:1.35rem;font-weight:600}
 p,small,footer,th{color:var(--fg-2);font-size:.93rem}
 p{margin:.35rem 0 0}
@@ -137,7 +138,7 @@ function rentalList(deps: Deps, page: number): string {
 
 function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): string {
   const run = failureRun(deps);
-  const on = !run && paidSalesOpen(deps, owner.accountId);
+  const on = paidSalesOpen(deps, owner.accountId);
   const providerPauses = listProviderPauses(deps).filter(pause => pause.endedAt === null && pause.kind !== "failures");
   const problem = openingProblem(deps);
   const pauses = listPauses(deps).filter(pause => pause.endedAt === null);
@@ -153,7 +154,9 @@ function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): str
     ${pauses.map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}</div>
     ${problem && !on ? "" : `<form method="post" action="/admin/rentals">${hidden}
       ${run ? `<input type="hidden" name="failureRun" value="${escape(run.id)}">` : ""}
-      <button name="enabled" value="${on ? "off" : "on"}">${run ? "Reopen" : on ? "Turn off" : "Turn on"} paid rentals</button></form>`}</section>
+      ${on ? '<button name="enabled" value="off">Turn off paid rentals</button>' : ""}
+      ${!problem && (!on || run) ? `<button name="enabled" value="on">${run ? "Reopen" : "Turn on"} paid rentals</button>` : ""}
+    </form>`}</section>
     ${rentalList(deps, page)}`;
 }
 

@@ -129,6 +129,11 @@ function noContent(): Response {
   return new Response(null, { status: 204 });
 }
 
+function noStore(response: Response): Response {
+  response.headers.set("cache-control", "no-store");
+  return response;
+}
+
 /** The after-payment page's look: plain and centred, the system's font, light or dark as the system is. */
 const PAID_STYLE = [
   ":root{color-scheme:light dark;--bg:#fafafa;--fg:#1c1c1e;--muted:#5f5f66}",
@@ -192,6 +197,7 @@ export interface Service {
 
 export function createService(deps: Deps): Service {
   initOwnerSettings(deps);
+  const websiteHosts = Array.from(deps.config.websiteOrigins, origin => new URL(origin).hostname);
   const routes: Route[] = [];
   const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps) : null;
   const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
@@ -294,7 +300,7 @@ export function createService(deps: Deps): Service {
     const address = email(input.email);
     const list = input.list !== undefined ? releaseList(input.list) : null;
     const planId = list ? null : plan(input.plan);
-    if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip))) throw new ApiError("human_check_failed");
+    if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip, websiteHosts))) throw new ApiError("human_check_failed");
     // The same answer whether or not the address was on the list already: a release list's join
     // gets an answer token either way (release-lists.ts › Answers).
     if (!list) {
@@ -528,9 +534,9 @@ export function createService(deps: Deps): Service {
     try {
       if (browser || api || login) {
         const c = new Ctx(deps, request, url, {}, clientIp);
-        if (login) return await webSignIn(deps, request, c.ip());
+        if (login) return noStore(await webSignIn(deps, request, c.ip()));
         const owner = c.requireAdmin(browser);
-        if (owner) return await ownerPage(deps, request, url, owner);
+        if (owner) return noStore(await ownerPage(deps, request, url, owner));
       }
       const found = match(request.method, parts);
       if (found === null) return json({ error: "not_found" }, 404);
