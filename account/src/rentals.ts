@@ -116,6 +116,7 @@ export class Rentals {
   private readonly inFlight = new Map<string, Promise<void>>();
   /** Machines that failed before joining, in a row, per rental, since this service started. */
   private readonly failedMakes = new Map<string, number>();
+  private readonly drainRefusals = new Map<string, string>();
   private readonly deps: Deps;
   private readonly providers: ProviderRegistry;
   constructor(deps: Deps) {
@@ -228,6 +229,16 @@ export class Rentals {
       return diffieHellman({ privateKey: this.privateKey, publicKey }).toString("hex");
     } catch { throw new ApiError("invalid_request"); }
   }
+  // A drained guest retries every five seconds. Log only transitions on authenticated
+  // heartbeats, using fixed reasons and never the payload or its proof.
+  private logDrainRefusal(id: string, reason: string | null) {
+    if (reason === null) {
+      if (this.drainRefusals.delete(id)) console.error(`Rental ${id} drained heartbeat refusal cleared`);
+    } else if (this.drainRefusals.get(id) !== reason) {
+      this.drainRefusals.set(id, reason);
+      console.error(`Rental ${id} refused drained heartbeat (${reason})`);
+    }
+  }
   // The guest proves possession of its existing computer identity, not a persistent service token.
   // One monotonically increasing nonce per identity, persisted before accepting an operation.
   heartbeat(id: string, body: Body) {
@@ -250,10 +261,8 @@ export class Rentals {
     const now = this.deps.clock.now();
     const paid = this.paid(row, now);
     // Older deadline revisions cannot undo a cancellation or reintroduce stale work.
-    // Only report authenticated heartbeats. Never log the payload or its proof.
-    const refuseDrain = (reason: string) => console.error(`Rental ${id} refused drained heartbeat (${reason})`);
     if (revision === row.deadline_revision && deadline !== row.deadline) {
-      if (body.drained) refuseDrain("deadline changed without a new revision");
+      if (body.drained) this.logDrainRefusal(id, "deadline changed without a new revision");
       throw new ApiError("invalid_request");
     }
     const current = revision >= row.deadline_revision;
@@ -273,7 +282,7 @@ export class Rentals {
       : Math.abs(now - at) > 30_000 ? "clock skew"
       : due !== null && due <= now + 2 * MINUTE ? "deadline due soon"
       : null;
-    if (body.drained && refusal) refuseDrain(refusal);
+    this.logDrainRefusal(id, body.drained ? refusal : null);
     const drained = body.drained && refusal === null;
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
@@ -536,11 +545,13 @@ export class Rentals {
         const reason: ReleaseReason = row.ended_reason === "chargeback" ? "chargeback" : "expired";
         if (row.machine_id) await provider.release(row.machine_id, reason);
         this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
+        this.drainRefusals.delete(id);
       } else if (row.machine_id) {
         const info = await provider.inspect(row.machine_id);
         if (info.state === "gone") {
           // The provider deleted it already: nothing is left to keep or export.
           this.update(id, "deleted_at=?, phase='deleted', invitation=NULL, claim_hash=NULL", now);
+          this.drainRefusals.delete(id);
           return;
         }
         // (Started to hand main over: it runs until it says it's main no more, or its time is up,
