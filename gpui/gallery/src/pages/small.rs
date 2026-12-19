@@ -264,16 +264,27 @@ fn meters(cx: &App) -> impl IntoElement {
             .into_any_element(),
         line()
             .child(label("Limits", cx))
-            .child(div().w(px(340.)).child(kuvo_ui::limits::UsageTrack {
-                name: "5 hours".into(),
-                reset: "Resets in 2h 10m".into(),
-                usage: "42%".into(),
-                preview: "Pause at 80% used".into(),
-                slider: kuvo_ui::limits::LimitSlider {
-                    reading: 0.42, position: 0.8, fill: c.success, ink: c.text, dragging: false, selector: None,
-                },
-                name_selector: None, name_parts: None, percent_selector: None, reset_selector: None, reset_words_selector: None,
-            }.row(cx, |strip| strip.into_any_element())))
+            .child({
+                // (The one row a usage card draws for every limit: current with its pause handle,
+                // a monthly one with no pause, an old reading, and one that started over since.)
+                let track = |name: &str, note: &str, reset: &str, usage: &str, reading: f32, fill, quiet| kuvo_ui::limits::UsageTrack {
+                    name: name.to_owned().into(),
+                    note: note.to_owned().into(),
+                    reset: reset.to_owned().into(),
+                    usage: usage.to_owned().into(),
+                    preview: "Pause at 80% used".into(),
+                    quiet,
+                    slider: kuvo_ui::limits::LimitSlider {
+                        reading, position: 0.8, fill, ink: c.text, dragging: false, selector: None,
+                    },
+                    name_selector: None, note_selector: None, percent_selector: None, reset_selector: None, reset_words_selector: None,
+                };
+                div().w(px(340.)).flex().flex_col()
+                    .child(track("5 hours", "", "2h 10m", "42%", 0.42, c.success, false).row(cx, |strip| strip.into_any_element()))
+                    .child(track("Monthly", "", "15d 5h", "53%", 0.53, c.success, false).row(cx, |_| Meter::new(0.53).thin().color(c.success).into_any_element()))
+                    .child(track("Fable · Week", "40m old", "4d 2h", "12%", 0.12, c.text_faint, true).row(cx, |_| Meter::new(0.12).thin().color(c.text_faint).into_any_element()))
+                    .child(track("Week", "Started over, not read since", "", "", 0., c.text_faint, true).row(cx, |_| div().into_any_element()))
+            })
             .child(kuvo_ui::limits::provider_stack(["claude", "codex", "grok"].map(|s| (s.into(), kuvo_ui::icon::Mark::of_service(s))), cx))
             .into_any_element(),
         line()

@@ -276,6 +276,11 @@ pub enum UsageSample {
     /// Claude's Max account with its 5-hour window started over, its week 57% left, and a model's
     /// weekly limit (Fable · Weekly) at 100% left.
     CardsFable,
+    /// A card for each agent, every kind of limit (#6321): Claude Code's 5-hour, week and Fable's
+    /// week; Codex's month, its 5-hour read longer ago than its whole window (`unread`); OpenCode
+    /// Go's 5-hour, week and month; Cursor's month; Antigravity's Gemini 5-hour read 40 minutes ago
+    /// beside its current week.
+    CardsEveryKind,
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -360,7 +365,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), json!([])),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     ringed(&mut rows, &mut rail, areas);
@@ -1039,7 +1044,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1200,12 +1205,12 @@ fn say_moments(drawn: &mut Value, time: &str, changes_at: f64) {
 
 /// What the box says of accounts with their cards and the rail's rings (#952, PROTOCOL.md "Cards
 /// and the rail"), worded as the box words them, for the samples that show them.
-/// When each card's current numbers were read, as the box says it beside its ↻ (`updated`), and a
-/// shared ring's, the newest of its accounts; none where a card says `asOf`.
+/// When each card's newest numbers were read, as the box says it beside its ↻ (`updated`), old
+/// or not (an old line says so itself), and a shared ring's, the newest of its accounts.
 fn updated(rows: &mut [Value], rail: &mut Value) {
     for row in rows.iter_mut() {
-        let newest = row["windows"].as_array().into_iter().flatten().filter_map(|window| window["read"].as_f64()).max_by(f64::total_cmp);
-        if let Some(read) = newest.filter(|_| row["card"].is_object() && row["card"].get("asOf").is_none() && !row["card"]["lines"].as_array().into_iter().flatten().any(|line| line["stale"] == true)) {
+        let newest = row["windows"].as_array().into_iter().flatten().filter(|window| window["expired"] != true).filter_map(|window| window["read"].as_f64()).max_by(f64::total_cmp);
+        if let Some(read) = newest.filter(|_| row["card"].is_object()) {
             row["card"]["updated"] = json!([{ "text": "Updated ", "at": read, "as": "ago", "tone": "faint" }]);
         }
     }
@@ -1304,9 +1309,8 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         let short = minutes < 1440;
         let card_title = if minutes == 300 { "5-hour" } else { "Weekly" };
         let level = level(used);
-        // (When it resets, short, as the box writes it: how long within a day or past the week
-        // ahead, else its day and time.)
-        let written = if resets < DAY || resets >= 6.0 * DAY { "in" } else { "time" };
+        // (When it resets, short, as the box writes it for every window: how long until then.)
+        let written = "in";
         (
             json!({ "id": id, "title": title, "used": used, "resetsAt": resets_at, "minutes": minutes, "read": now - 2.0 * MINUTE, "source": "usage", "level": level, "span": if short { "short" } else { "long" } }),
             json!({ "window": id, "title": card_title, "left": left, "tone": tone, "words": words, "resets": { "text": "", "at": resets_at, "as": written, "tone": "muted" } }),
@@ -1566,7 +1570,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             let mut only = row("antigravity#own", "antigravity", "Antigravity", "", "Pro", lines, json!({ "title": "Antigravity", "name": "Pro" }));
             only["card"]["freshness"] = json!([
-                {"at":if mixed { now } else { now + 29. * MINUTE },"header":"1 of 4 limits current","current":"Current"},
+                {"at":if mixed { now } else { now + 29. * MINUTE },"header":"1 of 4 limits current"},
                 {"at":now + 30. * MINUTE,"header":"No current readings"}
             ]);
             say_ring_states(&mut only, now);
@@ -1599,14 +1603,93 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let rail = json!([group(vec![max.clone(), pro.clone()]), single(&codex), single(&gemini), single(&grok)]);
             (vec![max, pro, codex, gemini, grok], rail)
         }
+        UsageSample::CardsEveryKind => {
+            // (A month's window, as the box titles it, and one read `ago` minutes back: old past
+            // half an hour, as the box says, with its age.)
+            let monthly = |id: &str, used: f64, resets: f64| {
+                let (mut window, mut line) = window(id, "Monthly", used, resets, 43200);
+                window["span"] = json!("month");
+                line["title"] = json!("Monthly");
+                (window, line)
+            };
+            let read = |(mut window, mut line): (Value, Value), ago: f64| {
+                let at = now - ago * MINUTE;
+                window["read"] = json!(at);
+                line["age"] = json!({ "at": at, "as": "age", "text": " old" });
+                if ago >= 30. {
+                    line["stale"] = json!(true);
+                } else {
+                    line["freshUntil"] = json!(at + 30. * MINUTE);
+                }
+                (window, line)
+            };
+            let (mut fable, mut fable_line) = window("seven_day_fable", "Weekly", 0.12, 4.0 * DAY, 10080);
+            fable["title"] = json!("Fable · Weekly");
+            fable["model"] = json!("Fable");
+            fable_line["title"] = json!("Fable · Weekly");
+            fable_line["lead"] = json!("Fable");
+            fable_line["span"] = json!("Weekly");
+            let claude = row("claude#max", "claude", "Claude Code · Max · sam@example.com", "", "Max", vec![
+                read(window("five_hour", "Session", 0.18, HOUR + 22.0 * MINUTE, 300), 2.),
+                read(window("seven_day", "Weekly", 0.43, 6.0 * DAY + 16.0 * HOUR, 10080), 2.),
+                read((fable, fable_line), 2.),
+            ], json!({ "title": "Claude Code · Max · sam@example.com", "name": "Max · sam@example.com" }));
+            let mut codex = row("codex#plus", "codex", "Codex", "", "Plus", vec![read(monthly("monthly", 0.0, 29.0 * DAY + 23.0 * HOUR), 2.)], json!({ "title": "Codex", "name": "Plus" }));
+            // (Its 5-hour, read six hours ago: started over since, no figure. Released apps still
+            // read the header the box keeps sending them.)
+            codex["card"]["unread"] = json!([{ "window": "primary", "title": "5-hour", "left": 1, "tone": "unknown", "stale": true,
+                "words": [{ "text": "Started over, not read since", "tone": "muted" }] }]);
+            let go = row("opencode#go", "opencode", "OpenCode Go", "", "Go", vec![
+                read(window("rolling", "Session", 0.0, 5.0 * HOUR, 300), 2.),
+                read(window("weekly", "Weekly", 1.0, 3.0 * DAY, 10080), 2.),
+                read(monthly("monthly", 0.53, 15.0 * DAY + 5.0 * HOUR), 2.),
+            ], json!({ "title": "OpenCode Go", "name": "Go" }));
+            let cursor = row("cursor#pro", "cursor", "Cursor", "", "Pro", vec![read(monthly("cycle", 0.2, 20.0 * DAY), 2.)], json!({ "title": "Cursor", "name": "Pro" }));
+            let gemini = row("antigravity#pro", "antigravity", "Antigravity", "", "Pro", vec![
+                read(window("gemini-5h", "Gemini · 5-hour", 0.35, 3.0 * HOUR, 300), 40.),
+                read(window("gemini-weekly", "Gemini · Weekly", 0.52, 4.0 * DAY, 10080), 2.),
+            ], json!({ "title": "Antigravity", "name": "Pro" }));
+            let mut rows = vec![claude, codex, go, cursor, gemini];
+            for row in &mut rows {
+                let windows = row["windows"].as_array().cloned().unwrap_or_default();
+                for line in row["card"]["lines"].as_array_mut().unwrap() {
+                    // (A model's limit, titled by its model as the box titles it: "Gemini · 5-hour".)
+                    let named = windows.iter().find(|window| window["id"] == line["window"]).and_then(|window| window["title"].as_str()).filter(|title| title.contains(" · "));
+                    if let Some(named) = named {
+                        line["title"] = json!(named);
+                    }
+                    let title = line["title"].as_str().unwrap_or_default().to_owned();
+                    if let Some((lead, span)) = title.rsplit_once(" · ") {
+                        line["lead"] = json!(lead);
+                        line["span"] = json!(span);
+                    }
+                }
+                // (As the box words it for released apps: how many are current, until when.)
+                let lines = row["card"]["lines"].as_array().unwrap();
+                let total = lines.len() + row["card"]["unread"].as_array().map_or(0, Vec::len);
+                let current = lines.iter().filter(|line| line["stale"] != true).count();
+                row["card"]["freshness"] = json!([
+                    { "at": now, "header": format!("{current} of {total} limits current") },
+                    { "at": now + 28.0 * MINUTE, "header": "No current readings" },
+                ]);
+                row["usage"] = usage_display(row, now);
+                say_ring_states(row, now);
+            }
+            let rail = json!(rows.iter().map(|row| single(row)).collect::<Vec<_>>());
+            (rows, rail)
+        }
         UsageSample::CardsFable => {
             let reset = 2.0 * DAY;
             let (mut five, mut five_line) = window("five_hour", "Session", 0.42, MINUTE, 300);
-            five["resetsAt"] = json!(now - MINUTE);
             five["read"] = json!(now - 10.0 * MINUTE);
+            five["used"] = json!(0);
+            five["expired"] = json!(true);
+            five.as_object_mut().unwrap().remove("resetsAt");
             five_line["stale"] = json!(true);
+            five_line["left"] = json!(1);
+            five_line["tone"] = json!("unknown");
             five_line["words"] = json!([{ "text": "Started over, not read since", "tone": "muted" }]);
-            five_line["resets"] = json!({ "text": "", "at": now - MINUTE, "as": "time", "tone": "muted" });
+            five_line.as_object_mut().unwrap().remove("resets");
             let (week, week_line) = window("seven_day", "Weekly", 0.43, reset, 10080);
             let (mut fable, mut fable_line) = window("seven_day_fable", "Weekly", 0.0, reset, 10080);
             fable["title"] = json!("Fable · Weekly");
@@ -1622,7 +1705,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 "title": "Claude Code · Max · sam@example.com",
                 "name": "Max · sam@example.com",
                 "freshness": [
-                    { "at": now, "header": "2 of 3 limits current", "current": "Current" },
+                    { "at": now, "header": "2 of 3 limits current" },
                     { "at": now + 28.0 * MINUTE, "header": "No current readings" }
                 ],
             }));

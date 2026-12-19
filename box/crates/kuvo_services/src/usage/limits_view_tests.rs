@@ -781,10 +781,11 @@ fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
             stale.then(|| &Value::Bool(true))
         );
         assert_eq!(card.get("asOf").is_some(), stale);
-        // (Current numbers say when they were read, beside the card's ↻; old ones say `asOf`.)
+        // (Its numbers say when they were read, beside the card's ↻, current or old: an old
+        // line says how old itself, and released clients still read `asOf`.)
         assert_eq!(
             card.get("updated"),
-            (!stale).then(|| json!([{ "text": "Updated ", "at": NOW, "as": "ago", "tone": "faint" }])).as_ref()
+            Some(&json!([{ "text": "Updated ", "at": NOW, "as": "ago", "tone": "faint" }]))
         );
     }
 }
@@ -1004,15 +1005,15 @@ fn each_window_says_when_it_resets_short_for_a_rows_last_column() {
             .get("resets")
             .cloned()
     };
-    // Within a day, how long ("2h 10m"); within the week, its day and time ("Sat 08:00"); further,
-    // how many days ("12d"): the client writes each in its own time.
+    // How long until then, the same short way for every window ("2h 10m", "4d", "12d"): the
+    // client writes each in its own time.
     assert_eq!(
         resets("five"),
         Some(json!({"text":"","at":NOW+2*hour+10*MINUTE,"as":"in","tone":"muted"}))
     );
     assert_eq!(
         resets("weekly"),
-        Some(json!({"text":"","at":NOW+4*DAY,"as":"time","tone":"muted"}))
+        Some(json!({"text":"","at":NOW+4*DAY,"as":"in","tone":"muted"}))
     );
     assert_eq!(
         resets("monthly"),
@@ -1493,9 +1494,11 @@ fn a_partial_read_dates_only_the_one_limit_confirmed() {
         window("other-week", 10080, 0.1, NOW, None),
     ], Facts::default());
     let card = reading_card(&m, NOW);
-    assert!(card["updated"].is_null());
+    // (The head says when the newest was read; each old line says how old it is. The count is
+    // for released clients, and no line is labelled "Current".)
+    assert_eq!(card["updated"][0]["at"], NOW);
     assert_eq!(card["freshness"][0]["header"], "1 of 4 limits current");
-    assert_eq!(card["freshness"][0]["current"], "Current");
+    assert!(card["freshness"].as_array().unwrap().iter().all(|words| words.get("current").is_none()), "{card}");
     assert!(card["note"].is_null());
     for line in card["lines"].as_array().unwrap() {
         let w = &m.entry.trails[line["window"].as_str().unwrap()].current;
@@ -1516,7 +1519,7 @@ fn a_current_card_provides_the_words_for_waking_without_a_new_answer() {
     let card = reading_card(&m, NOW);
     assert_eq!(card["updated"][0]["at"], NOW);
     assert_eq!(card["freshness"], json!([
-        {"at":NOW + CURRENT - MINUTE,"header":"1 of 2 limits current","current":"Current"},
+        {"at":NOW + CURRENT - MINUTE,"header":"1 of 2 limits current"},
         {"at":NOW + CURRENT,"header":"No current readings"}
     ]));
 }
@@ -1529,5 +1532,32 @@ fn a_late_computers_reading_is_never_current_while_away() {
     m.away = true;
     let offline = reading_card(&m, NOW);
     assert_eq!(offline["freshness"][0]["header"], "No current readings");
-    assert!(offline["updated"].is_null() && offline["lines"][0]["freshUntil"].is_null());
+    assert_eq!(offline["lines"][0]["stale"], true, "its line says it's old");
+    assert!(offline["lines"][0]["freshUntil"].is_null());
+    assert_eq!(offline["updated"][0]["at"], NOW - MINUTE, "when it was read, never more");
+}
+
+/// "1 of 2 limits current" was all a card said of a limit read longer ago than its whole window
+/// (#6321): it's a line of its own after the rest (`unread`), named, saying it started over, with
+/// no figure; the head says when the newest was read. Released clients keep their count, and
+/// never get it among `lines`, where they'd draw it as 0%.
+#[test]
+fn a_limit_older_than_its_window_is_a_line_that_says_it_started_over() {
+    let m = member("Studio", vec![
+        window("primary", 300, 0.4, NOW - 6 * 60 * MINUTE, None),
+        window("monthly", 43200, 0.0, NOW - MINUTE, Some(NOW + 29 * DAY)),
+    ], Facts::default());
+    let card = reading_card(&m, NOW);
+    let windows = |lines: &Value| lines.as_array().into_iter().flatten().map(|line| line["window"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(windows(&card["lines"]), ["monthly"], "{card}");
+    assert_eq!(windows(&card["unread"]), ["primary"], "{card}");
+    let five = &card["unread"][0];
+    assert_eq!((five["title"].as_str(), five["stale"].as_bool()), (Some("5-hour"), Some(true)));
+    assert_eq!(five["words"][0]["text"], "Started over, not read since");
+    assert!(five.get("resets").is_none() && five.get("age").is_none(), "no figure, no reset: {five}");
+    assert_eq!(card["updated"][0]["at"], NOW - MINUTE);
+    assert_eq!(card["freshness"][0]["header"], "1 of 2 limits current", "for released clients");
+    assert!(card["note"].is_null(), "its line says it: {card}");
+    // (The month's reset, as every window's: how long until then.)
+    assert_eq!(card["lines"][0]["resets"]["as"], "in");
 }

@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 const MINUTE: u64 = 60_000;
+#[cfg(test)]
 const DAY: u64 = 24 * 60 * MINUTE;
 const CURRENT: u64 = crate::usage::readings::FRESH_WINDOW_MS;
 /// An agent's accounts share one ring from this many: two are one ring with a row each.
@@ -181,15 +182,15 @@ struct Resets {
     action: &'static str,
     confirm: Confirm,
 }
-/// The header and row label to show from this instant until the next change.
-/// Send the deadlines together so a sleeping or disconnected client can still
-/// draw the right words without counting limits or deciding how long they last.
+/// When a line's reading stops being current, from this instant until the next change, so a
+/// sleeping or disconnected client can grey it without counting limits or deciding how long they
+/// last. Its `header` is for released clients only, which put it in place of "Updated 3m ago";
+/// clients now keep that and say on each old line how old it is, and draw a limit too old to show
+/// (`unread`) as a line of its own. (No `current` label beside current lines any more.)
 #[derive(Serialize)]
 struct Freshness {
     at: u64,
     header: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    current: Option<&'static str>,
 }
 
 fn freshness(lines: &[Line], total: usize, now: u64) -> Vec<Freshness> {
@@ -214,7 +215,6 @@ fn freshness(lines: &[Line], total: usize, now: u64) -> Vec<Freshness> {
             } else {
                 format!("{count} of {total} limits current")
             },
-            current: (count > 0).then_some("Current"),
         }
     }).collect()
 }
@@ -233,12 +233,16 @@ struct Card {
     note: Option<String>,
     #[serde(rename = "asOf", skip_serializing_if = "Option::is_none")]
     as_of: Option<Vec<Word>>,
-    /// When its numbers were read, where they're current: "Updated " and the moment, written as
-    /// how long ago (`ago`). Only when every limit is current.
+    /// When its newest numbers were read: "Updated " and the moment, written as how long ago
+    /// (`ago`). An old line says so itself (`age`).
     #[serde(skip_serializing_if = "Option::is_none")]
     updated: Option<Vec<Word>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     freshness: Vec<Freshness>,
+    /// Limits read longer ago than their whole window, so started over since: a line each, with
+    /// no figure, after `lines`. Apart from them, as released clients would draw them as 0%.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<Line>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
     #[serde(rename = "inUse", skip_serializing_if = "std::ops::Not::not")]
@@ -258,17 +262,10 @@ struct Card {
     #[serde(skip_serializing_if = "Option::is_none")]
     action: Option<Action>,
 }
-/// When a window resets, as a row's last column says it: within a day, how long until then
-/// ("2h 10m", `in`); within the week ahead, its day and time ("Sat 08:00", `time`); further, how
-/// many days ("12d", `in`). A client writes the moment in its own time.
-fn resets_word(at: u64, now: u64) -> Word {
-    let ahead = at.saturating_sub(now);
-    let format = if ahead < DAY || ahead >= 6 * DAY {
-        "in"
-    } else {
-        "time"
-    };
-    Word::time("", at, format, Some(WordTone::Muted), false)
+/// When a window resets, as its line says it, the same short way for every window: how long until
+/// then ("1h 22m", "6d 16h", "15d 5h", `in`), on its own.
+fn resets_word(at: u64) -> Word {
+    Word::time("", at, "in", Some(WordTone::Muted), false)
 }
 /// When numbers were read, as a card's head says it beside its ↻: "Updated 3m ago". A client
 /// writes the moment (`ago`) as how long before now.
@@ -766,11 +763,29 @@ fn resets(row: &Value) -> Option<Resets> {
         },
     })
 }
+/// A window that started over since it was read: its name and no figure.
+fn started_over(w: &Window) -> Line {
+    Line {
+        window: w.id.clone(),
+        title: usage_title(w),
+        left: 1.,
+        tone: Tone::Unknown,
+        stale: true,
+        fresh_until: None,
+        age: None,
+        words: vec![Word::text("Started over, not read since", Some(WordTone::Muted))],
+        resets: None,
+        lead: None,
+        span: None,
+        grouped: false,
+    }
+}
 pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize) -> Value {
 
-    let mut trails = ordered_trails(entry);
-    let total = trails.len();
-    trails.retain(|t| !t.current.aged_out(now));
+    let (mut trails, aged): (Vec<_>, Vec<_>) = ordered_trails(entry).into_iter().partition(|t| !t.current.aged_out(now));
+    let total = trails.len() + aged.len();
+    // (Read longer ago than its whole window: it started over since, whatever its reset said.)
+    let unread: Vec<Line> = if row["ended"] == true { vec![] } else { aged.iter().map(|t| started_over(&t.current)).collect() };
     let newest = trails
         .iter()
         .filter(|t| !t.current.expired(now))
@@ -806,23 +821,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 .filter(|until| *until > now);
             let stale = fresh_until.is_none();
             if w.expired(now) {
-                lines.push(Line {
-                    window: w.id.clone(),
-                    title,
-                    left: 1.,
-                    tone: Tone::Unknown,
-                    stale: true,
-                    fresh_until: None,
-                    age: None,
-                    words: vec![Word::text(
-                        "Started over, not read since",
-                        Some(WordTone::Muted),
-                    )],
-                    resets: None,
-                    lead: None,
-                    span: None,
-                    grouped: false,
-                });
+                lines.push(started_over(w));
                 continue;
             }
             let left = (1. - w.used).clamp(0., 1.);
@@ -900,7 +899,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 age: (w.read > 0 && w.read <= now)
                     .then(|| Word::time(" old", w.read, "age", None, false)),
                 words,
-                resets: w.resets_at.map(|at| resets_word(at, now)),
+                resets: w.resets_at.map(resets_word),
                 lead: None,
                 span: None,
                 grouped: false,
@@ -978,7 +977,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             false,
         )]
     });
-    let updated = (newest > 0 && all_current).then(|| updated_words(newest));
+    let updated = (newest > 0).then(|| updated_words(newest));
     let base = base_title(row);
     let (title, name) = if entry.account.account.is_some() {
         let title = row["title"].as_str().map(str::to_owned).unwrap_or_else(|| entry.display_name(now));
@@ -1016,7 +1015,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 )
                 .map(|s| s.words)
             })
-    } else if !lines.is_empty() {
+    } else if !lines.is_empty() || !unread.is_empty() {
         None
     } else if entry.facts.checked.is_none() {
         Some("Fills in once a session runs on this account".into())
@@ -1042,6 +1041,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         left,
         freshness: freshness(&lines, total, now),
         lines,
+        unread,
         note,
         stale: as_of.is_some(),
         as_of,
