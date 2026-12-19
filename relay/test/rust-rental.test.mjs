@@ -14,6 +14,8 @@ import { boxBinary, boxCommand, isolatedEnv, privateHome, request, scratch, star
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
+import { digest, encode, envelope, keypair, target } from '../../protocol/conformance/install-media.mjs';
+import { boxPack, releases } from '../../protocol/conformance/installed-app.mjs';
 import { SetupLeases } from '../src/leases.ts';
 import { Custody, wakeClient } from '../src/custody.ts';
 import { createRelay } from '../src/relay.ts';
@@ -62,7 +64,10 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   const subscription=await pay(hold.json.checkoutUrl);
   await until(async()=>{await minuteJob();return boat().machines.size===1;},'main bound paid rental to setup',30000,100);
   const machine=[...boat().machines.values()][0];
-  const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000'});
+  const feed=await releases(t);
+  const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000',
+    KUVO_TEST_RELEASES:feed.url,KUVO_TEST_RELEASE_KEY:keypair().key});
+  write(path.join(guest.home,'bin/box-version'),'0.8.0-beta.67\n');
   const installer=boxCommand(binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
   installer.child.stdin.end();
   const joined=await installer.exited; assert.equal(joined.code,0,installer.log());
@@ -73,6 +78,8 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   const key=member.you.key;
   const terminal=await guestAsk('POST','api/pty',{cwd:guest.home,command:'/bin/sh',args:['-c','sleep 60']});
   assert.equal(terminal.status,200,terminal.text);
+  const checks=()=>feed.times('/download/beta/boxes.json');
+  await until(checks,'rental checks its installed release channel on startup',10000,100);
   await until(async()=> (await ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===key&&row.sandbox?.state==='ready'), 'main confirmed rental membership',30000,100);
   await until(async()=> (await ask('GET',`kuvo/sessions/${session}/submissions?scope=1`)).json?.currentOwner===key,'main learned guest session',30000,100);
   await new Promise(resolve=>setTimeout(resolve,12000));
@@ -82,7 +89,9 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   assert.equal((await guestAsk('POST','api/pty',{})).status,503,'the fenced guest cannot start a terminal before its snapshot stop');
   // The stand-in changes provider state; stop the actual test process to model a cold resume.
   await guestBox.stop();await minuteJob();
+  const asleep=checks();
   await until(async()=> (await ask('GET','kuvo/computers')).json?.computers?.some(row=>row.key===key&&row.reach==='away'),'guest away',30000,100);
+  assert.equal(machine.state,'archived','a feed check is not a reason to wake');
   const view=await ask('GET',`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`);
   assert.equal(view.status,200,view.text);
   assert.equal(view.json.away?.wake,'starting',view.text);
@@ -97,6 +106,7 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   await custody.wakePending();await minuteJob();assert.equal(machine.state,'ready');
   await mainBox.stop(); // no live sender or account owner while the guest accepts the sends
   guestBox=guest.start();guestRecord=await guestBox.ready();
+  await until(()=>checks()>asleep,'rental checks again as soon as it wakes',10000,100);
   const heard=()=>guest.agents.prompts().filter(text=>text.includes('held rental send')).map(text=>text.match(/(First|Second) held rental send/)[0]);
   await until(()=>heard().length>=2,'both custody sends reached the real agent',30000,100);
   assert.deepEqual(heard(),['First held rental send','Second held rental send']);
@@ -366,6 +376,48 @@ async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}) {
     return {root,relayRoot,leases,custody,skew,main,guest,machine,setup:setup.setup,mainKey:setup.you.key,key,row,cleanup,grant:granted.json.id,relayBytes:()=>relayService.takeCapacity()};
   } catch(error) { await cleanup(); throw error; }
 }
+
+// Drive the real updater through selection. The scratch installation uses the native
+// selector so the harness retains ownership of its resident during the trial.
+test('a rented computer prepares signed releases during a turn and selects the newest between turns', {timeout:240000}, async t => {
+  const feed=await releases(t), key=keypair();
+  const initial='versions/0.8.0-beta.67-123456789abc/bin', session='ses_rental_update';
+  const pair=await grantedPair('rental-update',{
+    KUVO_TEST_RELEASES:feed.url,KUVO_TEST_RELEASE_KEY:key.key,
+  },undefined,guest=>{
+    write(path.join(guest.home,'active-release'),initial);
+    guest.agents.seed(session,{directory:guest.home});
+  });
+  const {guest}=pair;
+  try {
+    const run=path.join(guest.home,'run');
+    const selected=()=>fs.readFileSync(path.join(guest.home,'active-release'),'utf8').trim();
+    const offer=async version=>{
+      const archive=boxPack(version).bytes;
+      const pack={url:`${feed.url}/${version}.tar.gz`,sha256:digest(archive)};
+      feed.files.set(`/${version}.tar.gz`,archive);
+      feed.files.set('/download/beta/boxes.json',encode(envelope({
+        kuvo:'box/1',version,engine:'2.2.6',launch:'rust',spreads:true,
+        switchAt:new Date(0).toISOString(),pack,packs:{[target]:pack},
+      },key)));
+      write(path.join(run,'keeper-check-now'),'');
+      await until(()=>{
+        try { return JSON.parse(fs.readFileSync(path.join(run,'fleet-ready.json'))).sha256===pack.sha256; }
+        catch { return false; }
+      },`rental stages ${version} during the turn`,90000,100);
+      return `versions/${version}-${pack.sha256.slice(0,12)}/bin`;
+    };
+    await guest.agents.holdTurn(session);
+    await offer('0.8.0-beta.68');
+    // Seeing the second preparation proves the keeper finished the first round.
+    const newest=await offer('0.8.0-beta.69');
+    assert.equal(selected(),initial);
+    await guest.agents.finishTurn(session);
+    write(path.join(run,'keeper-check-now'),'');
+    await until(()=>selected()===newest,'the newest signed release starts its trial after the turn',45000,100);
+    assert.equal(fs.readFileSync(path.join(run,'previous'),'utf8').trim(),initial);
+  } finally { await pair.cleanup(); }
+});
 
 // Its role in the setup, or none while it isn't running.
 const role=async box=>{try{return box.running()?(await box.ask('GET','kuvo/setup')).json?.you?.role:undefined;}catch{return undefined;}};

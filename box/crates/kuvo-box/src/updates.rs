@@ -51,20 +51,26 @@ pub struct Worker {
 /// The rental lease can check whether the independent keeper is doing work
 /// and prompt it to check after the guest wakes. Neither operation authorizes
 /// a release; the keeper still follows only the signed schedule.
-#[derive(Clone)]
 pub(crate) struct RentalWake {
     home: Home,
+    standby: Option<kuvo_store::rental::Standby>,
 }
 
 impl RentalWake {
-    pub(crate) async fn woke(&self) {
+    pub(crate) fn woke(&mut self) {
+        self.standby = None;
         if let Err(error) = updater::request_check(&self.home) {
             eprintln!("Requesting a release check after wake: {error}");
         }
     }
 
-    pub(crate) fn busy(&self) -> bool {
-        updater::busy(&self.home) || self.home.run().join("previous").exists()
+    pub(crate) fn home(&self) -> Home {
+        self.home.clone()
+    }
+
+    pub(crate) fn can_sleep(&mut self, overdue: Duration) -> bool {
+        self.standby = kuvo_store::rental::standby(self.home.root(), overdue);
+        self.standby.is_some()
     }
 }
 
@@ -72,6 +78,7 @@ impl Worker {
     pub(crate) fn rental_wake(&self) -> RentalWake {
         RentalWake {
             home: self.home.clone(),
+            standby: None,
         }
     }
 
@@ -171,18 +178,10 @@ pub fn sweep_backups(home: Home, _own_mac: bool) -> JoinHandle<()> {
     })
 }
 
-/// Whether this computer updates itself. A rented computer doesn't (for now): it's made again
-/// from its template's release, and its own updater would keep it from sleeping.
-fn updates_itself(home: &Home) -> bool {
-    !kuvo_setup::leaving::rented(home.root())
-}
-
-/// A rental still has a signed installation, even though it runs no feed worker.
-/// Announce only the confirmed pack, just as on a computer that updates itself.
-fn rental_installation(home: &Home, profile: &Path) -> Option<UpdateFacts> {
-    let (keys, _) = update_config(home, profile)?;
+/// Announce the confirmed signed build before the rental's first worker round.
+fn rental_installation(home: &Home, keys: &[String]) -> Option<UpdateFacts> {
     let working = fleet::installed(home).ok()?.1?;
-    let signed = Candidate::verify(fleet::installed_envelope(home, &working)?, &keys).ok()?;
+    let signed = Candidate::verify(fleet::installed_envelope(home, &working)?, keys).ok()?;
     let pack = signed.local().ok()?;
     (pack.target().ok()? == working).then_some(UpdateFacts {
         kuvo: Some(pack.version),
@@ -199,16 +198,15 @@ pub async fn start(
     setup: SetupHandle,
     _engine: kuvo_engine::Engine,
 ) -> Option<Worker> {
-    if !updates_itself(&home) {
-        if let Some(facts) = rental_installation(&home, profile) {
+    let (key, scratch) = update_config(&home, profile)?;
+    if kuvo_os::rental::rented(home.root()) {
+        if let Some(facts) = rental_installation(&home, &key) {
             peers.announce_update(Arc::new(UpdatePublication {
                 facts,
                 ..UpdatePublication::default()
             })).await;
         }
-        return None;
     }
-    let (key, scratch) = update_config(&home, profile)?;
     let (checks, mut requests) = mpsc::channel(8);
     let compat_updater = start_compat_updater(&home, scratch);
     let replaces = tokio::spawn(kuvo_keeper::own::replace_the_old(home.clone()));
@@ -682,7 +680,11 @@ impl StatusPublisher {
         let running = working
             .as_ref()
             .and_then(|working| fleet::installed_envelope(&self.home, working))
-            .and_then(|body| Candidate::verify(body, &self.key).ok());
+            .and_then(|body| Candidate::verify(body, &self.key).ok())
+            .filter(|signed| {
+                !kuvo_os::rental::rented(self.home.root())
+                    || signed.local().ok().and_then(|pack| pack.target().ok()).as_ref() == working.as_ref()
+            });
         let candidate = updater::feed_candidate(&self.home, &self.key)
             .filter(|candidate| candidate.newer_than(version.as_deref()));
         self.released_machines
@@ -886,16 +888,6 @@ impl StatusPublisher {
 #[cfg(test)]
 mod feed_tests {
     use super::*;
-
-    #[test]
-    fn a_rented_computer_runs_no_updater() {
-        let folder = tempfile::tempdir().unwrap();
-        let home = Home::new(folder.path().to_owned()).unwrap();
-        assert!(updates_itself(&home));
-        std::fs::create_dir_all(folder.path().join("run")).unwrap();
-        std::fs::write(folder.path().join("run/rental-broker.json"), b"{}").unwrap();
-        assert!(!updates_itself(&home), "no updater on a rental: it would keep it from sleeping");
-    }
 
     #[test]
     fn a_computer_behind_the_newest_version_its_setup_knows_is_told_why_it_cant_update() {

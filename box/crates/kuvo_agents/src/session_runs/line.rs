@@ -304,7 +304,7 @@ fn missing(session: &str) -> io::Error {
 impl Service {
     pub(super) async fn line_request(&self, state: &mut State, request: Request) {
         let _rental = if matches!(&request, Request::Prompt { .. } | Request::SetDelivery { .. } | Request::Compact { .. } | Request::OwnTurn { .. }) {
-            match kuvo_os::rental::enter() {
+            match self.admit_turn() {
                 Ok(permit) => permit,
                 Err(_) => {
                     forget_relay(state, &request);
@@ -2667,7 +2667,7 @@ impl Service {
     /// more starts until you say. `ended`: whether the turn that just ended
     /// went through.
     pub(super) async fn advance(&self, state: &mut State, session: &str, ended: Option<bool>) {
-        let Ok(_rental) = kuvo_os::rental::enter() else { return; };
+        let Ok(_rental) = self.admit_turn() else { return; };
         let closing = state.closing;
         let conversation = state.conversation(session);
         if conversation.retired || closing || conversation.stopped_ahead {

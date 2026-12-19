@@ -281,6 +281,21 @@ fn legacy_resident(home: &Home, name: &str) -> io::Result<Option<Record>> {
     }))
 }
 
+/// A compatibility updater can be a child of the resident or, after a switch,
+/// reparented to init. Verify the lock, process start and executable just as
+/// for recovery before excluding its tree from the rental's process census.
+pub fn rental_updater(home: &Home) -> Option<u32> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let owner = legacy_keeper(home, UPDATER, "keeper-updater-owner").ok()??;
+    let line = owner.identity.command_line().ok()??;
+    match line.args() {
+        [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue") => Some(owner.identity.pid),
+        _ => None,
+    }
+}
+
 // A pre-lease keeper was recorded with its start identity, but didn't
 // update a heartbeat. Only a due signed release permits observing it for
 // takeover. Require the executable to belong to this installation.

@@ -26,6 +26,11 @@ install)
 	if [ ! -e "$K/folder-version.json" ]; then
 		env -u KUVO_HOME -u KUVO_RENTAL_ID -u KUVO_RENTAL_CLAIM -u KUVO_RENTAL_BROKER -u KUVO_RENTAL_CGROUP_CONFINED \
 			"$media/kuvo-install-bin" install-linux hold "$media" .kuvo-code
+	elif [ -s "$K/run/rental-broker.json" ] && [ ! -e "$K/run/rental-boot-key" ] && [ -x "$K/rescue/kuvo-box" ]; then
+		# Join removes its key only after saving enrollment. Let the keeper
+		# rescue even a broken release on wake. The resident still verifies
+		# its identity and paid lease with the broker before admitting work.
+		exit 0
 	fi
 	exec "$K/bin/kuvo-box" install --rental-join
 	;;

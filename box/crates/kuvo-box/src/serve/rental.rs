@@ -304,13 +304,13 @@ pub(super) fn start(
     runs: Option<kuvo_agents::session_runs::SessionRuns>,
     terminals: kuvo_services::terminals::Terminals,
     resident_peers: std::sync::Arc<kuvo_peers::setup_lists::ResidentPeers>,
-    updates: Option<crate::updates::RentalWake>,
+    mut updates: Option<crate::updates::RentalWake>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let Runtime { guest, mut state, gate } = runtime;
         let peers = resident_peers.reader();
+        if let Some(updates) = &mut updates { updates.woke(); }
         resident_peers.refresh_after_wake().await;
-        if let Some(updates) = &updates { updates.woke().await; }
         // Only a debug process fixture can shorten the clock or supply a non-Linux process
         // census. Real guests always require their private service cgroup, and wait the idle
         // time their broker gives (an hour where it says none).
@@ -380,7 +380,6 @@ pub(super) fn start(
                 || ends_at.is_some_and(|at| at <= (wakes::now() as u64 + HAND_BACK_BEFORE.as_secs()) * 1000);
             let near = deadline.is_some_and(|at| at <= (wakes::now() as u64 + 120) * 1000);
             let busy = near || terminals.has_live() || !engine.running_sessions().is_empty()
-                || updates.as_ref().is_some_and(crate::updates::RentalWake::busy)
                 || engine.rental_delivery_pending().await || match &runs {
                     Some(runs) => tokio::time::timeout(Duration::from_secs(3), runs.rental_busy()).await.map_or(true, |v| v.unwrap_or(true)),
                     None => true,
@@ -394,11 +393,22 @@ pub(super) fn start(
             // over: a sandbox asleep that last said it's main is kept past its plan.)
             let busy = busy || main && successor || said_main.is_some_and(|said| said != main);
             #[cfg(debug_assertions)]
-            let drained = if let Some(idle) = fixture_idle { gate.fixture_drain(busy, idle) } else if fixture_broker { gate.drain(busy) } else {
-                gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true))
+            let census = {
+                if let Some(idle) = fixture_idle { gate.set_idle(Some(idle)); }
+                fixture_idle.is_none() && !fixture_broker
             };
             #[cfg(not(debug_assertions))]
-            let drained = gate.drain(busy || tokio::task::spawn_blocking(kuvo_os::rental::service_has_other_processes).await.unwrap_or(true));
+            let census = true;
+            let busy = busy || census && {
+                let home = updates.as_ref().map(crate::updates::RentalWake::home);
+                tokio::task::spawn_blocking(move || {
+                    let updater = home.as_ref().and_then(kuvo_keeper::rental_updater);
+                    kuvo_os::rental::service_has_other_processes(updater)
+                }).await.unwrap_or(true)
+            };
+            let drained = gate.drain(busy, |overdue| {
+                updates.as_mut().is_none_or(|worker| worker.can_sleep(overdue))
+            });
             if gate.blocked() == Some(Blocked::Unpaid) && !revoked {
                 revoked = true;
                 terminals.stop_all();
@@ -420,12 +430,14 @@ pub(super) fn start(
             }
             let started = std::time::Instant::now();
             if let Some(answer) = guest.heartbeat(&mut state, deadline, accepted.clone(), drained, Some(gate.demand_generation()), main).await {
-                let sleeping = gate.blocked() == Some(Blocked::Sleeping);
+                // A drained guest whose lease lapsed reports Unpaid until the
+                // next grant. It must release the same standby locks on wake.
+                let was_blocked = gate.blocked().is_some();
                 if accepted.is_some() && accepted == state.setup && grant(&gate, &answer, started.elapsed()) {
                     revoked = false;
-                    if sleeping && gate.blocked().is_none() {
+                    if was_blocked && gate.blocked().is_none() {
+                        if let Some(updates) = &mut updates { updates.woke(); }
                         resident_peers.refresh_after_wake().await;
-                        if let Some(updates) = &updates { updates.woke().await; }
                     }
                 }
                 last = Some(started);

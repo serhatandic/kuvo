@@ -280,6 +280,8 @@ const MISSES: u32 = 3;
 
 #[derive(Clone)]
 struct Live {
+    // Retain the rental's shared lock across preparation, retries and the running turn.
+    _rental: Option<Arc<std::fs::File>>,
     turn: RunningTurn,
     id: String,
     directory: PathBuf,
@@ -2486,6 +2488,12 @@ impl Service {
         }
     }
 
+    /// Fence a switch while admitting a turn, before changing its queue.
+    fn admit_turn(&self) -> io::Result<Option<(kuvo_os::rental::Permit, std::fs::File)>> {
+        let permit = kuvo_os::rental::enter().map_err(|_| ErrorKind::WouldBlock)?;
+        permit.map(|permit| kuvo_store::rental::turn(&self.settings.home).map(|lock| (permit, lock))).transpose()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_start(
         &self,
@@ -2515,6 +2523,10 @@ impl Service {
         };
         let remembered = self.asks.remembered(&session);
         let service = self.clone();
+        // Take the turn's own lock before the admission permit can go out of scope.
+        let rental = kuvo_os::rental::wake_stamp()
+            .map(|_| kuvo_store::rental::turn(&self.settings.home).map(Arc::new))
+            .transpose();
         state.preparations.spawn(async move {
             let outcome = service
                 .begin(
@@ -2525,6 +2537,7 @@ impl Service {
                     note,
                     shown,
                     replay_from,
+                    rental,
                 )
                 .await;
             (session, outcome)
@@ -3101,7 +3114,9 @@ impl Service {
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
         replay_from: u64,
+        rental: io::Result<Option<Arc<std::fs::File>>>,
     ) -> io::Result<Live> {
+        let rental = rental?;
         let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::begin");
         let agent = if input.plan { "plan" } else { "build" };
         // (A retry an earlier resident left: its turn is under way in the conversation.)
@@ -3364,6 +3379,7 @@ impl Service {
             reopen,
         );
         Ok(Live {
+            _rental: rental,
             turn,
             id,
             directory,

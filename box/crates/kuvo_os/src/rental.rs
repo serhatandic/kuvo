@@ -97,23 +97,21 @@ impl Gate {
     /// A busy sample resets the whole continuous idle window, not just the current heartbeat.
     /// Admission and the barrier transition share a lock, so an admitted operation cannot start
     /// concurrently with a successful drain. Check asynchronous activity before calling this.
-    pub fn drain(&self, busy: bool) -> bool {
-        let idle = self.idle();
-        self.drain_at(busy, Instant::now(), idle)
-    }
-    #[cfg(debug_assertions)]
-    pub fn fixture_drain(&self, busy: bool, idle: Duration) -> bool {
-        self.drain_at(busy, Instant::now(), Some(idle))
+    pub fn drain(&self, busy: bool, ready: impl FnOnce(Duration) -> bool) -> bool {
+        self.drain_at(busy, Instant::now(), self.idle(), ready)
     }
 
-    fn drain_at(&self, busy: bool, now: Instant, idle: Option<Duration>) -> bool {
+    fn drain_at(&self, busy: bool, now: Instant, idle: Option<Duration>, ready: impl FnOnce(Duration) -> bool) -> bool {
         let mut state = self.0.lock().unwrap();
         if state.until <= now { return false; }
         if busy || state.active != 0 {
             state.last = now;
             return false;
         }
-        if idle.is_some_and(|idle| now.saturating_duration_since(state.last) >= idle) { state.drained = true; }
+        // The keeper can defer a drain without counting as user activity.
+        if !state.drained && let Some(overdue) = idle.and_then(|idle| now.saturating_duration_since(state.last).checked_sub(idle)) {
+            state.drained = ready(overdue);
+        }
         state.drained
     }
 }
@@ -133,7 +131,7 @@ pub fn wake_stamp() -> Option<WakeStamp> { RENTAL.get().map(|gate| gate.0.lock()
 /// repair, a release guard) are its own, not work. Idle agent holders eventually close through
 /// their existing timers.
 #[cfg(target_os = "linux")]
-pub fn service_has_other_processes() -> bool {
+pub fn service_has_other_processes(updater: Option<u32>) -> bool {
     // The template must first establish that all user workloads (including Docker and
     // detached systemd scopes) are contained by this cgroup. Without that guarantee a
     // private-looking subtree alone is insufficient evidence that stopping is safe.
@@ -159,7 +157,7 @@ pub fn service_has_other_processes() -> bool {
         if group.is_empty() || !group.split('/').all(|part| !part.is_empty() && part != "." && part != "..") { return None; }
         let mut pids = Vec::new();
         collect(&Path::new("/sys/fs/cgroup").join(group), &mut pids)?;
-        others_than_kuvo(std::process::id(), &pids, parent)
+        others_than_kuvo(std::process::id(), &pids, updater, parent)
     };
     read().unwrap_or(true)
 }
@@ -167,12 +165,14 @@ pub fn service_has_other_processes() -> bool {
 /// Whether any of `pids` (the service's processes) is someone's work rather than Kuvo's: not this
 /// resident (`own`), its keeper and the keeper's ancestors, nor anything the keeper started beside
 /// it. Anything this resident started (agents, terminals, their children) is work, and so is
-/// anything left behind under init. None where a parent can't be read.
+/// anything left behind under init, except the verified updater and its children.
+/// None where a parent can't be read.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn others_than_kuvo(own: u32, pids: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Option<bool> {
+fn others_than_kuvo(own: u32, pids: &[u32], updater: Option<u32>, parent: impl Fn(u32) -> Option<u32>) -> Option<bool> {
     let mut keeper = std::collections::BTreeSet::new();
     let mut pid = parent(own)?;
     while pid > 1 && keeper.insert(pid) { pid = parent(pid)?; }
+    keeper.extend(updater);
     for &start in pids {
         if start == own || keeper.contains(&start) { continue; }
         // Up its parents: Kuvo's if it meets the keeper before this resident or init.
@@ -192,7 +192,7 @@ fn others_than_kuvo(own: u32, pids: &[u32], parent: impl Fn(u32) -> Option<u32>)
     Some(false)
 }
 #[cfg(not(target_os = "linux"))]
-pub fn service_has_other_processes() -> bool { true }
+pub fn service_has_other_processes(_updater: Option<u32>) -> bool { true }
 
 #[cfg(test)]
 mod tests {
@@ -209,13 +209,20 @@ mod tests {
         ]);
         let parent = |pid: u32| parents.get(&pid).copied();
         let keeper = [5, 10, 20, 11, 12, 13, 14];
-        assert_eq!(others_than_kuvo(20, &keeper, parent), Some(false), "the keeper's sleep, repair and guard leave it idle");
+        assert_eq!(others_than_kuvo(20, &keeper, None, parent), Some(false), "the keeper's sleep, repair and guard leave it idle");
+        // The updater was started by the resident, then left behind across a switch.
+        for up in [1, 20] {
+            let family = |pid| match pid { 40 => Some(up), 41 => Some(40), _ => parent(pid) };
+            assert_eq!(others_than_kuvo(20, &[40, 41], Some(40), family), Some(false));
+            assert_eq!(others_than_kuvo(20, &[40, 41], None, family), Some(true));
+            assert_eq!(others_than_kuvo(20, &[40, 41, 30], Some(40), family), Some(true));
+        }
         for work in [21, 22, 30] {
             let mut all = keeper.to_vec();
             all.push(work);
-            assert_eq!(others_than_kuvo(20, &all, parent), Some(true), "{work} is work");
+            assert_eq!(others_than_kuvo(20, &all, None, parent), Some(true), "{work} is work");
         }
-        assert_eq!(others_than_kuvo(20, &[11, 99], parent), None, "a parent not read is not evidence of idle");
+        assert_eq!(others_than_kuvo(20, &[11, 99], None, parent), None, "a parent not read is not evidence of idle");
     }
     #[test]
     fn continuous_idle_and_admission_share_the_fence() {
@@ -226,11 +233,12 @@ mod tests {
         let now = Instant::now();
         // (An idle time well inside the lease: the fence, not the lease, is what's tested.)
         let idle = Duration::from_secs(15 * 60);
-        assert!(!gate.drain_at(false, now + idle, Some(idle)));
+        assert!(!gate.drain_at(false, now + idle, Some(idle), |_| true));
         drop(lease);
-        assert!(!gate.drain_at(true, now + idle, Some(idle)));
-        assert!(!gate.drain_at(false, now + idle * 2 - Duration::from_secs(1), Some(idle)));
-        assert!(gate.drain_at(false, now + idle * 2, Some(idle)));
+        assert!(!gate.drain_at(true, now + idle, Some(idle), |_| true));
+        assert!(!gate.drain_at(false, now + idle * 2 - Duration::from_secs(1), Some(idle), |_| true));
+        assert!(!gate.drain_at(false, now + idle * 2, Some(idle), |_| false));
+        assert!(gate.drain_at(false, now + idle * 2 + Duration::from_secs(1), Some(idle), |overdue| overdue == Duration::from_secs(1)));
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
         gate.authorize(MAX_LEASE, 1);
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
@@ -249,12 +257,12 @@ mod tests {
         let minute = Duration::from_secs(60);
         gate.set_idle(Some(minute));
         let now = Instant::now();
-        assert!(!gate.drain_at(false, now + minute - Duration::from_secs(1), gate.idle()));
+        assert!(!gate.drain_at(false, now + minute - Duration::from_secs(1), gate.idle(), |_| true));
         gate.set_idle(None);
-        assert!(!gate.drain_at(false, now + MAX_LEASE - minute, gate.idle()), "never drains");
+        assert!(!gate.drain_at(false, now + MAX_LEASE - minute, gate.idle(), |_| true), "never drains");
         assert_eq!(gate.blocked(), None);
         gate.set_idle(Some(minute));
-        assert!(gate.drain_at(false, now + minute, gate.idle()));
+        assert!(gate.drain_at(false, now + minute, gate.idle(), |_| true));
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
     }
 }
