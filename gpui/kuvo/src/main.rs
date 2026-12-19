@@ -196,6 +196,8 @@ fn main() {
             focus: front,
             // GPUI owns the custom title bar's hit testing, including double clicks on controls.
             app_owns_titlebar_drag: true,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui::WindowDecorations::Client),
             window_bounds: Some(placed.unwrap_or(WindowBounds::Windowed(bounds))),
             titlebar: Some(TitlebarOptions { title: Some("Kuvo".into()), appears_transparent: true, traffic_light_position: Some(point(px(16.), px(16.))) }),
             window_min_size: Some(size(px(720.), px(480.))),
@@ -206,6 +208,8 @@ fn main() {
             cx.open_window(options, |window, cx| {
                 Theme::init(kuvo::yours::appearance(Appearance::of(window), cx), cx);
                 kuvo::yours::follow_system(window);
+                #[cfg(target_os = "linux")]
+                window.observe_button_layout_changed(|window, _| window.refresh()).detach();
                 cx.new(|cx| Home::new(boxes, first, true, window, cx))
             })
             .map(|window| {
@@ -223,6 +227,8 @@ fn main() {
             cx.open_window(options, |window, cx| {
                 Theme::init(kuvo::yours::appearance(Appearance::of(window), cx), cx);
                 kuvo::yours::follow_system(window);
+                #[cfg(target_os = "linux")]
+                window.observe_button_layout_changed(|window, _| window.refresh()).detach();
                 cx.new(|cx| Launch::new(opens, true, window, cx))
             })
             .map(|_| ())

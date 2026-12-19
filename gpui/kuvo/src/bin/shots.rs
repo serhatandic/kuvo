@@ -578,7 +578,36 @@ fn edit_sent_conversation(stand_in: &StandIn, after: bool) {
     stand_in.add_message("ses_dark", idle("msg_d6i", t + 20. * 60_000. + 31_000.));
 }
 
+const fn chrome_screen(slug: &'static str, width: f32) -> Screen {
+    Screen { slug, width, height: 600., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None }
+}
+
+// Supply only the desktop's inputs. The workspace lays out and draws the actual controls.
+fn chrome_frame(slug: &str) -> Option<kuvo::chrome::Frame> {
+    use gpui::{WindowButton::*, WindowButtonLayout};
+    use kuvo::chrome::Frame;
+    Some(match slug {
+        "chrome-restored" | "chrome-narrow" | "chrome-menu" => Frame::Windows { maximized: false },
+        "chrome-maximized" => Frame::Windows { maximized: true },
+        "chrome-gnome" => Frame::Linux {
+            layout: WindowButtonLayout { left: [None; 3], right: [Some(Close), None, None] },
+            maximized: false,
+        },
+        "chrome-kde" => Frame::Linux {
+            layout: WindowButtonLayout { left: [Some(Close), Some(Minimize), Some(Maximize)], right: [None; 3] },
+            maximized: false,
+        },
+        _ => return None,
+    })
+}
+
 const SCREENS: &[Screen] = &[
+    chrome_screen("chrome-restored", 1200.),
+    chrome_screen("chrome-maximized", 1200.),
+    chrome_screen("chrome-menu", 1200.),
+    chrome_screen("chrome-narrow", 720.),
+    chrome_screen("chrome-gnome", 1200.),
+    chrome_screen("chrome-kde", 1200.),
     // Edit on one of your sent messages (#5273): the pointer on Edit under yours, the message in
     // its editing card, and the conversation going on once it was sent.
     Screen { slug: "edit-sent-hover", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -5649,6 +5678,9 @@ fn main() -> anyhow::Result<()> {
         // what's yours more (never asked here: nothing is pressed).
         cx.set_global(kuvo::confirm_you::ConfirmYou(std::sync::Arc::new(|_: &str| false)));
         bind_keys(cx);
+        if only.iter().any(|slug| chrome_frame(slug).is_some()) {
+            kuvo::app_menu::init(cx);
+        }
     });
     // Each screen in light and dark, or, with SHOTS_THEMES (`paper,dusk`), in each theme named
     // (`screens-<screen>-<theme>.png`).
@@ -5660,6 +5692,9 @@ fn main() -> anyhow::Result<()> {
         for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             cx.update(|cx| updater(screen.slug, cx));
+            if let Some(frame) = chrome_frame(screen.slug) {
+                cx.update(|cx| cx.set_global(frame));
+            }
             // The text size: the default, but where a screen's name says (kept only while the
             // shots run).
             let text_size = if screen.slug.ends_with("-small") {
@@ -7820,7 +7855,26 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 println!("{}: a frame in {:?}", screen.slug, started.elapsed());
             }
+            if screen.slug == "chrome-menu" || screen.slug == "chrome-maximized" {
+                cx.update_window(any, |_, window, cx| {
+                    if screen.slug == "chrome-menu" {
+                        window.dispatch_keystroke(gpui::Keystroke::parse("f10").unwrap(), cx);
+                    } else {
+                        mouse(window, cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: gpui::point(px(screen.width) - kuvo_ui::theme::caption::WIDTH * 1.5, px(kuvo::title_bar::HEIGHT / 2.)),
+                            pressed_button: None, modifiers: Default::default(),
+                        }));
+                    }
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             let image = cx.capture_screenshot(any)?;
+            if chrome_frame(screen.slug).is_some() {
+                cx.update(|cx| { cx.remove_global::<kuvo::chrome::Frame>(); });
+            }
             let name = format!("screens-{}-{}.png", screen.slug, theme.unwrap_or(appearance.slug()));
             image.save(out.join(&name))?;
             // (A tab's answer held back for its picture goes now.)

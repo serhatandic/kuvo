@@ -337,6 +337,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowChief, window, cx| this.show_chief(window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
             .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_in_computers("this", window, cx)))
+            .when(!matches!(crate::chrome::Frame::current(window, cx), crate::chrome::Frame::Mac), |d| {
+                d.on_action(cx.listener(|this, _: &crate::CheckForUpdates, window, cx| {
+                    // The installed updater reports progress on this page.
+                    if let Some(updates) = crate::updates::Updates::get(cx) {
+                        updates.update(cx, |updates, cx| updates.check(cx));
+                        this.show_setting("yours/updates", window, cx);
+                    }
+                }))
+            })
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
@@ -401,7 +410,7 @@ impl Render for Workspace {
             .bg(c.background)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
-            .child(title_bar::render(self, width.map(|width| rail::WIDTH + CARD_EDGE + width), compact, window.viewport_size(), cx))
+            .child(title_bar::render(self, width.map(|width| rail::WIDTH + CARD_EDGE + width), compact, window, cx))
             .child(
                 div().flex_1().min_h_0().flex().child(rail::render(self, cx)).child(
                     // The area's sidebar and its main view share one raised panel, its corner

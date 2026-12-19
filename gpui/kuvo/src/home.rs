@@ -885,7 +885,7 @@ impl Render for Home {
             let this = cx.entity().downgrade();
             crate::restart::question(focus, words, move |go, window: &mut Window, cx: &mut App| drop(this.update(cx, |home, cx| home.restart_answered(go, window, cx))), cx)
         });
-        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(asks).children(note).into_any_element()
+        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(asks).children(note).children(kuvo_ui::caption::resize_edges(window)).into_any_element()
     }
 }
 

@@ -4,7 +4,7 @@ use gpui::{
 };
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
-    menu::{ContextMenuArea, HoverCard, Menu, MenuEntry, PopoverMenu, PopoverMenuHandle, hover_card_frame, tooltip_frame},
+    menu::{ContextMenuArea, HoverCard, Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle, hover_card_frame, tooltip_frame},
     row::NavRow,
     small::Avatar,
     theme::space,
@@ -34,7 +34,10 @@ pub fn session_menu(cx: &mut App) -> Entity<Menu> {
             .entry(MenuEntry::new("Rename").icon(IconName::Compose).shortcut("⌘R"))
             .entry(MenuEntry::new("Pin to top").icon(IconName::Pin))
             .entry(MenuEntry::new("Open in new window").icon(IconName::External))
-            .entry(MenuEntry::new("Copy link").icon(IconName::Link).shortcut("⇧⌘C"))
+            .entry(MenuEntry::new("Copy").icon(IconName::Link).submenu(vec![
+                MenuItem::Entry(MenuEntry::new("Copy link").shortcut("⇧⌘C")),
+                MenuItem::Entry(MenuEntry::new("Copy title")),
+            ]))
             .separator()
             .entry(MenuEntry::new("Delete session").icon(IconName::Trash).shortcut("⌘⌫").destructive())
     })

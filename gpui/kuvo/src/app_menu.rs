@@ -146,16 +146,49 @@ pub fn menus_for(updates: bool, library: bool) -> Vec<Menu> {
     ]
 }
 
-/// The app menu where there's no menu bar (Windows: behind a button in the title bar,
-/// `crate::chrome`): the Mac's app menu's items that are the app's own, in its order, each with
-/// its action, a separator as none. Check for Updates… where the app updates itself.
-pub fn title_bar_items(cx: &App) -> Vec<Option<(&'static str, Box<dyn gpui::Action>)>> {
-    let updates = cx.try_global::<Shown>().is_some_and(|shown| shown.updates);
-    let mut items: Vec<Option<(&'static str, Box<dyn gpui::Action>)>> = vec![Some(("Settings…", Box::new(ShowSettings))), Some(("Accounts…", Box::new(ShowAccounts)))];
-    if updates {
-        items.push(Some(("Check for Updates…", Box::new(CheckForUpdates))));
+/// The compact menu reuses File, Edit and View so shortcuts and the available
+/// destinations follow the same actions as the system menu bar.
+pub fn title_bar_items(window: &Window, cx: &App) -> Vec<MenuItem> {
+    let library = cx.try_global::<Shown>().is_some_and(|shown| shown.library);
+    let mut items = Vec::new();
+    for menu in menus_for(false, library) {
+        match menu.name.as_ref() {
+            "File" => {
+                items.extend(menu.items);
+                items.push(MenuItem::separator());
+            }
+            "Edit" | "View" => items.push(MenuItem::submenu(menu)),
+            _ => {}
+        }
     }
-    items.extend([None, Some(("Kuvo Help", Box::new(OpenHelp) as Box<dyn gpui::Action>)), None, Some(("Quit Kuvo", Box::new(Quit)))]);
+    let controls = window.window_controls();
+    let mut window_items = Vec::new();
+    if controls.minimize && window.is_minimizable() {
+        window_items.push(MenuItem::action("Minimize", Minimize));
+    }
+    if controls.maximize && window.is_resizable() {
+        window_items.push(MenuItem::action(if window.is_maximized() { "Restore" } else { "Maximize" }, Zoom));
+    }
+    if !window_items.is_empty() {
+        items.push(MenuItem::submenu(Menu::new("Window").items(window_items)));
+    }
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::action("Settings…", ShowSettings),
+        MenuItem::action("Accounts…", ShowAccounts),
+    ]);
+    if let Some(updates) = crate::updates::Updates::get(cx) {
+        let facts = updates.read(cx).facts();
+        if facts.updates() {
+            items.push(MenuItem::action("Check for Updates…", CheckForUpdates).disabled(!facts.can_check || facts.busy));
+        }
+    }
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::action("Kuvo Help", OpenHelp),
+        MenuItem::separator(),
+        MenuItem::action("Quit Kuvo", Quit),
+    ]);
     items
 }
 

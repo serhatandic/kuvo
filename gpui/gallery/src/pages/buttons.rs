@@ -13,6 +13,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         vec![
             section("Every style in every state", states(cx), cx),
             section("Sizes, icons and shortcuts", sizes(cx), cx),
+            section("Window controls", window_controls(cx), cx),
             section("Icon-only", icon_only(cx), cx),
             section("On a row: a choice that opens (its mark, words and detail), held, a dot that wants you, words only; a face", row_chips(cx), cx),
             section("Over a picture, on the viewer’s chrome (dark in every theme)", over_picture(cx), cx),
@@ -269,4 +270,15 @@ fn dialog(cx: &App) -> impl IntoElement {
                     .child(Button::new("d-stop", "Stop session").primary().shortcut("↩")),
             ),
     )
+}
+
+fn window_controls(cx: &App) -> impl IntoElement {
+    use gpui::WindowButton::*;
+    use kuvo_ui::caption;
+    div().flex().items_center().gap(space::S4)
+        .child(caption::menu_button(false, cx))
+        .child(caption::windows(px(44.), false, cx))
+        .child(caption::windows(px(44.), true, cx))
+        .children(caption::linux(&[Close], false, cx))
+        .children(caption::linux(&[Close, Minimize, Maximize], false, cx))
 }
