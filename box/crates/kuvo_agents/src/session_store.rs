@@ -897,25 +897,38 @@ impl SessionStore {
     }
 
     pub async fn write_messages(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
+        self.write_messages_waiting(id, rows, WRITE_BUSY).await
+    }
+
+    /// `write_messages`, waiting at most `busy` for a database another holds: refused then as
+    /// held (`database_held`).
+    pub(crate) async fn write_messages_waiting(
+        &self,
+        id: &str,
+        rows: Vec<Value>,
+        busy: Duration,
+    ) -> io::Result<bool> {
         self.prepare(id).await;
-        self.write_rows(id, rows).await
+        self.write_rows_with_checkpoint(id, rows, None, busy).await
     }
 
     /// Intermediate rows have the same FULL-synchronous commit, but the next
     /// write can share their WAL checkpoint rather than rewriting the main file.
+    /// It waits at most `busy` for a database another holds, as `write_messages_waiting`.
     pub(crate) async fn write_turn_progress(
         &self,
         id: &str,
         rows: Vec<Value>,
         batch: &sqlite::WalBatch,
+        busy: Duration,
     ) -> io::Result<bool> {
         self.prepare(id).await;
-        self.write_rows_with_checkpoint(id, rows, Some(batch.clone())).await
+        self.write_rows_with_checkpoint(id, rows, Some(batch.clone()), busy).await
     }
 
     /// `write_messages`, as a repair writes them: without repairing first.
     pub(crate) async fn write_rows(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
-        self.write_rows_with_checkpoint(id, rows, None).await
+        self.write_rows_with_checkpoint(id, rows, None, WRITE_BUSY).await
     }
 
     async fn write_rows_with_checkpoint(
@@ -923,6 +936,7 @@ impl SessionStore {
         id: &str,
         mut rows: Vec<Value>,
         progress: Option<sqlite::WalBatch>,
+        busy: Duration,
     ) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
@@ -945,11 +959,12 @@ impl SessionStore {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
             }
-            write_messages_retaining(
+            write_messages_waiting(
                 folder,
                 rows,
                 attachments.as_deref().map(|path| (path, session.as_str())),
                 progress.as_ref(),
+                busy,
             )
         })
         .await?;
@@ -1865,16 +1880,20 @@ pub(crate) fn database_held(error: &io::Error) -> bool {
 
 /// The transcript database, for writing.
 fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
-    open_transcript_for_write(file, None)
+    open_transcript_for_write(file, None, WRITE_BUSY)
 }
+
+/// How long a write to a transcript waits for a database another holds, unless its writer says.
+const WRITE_BUSY: Duration = Duration::from_secs(1);
 
 fn open_transcript_for_write(
     file: &Path,
     progress: Option<&sqlite::WalBatch>,
+    busy: Duration,
 ) -> io::Result<rusqlite::Connection> {
     let mut db = sqlite::open_wal_in_batch(
         file,
-        Duration::from_secs(1),
+        busy,
         "Coding-agent transcript",
         &[|db| {
             db.execute_batch(
@@ -2004,6 +2023,16 @@ fn write_messages_retaining(
     pictures: Option<(&Path, &str)>,
     progress: Option<&sqlite::WalBatch>,
 ) -> io::Result<()> {
+    write_messages_waiting(folder, rows, pictures, progress, WRITE_BUSY)
+}
+
+fn write_messages_waiting(
+    folder: &Path,
+    rows: Vec<Value>,
+    pictures: Option<(&Path, &str)>,
+    progress: Option<&sqlite::WalBatch>,
+    busy: Duration,
+) -> io::Result<()> {
     let mut references = None;
     let settled = rows.iter().rev().find(|row| row["type"] == "idle")
         .and_then(|row| row["id"].as_str()).map(str::to_owned);
@@ -2020,7 +2049,7 @@ fn write_messages_retaining(
         .as_ref()
         .map_or_else(|| destination.clone(), |dir| dir.path().join(TRANSCRIPT));
     let progress = progress.filter(|_| staging.is_none());
-    let mut db = open_transcript_for_write(&file, progress)?;
+    let mut db = open_transcript_for_write(&file, progress, busy)?;
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(io::Error::other)?;
     // Each reopen can rebuild the WAL index from the entire log. A passive

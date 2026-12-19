@@ -116,6 +116,12 @@ pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_mil
 const HELD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How soon its end, which can't go on without its save, tries again.
 const HELD_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long one try of a turn under way waits for its held database, between the waits Stop and
+/// an update end (`Waits`): a try can't be cut short itself.
+const HELD_TRY: std::time::Duration = std::time::Duration::from_millis(20);
+/// How long one try of any other waits; and how long a save its turn waits for, once Stop or an
+/// update ended its wait, is tried again (as a moment's writer elsewhere is waited for).
+const WRITE_TRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Projection {
     pub(crate) fn for_child(mut self) -> Self {
@@ -462,7 +468,7 @@ impl Projection {
         } else {
             held
         };
-        // (Each try waits a second itself: not one for every event meanwhile.)
+        // (Each try waits itself: not once for every event meanwhile.)
         if held == Held::Kept && self.held_since.is_some() && self.save_at().is_some_and(|at| at > tokio::time::Instant::now()) {
             self.keep_unsaved(rows);
             self.tell();
@@ -482,13 +488,16 @@ impl Projection {
             rows.sort_by_key(|row| row["id"].as_str().and_then(|id| self.index(id)));
         }
         let mut saved = true;
+        // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
+        let mut last: Option<tokio::time::Instant> = None;
         let written = rows.is_empty() || loop {
             let began = tokio::time::Instant::now();
             let trying = if self.child || self.waits.is_some() { rows.clone() } else { std::mem::take(&mut rows) };
+            let busy = if self.waits.is_some() { HELD_TRY } else { WRITE_TRY };
             let result = if held == Held::Finished {
-                self.store.write_messages(&self.session, trying).await
+                self.store.write_messages_waiting(&self.session, trying, busy).await
             } else {
-                self.store.write_turn_progress(&self.session, trying, &self.progress).await
+                self.store.write_turn_progress(&self.session, trying, &self.progress, busy).await
             };
             let error = match result {
                 Ok(written) => {
@@ -501,12 +510,23 @@ impl Projection {
                 self.told.clear();
                 return Err(error);
             }
-            if held != Held::Kept {
-                self.held_again().await;
+            match last {
+                Some(until) if tokio::time::Instant::now() < until => {
+                    held_again(HELD_TRY).await;
+                    continue;
+                }
+                Some(_) => {}
+                None if held != Held::Kept => self.held_again().await,
+                None => {}
             }
-            // (Once Stop or the next resident ends the wait, it isn't tried again: each try can
-            // itself wait a second, and what's kept is tried again with the next write.)
+            // (Once Stop or the next resident ends the wait, a save the turn waits for is tried a
+            // moment more, as before it waited; and then not again: what's kept is tried again
+            // with the next write.)
             let ended = self.waits.as_ref().is_some_and(Waits::ended);
+            if ended && last.is_none() && matches!(held, Held::Saved | Held::Finished) {
+                last = Some(tokio::time::Instant::now() + WRITE_TRY);
+                continue;
+            }
             if held == Held::Finished && ended {
                 self.told.clear();
                 return Err(error);
@@ -583,11 +603,11 @@ impl Projection {
     async fn held_again(&self) {
         match &self.waits {
             Some(waits) => tokio::select! {
-                () = held_again() => {}
+                () = held_again(HELD_AGAIN) => {}
                 () = waits.stop.cancelled() => {}
                 () = waits.making_way.cancelled() => {}
             },
-            None => held_again().await,
+            None => held_again(HELD_AGAIN).await,
         }
     }
 
@@ -1096,9 +1116,9 @@ fn failed(error: &io::Error) -> EventEnvelope {
     }
 }
 
-async fn held_again() {
+async fn held_again(after: std::time::Duration) {
     use kuvo_os::timer_fires::{self, Timer};
-    timer_fires::sleep_until(Timer::AgentTranscriptSave, tokio::time::Instant::now() + HELD_AGAIN).await;
+    timer_fires::sleep_until(Timer::AgentTranscriptSave, tokio::time::Instant::now() + after).await;
 }
 
 fn row_prefix(turn: &str) -> String {
@@ -2001,6 +2021,29 @@ mod tests {
             missed: Vec::new(),
         }))).await.expect("its end wasn't saved");
         assert_eq!(saved(&store, "ses_kept_stop").await, ("Before the stop".into(), Some(json!("interrupted"))));
+    }
+
+    /// A turn stopped while another writer holds its database a moment longer (a third of a
+    /// second): its end waits that moment, as any write would, and saves what was kept with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_turns_end_waits_a_moment_for_its_held_database() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut projection, stop) = under_way(home.path(), "ses_moment_stop").await;
+        let held = hold(home.path(), "ses_moment_stop", false);
+        projection.apply(&words("the stop")).await.unwrap();
+        projection.save().await.unwrap();
+        assert!(projection.save_at().is_some_and(|at| at > tokio::time::Instant::now()), "its save was refused");
+        stop.cancel();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        projection.apply(&live(TurnEvent::Finished(TurnResult {
+            outcome: Outcome::Interrupted,
+            took_prompt: true,
+            missed: Vec::new(),
+        }))).await.expect("its end gave up on a moment's writer");
+        assert_eq!(saved(&store, "ses_moment_stop").await, ("Before the stop".into(), Some(json!("interrupted"))));
     }
 
     /// A turn whose saves all went through ends while another holds its database from its readers
