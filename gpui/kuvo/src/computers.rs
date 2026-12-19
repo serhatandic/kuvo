@@ -554,6 +554,7 @@ impl ComputersView {
             Item::Row { computer, tag, status, .. } if key == format!("computers-row-{}", computer.key) => Some((tag.clone().unwrap_or_default(), format!("{status:?}"))),
             Item::Row { computer, line: Some(line), .. } if key == format!("computers-stale-{}", computer.key) => Some((line.short_words().to_owned(), String::new())),
             Item::Stale { line, .. } if key == "computer-stale" => Some((line.words.clone(), String::new())),
+            Item::Details { line, .. } if key == "computer-details" => Some(("Details".into(), line.clone())),
             _ => None,
         })
     }
@@ -1424,7 +1425,7 @@ impl ComputersView {
             items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
         }
         let facts = self.details_facts(&computer, cx);
-        let line = facts.iter().filter(|(key, ..)| matches!(*key, "fact-system" | "fact-region" | "fact-size")).map(|(_, _, value)| value.clone()).chain(computer.version.clone().map(|version| format!("Kuvo {version}"))).collect::<Vec<_>>().join(" · ");
+        let line = facts.iter().filter(|(key, ..)| matches!(*key, "fact-system" | "fact-region" | "fact-size")).map(|(_, _, value)| value.clone()).chain(computer.kuvo_version().map(|version| format!("Kuvo {version}"))).collect::<Vec<_>>().join(" · ");
         items.push(Item::Details { open: self.details, line });
         if self.details {
             let count = facts.len();
