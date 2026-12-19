@@ -748,13 +748,18 @@ impl Bots {
             .is_some_and(|owner| !owner.local)
     }
 
-    /// What Delete is refused with while `bot` is moving, here or as the computer moving it told
-    /// this one: it's deleted once it's on one computer again, so a delete never goes to the one
-    /// it's leaving.
+    /// What Delete is refused with while `bot` is moving: as this computer's own record of the
+    /// move has it, or, for a bot that isn't here, as the computer moving it told this one. It's
+    /// deleted once it's on one computer again, so a delete never goes to the one it's leaving.
     pub(super) fn deleting_while_moving(&self, bot: &str) -> Option<String> {
         let view = self.inner.peers.view();
-        let to = kuvo_peers::moves::bot_moving_to(&self.inner.run, &view, bot, self.inner.peers.now())
-            .or_else(|| BotHere::read_any(&self.inner.bots, bot).filter(BotHere::moving).map(|_| String::new()))?;
+        let here = BotHere::read_any(&self.inner.bots, bot);
+        let to = kuvo_peers::moves::bot_moving_here(&self.inner.run, bot)
+            .or_else(|| here.as_ref().filter(|here| here.moving()).map(|_| String::new()))
+            .or_else(|| {
+                let elsewhere = here.is_none() && !self.inner.bots.join(bot).exists();
+                elsewhere.then(|| kuvo_peers::moves::bot_moving_elsewhere(&view, bot, self.inner.peers.now())).flatten()
+            })?;
         let computer = if view.roster.here.is_some_and(|here| encode(&here) == to) {
             self.inner.computer.clone()
         } else {
@@ -888,6 +893,21 @@ impl Bots {
             if authority == Some(PairingState::Checking) {
                 continue;
             }
+            // (The bot came here meanwhile, its move over: it's deleted here, not sent on.)
+            if held.deletes()
+                && authority != Some(PairingState::Revoked)
+                && !self.lives_elsewhere(&held.bot)
+                && self.deleting_while_moving(&held.bot).is_none()
+            {
+                match self.delete(&held.bot).await {
+                    Ok(_) | Err((404, _)) => self.retire_held(&held, &link).await,
+                    Err((_, why)) => {
+                        eprintln!("Kuvo could not delete a bot as you asked while it was away: {why}");
+                        sooner(&mut next, Duration::from_millis(AGAIN_AFTER as u64));
+                    }
+                }
+                continue;
+            }
             let lists = |key: &str| {
                 view.announcement(key).is_some_and(|told| {
                     told.list
@@ -999,6 +1019,27 @@ impl Bots {
             sooner(&mut next, again);
         }
         (pending, next)
+    }
+
+    /// A held edit done here: let go, unless it changed meanwhile.
+    async fn retire_held(&self, held: &Held, link: &HeldLink) {
+        let Some(_lock) = self.held_lock().await else { return };
+        match self.read_held(&held.bot, link) {
+            Ok(Some(now)) if now.id == held.id => {}
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("Kuvo could not read a held bot edit: {error}");
+                return;
+            }
+        }
+        if let Err(error) = remove_if_present(&self.held_file(&held.bot)) {
+            eprintln!("Kuvo could not retire a held bot edit: {error}");
+            return;
+        }
+        self.state().not_there.lock().expect("not there").remove(&held.bot);
+        self.state().sent.lock().expect("sent").remove(&held.bot);
+        drop(_lock);
+        self.changed();
     }
 
     /// An overdue round can run before the first edit arrives after a restart.
@@ -1443,21 +1484,12 @@ impl Bots {
         let admit = || matches!(authority(), PairingState::Allowed);
         let admit: &(dyn Fn() -> bool + Send + Sync) = &admit;
         let mut done = if given["delete"] == true {
-            let done = if let Some(moving) = self.deleting_while_moving(bot) {
+            if let Some(moving) = self.deleting_while_moving(bot) {
                 Err((409, moving))
             } else if self.owned_elsewhere(bot) {
                 moved()
             } else {
                 self.delete(bot).await.map(|value| (200, value))
-            };
-            // (A bot that moved on is deleted where it is now: the holder keeps the delete until
-            // it sees where that is, and sends it there. Gone from everywhere, it's done.)
-            match done {
-                Err((404, _)) => match Self::keeper_of(&self.inner.peers.view(), bot, None, Some(sender)) {
-                    Some(keeper) => Err((409, format!("It’s on {} now.", keeper.name))),
-                    None => done,
-                },
-                done => done,
             }
         } else {
             self.take_change(bot, given, scoped.then_some(admit)).await

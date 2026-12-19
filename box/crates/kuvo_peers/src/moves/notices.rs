@@ -125,13 +125,21 @@ impl Notices {
         self.0.contains_key(&kuvo_wire::keys::encode(key))
     }
 
-    /// Where `bot` is going, as a computer moving it told this one lately: the key of the
-    /// computer it goes to.
-    pub(super) fn bot_going_to(&self, bot: &str, now: Millis) -> Option<&str> {
+    /// Where `bot` is going, as another of your computers moving it told this one lately: the
+    /// key of the computer it goes to. Not a move to or from here: this computer's own record of
+    /// one it takes part in is what counts.
+    pub(super) fn bot_going_to(&self, roster: &Roster, bot: &str, now: Millis) -> Option<&str> {
+        let here = roster.here.map(|key| kuvo_wire::keys::encode(&key));
         self.0
-            .values()
-            .filter(|said| now.saturating_sub(said.at) < KEEP_NOTICES)
-            .flat_map(|said| &said.moves)
+            .iter()
+            .filter(|(key, said)| {
+                name_of(roster, key).is_some() && now.saturating_sub(said.at) < KEEP_NOTICES
+            })
+            .flat_map(|(_, said)| &said.moves)
+            .filter(|movement| {
+                here.as_ref()
+                    .is_none_or(|here| &movement.from != here && &movement.to != here)
+            })
             .find(|movement| movement.kind == super::Kind::Bot && movement.thing == bot)
             .map(|movement| movement.to.as_str())
     }

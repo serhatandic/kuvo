@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- A bot can't be deleted while it's moving to another computer: Delete says “This bot is moving to <computer>. You can delete it once the move finishes.”, on every computer. A delete you made before the move started waits for it to end, then goes to the computer that has the bot, instead of being lost.
+- A bot can't be deleted while it's moving to another computer: Delete says “This bot is moving to <computer>. You can delete it once the move finishes.”, on every computer. A delete you made on another computer before the move started waits for the move to end, and is done on the computer that has the bot then.
 - A computer's Work Queue that's still starting no longer asks you to try again: the app retries by itself.
 - An OpenCode turn that's running while Kuvo updates now carries on after the update even when Kuvo is slow to hand it over. If it can't be carried over, it shows as stopped and OpenCode stops it too, instead of running on where you can't see it. A turn running when Kuvo is turned off shows as stopped when Kuvo starts again, instead of working forever.
 - When a background command ends and its conversation can't be woken right then (it's moving, or its sandbox is paused), Kuvo tries again over the next few minutes instead of waiting for its next start; records of commands it was told about over a week ago go with their output.
