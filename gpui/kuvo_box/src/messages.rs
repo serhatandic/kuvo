@@ -234,6 +234,7 @@ pub struct News {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "id", rename_all = "camelCase")]
 pub enum StopAction {
+    OpenAccounts { label: String },
     SignInAgain { label: String, account: String, name: String, side: String },
     UseModel { label: String, model: crate::typed::ModelRef },
 }
@@ -1056,6 +1057,18 @@ impl Conversation {
                 self.messages.push(message);
                 Applied::ChangedAndReadAgain
             }
+            // An edit removes this message and everything after it. Drop the old rows before
+            // the replacement streams, even if the read triggered by this event is still pending.
+            "session.revert.committed" => {
+                if self.place == Where::Agents
+                    && let Some(to) = data["to"].as_str()
+                    && let Some(at) = self.messages.iter().position(|message| message.id() == to)
+                {
+                    self.messages.truncate(at);
+                    return Applied::ChangedAndReadAgain;
+                }
+                Applied::ReadAgain
+            }
             // What adds or changes a message: read whole.
             "session.retry.scheduled"
             | "session.synthetic"
@@ -1064,7 +1077,6 @@ impl Conversation {
             | "session.compaction.started"
             | "session.compaction.failed"
             | "session.compaction.ended"
-            | "session.revert.committed"
             | "session.instructions.updated"
             // (One of its rows marked by its box: a bot's answer posted to its group.)
             | "session.message.updated"
@@ -1150,7 +1162,9 @@ impl Conversation {
         // behind as more came) stays ahead of it, while it reaches it. After a gap (the read and
         // what's shown share nothing: more came than a read holds while nothing was heard, or a
         // revert went back past it all), it starts again from the read.
-        let reaches = self.messages.iter().any(|shown| newest_first.iter().any(|read| read.id() == shown.id()));
+        // A complete read has no earlier page. Even a shared id can be a newly streamed
+        // reply to an edit that replaced the entire old conversation.
+        let reaches = earlier.is_some() && self.messages.iter().any(|shown| newest_first.iter().any(|read| read.id() == shown.id()));
         let mut older: Vec<Message> = if reaches {
             self.messages.iter().take_while(|shown| !newest_first.iter().any(|read| read.id() == shown.id())).cloned().collect()
         } else {

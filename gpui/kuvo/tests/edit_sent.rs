@@ -205,9 +205,11 @@ fn send_asks_the_box_to_send_the_words_in_the_messages_place_and_the_conversatio
     let mut fields: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort();
     assert_eq!(fields, ["id", "messageID", "text"]);
-    // On its way until the conversation's read again: Edit on another message waits.
+    // Acceptance closes the card even when the read confirming the replacement is late.
+    assert!(bounds(cx, "edit-sent-card").is_none());
+    // Don't start another edit of the old transcript before the replacement arrives.
     edit(cx, "msg_first");
-    assert_eq!(view.read_with(cx, |view, _| view.editing_sent().map(str::to_owned)).as_deref(), Some("msg_edit"), "the one sent stays");
+    assert_eq!(view.read_with(cx, |view, _| view.editing_sent().map(str::to_owned)).as_deref(), Some("msg_edit"), "the accepted edit still guards the old transcript");
     // Read again, as the box's word that it went brings: the message and all after it are gone,
     // the edited words in their place, and nothing else says so.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(HERE, window, cx));
@@ -542,4 +544,83 @@ fn sent_edit_drafts_remember_removing_all_words_until_escape(cx: &mut TestAppCon
     edit(after, "msg_edit");
     assert_eq!(card_words(&view, after).0, ASKED);
     assert!(asked_edits(&stand_in, HERE).is_empty());
+}
+
+#[gpui::test]
+fn resending_the_first_failed_message_leaves_one_bubble_when_the_reply_streams_first(cx: &mut TestAppContext) {
+    use kuvo_box::{ConversationUpdate, Where, messages::Conversation};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let user = |id: &str| json!({"type":"user","id":id,"time":{"created":NOW},"text":ASKED,"canEdit":true});
+    stand_in.add_message(HERE, user("msg_failed"));
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    let mut chat = Conversation::new(HERE, Where::Agents);
+    chat.catch_up(serde_json::from_value(json!([
+        {"type":"idle","id":"failure","time":{"created":NOW},"outcome":"failed","line":"Update required","tone":"danger"},
+        user("msg_failed")
+    ])).unwrap(), None, &[], Some(false));
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(chat.clone()), cx));
+    cx.run_until_parked();
+    edit(cx, "msg_failed");
+    click(cx, "edit-sent-send");
+    let sent = asked_edits(&stand_in, HERE)[0]["id"].as_str().unwrap().to_owned();
+    // A step arrives before the next read, giving the old and rewritten transcripts a shared id.
+    chat.apply(&json!({"type":"session.step.started","data":{"sessionID":HERE,"assistantMessageID":"reply"}}));
+    chat.catch_up(serde_json::from_value(json!([
+        {"type":"assistant","id":"reply","time":{"created":NOW},"content":[{"type":"text","text":"Here it is"}]},
+        user(&sent)
+    ])).unwrap(), None, &[], Some(true));
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "edit-sent-card").is_none(), "the accepted edit is closed");
+    assert_eq!(yours(&view, cx), [(sent, ASKED.to_owned())]);
+    assert!(bounds(cx, "entry-failure").is_none());
+}
+
+#[gpui::test]
+fn a_failed_resend_on_another_computer_opens_that_computers_accounts(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let there = stand_in.peer_box(THERE).unwrap();
+    there.add_message(ON_DEVBOX, json!({
+        "type":"idle","id":"engine","time":{"created":NOW},"outcome":"failed","tone":"danger",
+        "line":"Update required","metadata":{"kuvo":{"stop":{"actions":[{"id":"openAccounts","label":"Open Accounts"}]}}}
+    }));
+    let (workspace, _view, cx) = open(cx, stand_in, ON_DEVBOX);
+    click(cx, "continue-engine-0");
+    workspace.read_with(cx, |workspace, cx| {
+        let settings = workspace.area_view(kuvo::area::Area::Settings).unwrap().read(cx).settings().unwrap().read(cx);
+        assert_eq!(settings.computer_name(), "devbox");
+        assert_eq!(settings.section(), "accounts");
+    });
+}
+
+#[gpui::test]
+fn resending_the_first_failed_message_drops_the_old_turn_before_live_delivery(cx: &mut TestAppContext) {
+    use kuvo_box::{ConversationUpdate, Where, Conversation};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let user = |id: &str| json!({"type":"user","id":id,"time":{"created":NOW},"text":ASKED,"canEdit":true});
+    stand_in.add_message(HERE, user("old"));
+    let (_workspace, view, cx) = open(cx, stand_in, HERE);
+    let mut chat = Conversation::new(HERE, Where::Agents);
+    chat.catch_up(vec![serde_json::from_value(user("old")).unwrap()], None, &[], Some(false));
+    chat.apply(&json!({"type":"session.revert.committed","data":{"sessionID":HERE,"to":"old"}}));
+    chat.apply(&json!({"type":"session.inbox.delivered","data":{"sessionID":HERE,"inboxID":"new","message":user("new")}}));
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    assert_eq!(yours(&view, cx), [("new".to_owned(), ASKED.to_owned())]);
+}
+
+#[gpui::test]
+fn separate_sends_with_identical_words_survive_a_paged_read(cx: &mut TestAppContext) {
+    use kuvo_box::{Conversation, ConversationUpdate, Where};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, view, cx) = open(cx, stand_in, HERE);
+    let user = |id: &str| serde_json::from_value(json!({"type":"user","id":id,"time":{"created":NOW},"text":ASKED})).unwrap();
+    let mut chat = Conversation::new(HERE, Where::Agents);
+    chat.catch_up(vec![user("second")], Some("before".into()), &[], Some(false));
+    chat.take_earlier(vec![user("first")], None);
+    chat.catch_up(vec![user("second")], Some("before".into()), &[], Some(false));
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    assert_eq!(yours(&view, cx), [("first".to_owned(), ASKED.to_owned()), ("second".to_owned(), ASKED.to_owned())]);
 }

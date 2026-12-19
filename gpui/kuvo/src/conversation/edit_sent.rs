@@ -30,8 +30,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     cx.bind_keys([KeyBinding::new("cmd-enter", SendEdit, Some(CONTEXT))]);
 }
 
-/// How long a card its box took waits for the conversation to be read without the message before
-/// it goes anyway (a read that never comes).
+/// How long to guard the old transcript against another edit if a read never arrives.
 const AFTER_SEND: Duration = Duration::from_secs(30);
 
 /// Your message being edited.
@@ -45,7 +44,7 @@ pub(super) struct EditSent {
     /// that was lost), under a new one once they've changed.
     last: Option<EditResend>,
     sending: bool,
-    /// Its box took it: the card stays until the conversation is read without the message.
+    /// Accepted. Hide the editor, guarding against another edit until the new rows arrive.
     sent: bool,
     _events: [Subscription; 2],
 }
@@ -214,8 +213,11 @@ impl ConversationView {
                     field.set_error(Some(kuvo_box::accounts::said(&error).into()), cx);
                 }),
             }
-            if edit.sent && let Some(draft) = &edit.draft {
-                draft.keep(None, cx);
+            if edit.sent {
+                if let Some(draft) = &edit.draft {
+                    draft.keep(None, cx);
+                }
+                this.edit_sent_keys = Some(edit.field.focus_handle(cx));
             }
             this.edited_row_changed(cx);
             this.edit_sent_read(cx);
@@ -236,8 +238,7 @@ impl ConversationView {
         self.entries.iter().any(|entry| matches!(entry, Entry::Message(message) if message.id() == id))
     }
 
-    /// A card its box took goes once the conversation's read no longer has its message (or, live,
-    /// after a while whatever it says), the new turn in its place.
+    /// Release the guard when the old message is gone, or after a missed read.
     fn close_sent_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.edit_sent.as_ref().filter(|edit| edit.sent) else { return };
         let id = edit.source.id.clone();
@@ -311,7 +312,7 @@ impl ConversationView {
     /// The card in the message's place: the composer's card across the column, its words at the top,
     /// Cancel and Send at its foot.
     pub(super) fn edit_sent_card(&self, view: &Entity<ConversationView>, cx: &gpui::App) -> Option<AnyElement> {
-        let edit = self.edit_sent.as_ref()?;
+        let edit = self.edit_sent.as_ref().filter(|edit| !edit.sent)?;
         let busy = edit.busy();
         let (keys, cancel, send) = (view.downgrade(), view.downgrade(), view.downgrade());
         Some(

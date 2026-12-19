@@ -96,9 +96,9 @@ fn where_it_wont_go_on_by_itself_it_says_it_waits_for_you_and_why(cx: &mut TestA
 }
 
 #[gpui::test]
-fn after_it_went_on_the_row_says_so_quietly_with_no_time(cx: &mut TestAppContext) {
+fn after_it_continues_the_row_names_the_model(cx: &mut TestAppContext) {
     let (workspace, _stand_in, cx) = open(cx, "went", 1080.);
-    assert_eq!(row(&workspace, cx), limit_row("went on"));
+    assert_eq!(row(&workspace, cx), limit_row("continued with Claude Opus 5.5"));
     assert!(bounds(cx, "queue-limit").is_none());
 }
 

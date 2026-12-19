@@ -349,20 +349,16 @@ pub fn limit_of(message: &str, err: &Value, now_ms: u64) -> Option<Limit> {
         .unwrap_or("")
         .to_ascii_lowercase();
     let msg = message.to_ascii_lowercase();
+    // RESOURCE_EXHAUSTED also covers server capacity and request size. Only
+    // a specific refusal should pause the conversation for an account reset.
     let hit = err["status"].as_u64() == Some(429)
+        || code.contains("rate_limit")
+        || code.contains("ratelimit")
         || [
-            "resource_exhausted",
-            "resource-exhausted",
-            "rate_limit",
-            "ratelimit",
-        ]
-        .iter()
-        .any(|k| code.contains(k))
-        || [
-            "resource_exhausted",
-            "resource exhausted",
             "usage limit reached",
             "usage limit exceeded",
+            "reached your usage limit",
+            "hit your usage limit",
             "quota exceeded",
             "rate limit exceeded",
             "too many requests",
@@ -737,6 +733,15 @@ fn head_chars(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capacity_error_does_not_exhaust_the_account() {
+        let error = json!({"code":"resource_exhausted","message":"The model is at capacity."});
+        let (events, _) = Projection::default().finish_error(&error, false, false, "composer", 1);
+        let TurnEvent::Finished(result) = &events[0] else { panic!("missing failure") };
+        let Outcome::Failed(stop) = &result.outcome else { panic!("missing failure") };
+        assert_eq!(stop.reason(), json!({"type":"agent","message":"The model is at capacity."}));
+    }
 
     #[test]
     fn parses_resets_in_and_limit_error() {

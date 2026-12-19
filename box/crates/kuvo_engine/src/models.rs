@@ -1069,11 +1069,20 @@ fn article(word: &str) -> &'static str {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-struct Names {
+pub(crate) struct Names {
     names: Vec<(String, String, String)>,
 }
 
 impl Names {
+    pub(crate) async fn kept(home: &Path) -> Self {
+        disk::read(&home.join("box/model-names.json")).await.ok().flatten().unwrap_or_default()
+    }
+
+    /// Use the picker's last known name without starting an agent to read a transcript.
+    pub(crate) fn shown(&self, model: &ModelRef) -> String {
+        self.get(model).map_or_else(|| crate::model_name::model_name(Some(&model.id)).1, str::to_owned)
+    }
+
     fn get(&self, model: &ModelRef) -> Option<&str> {
         self.names
             .iter()
@@ -1259,11 +1268,7 @@ async fn named(
 ) -> Option<Value> {
     let path = engine.home.join("box/model-names.json");
     let _turn = engine.turn("model-names").await;
-    let mut names = disk::read::<Names>(&path)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let mut names = Names::kept(&engine.home).await;
     let answer = answer(&names)?;
     if let Some(model) = model
         && answer["runs"] == true
@@ -1324,14 +1329,7 @@ async fn subagent_model(
     };
     let name = match listed {
         Some(name) => name,
-        None => {
-            let names = disk::read::<Names>(&engine.home.join("box/model-names.json"))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            names.get(&own).map_or_else(|| named(&own.id), str::to_owned)
-        }
+        None => Names::kept(&engine.home).await.shown(&own),
     };
     Some(fixed(own.id, name, false))
 }

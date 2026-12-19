@@ -118,23 +118,21 @@ impl crate::Engine {
 }
 
 impl crate::Engine {
-    /// The limit ends on a page (`turn_words::limit_marks`): the account its conversation runs on,
-    /// and none of going on where you stopped it since. Read only where the page has one.
+    /// Resolve historical stops from the turns themselves. The currently selected
+    /// account may have changed several times since the stop.
     pub(crate) async fn limit_words(&self, session: &str, page: &mut Value) {
         self.plan_stop(session, page).await;
-        let has = page["data"].as_array().is_some_and(|rows| rows.iter().any(|row| row["metadata"]["kuvo"]["limit"]["said"].is_object()));
-        if !has {
+        let Some(rows) = page["data"].as_array_mut() else { return };
+        if !rows.iter().any(|row| row["metadata"]["kuvo"]["limit"]["said"].is_object()) {
             return;
         }
         let queue = self.queues.get(session).await.unwrap_or_default();
-        let mut account = queue.limit_account().map(str::to_owned);
-        if account.is_none()
-            && let (Some(source), Some(models)) = (self.agent_source(), self.agent_models.as_ref())
-            && let Ok(Ok(Some(context))) = tokio::time::timeout(std::time::Duration::from_secs(1), source.plan_limit_context(session)).await
-        {
-            account = models.plan_account(&context.provider).map(|account| account.title);
-        }
-        turn_words::limit_marks(page, account.as_deref(), queue.stopped_by_you());
+        let names = crate::models::Names::kept(&self.home).await;
+        turn_words::limit_marks(rows, queue.limit_account(), |provider, id| {
+            names.shown(&crate::models::ModelRef { provider: provider.into(), id: id.into(), variant: None })
+        }, |provider| {
+            self.agent_models.as_ref()?.plan_account(provider).map(|account| account.title)
+        });
     }
 }
 
@@ -200,6 +198,43 @@ pub(crate) fn compaction_event(line: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_limit_names_only_the_model_that_actually_continued() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/model-names.json"), json!({"names":[["claude-code","opus","Opus 5.5"]]}).to_string()).unwrap();
+        let limit = json!({"type":"idle","id":"a","outcome":"failed","error":{"type":"limit","model":{"providerID":"cursor","id":"composer"}}});
+        let failed = json!({"type":"idle","id":"b","outcome":"failed","error":{"type":"agent","message":"OpenCode 2.2.6 or newer is required. Update OpenCode."}});
+        let rows = engine.shown_rows("ses_bot", vec![limit.clone(), failed.clone()]).await;
+        assert!(rows[0]["metadata"]["kuvo"]["limit"]["said"]["past"].is_null());
+        let reply = json!({"type":"assistant","id":"c","model":{"providerID":"claude-code","id":"opus"},"content":[{"type":"text","text":"Hello"}]});
+        let rows = engine.shown_rows("ses_bot", vec![reply, failed, limit]).await;
+        let said = &rows[2]["metadata"]["kuvo"]["limit"]["said"];
+        assert_eq!(said["account"], "Cursor");
+        assert_eq!(said["past"], "continued with Claude Opus 5.5");
+        assert_eq!(rows[1]["metadata"]["kuvo"]["stop"]["actions"][0]["id"], "openAccounts");
+    }
+
+    #[tokio::test]
+    async fn a_request_rate_limit_is_distinct_from_account_usage() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let rows = engine.shown_rows("ses_bot", vec![json!({"type":"idle","id":"failure","outcome":"failed",
+            "error":{"type":"limit","status":429,"message":"Too many requests"}})]).await;
+        assert_eq!(rows[0]["metadata"]["kuvo"]["limit"]["said"]["title"], "Rate limit reached");
+    }
+
+    #[tokio::test]
+    async fn an_engine_version_stop_offers_the_computers_accounts() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let rows = engine.shown_rows("ses_bot", vec![json!({"type":"idle","id":"failure","outcome":"failed",
+            "error":{"type":"agent","message":"OpenCode 2.2.6 or newer is required. Update OpenCode."}})]).await;
+        assert!(rows[0]["line"].as_str().unwrap().contains("2.2.6"));
+        assert_eq!(rows[0]["metadata"]["kuvo"]["stop"]["actions"][0]["id"], "openAccounts");
+    }
 
     // A transcript read says each of your messages' files, as the box decides them (#5557): a
     // client draws `attachments` and never reads which "[name]" is a file from the words.
