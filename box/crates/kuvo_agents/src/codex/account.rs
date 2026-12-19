@@ -314,16 +314,22 @@ impl Account {
         let _used = shared.using();
         let server = shared.server().await?;
         // On another device: a code to enter on ChatGPT's page, as `codex login --device-auth`.
-        let device = request.remote && !request.browser_return;
-        let kind = if device {
-            "chatgptDeviceCode"
-        } else {
-            "chatgpt"
+        let login = |kind: &str| server.rpc.request(
+            "account/login/start", Some(json!({"type":kind})), Some(ASK),
+        );
+        let mut device = request.remote && !request.browser_return;
+        let started = match login(if device { "chatgptDeviceCode" } else { "chatgpt" }).await {
+            // A rental has no local browser. When Codex explicitly refuses
+            // browser login, ask for its device code. A timeout or a closed
+            // connection might already have started a login, so never replay it.
+            Err(crate::rpc::Failure::Refused(_)) if request.remote && !device
+                && kuvo_os::rental::rented(shared.program.home.root()) =>
+            {
+                device = true;
+                login("chatgptDeviceCode").await?
+            }
+            answer => answer?,
         };
-        let started = server
-            .rpc
-            .request("account/login/start", Some(json!({"type":kind})), Some(ASK))
-            .await?;
         let id = started["loginId"].as_str().unwrap_or_default().to_owned();
         let page = if device {
             let code = started["userCode"].as_str().unwrap_or_default().to_owned();

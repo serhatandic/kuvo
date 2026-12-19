@@ -237,7 +237,7 @@ describe("OpenCode's models", { skip }, () => {
     assert.equal(none.json.message, "There's no nonesuch to sign in to here.");
     const refused = await call("POST", "kuvo/sign-in/start?integration=anthropic", { methodID: "nonesuch" });
     assert.ok(refused.status >= 400, refused.text);
-    assert.equal(refused.json.message, "The sign-in couldn’t be started. Try again.");
+    assert.equal(refused.json.message, "OpenCode couldn’t open the provider’s sign-in page. Check OpenCode in Settings › Accounts and try again.");
     const over = await call("GET", "kuvo/sign-in/status?integration=anthropic&attempt=att_nonesuch");
     assert.ok(over.status >= 400, over.text);
     assert.match(over.json.message, /^(That sign-in is over\. Start it again\.|The sign-in status couldn’t be read\. Try again\.)$/, over.text);

@@ -13,8 +13,8 @@
 pub mod notices;
 pub mod store;
 mod versions;
-#[cfg(windows)]
 mod releases;
+pub(crate) mod rental;
 mod opencode;
 pub use opencode::{OPENCODE_INSTALL, install_computer_opencode};
 
@@ -81,7 +81,7 @@ fn with_api_status(definition: &Definition, folder: &Path, stamp: &FileStamp, mu
         && std::fs::read(check_file(&folder.join("api-failure"), &definition.executable)).ok()
             .and_then(|bytes| serde_json::from_slice::<FileStamp>(&bytes).ok()).as_ref() == Some(stamp)
     {
-        value.compatibility = Some("OpenCode's compatible HTTP interface couldn't be checked. Update OpenCode or try again.".into());
+        value.compatibility = Some("OpenCode didn’t pass its compatibility check. Check for updates in Settings › Accounts.".into());
     }
     value
 }
@@ -185,9 +185,11 @@ pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
+// Revision 2 retires cached compatibility warnings that only said to update.
+const PROBE_REVISION: u8 = 2;
+
 #[derive(Serialize, Deserialize)]
 struct Checked {
-    // Revision 1 probes the agent itself, not the old keeper's Bun mode.
     #[serde(default)]
     probe_revision: u8,
     file: FileStamp,
@@ -212,7 +214,7 @@ pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String
     [check_file(folder, executable), check_file(&folder.join("launch"), executable)].into_iter()
         .find_map(|file| {
             let before: Checked = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-            (before.file == stamp && before.probe_revision == 1).then_some(before.value.installed).flatten()
+            (before.file == stamp && before.probe_revision == PROBE_REVISION).then_some(before.value.installed).flatten()
         })
 }
 /// What you have, the newest, and how to update. The installed version is read only when its
@@ -227,7 +229,7 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
     let previous = std::fs::read(&file)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok());
-    let same = previous.as_ref().filter(|before| before.file == stamp && before.probe_revision == 1);
+    let same = previous.as_ref().filter(|before| before.file == stamp && before.probe_revision == PROBE_REVISION);
     if !fresh
         && let Some(before) = same
         && now_ms().saturating_sub(before.at) < CHECKED_FOR.as_millis() as u64
@@ -277,7 +279,7 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
     // If an installer raced this check, a later request must read the new executable.
     if file_stamp(&definition.executable).as_ref() == Some(&stamp) {
         if let Ok(bytes) = serde_json::to_vec(&Checked {
-            probe_revision: 1,
+            probe_revision: PROBE_REVISION,
             file: stamp.clone(),
             at: now_ms(),
             value: value.clone(),
@@ -654,10 +656,11 @@ pub async fn update(
         return UpdateResult {
             version: before.installed,
             target: before.latest,
-            ..UpdateResult::failed(format!(
-                "Update {} the way you installed it.",
-                definition.name
-            ))
+            ..UpdateResult::failed(if opencode::is_computer(definition) {
+                "Kuvo couldn’t find an updater for this copy of OpenCode. Use its package manager, then refresh Accounts.".into()
+            } else {
+                format!("Update {} the way you installed it.", definition.name)
+            })
         };
     };
     let args: Vec<OsString> = command[1..].iter().map(OsString::from).collect();
@@ -677,7 +680,23 @@ pub async fn update(
     // OpenCode, as when upgrading from v1 failed during the download.
     let failure = |reason: String, version| {
         let output = ran.as_ref().map(update_output).unwrap_or_default();
-        let summary = if ran.as_ref().is_some_and(download_stalled) {
+        let summary = if opencode::is_computer(definition) {
+            match ran.as_ref() {
+                None => "The OpenCode updater couldn’t start. Check its installation and try again.".into(),
+                Some(ran) if ran.timed_out => "The OpenCode update timed out. Try again.".into(),
+                Some(ran) if download_stalled(ran) => "The OpenCode download stalled. Check the connection and try again.".into(),
+                Some(ran) if !ran.success => {
+                    let text = output.to_ascii_lowercase();
+                    if text.contains("permission denied") || text.contains("eacces") {
+                        "The OpenCode updater was denied permission. Install OpenCode for your user account and refresh Accounts.".into()
+                    } else {
+                        "The OpenCode updater reported an error. Open Details to see what happened, then try again.".into()
+                    }
+                }
+                _ if output.is_empty() => format!("{reason} Refresh Accounts and try again."),
+                _ => format!("{reason} Open Details and try again."),
+            }
+        } else if ran.as_ref().is_some_and(download_stalled) {
             "Couldn’t update because the download stalled.".into()
         } else {
             reason
@@ -688,7 +707,7 @@ pub async fn update(
     let refreshed;
     let definition = if opencode::is_computer(definition) {
         crate::login_path::refresh(home_root).await;
-        refreshed = opencode::definition();
+        refreshed = opencode::definition(home_root);
         let Some(found) = refreshed.as_ref() else {
             return failure("OpenCode isn't on PATH after the update.".into(), None);
         };
@@ -946,7 +965,17 @@ impl ProgramUpdates {
 
     pub async fn maintenance(&self, definition: &Definition, fresh: bool) -> Maintenance {
         let folder = self.root.join("run/agents/program-cache");
-        maintenance(definition, fresh, &folder).await
+        let mut value = maintenance(definition, fresh, &folder).await;
+        if opencode::is_computer(definition) && kuvo_os::rental::rented(&self.root) {
+            // The system installer's command cannot replace a rental's copy.
+            value.shown = None;
+            value.command = None;
+        }
+        value
+    }
+
+    pub(crate) fn can_update(&self, program: &str, value: &Maintenance) -> bool {
+        value.command.is_some() || (program == "opencode" && kuvo_os::rental::rented(&self.root))
     }
 
     /// Whether its program is updating now.
@@ -1006,22 +1035,22 @@ impl ProgramUpdates {
         let this = self.clone();
         let name = program.clone();
         let done = async move {
-            let result = match agent.definition() {
-                Some(definition) => {
-                    let result = update(&definition, &this.root, &name, &this.temporary).await;
-                    // Every account with it runs the new program for new turns; running turns
-                    // finish on their old version.
-                    if result.updated {
-                        for each in (this.accounts)() {
-                            if each.program() == name {
-                                each.updated().await;
-                            }
-                        }
-                    }
-                    result
-                }
-                None => UpdateResult::failed(format!("{} isn't installed.", agent.name())),
+            let result = if name == "opencode" && kuvo_os::rental::rented(&this.root) {
+                rental::install(&this.root, true).await
+            } else if let Some(definition) = agent.definition() {
+                update(&definition, &this.root, &name, &this.temporary).await
+            } else {
+                UpdateResult::failed(format!("{} isn't installed.", agent.name()))
             };
+            // Every account runs the new program for new turns. Running turns
+            // finish on their old version.
+            if result.updated {
+                for each in (this.accounts)() {
+                    if each.program() == name {
+                        each.updated().await;
+                    }
+                }
+            }
             this.finish(&name, &result);
             result
         }
@@ -1071,7 +1100,7 @@ impl ProgramUpdates {
                     continue;
                 };
                 let found = self.maintenance(&definition, false).await;
-                if found.command.is_some() && found.needs_update() && !self.is_updating(&program) {
+                if self.can_update(&program, &found) && found.needs_update() && !self.is_updating(&program) {
                     drop(self.update(agent));
                     started.push(program.clone());
                     break;
@@ -1117,9 +1146,9 @@ impl Program for crate::roster::Entry {
 mod tests;
 
 
-/// The computer's own OpenCode (no fallback to a private runtime).
-pub fn opencode_definition(_home: &Path) -> Option<Definition> {
-    opencode::definition()
+/// The shared choice for Accounts and every server start.
+pub fn opencode_definition(home: &Path) -> Option<Definition> {
+    opencode::definition(home)
 }
 
 /// Install on PATH. Former callers of the private installer now use the same
@@ -1141,7 +1170,7 @@ pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store
     let cached = [check_file(&folder, &found.executable), launch_file.clone()].into_iter()
         .find_map(|file| std::fs::read(file).ok()
             .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok())
-            .filter(|entry| entry.file == stamp && entry.probe_revision == 1 && !entry.retry_probe));
+            .filter(|entry| entry.file == stamp && entry.probe_revision == PROBE_REVISION && !entry.retry_probe));
     let (version, compatibility) = if let Some(cached) = cached {
         (cached.value.installed, cached.value.compatibility)
     } else {
@@ -1149,7 +1178,7 @@ pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store
         let (compatibility, retry_probe) = opencode::compatibility(&found.executable, version.as_deref(), &folder).await;
         if !retry_probe && file_stamp(&found.executable).as_ref() == Some(&stamp) {
             let checked = Checked {
-                probe_revision: 1,
+                probe_revision: PROBE_REVISION,
                 file: stamp.clone(), at: now_ms(), retry_probe,
                 value: Maintenance { installed: version.clone(), compatibility: compatibility.clone(), ..Default::default() },
             };

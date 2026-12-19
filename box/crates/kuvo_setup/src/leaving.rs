@@ -136,9 +136,7 @@ pub struct Places {
 
 /// Whether the box in `home` runs on a sandbox rented from Kuvo: one is cancelled, never removed
 /// (it has no app, and its data is exported from its page in Computers).
-pub fn rented(home: &Path) -> bool {
-    std::env::var_os("KUVO_RENTAL_ID").is_some() || home.join("run/rental-broker.json").is_file()
-}
+pub use kuvo_os::rental::rented;
 
 /// Why a sandbox's removal isn't offered.
 pub const RENTED: &str = "A sandbox isn’t removed: cancel it from its page in Computers, where you can export its data first.";

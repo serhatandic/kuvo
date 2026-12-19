@@ -6,6 +6,11 @@ use std::{sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UN
 pub const IDLE: Duration = Duration::from_secs(60 * 60);
 const MAX_LEASE: Duration = Duration::from_secs(2 * 60 * 60);
 
+/// Both the service and the saved broker record identify a rented computer.
+pub fn rented(home: &std::path::Path) -> bool {
+    std::env::var_os("KUVO_RENTAL_ID").is_some() || home.join("run/rental-broker.json").is_file()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked { Sleeping, Unpaid }
 

@@ -366,7 +366,17 @@ impl AccountRows {
                     }
                 }
                 for entry in programs {
-                    if rows.read_program(&entry, false, entry.account.kind == AgentKind::OpenCode).await.is_some_and(|(_, changed)| changed) {
+                    let opencode = entry.account.kind == AgentKind::OpenCode;
+                    let Some((value, changed)) = rows.read_program(&entry, false, opencode).await else { continue };
+                    // Provision an admitted rental even with automatic upgrades
+                    // off. An Accounts refresh never reinstalls a removed agent.
+                    if opencode && kuvo_os::rental::rented(&rows.0.home)
+                        && crate::program_updates::rental::needs_install(&rows.0.home, value.installed.as_deref())
+                        && !rows.0.agents.removed().has(AgentKind::OpenCode)
+                    {
+                        drop(rows.0.updates.update(Arc::new(entry.clone())));
+                    }
+                    if changed {
                         for each in rows.0.agents.roster().all() {
                             if each.account.kind == entry.account.kind {
                                 rows.feed().emit(
@@ -399,7 +409,8 @@ impl AccountRows {
             .unwrap_or(entry);
         // Native releases managed here follow the same setting; their updater is the box's.
         let automatic = agents_update_themselves(&self.0.home);
-        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode) && value.command.is_some()
+        let can_update = self.0.updates.can_update(program, &value);
+        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode) && can_update
             && let Some(latest) = &value.latest
         {
             let mut attempts = lock(&self.0.automatic_attempts);
@@ -421,7 +432,7 @@ impl AccountRows {
                     name: kind.display_name().into(),
                     provider: own.account.provider().to_string(),
                     maintenance: value.clone(),
-                    updates: value.command.is_some(),
+                    updates: can_update,
                 },
                 automatic,
                 running,
@@ -701,10 +712,7 @@ impl AccountRows {
         let program = kind.name();
         let updates = own && facts.program;
         let outdated = own && maintained.as_ref().is_some_and(Maintenance::needs_update);
-        let command = maintained
-            .as_ref()
-            .and_then(|value| value.command.as_ref())
-            .is_some();
+        let command = maintained.as_ref().is_some_and(|value| self.0.updates.can_update(program, value));
         let lists_every_model = !facts.lists_when_listed || if defer_versions { tokio::time::timeout(Duration::from_millis(50), entry.lists_every_model()).await.unwrap_or(false) } else { entry.lists_every_model().await };
         let connections = if account.signed_in && kind != AgentKind::OpenCode {
             let message = if account.unchecked {
