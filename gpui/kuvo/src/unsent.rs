@@ -153,8 +153,8 @@ fn read(folder: &Path) -> BTreeMap<String, Kept> {
     };
     let oldest = now().saturating_sub(KEPT.as_millis() as u64);
     file.into_iter().filter_map(|(whose, value)| {
-        // Deleting all the words can be an intentional edit to a message with files.
-        let edit = whose.starts_with(EDIT) && value.get("words").is_some_and(Value::is_string);
+        // An empty description or a message with just files can be an intentional edit.
+        let edit = (whose.starts_with(EDIT) || whose.starts_with("work-item:")) && value.get("words").is_some_and(Value::is_string);
         let kept = serde_json::from_value::<Kept>(value).ok()?;
         (kept.at >= oldest && (edit || !kept.written.is_empty())).then_some((whose, kept))
     }).collect()
@@ -251,24 +251,7 @@ impl SentEdit {
     }
 
     pub(crate) fn keep(&self, written: Option<Written>, cx: &mut App) {
-        if !kept(cx) {
-            return;
-        }
-        let waits = &mut cx.global_mut::<Unsent>().waits;
-        match written {
-            Some(written) => {
-                if waits.get(&self.0).is_some_and(|previous| previous.written == written) {
-                    return;
-                }
-                waits.insert(self.0.clone(), Kept { at: now(), written });
-            }
-            None => {
-                if waits.remove(&self.0).is_none() {
-                    return;
-                }
-            }
-        }
-        changed(cx);
+        keep_draft(self.0.clone(), written, cx);
     }
 }
 
@@ -279,25 +262,35 @@ pub(crate) fn words(key: &str, cx: &App) -> Option<String> {
     Some(cx.try_global::<Unsent>()?.waits.get(key)?.written.words.clone())
 }
 
-/// The first words kept under a key starting with `prefix`: the rest of the key, and the words.
-pub(crate) fn words_under(prefix: &str, cx: &App) -> Option<(String, String)> {
+/// The first draft under `prefix`, with the rest of its key.
+pub(crate) fn draft_under(prefix: &str, cx: &App) -> Option<(String, Written)> {
     let waits = &cx.try_global::<Unsent>()?.waits;
     let (key, kept) = waits.range(prefix.to_owned()..).next().filter(|(key, _)| key.starts_with(prefix))?;
-    Some((key[prefix.len()..].to_owned(), kept.written.words.clone()))
+    Some((key[prefix.len()..].to_owned(), kept.written.clone()))
 }
 
 pub(crate) fn keep_words(key: String, words: &str, cx: &mut App) {
+    let written = Written { words: words.to_owned(), ..Written::default() };
+    keep_draft(key, (!written.is_empty()).then_some(written), cx);
+}
+
+pub(crate) fn keep_draft(key: String, written: Option<Written>, cx: &mut App) {
     if !kept(cx) {
         return;
     }
     let waits = &mut cx.global_mut::<Unsent>().waits;
-    if words.trim().is_empty() {
-        if waits.remove(&key).is_none() {
-            return;
+    match written {
+        Some(written) => {
+            if waits.get(&key).is_some_and(|previous| previous.written == written) {
+                return;
+            }
+            waits.insert(key, Kept { at: now(), written });
         }
-    } else {
-        let written = Written { words: words.to_owned(), ..Written::default() };
-        waits.insert(key, Kept { at: now(), written });
+        None => {
+            if waits.remove(&key).is_none() {
+                return;
+            }
+        }
     }
     changed(cx);
 }

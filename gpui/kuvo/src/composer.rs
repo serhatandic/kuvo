@@ -398,6 +398,8 @@ pub struct Composer {
     item_attaching: bool,
     /// Which draft of attachments is the latest: a paste or copy finishing for an earlier one is left.
     attachment_generation: u64,
+    /// Files still being picked, pasted or copied into this item draft.
+    item_files_pending: usize,
     /// Stable keys for attachments in an item description.
     item_keys: Vec<usize>,
     item_key: usize,
@@ -693,6 +695,7 @@ impl Composer {
             item_selector,
             item_attaching: false,
             attachment_generation: 0,
+            item_files_pending: 0,
             item_keys: Vec::new(),
             item_key: 0,
             home: client.clone(),
@@ -2231,6 +2234,7 @@ impl Composer {
     pub fn clear_attachments(&mut self, cx: &mut Context<Self>) {
         self.attachment_generation += 1;
         self.send_when_back = None;
+        self.item_files_pending = 0;
         self.item_keys.clear();
         self.item_key = 0;
         self.attached.clear();
@@ -2251,6 +2255,39 @@ impl Composer {
     /// What goes with what's written: files and pictures, in order.
     pub fn item_attaching(&self) -> bool {
         self.item_attaching
+    }
+
+    pub(crate) fn waiting_for_item_files(&self) -> bool {
+        self.item_files_pending != 0
+    }
+
+    fn begin_files(&mut self) -> u64 {
+        if self.item_editor { self.item_files_pending += 1; }
+        self.attachment_generation
+    }
+
+    fn finish_files(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        if generation != self.attachment_generation { return false; }
+        if self.item_editor {
+            self.item_files_pending -= 1;
+            cx.notify();
+        }
+        true
+    }
+
+    /// Restore an item editor's files under the same keys as in its text. Removing a file
+    /// can leave gaps, so the next key follows the greatest one still in use.
+    pub(crate) fn restore_item_files(&mut self, draft: &crate::unsent::Written, cx: &mut Context<Self>) {
+        for (path, name) in &draft.names {
+            let Ok(key) = name.parse::<usize>() else { continue };
+            let Some(next) = key.checked_add(1) else { continue };
+            if draft.files.contains(path) && !self.item_keys.contains(&key) {
+                self.item_key = self.item_key.max(next);
+                self.item_keys.push(key);
+                self.attached.push(path.clone());
+            }
+        }
+        cx.notify();
     }
 
     pub fn item_attachments(&self) -> impl Iterator<Item = (usize, &PathBuf)> {
@@ -2311,8 +2348,8 @@ impl Composer {
         let copy = move || {
             paths.into_iter().map(|path| if crate::pasted::is_another_apps(&path) { crate::pasted::keep_copy(&path, &folder, std::time::SystemTime::now()).unwrap_or(path) } else { path }).collect::<Vec<_>>()
         };
-        let generation = self.attachment_generation;
-        self.spawn(cx, copy, move |this, paths, cx| { if this.attachment_generation == generation { this.name_attached(into, paths, cx); } });
+        let generation = self.begin_files();
+        self.spawn(cx, copy, move |this, paths, cx| { if this.finish_files(generation, cx) { this.name_attached(into, paths, cx); } });
     }
 
     fn name_attached(&mut self, into: Writing, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -2384,9 +2421,9 @@ impl Composer {
             Pasted::Files(paths) => self.attach_named_into(into, paths, cx),
             Pasted::Picture(image) => {
                 let folder = crate::pasted::folder(cx);
-                let generation = self.attachment_generation;
+                let generation = self.begin_files();
                 self.spawn(cx, move || crate::pasted::save(&image, &folder, std::time::SystemTime::now()), move |this, saved, cx| {
-                    if this.attachment_generation != generation { return; }
+                    if !this.finish_files(generation, cx) { return; }
                     match saved {
                         Ok(path) => this.attach_named_into(into, vec![path], cx),
                         Err(error) => {
@@ -2641,14 +2678,15 @@ impl Composer {
 
     /// The system's file picker, for files and pictures to attach.
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
-        let generation = self.attachment_generation;
+        let generation = self.begin_files();
         let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         self.tasks.push(cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
-                this.update(cx, |this, cx| {
-                    if !this.item_editor || this.attachment_generation == generation { this.attach_named(paths, cx); }
-                }).ok();
-            }
+            let picked = picked.await;
+            this.update(cx, |this, cx| {
+                if (!this.item_editor || this.finish_files(generation, cx)) && let Ok(Ok(Some(paths))) = picked {
+                    this.attach_named(paths, cx);
+                }
+            }).ok();
         }));
     }
 

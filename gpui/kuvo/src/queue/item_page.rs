@@ -54,6 +54,8 @@ pub(super) struct Page {
     pub filled: Option<String>,
     /// Which of its fields has the keyboard.
     pub writing: Option<Spot>,
+    /// A file save returns the item without the new description's permanent links.
+    pub file_refresh: FileRefresh,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
     /// Comments being sent, by their box ("comment", or a reply's key).
@@ -69,6 +71,14 @@ pub(super) struct Page {
     pub note_saving: bool,
 }
 
+#[derive(Default)]
+pub(super) enum FileRefresh {
+    #[default]
+    Current,
+    Reading,
+    Failed(String),
+}
+
 /// A field written in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -79,13 +89,6 @@ pub enum Spot {
 impl Spot {
     fn at(self) -> usize {
         self as usize
-    }
-
-    fn other(self) -> Spot {
-        match self {
-            Spot::Title => Spot::Body,
-            Spot::Body => Spot::Title,
-        }
     }
 
     fn name(self) -> &'static str {
@@ -128,8 +131,8 @@ struct Unsaved {
 enum Held {
     /// On their way to be saved.
     Saving,
-    /// To be saved once the other field's save answers.
-    Waiting,
+    /// To be saved after this item's outstanding change, even if its page has closed.
+    Waiting { remote: bool, unchanged: bool },
     /// Refused: the item changed meanwhile.
     Meanwhile,
     /// Not saved, and why.
@@ -146,8 +149,9 @@ impl ItemWords {
             cx.subscribe(&title, move |this: &mut QueueView, _, event: &TextFieldEvent, cx| match event {
                 // Return in the title goes on to the description; ⌘↩ saves.
                 TextFieldEvent::Submit(_) => {
-                    this.wants_focus = this.pages.get(&at_title).map(|words| words.body.focus_handle(cx));
-                    cx.notify();
+                    if this.shown == Shown::Item(at_title.clone()) && this.sheet.is_none() {
+                        this.write_body(cx);
+                    }
                 }
                 TextFieldEvent::Cancel => this.close_sheet(cx),
                 TextFieldEvent::Changed => this.note_words(&at_title, Spot::Title, cx),
@@ -169,19 +173,54 @@ impl ItemWords {
                     words.files = count;
                     this.note_words(&at_files, Spot::Body, cx);
                 }
+                if !composer.read(cx).waiting_for_item_files()
+                    && let Some(words) = this.pages.get(&at_files)
+                    && matches!(words.spots[Spot::Body.at()].held, Some(Held::Waiting { .. }))
+                {
+                    // Its page may be gone by the time a paste finishes.
+                    words.keep_on_disk(&at_files, Spot::Body, cx);
+                    this.send_waiting(&at_files, cx);
+                }
                 cx.notify();
             }),
         ];
         let mut words = ItemWords { title, composer, body, editing_body: false, spots: Default::default(), parked: None, files: 0, _subscriptions: subscriptions };
         // What was written and not saved before the app restarted (or this window closed).
         for spot in [Spot::Title, Spot::Body] {
-            let Some((since, kept)) = crate::unsent::words_under(&kept_key(&at_body_kept, spot), cx) else { continue };
-            let field = words.field(spot).clone();
-            field.update(cx, |field, cx| field.set_text(kept, cx));
+            let Some((since, kept)) = crate::unsent::draft_under(&kept_key(&at_body_kept, spot), cx) else { continue };
+            if spot == Spot::Body && !kept.files.is_empty() {
+                words.composer.update(cx, |composer, cx| composer.restore_item_files(&kept, cx));
+                words.files = words.composer.read(cx).item_attachments().count();
+            }
+            words.field(spot).update(cx, |field, cx| field.set_text(kept.words, cx));
             words.spots[spot.at()] = Unsaved { kept: true, since: since.parse().ok(), held: None };
             words.editing_body |= spot == Spot::Body;
         }
         words
+    }
+
+    fn text<'a>(&'a self, spot: Spot, cx: &'a gpui::App) -> &'a str {
+        if spot == Spot::Title && let Some(title) = &self.parked {
+            return title;
+        }
+        self.field(spot).read(cx).text()
+    }
+
+    /// Replace the whole draft together, including when just its base version changed.
+    fn keep_on_disk(&self, id: &str, spot: Spot, cx: &mut gpui::App) {
+        let prefix = kept_key(id, spot);
+        let state = &self.spots[spot.at()];
+        crate::unsent::forget_words(&prefix, |_| false, cx);
+        if !state.kept { return; }
+        let mut draft = crate::unsent::Written { words: self.text(spot, cx).to_owned(), ..Default::default() };
+        if spot == Spot::Body {
+            for (key, path) in self.composer.read(cx).item_attachments() {
+                draft.files.push(path.clone());
+                draft.names.push((path.clone(), key.to_string()));
+            }
+        }
+        let version = state.since.map(|at| at.to_string()).unwrap_or_default();
+        crate::unsent::keep_draft(format!("{prefix}{version}"), Some(draft), cx);
     }
 
     fn field(&self, spot: Spot) -> &Entity<TextField> {
@@ -203,11 +242,11 @@ impl ItemWords {
 
     /// Whether a field's words are on their way to be saved, or wait to go.
     fn saving(&self, spot: Spot) -> bool {
-        matches!(self.spots[spot.at()].held, Some(Held::Saving | Held::Waiting))
+        matches!(self.spots[spot.at()].held, Some(Held::Saving | Held::Waiting { .. }))
     }
 
     /// Why its words couldn't be saved, where one couldn't.
-    fn failed(&self) -> Option<String> {
+    pub(super) fn failed(&self) -> Option<String> {
         self.spots.iter().find_map(|spot| match &spot.held {
             Some(Held::Failed(why)) => Some(why.clone()),
             _ => None,
@@ -218,15 +257,6 @@ impl ItemWords {
 /// Where an item's field's words are kept on disk: under this, then the moment they were written over.
 fn kept_key(id: &str, spot: Spot) -> String {
     format!("work-item:{id}:{}@", spot.name())
-}
-
-/// Keeps a field's words on disk (none: they're the item's, or saved).
-fn keep_on_disk(id: &str, spot: Spot, since: Option<f64>, words: Option<&str>, cx: &mut gpui::App) {
-    let key = kept_key(id, spot);
-    crate::unsent::forget_words(&key, |_| false, cx);
-    if let Some(words) = words {
-        crate::unsent::keep_words(format!("{key}{}", since.map(|at| at.to_string()).unwrap_or_default()), words, cx);
-    }
 }
 
 /// Whether an item may be written from here, as its box says.
@@ -369,6 +399,7 @@ impl QueueView {
         }
         let title = self.item(&id).map(|item| item.title.clone());
         let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach, writable(whole)));
+        let partial = self.whole().is_some_and(|whole| whole.partial) || !matches!(self.page.file_refresh, FileRefresh::Current);
         let writable = whole.as_ref().map(|(.., writable)| *writable);
         let writing = self.page.writing;
         let Some(words) = self.pages.get_mut(&id) else { return };
@@ -394,7 +425,7 @@ impl QueueView {
         if words.composer.read(cx).item_attaching() != attach {
             words.composer.update(cx, |composer, cx| composer.set_attaching(attach, cx));
         }
-        if writing != Some(Spot::Body) && !words.spots[Spot::Body.at()].kept && words.body.read(cx).text() != body {
+        if !partial && writing != Some(Spot::Body) && !words.spots[Spot::Body.at()].kept && words.body.read(cx).text() != body {
             // (Opened to read, from its start: not scrolled to its end.)
             words.body.update(cx, |field, cx| field.set_text_at_start(body.clone(), cx));
         }
@@ -403,11 +434,12 @@ impl QueueView {
         if writable {
             let saved = [title.unwrap_or_default(), body];
             for spot in [Spot::Title, Spot::Body] {
+                if partial && spot == Spot::Body { continue; }
                 let state = &words.spots[spot.at()];
                 let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
                 if state.kept && state.held.is_none() && writing != Some(spot) && !files && words.field(spot).read(cx).text().trim() == saved[spot.at()].trim() {
                     words.spots[spot.at()] = Unsaved::default();
-                    keep_on_disk(&id, spot, None, None, cx);
+                    words.keep_on_disk(&id, spot, cx);
                 }
             }
         }
@@ -426,23 +458,24 @@ impl QueueView {
         let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
         let kept = files || text.trim() != saved.trim();
         let state = &mut words.spots[spot.at()];
-        if !kept && state.held.is_some() {
-            // (On its way, refused or not saved: what's become of it is still said.)
-            return;
-        }
-        state.kept = kept;
+        // Undoing back to the displayed value while another value is in flight is
+        // itself an edit. Keep the latest words until that write has settled.
+        state.kept = kept || state.held.is_some();
         // (Words of the person's are always over the item as they saw it.)
         if kept && state.since.is_none() {
             state.since = Some(at);
         }
-        let since = state.since;
-        keep_on_disk(id, spot, since, kept.then_some(text.as_str()), cx);
+        words.keep_on_disk(id, spot, cx);
     }
 
     /// Whether something on the page is being written, or a change to an item is on its way.
     pub(super) fn being_written(&self) -> bool {
+        self.editing_words() || self.page.note_editing.is_some() || !self.busy.is_empty()
+    }
+
+    pub(super) fn editing_words(&self) -> bool {
         let words = self.whole().filter(|whole| writable(whole)).and_then(|whole| self.pages.get(&whole.item.id));
-        self.page.writing.is_some() || words.is_some_and(ItemWords::holds) || self.page.note_editing.is_some() || !self.busy.is_empty()
+        self.page.writing.is_some() || words.is_some_and(ItemWords::holds)
     }
 
     /// The page's line saying a save was refused as the item changed meanwhile, if it shows.
@@ -480,7 +513,7 @@ impl QueueView {
 
     /// The page is left (another item, the list, New Item): the field being written is saved, as
     /// leaving it does. Its answer comes back to its own item.
-    pub(super) fn leave_writing(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_writing(&mut self, cx: &mut Context<Self>) {
         if let Some(spot) = self.page.writing.take() {
             self.save_spot(spot, cx);
         }
@@ -496,8 +529,9 @@ impl QueueView {
     /// Begins writing the description in place, as a press on it does.
     pub fn write_body(&mut self, cx: &mut Context<Self>) {
         self.fill_page(cx);
-        if !self.whole().is_some_and(writable) { return; }
+        if !self.whole().is_some_and(|whole| writable(whole) && !whole.partial) || !matches!(self.page.file_refresh, FileRefresh::Current) { return; }
         let Some(words) = self.whole().map(|whole| whole.item.id.clone()).and_then(|id| self.pages.get_mut(&id)) else { return };
+        if words.saving(Spot::Body) { return; }
         words.editing_body = true;
         self.wants_focus = Some(words.body.focus_handle(cx));
         cx.notify();
@@ -529,7 +563,9 @@ impl QueueView {
         };
         let text = words.field(spot).read(cx).text().trim().to_owned();
         let files = spot == Spot::Body && words.composer.read(cx).item_attachments().next().is_some();
-        if text == saved && !files {
+        let waiting_for_files = spot == Spot::Body && words.composer.read(cx).waiting_for_item_files();
+        let unchanged = text == saved && !files;
+        if unchanged && !waiting_for_files {
             // Nothing changed: the item's again, and a problem saving it is over.
             words.spots[spot.at()] = Unsaved::default();
             if spot == Spot::Body {
@@ -538,13 +574,12 @@ impl QueueView {
             if words.failed().is_none() {
                 self.problem = None;
             }
-            keep_on_disk(&id, spot, None, None, cx);
+            words.keep_on_disk(&id, spot, cx);
             return;
         }
         let remote = whole.item.computer.is_some() || whole.told;
-        // (The other field's save on its way: this goes after it, over the item as it leaves it.)
-        if words.spots[spot.other().at()].held == Some(Held::Saving) {
-            words.spots[spot.at()] = Unsaved { kept: true, since: base, held: Some(Held::Waiting) };
+        if self.busy.contains(&id) || waiting_for_files {
+            words.spots[spot.at()] = Unsaved { kept: true, since: base, held: Some(Held::Waiting { remote, unchanged }) };
             if spot == Spot::Body {
                 words.editing_body = false;
             }
@@ -574,7 +609,7 @@ impl QueueView {
         let saved = change.body.clone().filter(|_| paths.is_empty());
         let pasted = crate::pasted::folder(cx);
         let guarded = base.is_some();
-        self.busy.push(id.clone());
+        self.busy.insert(id.clone());
         let asked = id.clone();
         self.run(
             // (Its own name: a save of the other field never takes this one's place.)
@@ -592,58 +627,55 @@ impl QueueView {
     /// touches that item's fields alone, and its page only where that's the one shown.
     #[allow(clippy::too_many_arguments)]
     fn words_answered(&mut self, id: String, spot: Spot, base: Option<f64>, sent: String, saved: Option<String>, guarded: bool, remote: bool, answer: kuvo_box::Result<Item>, cx: &mut Context<Self>) {
-        if let Some(at) = self.busy.iter().position(|busy| *busy == id) {
-            self.busy.remove(at);
+        self.busy.remove(&id);
+        if let Ok(item) = &answer {
+            self.advance_drafts(&id, base, item.updated.at, cx);
         }
+        // A refused text edit leaves the person's property picks independent of it.
         let shown = self.shown == Shown::Item(id.clone());
         let writing = shown && self.page.writing == Some(spot);
         let Some(words) = self.pages.get_mut(&id) else {
             if let Ok(item) = answer { self.took(item, cx); }
-            return;
+            return self.send_waiting(&id, cx);
         };
-        let mut again = false;
         match answer {
             Ok(item) => {
-                // The other field's words, written over the item as this found it, are over the
-                // item as it left it: nothing else changed it between.
-                let other = &mut words.spots[spot.other().at()];
-                if base.is_some() && other.since == base {
-                    other.since = Some(item.updated.at);
-                    // (Kept on disk over it too, so a restart saves them over the same.)
-                    if other.kept {
-                        let (since, text) = (other.since, words.field(spot.other()).read(cx).text().to_owned());
-                        keep_on_disk(&id, spot.other(), since, Some(&text), cx);
-                    }
-                }
-                let more = words.field(spot).read(cx).text().trim() != sent;
+                let more = words.text(spot, cx).trim() != sent;
+                let again = more && !writing && (spot == Spot::Body || words.parked.is_none());
                 let state = &mut words.spots[spot.at()];
                 state.held = None;
                 if more {
                     // Written further meanwhile: that goes too, over the item as this left it.
                     state.since = Some(item.updated.at);
-                    again = !writing;
-                    let (since, text) = (state.since, words.field(spot).read(cx).text().to_owned());
-                    keep_on_disk(&id, spot, since, Some(&text), cx);
+                    state.kept = true;
+                    words.keep_on_disk(&id, spot, cx);
                 } else {
                     // Saved: the item's words now, and anything written next is over it as it is.
                     *state = Unsaved { since: Some(item.updated.at), ..Unsaved::default() };
+                    if spot == Spot::Title { words.parked = None; }
                     if spot == Spot::Body {
                         // (Its files are the item's now, and what it says of them comes as it's read
                         // again: the field takes that. Taking them off here isn't writing.)
                         words.files = 0;
                         words.composer.update(cx, |composer, cx| composer.clear_attachments(cx));
                     }
-                    keep_on_disk(&id, spot, None, None, cx);
+                    words.keep_on_disk(&id, spot, cx);
                 }
                 // (Its own problem is over with it.)
                 if shown && words.failed().is_none() {
                     self.problem = None;
                 }
                 // (Shown as saved until it's read again, not as it was.)
-                if let (Some(body), Reading::Ready(shown)) = (saved, &mut self.whole)
+                if spot == Spot::Body && let Reading::Ready(shown) = &mut self.whole
                     && shown.item.id == item.id
                 {
-                    shown.body = body;
+                    // The reply lacks the new file anchors. Only a whole read can
+                    // make that description available for editing again.
+                    if let Some(body) = saved {
+                        shown.body = body;
+                    } else {
+                        self.page.file_refresh = FileRefresh::Reading;
+                    }
                 }
                 let at = item.updated.at;
                 self.took(item, cx);
@@ -669,19 +701,50 @@ impl QueueView {
                 }
             }
         }
-        // The other field's save, waiting behind this one, goes now (one at a time for an item:
-        // after this one's sent again, if it is).
-        let other = spot.other();
-        if !again
-            && let Some(state) = self.pages.get_mut(&id).map(|words| &mut words.spots[other.at()])
-            && state.held == Some(Held::Waiting)
-        {
-            state.held = None;
-            let since = state.since;
-            self.send_words(id.clone(), other, since, remote, cx);
-        }
+        self.send_waiting(&id, cx);
         if !shown && self.pages.get(&id).is_some_and(|words| !words.holds()) {
             self.pages.remove(&id);
+        }
+    }
+
+    /// Only a successful conditional write proves no one else edited the item since `base`.
+    pub(super) fn advance_drafts(&mut self, id: &str, base: Option<f64>, at: f64, cx: &mut Context<Self>) {
+        let (Some(base), Some(words)) = (base, self.pages.get_mut(id)) else { return };
+        for spot in [Spot::Title, Spot::Body] {
+            let state = &mut words.spots[spot.at()];
+            if state.since == Some(base) && state.held != Some(Held::Saving) {
+                state.since = Some(at);
+                if state.kept { words.keep_on_disk(id, spot, cx); }
+            }
+        }
+    }
+
+    /// One outstanding write per item. A field taken up again saves on its next blur.
+    pub(super) fn send_waiting(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.busy.contains(id) { return; }
+        if let Some(words) = self.pages.get_mut(id) {
+            for spot in [Spot::Title, Spot::Body] {
+                let state = &mut words.spots[spot.at()];
+                let Some(Held::Waiting { remote, unchanged }) = state.held else { continue };
+                if spot == Spot::Body && words.composer.read(cx).waiting_for_item_files() { continue; }
+                // An otherwise unchanged field may have just had its file picker canceled.
+                if unchanged && words.composer.read(cx).item_attachments().next().is_none() {
+                    *state = Unsaved::default();
+                    words.keep_on_disk(id, spot, cx);
+                    continue;
+                }
+                state.held = None;
+                if self.shown == Shown::Item(id.to_owned()) && self.page.writing == Some(spot)
+                    || spot == Spot::Title && words.parked.is_some()
+                {
+                    continue;
+                }
+                let since = state.since;
+                return self.send_words(id.to_owned(), spot, since, remote, cx);
+            }
+        }
+        if let Some(change) = self.waiting.remove(id) {
+            self.act(Act::Set { item: id.to_owned(), change: Box::new(change) }, cx);
         }
     }
 
@@ -1074,7 +1137,10 @@ impl QueueView {
 /// Why something can't be done to it, in one line each, in the box's words: it's deleted, on its
     /// way elsewhere, or anything else the box says (its computer isn't answering).
     pub fn page_lines(&self, item: &Item) -> Vec<(&'static str, IconName, String)> {
-        let why = item.can.why.clone().filter(|why| !why.trim().is_empty());
+        let why = item.can.why.clone().filter(|why| !why.trim().is_empty()).or_else(|| match &self.page.file_refresh {
+            FileRefresh::Failed(why) => Some(why.clone()),
+            _ => None,
+        });
         if let Some(removed) = &item.removed {
             let why = why.unwrap_or_else(|| "It’s kept a while, to bring back.".into());
             return vec![("item-deleted", IconName::Trash, match &removed.at_words { Some(when) => format!("Deleted {when}. {why}"), None => format!("Deleted. {why}") })];
@@ -1108,7 +1174,7 @@ impl QueueView {
     }
 
     fn meanwhile_line(&self, spot: Spot, cx: &mut Context<Self>) -> AnyElement {
-        let save = Button::new("item-save-anyway", "Save Mine").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.save_anyway(spot, cx)));
+        let save = Button::new(match spot { Spot::Title => "item-save-title-anyway", Spot::Body => "item-save-anyway" }, "Save Mine").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.save_anyway(spot, cx)));
         self.quiet_line("item-meanwhile", IconName::Info, "It was changed meanwhile, so this wasn’t saved. What you wrote is kept here.".into(), Some(save), cx)
     }
 
@@ -1119,7 +1185,7 @@ impl QueueView {
         let whole = self.whole().cloned();
         let loading = match &whole {
             None => !matches!(self.whole, Reading::Failed(_)),
-            Some(whole) => whole.partial,
+            Some(whole) => whole.partial || matches!(self.page.file_refresh, FileRefresh::Reading),
         };
         if loading {
             return div().debug_selector(|| "item-body-loading".into()).min_h(px(72.)).child(LoadingLabel::new("item-body-loading-label", "Loading…").compact()).into_any_element();
@@ -1134,7 +1200,7 @@ impl QueueView {
         }
         let Some((composer, editing_body, meanwhile, saving)) = self.pages.get(&item.id).map(|words| (words.composer.clone(), words.editing_body, words.meanwhile(Spot::Body), words.saving(Spot::Body))) else { return div().into_any_element() };
         // (Its own save on its way: it waits, shown as saved. The title's doesn't hold it up.)
-        let can_edit = whole.item.can.edit && self.return_to_draft.is_none() && !saving;
+        let can_edit = whole.item.can.edit && self.return_to_draft.is_none() && !saving && matches!(self.page.file_refresh, FileRefresh::Current);
         let editing = editing_body && can_edit;
         let block = if editing {
             let extras = self.decorate_editor(false, false, true, cx);
@@ -1146,6 +1212,9 @@ impl QueueView {
                     Button::new("item-body-attach", "Attach").icon(IconName::Paperclip).ghost().size(ButtonSize::Small)
                         .on_click(move |_, _, cx| pick.update(cx, |composer, cx| composer.pick_files(cx))))))
                 .into_any_element()
+        } else if whole.body.trim().is_empty() && matches!(self.page.file_refresh, FileRefresh::Failed(_)) {
+            // The title's retry line says why the new description isn't available.
+            div().into_any_element()
         } else if whole.body.trim().is_empty() {
             div().id("item-no-body").debug_selector(|| "item-no-body".into()).min_h(px(28.)).text_ui(TypeSize::Body).text_color(c.text_faint)
                 .when(can_edit, |d| d.cursor_text().on_click(cx.listener(|this, _, _, cx| this.write_body(cx))))

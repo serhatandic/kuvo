@@ -16,7 +16,7 @@ impl Workspace {
         if !self.restoring_now {
             self.restoring.bot = None;
         }
-        self.area = Area::Bots;
+        self.switch_area(Area::Bots, cx);
         self.sidebar_for_area(window);
         let row = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
         if let Some(view) = self.area_view(Area::Bots).cloned() {

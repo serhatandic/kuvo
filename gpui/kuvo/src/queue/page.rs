@@ -879,7 +879,8 @@ impl QueueView {
                 .when(picked.is_none(), |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("A colour is chosen for it unless you pick one.")))
                 .into_any_element()
         };
-        let go = Button::new("sheet-save", save).loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)));
+        let waiting = matches!(sheet, Sheet::DeleteNote { item, .. } if self.busy.contains(item));
+        let go = Button::new("sheet-save", save).disabled(waiting).loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)));
         kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{sheet:?}")))
             .title(title)
             .title_selector("sheet-title")

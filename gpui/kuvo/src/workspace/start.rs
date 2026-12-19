@@ -239,7 +239,7 @@ impl Workspace {
                 return;
             }
         }
-        self.area = Area::Sessions;
+        self.switch_area(Area::Sessions, cx);
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
         self.record(Nav::Landing, cx);

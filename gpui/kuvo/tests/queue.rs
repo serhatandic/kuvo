@@ -2038,6 +2038,389 @@ mod live {
         assert!(!shown(cx, "queue-sheet"));
     }
 
+    #[gpui::test]
+    fn item_save_restores_files_with_their_keys_and_keeps_new_files_distinct(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Evidence");
+        let first = folder.path().join("one.txt");
+        let second = folder.path().join("two.txt");
+        std::fs::write(&first, "one").unwrap();
+        std::fs::write(&second, "two").unwrap();
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.update(cx, |composer, cx| {
+            composer.attach_named([first.clone(), second.clone()], cx);
+            composer.detach(0, cx);
+        });
+        cx.run_until_parked();
+        let before = written(&page, cx).1;
+        let page = restart(cx, &stand_in, folder.path());
+        show(&page, cx, Some("item:wqi_234"));
+        assert_eq!(written(&page, cx).1, before);
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.read_with(cx, |composer, _| assert_eq!(composer.item_attachments().collect::<Vec<_>>(), [(1, &second)]));
+        let third = folder.path().join("three.txt");
+        std::fs::write(&third, "three").unwrap();
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        composer.update(cx, |composer, cx| composer.attach_named([third], cx));
+        cx.run_until_parked();
+        assert!(written(&page, cx).1.contains("draft/2/three.txt"));
+        keys(cx, "cmd-enter");
+        let item = item_said(&stand_in, "wqi_234");
+        assert_eq!(item["files"].as_array().unwrap().len(), 2);
+        assert!(!item["body"].as_str().unwrap().contains("draft/"));
+        assert!(!kept_on_disk(cx, folder.path()).contains("two.txt"));
+    }
+
+    #[gpui::test]
+    fn item_save_sends_the_last_property_picked_during_a_save_even_after_leaving(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("My plan");
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            page.update(cx, |page, cx| {
+                for priority in ["low", "high"] {
+                    let change = ItemChange { priority: Some(priority.into()), ..Default::default() };
+                    page.act(Act::Set { item: "wqi_234".into(), change: Box::new(change) }, cx);
+                }
+                page.show(Some("item:wqi_231"), cx);
+            });
+        });
+        cx.run_until_parked();
+        let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["body"], "My plan");
+        assert_eq!(sent[1]["priority"], "high");
+        assert_eq!(item_said(&stand_in, "wqi_234")["priority"], "high");
+    }
+
+    #[gpui::test]
+    fn item_save_waits_for_a_property_already_on_its_way(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("My plan");
+        cx.update(|window, cx| {
+            let change = ItemChange { priority: Some("high".into()), ..Default::default() };
+            page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: Box::new(change) }, cx));
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+        });
+        cx.run_until_parked();
+        let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["priority"], "high");
+        assert_eq!(sent[1]["ifUpdated"], NOW);
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "My plan");
+    }
+
+    #[gpui::test]
+    fn item_save_reopening_on_the_file_save_answer_never_edits_the_old_body(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("See the log");
+        let path = folder.path().join("trace.txt");
+        std::fs::write(&path, "log").unwrap();
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.update(cx, |composer, cx| composer.attach_named([path], cx));
+        cx.run_until_parked();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&page, |page, event: &kuvo::queue::QueueEvent, cx| {
+                if matches!(event, kuvo::queue::QueueEvent::Changed) {
+                    page.update(cx, |page, cx| page.write_body(cx));
+                }
+            })
+        });
+        keys(cx, "cmd-enter");
+        let saved = item_said(&stand_in, "wqi_234");
+        assert!(saved["body"].as_str().unwrap().contains("kuvo-attachment:file/"));
+        assert_eq!(written(&page, cx).1, saved["body"]);
+    }
+
+    #[gpui::test]
+    fn item_save_does_not_send_a_waiting_title_while_typing_in_it_again(cx: &mut TestAppContext) {
+        use gpui::Focusable;
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Plan");
+        cx.update(|window, cx| {
+            let enter = gpui::Keystroke::parse("cmd-enter").unwrap();
+            window.dispatch_keystroke(enter.clone(), cx);
+            let title = page.read(cx).item_fields().0.clone();
+            for text in ["Starting", ""] {
+                window.focus(&title.focus_handle(cx), cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                title.update(cx, |field, cx| field.set_text(text, cx));
+                if !text.is_empty() {
+                    window.dispatch_keystroke(enter.clone(), cx);
+                }
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").len(), 1);
+        cx.simulate_input("Finished");
+        keys(cx, "cmd-enter");
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "Finished");
+    }
+
+    #[gpui::test]
+    fn item_save_a_property_never_advances_a_draft_over_someone_elses_words(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Mine");
+        BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { body: Some("Theirs".into()), ..Default::default() }).unwrap();
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: done() }, cx));
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "item-meanwhile"));
+        assert_eq!(written(&page, cx).1, "Mine");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Theirs");
+        click(cx, "item-save-anyway");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Mine");
+        assert_eq!(item_said(&stand_in, "wqi_234")["status"], "done");
+    }
+
+    #[gpui::test]
+    fn item_save_leaving_while_a_picture_is_being_pasted_keeps_it_with_the_words(cx: &mut TestAppContext) {
+        use gpui::{Image, ImageFormat};
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| cx.set_global(kuvo::pasted::PastedFolder(folder.path().to_owned())));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Evidence");
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(3, 2).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let picture = kuvo_ui::Pasted::Picture(Image::from_bytes(ImageFormat::Png, out.into_inner()));
+        cx.update(|_, cx| {
+            let composer = page.read(cx).item_composer().clone();
+            composer.update(cx, |composer, cx| composer.paste(picture, cx));
+            page.update(cx, |page, cx| page.show(Some("item:wqi_231"), cx));
+        });
+        cx.run_until_parked();
+        let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["files"].as_array().map(Vec::len), Some(1));
+        assert!(sent[0]["body"].as_str().unwrap().starts_with("Evidence"));
+    }
+
+    #[gpui::test]
+    fn item_save_keeps_a_cleared_description_until_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.work_item_fixture("wqi_234", json!({"body":"Out of date"}), None);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-body");
+        keys(cx, "cmd-a backspace");
+        let page = restart(cx, &stand_in, folder.path());
+        show(&page, cx, Some("item:wqi_234"));
+        assert_eq!(written(&page, cx).1, "");
+        page.update(cx, |page, cx| page.write_body(cx));
+        cx.run_until_parked();
+        keys(cx, "cmd-enter");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "");
+    }
+
+    #[gpui::test]
+    fn item_save_return_opens_the_description(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-title");
+        keys(cx, "enter");
+        cx.simulate_input("My plan");
+        assert!(shown(cx, "item-body-editor"));
+        assert_eq!(written(&page, cx).1, "My plan");
+    }
+
+    #[gpui::test]
+    fn item_save_leaving_the_queue_saves_the_field(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (workspace, _page, cx) = queue(cx, &stand_in);
+        click(cx, "item-wqi_234");
+        click(cx, "item-no-body");
+        cx.simulate_input("My plan");
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "My plan");
+    }
+
+    #[gpui::test]
+    fn item_save_leaves_the_field_before_confirming_note_deletion(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_231"));
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("Revised");
+        page.update(cx, |page, cx| page.act(Act::DeleteNote("wqi_231-note-1".into()), cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_231")["title"], "Revised");
+        click(cx, "sheet-save");
+        assert_eq!(bodies(&stand_in, "PATCH", OPEN).len(), 2);
+        assert!(!shown(cx, "item-meanwhile"));
+    }
+
+    #[gpui::test]
+    fn item_save_opening_a_session_saves_the_title(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (workspace, _page, cx) = queue(cx, &stand_in);
+        click(cx, "item-wqi_234");
+        click(cx, "item-title");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("New title");
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_dark", window, cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["title"], "New title");
+    }
+
+    #[gpui::test]
+    fn item_save_back_to_draft_leaves_the_referenced_items_error_on_its_page(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Keep me");
+        stand_in.set_down(true);
+        keys(cx, "cmd-enter");
+        stand_in.set_down(false);
+        show(&page, cx, Some("item:wqi_231"));
+        page.update(cx, |page, cx| page.act(Act::New, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Draft");
+        page.update(cx, |page, cx| page.open_reference("wqi_234".into(), cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "queue-problem"));
+        page.update(cx, |page, cx| page.act(Act::Back, cx));
+        cx.run_until_parked();
+        assert!(!shown(cx, "queue-problem"));
+        assert_eq!(written(&page, cx).0, "Draft");
+    }
+
+    #[gpui::test]
+    fn item_save_mark_done_after_an_agent_updates_the_open_item(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        let client = BoxClient::new(stand_in.clone());
+        client.change_work_item("wqi_234", &ItemChange { priority: Some("high".into()), ..Default::default() }).unwrap();
+        let list = client.work_queue_view().unwrap();
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(list), cx));
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, _| page.whole().unwrap().item.priority.clone()), "high");
+        click(cx, "item-no-body");
+        click(cx, "item-finish");
+        let saved = item_said(&stand_in, "wqi_234");
+        assert_eq!(saved["status"], "done");
+        assert_eq!(saved["priority"], "high");
+        assert!(!shown(cx, "queue-problem"));
+    }
+
+    #[gpui::test]
+    fn item_save_priority_survives_a_concurrent_edit_without_overwriting_the_agents_words(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Mine");
+        BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { body: Some("Theirs".into()), ..Default::default() }).unwrap();
+        let change = ItemChange { priority: Some("high".into()), ..Default::default() };
+        page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: Box::new(change) }, cx));
+        cx.run_until_parked();
+        assert_eq!(item_said(&stand_in, "wqi_234")["priority"], "high");
+        assert!(!shown(cx, "queue-problem"));
+        keys(cx, "cmd-enter");
+        assert!(shown(cx, "item-meanwhile"));
+        assert_eq!(written(&page, cx).1, "Mine");
+        assert_eq!(item_said(&stand_in, "wqi_234")["body"], "Theirs");
+    }
+
+    #[gpui::test]
+    fn item_save_failed_file_refresh_keeps_the_last_description_read_only(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.work_item_fixture("wqi_234", json!({"body":"Before"}), None);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-body");
+        keys(cx, "cmd-a backspace");
+        cx.simulate_input("After");
+        let path = folder.path().join("trace.txt");
+        std::fs::write(&path, "log").unwrap();
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.update(cx, |composer, cx| composer.attach_named([path], cx));
+        cx.run_until_parked();
+        let down = stand_in.clone();
+        let events = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &kuvo::queue::QueueEvent, _| {
+                if matches!(event, kuvo::queue::QueueEvent::Changed) { down.set_down(true); }
+            })
+        });
+        keys(cx, "cmd-enter");
+        drop(events);
+        assert!(shown(cx, "item-body"));
+        assert_eq!(page.read_with(cx, |page, _| page.whole().map(|whole| whole.body.clone())), Some("Before".into()));
+        click(cx, "item-body");
+        assert!(!shown(cx, "item-body-editor"));
+        stand_in.set_down(false);
+        click(cx, "item-why-retry");
+        click(cx, "item-body");
+        assert!(shown(cx, "item-body-editor"));
+        let saved = item_said(&stand_in, "wqi_234");
+        assert!(saved["body"].as_str().unwrap().starts_with("After"));
+        assert_eq!(written(&page, cx).1, saved["body"]);
+        assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").len(), 1);
+    }
+
+    #[gpui::test]
+    fn item_save_an_unreadable_file_keeps_the_draft_and_still_sends_the_priority(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| cx.set_global(kuvo::pasted::PastedFolder(folder.path().to_owned())));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("My plan");
+        let path = folder.path().join("missing.txt");
+        let composer = page.read_with(cx, |page, _| page.item_composer().clone());
+        composer.update(cx, |composer, cx| composer.attach_named([path.clone()], cx));
+        cx.run_until_parked();
+        let draft = written(&page, cx).1;
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-enter").unwrap(), cx);
+            let change = ItemChange { priority: Some("high".into()), ..Default::default() };
+            page.update(cx, |page, cx| page.act(Act::Set { item: "wqi_234".into(), change: Box::new(change) }, cx));
+        });
+        cx.run_until_parked();
+        let saved = item_said(&stand_in, "wqi_234");
+        assert_eq!(saved["priority"], "high");
+        assert_eq!(saved["body"], "");
+        assert!(shown(cx, "queue-problem") && shown(cx, "item-body-editor"));
+        assert_eq!(written(&page, cx).1, draft);
+        assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [path]);
+    }
+
     /// What an item's page fields say now: its title and its description.
     fn written(page: &Entity<QueueView>, cx: &mut VisualTestContext) -> (String, String) {
         page.read_with(cx, |page, cx| {

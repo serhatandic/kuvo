@@ -47,7 +47,7 @@ impl Workspace {
             self.open_bot_chat(&bot, session, None, window, cx);
             return;
         }
-        self.area = Area::Sessions;
+        self.switch_area(Area::Sessions, cx);
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
         self.record(Nav::Session(session.to_owned()), cx);
