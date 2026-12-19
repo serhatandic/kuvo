@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Import skills of up to 20 MiB and 2,000 files from your coding agents. Once your computers update, they send only changed skill files to each other.
+- A computer that was asleep when you renamed a skill no longer brings back the old name after the main computer changes.
 
 - A Mac's Details in Settings now name the Kuvo it runs, instead of an old version from before the app updated (beta.12 on beta.67).
 - When you sign in again or change your Codex plan, Kuvo refreshes your plan, limits and available models automatically.

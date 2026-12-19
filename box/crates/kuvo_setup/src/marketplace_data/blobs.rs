@@ -147,13 +147,11 @@ pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
     let mut state = parse_installations(Some(doc))?;
     let mut omitted = left_out(doc);
     let skills = std::mem::take(&mut state.skills);
-    let mut room = MAX_BYTES.saturating_sub(serde_json::to_vec(&state).unwrap().len());
+    let mut value = json!(state);
+    value[INLINE_COPY] = json!(true);
+    let mut room = MAX_BYTES.saturating_sub(serde_json::to_vec(&value).unwrap().len());
     for mut skill in skills {
-        let (count, limit) = if github && skill.origin == "github" {
-            (GITHUB_FILES, GITHUB_BYTES)
-        } else {
-            (SKILL_MAX_FILES, SKILL_FILE_LIMIT)
-        };
+        let (count, limit) = inline_limits(github && skill.origin == "github");
         if skill.files.len() <= count
             && skill
                 .files
@@ -177,7 +175,7 @@ pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
         }
         omitted.insert(skill.name);
     }
-    let mut value = json!(state);
+    value["skills"] = json!(state.skills);
     if !omitted.is_empty() {
         // A beta.67 reader reports a skillsLeftOut revision as behind indefinitely.
         value[if github {

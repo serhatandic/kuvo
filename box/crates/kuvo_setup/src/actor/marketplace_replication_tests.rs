@@ -196,6 +196,86 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
 }
 
 #[tokio::test]
+async fn a_rename_survives_a_new_main_checkpoint_on_a_sleeping_member() {
+    use marketplace_data::{blobs, pack_file, parse_installations};
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, mut member) = pair(root.path()).await;
+    let successor = SetupRuntime::prepare(&root.path().join("next"), "Next".into(), false, None)
+        .await
+        .unwrap();
+    let roster = SharedKind::MembershipAndAccess;
+    let peer = successor.link.shared[&roster].value["boxes"][0].clone();
+    main.link.shared.get_mut(&roster).unwrap().value["boxes"]
+        .as_array_mut()
+        .unwrap()
+        .push(peer);
+    let kind = SharedKind::MarketplaceInstallations;
+    let skill = |name: &str, len| {
+        let file = pack_file("SKILL.md", &vec![b'x'; len]);
+        let doc = json!({"format":1,"apps":[],"skills":[{"name":name,"origin":"created","files":[file]}]});
+        parse_installations(Some(&doc)).unwrap()
+    };
+    // The old package would not fit an older writer. The edit renames and shrinks it.
+    let old = skill("before", marketplace_data::SKILL_FILE_LIMIT + 1);
+    let own = main.identity.as_ref().unwrap();
+    let first = blobs::store(main.files.root(), &old).unwrap();
+    main.link.put(own, kind, first, Some(0), None).unwrap();
+    member.link.shared = main.link.shared.clone();
+    blobs::store(member.files.root(), &old).unwrap();
+    write_link(&member.files, &member.link, member.kind).unwrap();
+    let (mut member, task) = member.owner(None).unwrap();
+    let revision = member.link.marketplace_sequence();
+
+    let renamed = skill("after", 32);
+    let next = blobs::store(main.files.root(), &renamed).unwrap();
+    main.link
+        .put(own, kind, next, Some(revision), None)
+        .unwrap();
+    blobs::store(successor.files.root(), &renamed).unwrap();
+    let signer = successor.identity.as_ref().unwrap();
+    let mut position = main.link.setup().unwrap().position.clone();
+    position.epoch += 1;
+    position.primary = signer.public.clone();
+    let tip = checkpoint::build(
+        &successor.files,
+        signer,
+        position.clone(),
+        Some(own.public.clone()),
+        2,
+        &main.link,
+    )
+    .unwrap();
+    for envelope in checkpoint::packet(&successor.files, &tip.envelope).unwrap() {
+        let doc = documents::verify(envelope).unwrap();
+        if doc.kind == Kind::SetupCheckpoint {
+            checkpoint::preserve(&member.files, &doc).unwrap();
+        }
+    }
+    let now = json!({"wall":0,"uptime":0});
+    member.lease.seen = Some(
+        serde_json::from_value(json!({
+            "setup":position.id,"holder":signer.public,"sign":signer.sign,"term":2,
+            "expires":0,"high":0,"relayHost":false,"since":now,"validAfter":now,"duration":0
+        }))
+        .unwrap(),
+    );
+    member.take_tip(tip).await.unwrap();
+    let state = member.handle.marketplace_setup().unwrap();
+    assert_eq!(state.primary, signer.public);
+    assert_eq!(state.sequence, revision + 1);
+    let held = blobs::load(member.files.root(), state.value.as_ref()).unwrap();
+    assert_eq!(
+        held.skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["after"]
+    );
+    assert!(state.kept.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
 async fn away_main_refuses_rename() {
     use crate::actor::computer_requests::ComputerRequest;
     use crate::edits::Submitter;

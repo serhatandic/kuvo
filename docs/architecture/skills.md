@@ -67,10 +67,19 @@ local saves wait for the main to update.
 
 Leadership checkpoints keep the earlier bounded inline copy with
 `skillsLeftOut` for even older readers. A planned transfer requires a successor
-that confirms the revision and understands separate files. While an older main
-leads, updated members keep skills missing without a removal record and offer
-them back through `adopt-skill` when the main can take them again. When a
-standalone computer joins, its enrollment carries the bounded inline copy.
+that confirms the revision and understands separate files. A writer converting
+separate files to inline data marks the copy with `inlineSkillFiles: true`.
+Its omission list is authoritative. A missing name can be the old name of
+a renamed skill, even without a removal record. Released readers ignore the
+marker and drop it on save. For those saves, members check file counts and
+decoded lengths against the writer’s limits and keep packages it could not
+read. An unmarked list that includes a larger GitHub package establishes
+support for 160 files and 3 MiB on that source. Otherwise the writer may
+predate that change, so members preserve GitHub packages beyond 100 files
+or 64 KiB. Members offer kept packages back through `adopt-skill` when the
+main can take them again.
+
+When a standalone computer joins, its enrollment carries the bounded inline copy.
 Packages left out stay on the joining computer for the same adoption path.
 
 ## Delivery to agents

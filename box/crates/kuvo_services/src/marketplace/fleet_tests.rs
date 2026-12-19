@@ -2652,7 +2652,8 @@ fn left_by_an_older_version(home: &Path, saved: bool) {
     let entry = &mut link["shared"]["marketplaceInstallations"];
     let mut copy = kuvo_setup::marketplace_data::blobs::inline(home, &entry["value"], false).unwrap();
     if saved {
-        copy.as_object_mut().unwrap().retain(|field, _| field != "skillsLeftOut");
+        // Saving reserializes the fields this version knows, losing all copy markers.
+        copy = json!(serde_json::from_value::<Installations>(copy).unwrap());
         entry["sequence"] = json!(entry["sequence"].as_u64().unwrap() + 1);
     }
     entry["value"] = copy;
@@ -2661,6 +2662,69 @@ fn left_by_an_older_version(home: &Path, saved: bool) {
 
 fn names(svc: &MarketplaceService) -> Vec<String> {
     svc.installations.read().unwrap().skills.into_iter().map(|skill| skill.name).collect()
+}
+
+#[tokio::test]
+async fn a_rename_in_an_inline_list_never_sends_the_old_skill_back() {
+    for older_writer in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (main, member, network) = paired_setups(root.path()).await;
+        let (studio, _, relay) = computer(
+            root.path(),
+            "Studio",
+            network.clone(),
+            reqwest::Client::new(),
+            Some(main.handle()),
+        )
+        .await;
+        let (desk, _, desk_relay) = computer(
+            root.path(),
+            "Desk",
+            network.clone(),
+            reqwest::Client::new(),
+            Some(member.handle()),
+        )
+        .await;
+        let mut before = one_file("before");
+        // Exactly at the legacy limit, including the instructions.
+        let size = kuvo_setup::marketplace_data::SKILL_FILE_LIMIT
+            - STANDARD.decode(&before.files[0].data).unwrap().len();
+        before.files.push(kuvo_setup::marketplace_data::pack_file(
+            "support",
+            &vec![0; size],
+        ));
+        assert_eq!(studio.save_skill_with_id(before.clone(), None).await.0, 200);
+        desk.ask_main(Duration::from_secs(5)).await.unwrap();
+        let revision = member.handle().marketplace_setup().unwrap().sequence;
+        assert_eq!(names(&desk), ["before"]);
+
+        let after = one_file("after");
+        if older_writer {
+            let inline = json!({"format":1,"apps":[],"skills":[after]});
+            main.handle()
+                .save_marketplace_installations(Some(revision), inline)
+                .await
+                .unwrap();
+        } else {
+            let edit = json!({"skill":after,"original":before.name,"was":skill_revision(&before)});
+            assert_eq!(studio.shared_mutation("edit-skill", &edit).await.0, 200);
+        }
+        let snapshot = studio.installations.snapshot(Some(revision)).await.unwrap();
+        desk.installations.accept_snapshot(snapshot).await.unwrap();
+        let state = member.handle().marketplace_setup().unwrap();
+        assert_eq!(state.sequence, revision + 1);
+        assert_eq!(names(&desk), ["after"]);
+        assert!(state.kept.is_empty());
+        *network.measure.lock().unwrap() = Some(Sent::default());
+        assert!(!desk.return_kept_skills().await);
+        assert_eq!(
+            network.measure.lock().unwrap().take().unwrap().mail_bytes,
+            0
+        );
+        assert_eq!(names(&studio), ["after"]);
+        relay.stop().await;
+        desk_relay.stop().await;
+    }
 }
 
 #[tokio::test]

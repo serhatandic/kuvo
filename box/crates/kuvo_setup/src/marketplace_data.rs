@@ -186,18 +186,41 @@ pub fn needs_large_skills(value: &Value) -> bool {
 
 /// Read only lengths from an already packed package, without decoding it on every lease.
 pub fn needs_large_files(files: &Value) -> bool {
+    exceeds_inline_limits(files, false)
+}
+
+fn inline_limits(large_github: bool) -> (usize, usize) {
+    if large_github {
+        (GITHUB_FILES, GITHUB_BYTES)
+    } else {
+        (SKILL_MAX_FILES, SKILL_FILE_LIMIT)
+    }
+}
+
+fn exceeds_inline_limits(files: &Value, large_github: bool) -> bool {
+    let (count, limit) = inline_limits(large_github);
     files.as_array().is_some_and(|files| {
-        files.iter().any(|f| blobs::size(f).is_some()) || files.len() > SKILL_MAX_FILES || files.iter().map(|file| {
-            let data = file["data"].as_str().unwrap_or_default();
-            let padding = data.len() - data.trim_end_matches('=').len();
-            (data.len() / 4 * 3).saturating_sub(padding)
-        }).sum::<usize>() > SKILL_FILE_LIMIT
+        files.len() > count
+            || files
+                .iter()
+                .map(|file| {
+                    blobs::size(file).unwrap_or_else(|| {
+                        let data = file["data"].as_str().unwrap_or_default();
+                        let padding = data.len() - data.trim_end_matches('=').len();
+                        (data.len() / 4 * 3).saturating_sub(padding)
+                    })
+                })
+                .sum::<usize>()
+                > limit
     })
 }
 
 /// Names the skills left out of a copy made for computers that can't read them. Released
 /// versions ignore the field and drop it when they save, so a list they change is theirs.
 const LEFT_OUT: &str = "skillsLeftOut";
+// A bounded copy made by a file-aware writer names every omitted skill, even
+// when none fit. Old writers drop this field when they save their own list.
+const INLINE_COPY: &str = "inlineSkillFiles";
 
 /// Whether this copy lacks skills the setup has. It never replaces a whole one.
 pub fn lacks_skills(value: &Value) -> bool {
@@ -233,9 +256,8 @@ pub fn for_older_computers(value: &Value) -> Option<Value> {
     Some(Value::Object(copy))
 }
 
-/// Adds to `next` the skills of `previous` that whoever wrote `next` couldn't have had: larger
-/// ones, and those it says it left out. A removal always leaves a record, so a skill that is
-/// only missing wasn't removed. Refuse a merge that would discard a kept skill.
+/// Retain skills the writer couldn't have had. An editor rename removes the old
+/// name without a removal record, so absence alone must never trigger adoption.
 pub(crate) fn keep_unknown_skills(previous: &Value, next: &mut Value, kept: &[String]) -> Result<Vec<String>, crate::Error> {
     let missing = left_out(next);
     let known = |next: &Value, name: &str| {
@@ -246,11 +268,19 @@ pub(crate) fn keep_unknown_skills(previous: &Value, next: &mut Value, kept: &[St
     };
     let size = |value: &Value| serde_json::to_vec(value).map_or(MAX_BYTES, |json| json.len());
     let mut room = MAX_BYTES.saturating_sub(size(next));
-    let older = next["skillFiles"] != 1;
+    let older = next["skillFiles"] != 1 && next[INLINE_COPY] != true;
+    // Unmarked lists also come from before larger GitHub packages. Only a
+    // list carrying one proves that writer could read the higher limits.
+    let large_github = older && next["skills"].as_array().is_some_and(|skills| {
+        skills.iter().any(|s| s["origin"] == "github" && needs_large_files(&s["files"]))
+    });
     let mut added = Vec::new();
     for skill in previous["skills"].as_array().into_iter().flatten() {
         let Some(name) = skill["name"].as_str() else { continue };
-        let unknown = (older && needs_large_files(&skill["files"])) || missing.contains(name) || previous["joiningFiles"] == true || kept.iter().any(|id| id == name);
+        let unknown = missing.contains(name)
+            || previous["joiningFiles"] == true
+            || kept.iter().any(|id| id == name)
+            || (older && exceeds_inline_limits(&skill["files"], large_github && skill["origin"] == "github"));
         // (With the comma between two skills.)
         let needs = size(skill) + 1;
         if !unknown || known(next, name) { continue; }
