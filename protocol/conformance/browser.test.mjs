@@ -3110,7 +3110,7 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
   const destination = method === "GET" ? "/order?item=42" : "/order";
   const server = http.createServer((req,res)=>{
     res.writeHead(200,{"content-type":"text/html","cache-control":"no-store"});
-    if (req.url === destination) orders.push(req.method);
+    if (req.url.split("?")[0] === "/order") orders.push(req.method);
     res.end(req.url === "/"
       ? `<title>Shop</title><form method="${method}" target="_blank" action="/order"><input type="hidden" name="item" value="42"><button style="position:fixed;inset:0">Submit</button></form>`
       : '<title>Receipt</title>');
@@ -3134,27 +3134,34 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
     for (const type of ["mousePressed","mouseReleased"]) {
       await tabs.ask("Kuvo.input",{targetId,kind:"mouse",type,x:200,y:150,button:"left",clickCount:1});
     }
-    await tabs.told(f=>f.pages.some(p=>p.url===url+destination&&!p.loading));
+    // Earlier releases can show the address as the tab title even after load.
+    const result = await tabs.told(f=>f.pages.some(p=>p.url===url+destination&&!p.loading&&(upgrade||p.title==="Receipt")));
+    assert.equal(result.pages.filter(p=>p.url===url+destination&&p.targetId!==targetId).length,1);
+    assert.equal(tabs.page(result,targetId).url,url+"/");
     assert.deepEqual(orders,[method]);
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
+    const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
+    const verifiedShop = saved.some(page => page.verifiedAddress === true && page.url === url+"/");
+    assert.equal(saved.some(page => page.verifiedAddress === true && new URL(page.url).pathname === "/order"),false);
     if (upgrade) {
       // Let the released program write its actual tab records, then start the candidate.
       await resident.stop();
       assert.deepEqual(orders,[method]);
-      // No legacy URL is verified. Detect any attempted connection before
-      // HTTP can deliver another request to the submission handler.
-      server.closeAllConnections();
-      server.removeAllListeners("connection");
-      server.on("connection", socket => { upgradeConnections++; socket.destroy(); });
+      // Before verified addresses, even connecting to this site would be a replay risk.
+      // Newer releases can restore the shop, never its submission.
+      if (!verifiedShop) {
+        server.closeAllConnections();
+        server.removeAllListeners("connection");
+        server.on("connection", socket => { upgradeConnections++; socket.destroy(); });
+      }
       record = await box.start().ready();
       await box.connect(record)("GET","kuvo/info");
     } else {
-      const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
       assert.equal(saved.some(page => new URL(page.url ?? page).pathname === "/order"), false);
     }
     tabs = await watchTabs(record);
-    if (upgrade) await tabs.told(f=>f.pages.length>0);
+    if (upgrade && !verifiedShop) await tabs.told(f=>f.pages.length>0);
     else await tabs.told(f=>f.pages.some(p=>p.panelTab==="shop"&&p.url===url+"/"&&!p.loading));
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);

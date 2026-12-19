@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Forms that open a new browser tab now show the result there without submitting again when the browser restarts.
+
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.
 
 - Resubscribe no longer gives you a blank computer if payment arrives after your data is gone. Kuvo cancels a renewed plan that no longer covers any computers and alerts the owner to review the charge.

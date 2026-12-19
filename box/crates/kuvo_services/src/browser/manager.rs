@@ -98,6 +98,7 @@ struct Tabs {
     ready: bool,
     active: Option<String>,
     attached: HashMap<String, String>,
+    attaching: HashMap<String, Arc<AsyncMutex<()>>>,
     frame_sessions: HashMap<String, String>,
     passkeys: HashMap<String, String>,
     claims: HashMap<String, Claim>,
@@ -158,6 +159,7 @@ impl Tabs {
             .position(|t| t.target_id == id)
             .map(|at| self.targets.remove(at));
         self.attached.remove(id);
+        self.attaching.remove(id);
         self.pinned.remove(id);
         self.restore_urls.remove(id);
         self.claims.remove(id);
@@ -612,11 +614,25 @@ impl Living {
         }
     }
     async fn attach(&self, target: &str) -> io::Result<Page> {
-        let mut tabs = self.tabs.lock().await;
+        // A viewer can ask for the new tab before Chrome tells us it's paused.
+        // Serialize setup per tab, leaving the event handler free to resume it.
+        let gate = {
+            let mut tabs = self.tabs.lock().await;
+            if let Some(session) = tabs.attached.get(target) {
+                return Ok(Page {
+                    target: target.into(),
+                    session: session.clone(),
+                });
+            }
+            tabs.attaching.entry(target.into()).or_default().clone()
+        };
+        let _guard = gate.lock().await;
+        let tabs = self.tabs.lock().await;
         let preview = tabs.preview_folder_for(target);
         let session = if let Some(id) = tabs.attached.get(target) {
             id.clone()
         } else {
+            drop(tabs);
             let attached = self
                 .pipe
                 .call(
@@ -656,6 +672,11 @@ impl Living {
                 self.pipe.call("Page.reload", json!({}), Some(&id)).await?;
             }
             self.install_passkeys(&id).await?;
+            let mut tabs = self.tabs.lock().await;
+            tabs.attaching.remove(target);
+            if !tabs.open(target) {
+                return Err(io::Error::other("That page is closed."));
+            }
             tabs.attached.insert(target.to_owned(), id.clone());
             id
         };
@@ -1085,6 +1106,12 @@ impl Living {
                             .pipe
                             .call("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
                             .await;
+                        // A new page may be paused before it even has a renderer.
+                        // Page.enable on a second session then waits for this resume.
+                        // Never await that setup from the earlier targetCreated event.
+                        if info_type == "page" && let Some(child) = child_target {
+                            let _ = self.attach(&child).await;
+                        }
                     }
                 }
             }
@@ -1192,9 +1219,6 @@ impl Living {
                         tabs.targets.push(target);
                     }
                     drop(tabs);
-                    if event.method == "Target.targetCreated" {
-                        let _ = self.attach(&id).await;
-                    }
                     self.publish().await;
                     self.changed.notify_waiters();
                 }
