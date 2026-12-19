@@ -289,7 +289,9 @@ pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &
     let (key, _) = pending(runs, Some(session), Some(ask), questions).map_err(|_| missing())?;
     if questions {
         let fields = body["answer"].as_object().cloned().ok_or(io::ErrorKind::InvalidInput)?;
-        return runs.reply_question(key, Answer::Submitted(fields)).await;
+        // A lead from this or another computer. Missing attribution must never read as "You".
+        let lead = body["by"].as_str().unwrap_or_default();
+        return runs.reply_question_by(key, Answer::Submitted(fields), Some(lead)).await;
     }
     let decision = match body["decision"].as_str() {
         Some("once") => Decision::Once,

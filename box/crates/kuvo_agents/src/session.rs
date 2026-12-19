@@ -707,6 +707,12 @@ pub enum TurnEvent {
         block: Option<String>,
         delta: String,
     },
+    /// The structured questions that belong to an agent message, after its text has streamed.
+    Questions {
+        id: String,
+        block: String,
+        questions: Vec<(String, Vec<String>)>,
+    },
     Tool {
         id: String,
         name: String,

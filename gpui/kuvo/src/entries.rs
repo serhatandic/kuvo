@@ -1836,6 +1836,7 @@ impl Letter {
         match (self.kind, self.status.as_deref()) {
             (Kind::Sent, _) => format!("To {}", self.from),
             (Kind::Wake, _) => self.from.clone(),
+            (Kind::News, Some("Answered")) => format!("Answered · {}", self.from),
             (Kind::News, Some(status)) => format!("“{}” {status}", self.from),
             (Kind::Mail, _) | (Kind::News, None) => format!("From {}", self.from),
         }
@@ -2020,7 +2021,9 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
             .text_color(c.text_faint)
             .when(letter.folds(), |d| d.group_hover(group.clone(), |s| s.text_color(c.text_muted)))
             .child(div().flex().flex_none().items_center().child(leading))
-            .child(div().min_w_0().truncate().child(letter.line()))
+            .child(div().min_w_0()
+                .when(!(whole && letter.status.as_deref() == Some("Answered")), |line| line.truncate())
+                .child(letter.line()))
             .child(div().flex_none().child("·"))
             .child(div().flex_none().child(time::when(at, around.now)))
             .children(opens_party);
@@ -2816,6 +2819,35 @@ mod tests {
         assert_eq!(shown(true), [1, 2], "and the one waiting on you");
         let opened = HashSet::from([Fold::Group(key.clone())]);
         assert_eq!((0..items.len()).filter(|at| shown_in_group(folded, key, items, *at, &opened, false)).count(), 3);
+    }
+
+    // The existing message decoder and card consume the same note and news shape.
+    // Older readers ignore the optional marks on the underlying transcript.
+    #[test]
+    fn an_answer_folds_to_its_author_and_choice_and_an_unverified_one_has_no_reply() {
+        let page = json!([
+            {"type":"assistant","id":"m0","time":{"created":1},"content":[
+                {"type":"text","text":"Pending?","questionID":"one","questionStart":0}
+            ]},
+            {"type":"user","id":"m1","time":{"created":2},"text":"delivery","metadata":{"kuvo":{
+                "note":"askAnswer","questionAnswer":{"turn":"t","id":"two","by":"Mira","fields":[]},
+                "news":[{"title":"Size?","status":"Answered","said":"Mira · Large"},
+                        {"title":"Colour?","status":"Answered","said":""}]
+            }}}
+        ]);
+        let (rows, _) = entries(conversation(page, false, None));
+        assert_eq!(rows.len(), 2);
+        let Entry::Message(message) = &rows[1] else { panic!() };
+        let Message::User(user) = &**message else { panic!() };
+        let cards = letters(user);
+        assert_eq!(cards.len(), 2);
+        assert!(cards[0].line().contains("Size?"));
+        assert!(cards[0].folded_line().contains("Mira"));
+        assert!(cards[0].folded_line().contains("Large"));
+        assert!(cards[0].folds());
+        assert!(cards[1].line().contains("Colour?"));
+        assert!(!cards[1].folds());
+        assert!(cards.iter().all(|card| card.target.is_none()));
     }
 
     /// Another agent's message, and a lead's sessions' news as its box reads it, show as messages

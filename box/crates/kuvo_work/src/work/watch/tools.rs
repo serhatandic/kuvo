@@ -729,7 +729,7 @@ impl Work {
                 let asker = question["asker"].as_str().unwrap_or(id);
                 let form = question["id"].as_str().unwrap_or_default();
                 let shown = asked.said(&fields);
-                let body = json!({ "answer": fields });
+                let body = json!({ "answer": fields, "by": by["name"] });
                 if let Err(error) = engine.answer(asker, form, body).await {
                     return refused(format!("Couldn't answer it: {}", error.0));
                 }

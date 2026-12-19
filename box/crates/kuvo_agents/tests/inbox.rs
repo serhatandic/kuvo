@@ -4316,3 +4316,47 @@ async fn a_stop_while_a_turns_start_waits_for_its_held_database_ends_it_at_once(
     drop(held);
     assert!(case.inbox(&id).await.iter().any(|input| input.id == turn), "its unsaved start was settled");
 }
+
+// The five adapters with question cards share this posted-answer path. Cursor's
+// SDK sidecar exposes no native question form.
+#[tokio::test]
+async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_by_old_clients() {
+    use kuvo_agents::session::Answer;
+    for kind in AgentKind::ALL.into_iter().filter(|kind| *kind != AgentKind::Cursor) {
+        let mut case = Case::new_on(kind).await;
+        let id = case.create_on("ses_answer", provider_for(kind));
+        let key = post_size(&case, &id).await;
+        let message = key.posted_message();
+        let answer = Answer::Submitted(json!({"size":"Large"}).as_object().unwrap().clone());
+        let lead = matches!(kind, AgentKind::Codex | AgentKind::OpenCode);
+        if lead {
+            case.runs.reply_question_by(key, answer, Some("Mira")).await.unwrap();
+        } else {
+            case.runs.reply_question(key, answer).await.unwrap();
+        }
+        case.settled(&id, 1).await;
+        assert_eq!(case.runs(), ["Which size?\nLarge"]);
+
+        // Read through the original message page and the pre-change note shape.
+        let raw = case.rows(&id).await;
+        let row = raw.iter().find(|row| row["id"] == message).unwrap();
+        #[derive(serde::Deserialize)]
+        struct OldNote { note: String }
+        let old: OldNote = serde_json::from_value(row["metadata"]["kuvo"].clone()).unwrap();
+        assert_eq!(old.note, "askAnswer");
+        assert_eq!(row["type"], "user");
+        assert_eq!(row["text"], "Which size?\nLarge");
+        let saved = &row["metadata"]["kuvo"]["questionAnswer"];
+        assert_eq!(saved["by"], if lead { json!("Mira") } else { Value::Null });
+        assert_eq!(saved["id"], "call_one");
+        let page = case.store.conversation_page(&id, None, 20, MessageOrder::NewestFirst)
+            .await.unwrap().unwrap();
+        let cards: Vec<_> = page.messages.iter().filter_map(|row| row["metadata"]["kuvo"]["news"].as_array()).flatten().collect();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["title"], "Which size?");
+        let said = cards[0]["said"].as_str().unwrap();
+        assert_eq!(said.matches("Large").count(), 1);
+        assert_eq!(said.contains("Mira"), lead);
+        assert_ne!(said.trim(), "Large");
+    }
+}

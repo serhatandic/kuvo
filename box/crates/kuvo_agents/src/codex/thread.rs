@@ -3384,7 +3384,11 @@ fn message_questions(method: &str, params: &Value) -> Option<(String, Questions)
     if method != "item/completed" || params["item"]["type"] != "agentMessage" {
         return None;
     }
-    let titles: Questions = params["item"]["questions"]
+    item_questions(&params["item"])
+}
+
+pub(super) fn item_questions(item: &Value) -> Option<(String, Questions)> {
+    let titles: Questions = item["questions"]
         .as_array()
         .into_iter()
         .flatten()
@@ -3402,7 +3406,7 @@ fn message_questions(method: &str, params: &Value) -> Option<(String, Questions)
             Some((title.to_owned(), options))
         })
         .collect();
-    let item = params["item"]["id"].as_str().unwrap_or("question");
+    let item = item["id"].as_str().unwrap_or("question");
     (!titles.is_empty()).then(|| (item.to_owned(), titles))
 }
 
