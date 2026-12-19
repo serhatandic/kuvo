@@ -17,7 +17,7 @@ use kuvo_ui::{
 use crate::workspace::Workspace;
 
 /// The menu's width: its longest item and its mark, with room to breathe.
-const MENU_WIDTH: f32 = 208.;
+const MENU_WIDTH: f32 = 274.;
 /// The sheet's width.
 const SHEET_WIDTH: f32 = 480.;
 /// Where Keyboard Shortcuts opens.
@@ -44,12 +44,19 @@ pub fn menu(help: Option<&Help>, workspace: WeakEntity<Workspace>, cx: &mut App)
                 .entry(MenuEntry::new("Documentation").shortcut(OPENS_BROWSER).on_select(open(&help.links.docs)))
                 .separator();
         }
+        let feedback = workspace.clone();
         menu = menu.entry(MenuEntry::new("Keyboard Shortcuts").on_select(move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.show_setting(SHORTCUTS, window, cx)).ok();
         }));
         if let Some(help) = help {
+            menu = menu.separator();
+            if help.feedback_form {
+                menu = menu.entry(MenuEntry::new("Send Feedback").on_select(move |window, cx| {
+                    feedback.update(cx, |workspace, cx| workspace.show_feedback(window, cx)).ok();
+                }));
+            }
             menu = menu
-                .entry(MenuEntry::new("Send Feedback").shortcut(OPENS_BROWSER).on_select(open(&help.links.feedback)))
+                .entry(MenuEntry::new("Report an Issue on GitHub").shortcut(OPENS_BROWSER).on_select(open(&help.links.feedback)))
                 .separator()
                 .header(format!("Kuvo {}", help.version));
         }

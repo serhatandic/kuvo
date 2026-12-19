@@ -1,6 +1,7 @@
 // The service's settings, read once from the environment at start and checked: a missing or weak
 // value stops the service from starting, with every problem listed.
 
+import { mailbox } from "./feedback.ts";
 import { ADAPTERS } from "./adapters.ts";
 import type { OpenPanelConfig } from "./analytics.ts";
 import type { ProviderAdapter, ProviderSetup, RentalsConfig } from "./providers.ts";
@@ -39,6 +40,7 @@ export interface Config {
   publicBaseUrl: URL;
   mailer: MailerKind;
   mailFrom: string;
+  feedbackTo: string | null;
   resendApiKey: string | null;
   creem: {
     mode: CreemMode;
@@ -137,6 +139,9 @@ export function parseConfig(env: Env): Config {
   const mailer = env.MAILER;
   if (mailer !== "console" && mailer !== "resend") problems.push('MAILER must be "console" or "resend"');
   const mailFrom = required("MAIL_FROM");
+  const feedbackTo = env.FEEDBACK_TO?.trim() || null;
+  if (feedbackTo && mailer !== "resend") problems.push("FEEDBACK_TO requires MAILER=resend");
+  if (feedbackTo && !mailbox(feedbackTo)) problems.push("FEEDBACK_TO must be one email address");
   const resendApiKey = mailer === "resend" ? required("RESEND_API_KEY") : null;
 
   const creemMode = env.CREEM_MODE ?? "test";
@@ -195,6 +200,7 @@ export function parseConfig(env: Env): Config {
     publicBaseUrl,
     mailer: mailer as MailerKind,
     mailFrom,
+    feedbackTo,
     resendApiKey,
     creem: {
       mode: creemMode as CreemMode,

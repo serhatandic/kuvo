@@ -17,7 +17,7 @@ import { Db, databasePath } from "../src/db.ts";
 import type { Deps } from "../src/deps.ts";
 import { noHumanCheck } from "../src/human-check.ts";
 import { ResendMailer } from "../src/mail.ts";
-import { clock, dataFolder, mail, signIn, testEnv, useService } from "./http.ts";
+import { clock, dataFolder, db as liveDb, mail, signIn, testEnv, useService } from "./http.ts";
 
 useService();
 
@@ -45,6 +45,8 @@ const ageMissing = spawnSync(AGE, ["--version"]).error ? "age isn't installed (s
 describe("backups", () => {
   it("the backup command produces a file that restores", { skip: ageMissing }, async () => {
     const token = await signIn("kept@example.com");
+    const sample = "private message waiting for delivery";
+    liveDb().run("INSERT INTO feedback (id,body,next_attempt,expires) VALUES ('test',?,?,?)", sample, clock.now(), clock.now() + 60000);
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-backup-"));
     try {
       const keyFile = join(scratch, "key.txt");
@@ -76,7 +78,10 @@ describe("backups", () => {
       const restored = databasePath(restoredDir);
       const decrypt = spawnSync(AGE, ["-d", "-i", keyFile, "-o", restored, file], { encoding: "utf8" });
       assert.equal(decrypt.status, 0, decrypt.stderr);
+      assert.equal(readFileSync(restored).includes(sample), false);
+      assert.equal(liveDb().get<{ body: string }>("SELECT body FROM feedback")?.body, sample);
       const db = new Db(restored);
+      assert.deepEqual(db.all("SELECT * FROM feedback"), []);
       try {
         assert.equal(db.get<{ integrity_check: string }>("PRAGMA integrity_check")?.integrity_check, "ok");
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
@@ -443,7 +448,7 @@ describe("migration order", () => {
       const path = built(scratch, [...files().slice(0, 14), "0015_session_holder.sql"]);
       const db = new Db(path);
       try {
-        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, 18);
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         assert.ok(columns(db, "rentals").includes("handover_until"));
         assert.ok(columns(db, "rentals").includes("handover_asked_at"));
         assert.ok(columns(db, "sessions").includes("setup_id"));
@@ -459,18 +464,21 @@ describe("migration order", () => {
     }
   });
 
-  it("a database that took main_handover_wake before session_holder, at 18, opens with nothing run again", () => {
+  it("a database that took main_handover_wake before session_holder, at 18, adds only the new migrations", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {
       const oldOrder = [...files().slice(0, 14), named("main_handover_wake"), named("session_holder"), named("licence_renewals"), named("licence_reactivation")];
       const path = built(scratch, oldOrder);
-      const before = new DatabaseSync(path);
+      const before = new DatabaseSync(":memory:");
+      for (const file of oldOrder) before.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+      // Apply only the migrations after the release that had the alternate order.
+      for (const file of files().slice(oldOrder.length)) before.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
       const schemaBefore = before.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all().map((r) => ({ ...r }));
       before.close();
 
       const db = new Db(path);
       try {
-        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, 18);
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         assert.deepEqual(schema(db), schemaBefore);
         assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "owner@example.com");
       } finally {

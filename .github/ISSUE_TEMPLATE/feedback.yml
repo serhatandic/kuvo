@@ -19,5 +19,5 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Kuvo's version and your kinds of computer. Help › Send Feedback fills this in.
+      description: Kuvo's version and your kinds of computer. Help › Report an Issue on GitHub fills this in.
       placeholder: Kuvo 0.8.0 · Mac, Linux

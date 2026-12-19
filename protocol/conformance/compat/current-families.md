@@ -56,6 +56,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Cursor fallback cache | `CursorHistory.read` with a loopback Cursor stand-in | `machine/agents/usage/cursor-history/*.json` | Preserved daily cache |
 | Usage settings | `UsageSettings.take` | `machine/agents/usage/settings.json` | Preserved scoped usage preferences |
 | Insights SQLite | `InsightsStore.write` | `machine/agents/usage/insights.sqlite` | Schema and saved row |
+| Private feedback | Synthetic local draft | `machine/run/feedback/local.json` | Preserved unsent draft |
 | Browser tabs | Synthetic verified tab | `machine/run/pages.json` | Preserved tab address |
 | Deleted browser downloads | Synthetic recovery index | `machine/run/deleted-downloads-v1.json` | Preserved recovery index |
 | Browser profile | Synthetic Chromium Preferences input | `machine/browser/profile/Default/Preferences` | Preserved external profile |

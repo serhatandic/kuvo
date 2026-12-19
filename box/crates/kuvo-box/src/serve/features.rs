@@ -17,6 +17,7 @@ pub(super) fn advertised(
         "sessions.mentions",
         "names.titles",
         "help",
+        "help.feedback",
         kuvo_setup::ANALYTICS_FEATURE,
         kuvo_setup::INSTRUCTIONS_FEATURE,
         kuvo_setup::WHATS_NEW_FEATURE,

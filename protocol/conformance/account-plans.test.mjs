@@ -344,3 +344,43 @@ describe("account holder recovery", () => {
     assert.equal(sessions(b)[0].sessionId, replacement.sessionId);
   });
 });
+
+describe("private feedback through the local app", () => {
+  useService({ MAILER: "resend", RESEND_API_KEY: "test", FEEDBACK_TO: "feedback@example.test" }, false, false);
+  test("a draft survives restart and only selected details reach the inbox", async t => {
+    const { computer } = await bench(t);
+    const a = await computer("Feedback", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: serviceBase() }));
+    const first = a.start();
+    let ask = a.connect(await first.ready());
+    const request = async (body) => {
+      const res = await ask(body ? "POST" : "GET", "kuvo/feedback", body, { "x-kuvo-from": "mac" });
+      assert.equal(res.status, 200, res.text);
+      return res.json;
+    };
+    const draft = { message: "0123456789" };
+    assert.equal((await request({ send: true, draft: { message: "too short" } })).state, "invalid");
+    assert.equal((await request({ send: false, draft })).state, "saved");
+    await first.stop();
+    ask = a.connect(await a.start().ready());
+    const saved = await request();
+    assert.deepEqual(saved.draft, draft);
+    assert.equal(mail.sent.length, 0);
+    const send = { send: true, draft, attempt: "first" };
+    assert.equal((await request(send)).state, "sent");
+    assert.equal((await request(send)).state, "sent");
+    assert.equal(mail.sent.length, 1);
+    assert.equal(mail.sent[0].text, draft.message);
+    assert.equal(mail.sent[0].replyTo, undefined);
+    assert.deepEqual((await request()).draft, { message: "" });
+    const old = { ...draft, environment: { os: saved.os, version: "old" } };
+    assert.equal((await request({ send: true, draft: old })).state, "detailsChanged");
+    assert.deepEqual((await request()).draft, draft);
+    assert.equal(mail.sent.length, 1);
+    const environment = { os: saved.os, version: saved.version };
+    const replyEmail = "sam@example.test";
+    assert.equal((await request({ send: true, draft: { ...draft, replyEmail, environment } })).state, "sent");
+    assert.equal(mail.sent.length, 2);
+    assert.equal(mail.sent[1].replyTo, replyEmail);
+    assert.ok(mail.sent[1].text.includes(saved.version) && mail.sent[1].text.includes(saved.os));
+  });
+});

@@ -18,6 +18,11 @@ pub fn sign_in() -> String {
     format!("signin_{}", ascending())
 }
 
+/// Local correlation only, used again when the desktop cannot confirm a send.
+pub fn feedback() -> String {
+    format!("feedback_{}", ascending())
+}
+
 pub fn browser_tab() -> String {
     format!("tab_{}", ascending())
 }

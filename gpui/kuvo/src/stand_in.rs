@@ -165,6 +165,8 @@ struct State {
     before_update_here: bool,
     /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
     news_version: Option<String>,
+    feedback_draft: Option<Value>,
+    feedback_offline: bool,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     sessions_down: bool,
@@ -2243,6 +2245,10 @@ impl StandIn {
     /// Each size terminal `id` was told it's drawn at, in order (rows, columns).
     pub fn pty_sizes(&self, id: &str) -> Vec<(u16, u16)> {
         self.state().terminals.get(id).map(|pty| pty.sizes.clone()).unwrap_or_default()
+    }
+
+    pub fn feedback_offline(&self, offline: bool) {
+        self.state().feedback_offline = offline;
     }
 
     /// Every request it was sent, in order.
@@ -4516,9 +4522,27 @@ impl StandIn {
                 state.told(session, Followed::Wakes);
                 answer(200, json!({}))
             }
+            ("GET", ["kuvo", "feedback"]) => answer(200, json!({
+                "version": "0.8.0", "os": "macOS",
+                "draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""})),
+            })),
+            ("POST", ["kuvo", "feedback"]) => {
+                let body = request.body.as_ref().unwrap();
+                state.feedback_draft = Some(body["draft"].clone());
+                let result = if body["send"] != true {
+                    "saved"
+                } else if state.feedback_offline {
+                    "offline"
+                } else {
+                    state.feedback_draft = None;
+                    "sent"
+                };
+                answer(200, json!({"state": result}))
+            }
             // What Help shows: the box's answer for a release whose changelog lists its highlights
             // in groups, each a title and one sentence.
             ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => answer(200, json!({
+                "feedbackForm": true,
                 "version": "0.8.0",
                 "links": {
                     "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",

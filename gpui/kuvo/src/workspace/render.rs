@@ -433,5 +433,6 @@ impl Render for Workspace {
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(whats_new)
+            .children(self.feedback.clone())
     }
 }

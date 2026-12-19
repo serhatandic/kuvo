@@ -47,6 +47,7 @@ use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, To
 mod actions;
 mod bots;
 mod computers;
+mod feedback;
 mod help;
 mod start;
 mod navigation;
@@ -453,6 +454,7 @@ pub struct Workspace {
     /// The release Help was read again for, once all your computers were on it.
     help_asked_for: Option<String>,
     help_menu: PopoverMenuHandle,
+    feedback: Option<Entity<feedback::Feedback>>,
     /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
     pub(crate) kuvo_card: crate::rail::KuvoCard,
     whats_new: bool,
@@ -820,6 +822,7 @@ impl Workspace {
             help_asking: false,
             help_asked_for: None,
             help_menu: PopoverMenuHandle::default(),
+            feedback: None,
             kuvo_card: Default::default(),
             whats_new: false,
             whats_new_focus: cx.focus_handle(),

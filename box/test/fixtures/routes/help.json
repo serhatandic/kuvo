@@ -8,13 +8,22 @@
           "send": "GET kuvo/help",
           "why": "A first run takes this version as seen: What's New waits for an update.",
           "expect": { "status": 200, "json": {
-            "version": "<string>",
+            "version": "<string>", "feedbackForm": true,
             "links": { "changelog": "<string>", "docs": "<string>", "feedback": { "<contains>": "issues/new?template=feedback.yml&environment=Kuvo" } },
             "news": { "version": "<string>", "highlights": "<array>", "show": false }
           } }
         },
         { "send": "POST kuvo/help/seen", "body": {}, "expect": { "status": 400, "json": { "message": "<string>" } } },
         { "send": "POST kuvo/help/seen", "body": { "version": "0.0.1" }, "expect": { "status": 200, "json": { "news": { "show": false } } } }
+      ]
+    },
+    {
+      "name": "private feedback saves without sending and refuses short messages",
+      "steps": [
+        { "send": "GET kuvo/feedback", "headers": { "x-kuvo-from": "mac" }, "expect": { "status": 200, "json": { "draft": { "message": "" }, "version": "<string>", "os": "<string>" } } },
+        { "send": "POST kuvo/feedback", "headers": { "x-kuvo-from": "mac" }, "body": { "send": false, "draft": { "message": "a draft" } }, "expect": { "status": 200, "json": { "state": "saved" } } },
+        { "send": "POST kuvo/feedback", "headers": { "x-kuvo-from": "mac" }, "body": { "send": true, "draft": { "message": "a draft" } }, "expect": { "status": 200, "json": { "state": "invalid" } } },
+        { "send": "GET kuvo/feedback", "headers": { "x-kuvo-from": "mac" }, "expect": { "status": 200, "json": { "draft": { "message": "a draft" } } } }
       ]
     }
   ]

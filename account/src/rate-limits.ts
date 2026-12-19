@@ -8,6 +8,8 @@ import { ApiError, secondsUntil } from "./errors.ts";
 const FIFTEEN_MINUTES = 15 * 60_000;
 
 export const RATE_RULES = {
+  feedback_ip: { limit: 20, windowMs: FIFTEEN_MINUTES },
+  feedback_install: { limit: 5, windowMs: FIFTEEN_MINUTES },
   signin_start_email: { limit: 5, windowMs: FIFTEEN_MINUTES },
   // From however many IPs the asks come, one inbox gets at most this many codes a day.
   signin_start_email_day: { limit: 10, windowMs: DAY },

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Send Feedback in Help now opens a private form and keeps your draft until you send it. Report an Issue on GitHub opens a public issue separately.
 - Each computer’s Overview in Settings groups permission warnings together and puts Kuvo’s update status above Details. Sandbox billing notices now sit with the plan.
 - New sandboxes install coding agents for the sandbox user and get a compatible OpenCode automatically. If an update fails, Accounts explains what happened and what to do next. If Codex declines browser sign-in on a sandbox, Kuvo asks it for a device code.
 
