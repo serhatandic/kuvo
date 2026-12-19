@@ -5,7 +5,7 @@
 
 use super::{
     assignees::Assignees,
-    attachments,
+    attachments::{self, ReadError},
     github::Seen,
     mentions,
     refs::{Reference, References},
@@ -27,7 +27,7 @@ use kuvo_setup::SetupHandle;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const MOST_FILE: usize = 4_000_000;
+const MOST_FILE: u64 = 4_000_000;
 
 #[derive(Clone)]
 pub struct Reads {
@@ -68,14 +68,15 @@ impl Reads {
             let Some(item) = here.refs.parse(&read.item).and_then(|reference| here.refs.find(&all, &reference)) else {
                 return Ok(Answer { status: 404, value: json!({"message":"There's no such item."}) });
             };
-            let Some(file) = attachments::read(&here.store, item, &name) else {
-                return Ok(Answer { status: 404, value: json!({"message":"There's no such file."}) });
+            let file = match attachments::read(&here.store, item, &name, MOST_FILE) {
+                Ok(file) => file,
+                Err(ReadError::Missing) => return Ok(Answer { status: 404, value: json!({"message":"There's no such file."}) }),
+                Err(ReadError::TooLarge(bytes)) => {
+                    let size = bytes.div_ceil(100_000) as f64 / 10.0;
+                    let computer = &here.peers.view().roster.name;
+                    return Ok(Answer { status: 413, value: json!({"message":format!("{name} is {size:.1} MB: too big to bring from {computer} (4 MB at most). Open it there.")}) });
+                }
             };
-            if file.bytes.len() > MOST_FILE {
-                let size = file.bytes.len().div_ceil(100_000) as f64 / 10.0;
-                let computer = &here.peers.view().roster.name;
-                return Ok(Answer { status: 413, value: json!({"message":format!("{name} is {size:.1} MB: too big to bring from {computer} (4 MB at most). Open it there.")}) });
-            }
             Ok(Answer { status: 200, value: json!({"type":file.media_type,"data":STANDARD.encode(file.bytes)}) })
         })
         .await
@@ -187,7 +188,7 @@ impl Reads {
         &self,
         reference: String,
         name: String,
-        client: bool,
+        allow_remote: bool,
     ) -> Result<attachments::Download, Refusal> {
         let missing = || Refusal::new(StatusCode::NOT_FOUND, "There's no such file.");
         let here = self.clone();
@@ -197,16 +198,23 @@ impl Reads {
                 return Ok(None);
             };
             let all = here.store.items()?;
-            Ok(here.refs.find(&all, &named).map(|item| (item.id.clone(), item.on_main, attachments::read(&here.store, item, &requested))))
+            Ok(here.refs.find(&all, &named).map(|item| {
+                let local = attachments::read(&here.store, item, &requested, attachments::staging::MOST_FILE);
+                (item.id.clone(), item.on_main, local)
+            }))
         })
         .await?;
         let Some((id, on_main, local)) = found else {
             return Err(missing());
         };
-        if let Some(local) = local {
-            return Ok(local);
+        match local {
+            Ok(file) => return Ok(file),
+            Err(ReadError::TooLarge(_)) => return Err(Refusal::new(
+                StatusCode::PAYLOAD_TOO_LARGE, "This file exceeds the 25 MB Work Queue attachment limit.",
+            )),
+            Err(ReadError::Missing) => {}
         }
-        if !on_main || !client || name.is_empty() || name.encode_utf16().count() > 300 {
+        if !on_main || !allow_remote || name.is_empty() || name.encode_utf16().count() > 300 {
             return Err(missing());
         }
         // (One of the main's items: its files are on the main.)

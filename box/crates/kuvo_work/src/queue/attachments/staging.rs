@@ -23,7 +23,7 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-const MOST_FILE: u64 = 25_000_000;
+pub(in crate::queue) const MOST_FILE: u64 = 25_000_000;
 const MOST_FILES: usize = 50;
 const TYPES: &[(&str, &str)] = &[
     ("png", "image/png"),

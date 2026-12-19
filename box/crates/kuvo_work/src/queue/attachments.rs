@@ -13,17 +13,31 @@ pub(super) struct Download {
     pub bytes: Vec<u8>,
 }
 
+pub(super) enum ReadError {
+    Missing,
+    TooLarge(u64),
+}
+
 /// Read the named regular file only while its directory is still the one the queue owns.
-pub(super) fn read(store: &Store, item: &Item, name: &str) -> Option<Download> {
+pub(super) fn read(store: &Store, item: &Item, name: &str, limit: u64) -> Result<Download, ReadError> {
+    use ReadError::{Missing, TooLarge};
     let kept = item
         .files
         .iter()
-        .find(|entry| entry["name"].as_str() == Some(name))?;
-    let media_type = kept["type"].as_str()?.to_owned();
-    let mut file = open_saved(store, &item.id, name)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(Download { media_type, bytes })
+        .find(|entry| entry["name"].as_str() == Some(name))
+        .ok_or(Missing)?;
+    let media_type = kept["type"].as_str().ok_or(Missing)?.to_owned();
+    let file = open_saved(store, &item.id, name).ok_or(Missing)?;
+    let size = file.metadata().map_err(|_| Missing)?.len();
+    if size > limit {
+        return Err(TooLarge(size));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(size + 1).read_to_end(&mut bytes).map_err(|_| Missing)?;
+    if bytes.len() as u64 != size {
+        return Err(Missing);
+    }
+    Ok(Download { media_type, bytes })
 }
 
 pub(super) fn open_saved(store: &Store, item: &str, name: &str) -> Option<File> {

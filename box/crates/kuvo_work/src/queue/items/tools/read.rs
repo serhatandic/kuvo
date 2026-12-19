@@ -212,6 +212,28 @@ impl Writer {
         .map_err(internal)?
     }
 
+    pub(super) async fn show_file(
+        &self,
+        reference: String,
+        name: &str,
+        session: &str,
+        engine: &Engine,
+    ) -> Result<Value, Refusal> {
+        // The peer read can wait longer than the agent's tool call. Leave time to
+        // return an actionable error, and only transfer the file it requested.
+        let file = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.reads.file(reference, name.to_owned(), true),
+        )
+        .await
+        .map_err(|_| bad("The attachment took too long to arrive. Try again when the main computer is online."))??;
+        let path = engine
+            .keep_tool_attachment(session, name, &file.bytes)
+            .await
+            .ok_or_else(|| bad("Couldn't save the attachment on this computer. Check the available space and try again."))?;
+        Ok(said(path.to_str().ok_or_else(|| bad("Can't display the attachment path on this computer."))?))
+    }
+
     pub(super) async fn show_words(
         &self,
         args: &Value,
@@ -738,9 +760,10 @@ fn details(result: &mut ItemText, row: &Value, now: f64) {
     if !files.is_empty() {
         result.group(
             "\nFiles: ",
-            ", ",
+            "\n       ",
             files.iter().map(|file| given(file, "name").to_owned()),
         );
+        result.push("Call queue_show with the same item and set file to an exact name above. Open the returned local path with your tools.".into());
     }
     for (field, label) in [("notes", "Notes"), ("events", "History")] {
         let entries = store::array(row.get(field));

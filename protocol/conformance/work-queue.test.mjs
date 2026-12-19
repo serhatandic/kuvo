@@ -3047,6 +3047,68 @@ test("a linked item's status follows its session's turns only while the session 
   await lab.agents.finishTurn(barrier);
 });
 
+for (const remote of [false, true]) {
+  test(`queue_show opens a pasted picture on the session's computer (${remote ? "member" : "main"})`, { timeout: 90000 }, async t => {
+    const { computer, leases } = await bench(t, { agents: true });
+    const studio = await computer("Studio");
+    const reader = remote ? await computer("Lab") : studio;
+    const session = "ses_PictureReader";
+    const seed = () => seedSessions(reader, { id: session, title: "Reader" });
+    if (!remote) seed();
+    const main = await connectQueue(studio, await studio.start().ready());
+    let ask = main;
+    if (remote) {
+      const setup = await main("GET", "kuvo/setup");
+      const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+      assert.equal(invite.status, 201, invite.text);
+      await until(() => leases.leaseFor(setup.json.setup), "Studio did not claim its lease.");
+      const joined = await reader.join(invite.json.code);
+      assert.equal(joined.code, 0, joined.log);
+      seed();
+      ask = await connectQueue(reader, await reader.start().ready());
+    }
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const file = "screen light.png";
+    const large = path.join(path.dirname(studio.home), "large.txt");
+    write(large, Buffer.alloc(4_000_001, 65));
+    const made = await main("POST", "kuvo/work-queue/items", {
+      operation: "picture-brief", title: "Check layout", body: `![](${file})`,
+      files: [{ name: file, uri: "data:image/png;base64," + png }, { name: "large.txt", uri: pathToFileURL(large).href }],
+    }, { "x-kuvo-from": "app" });
+    assert.equal(made.status, 200, made.text);
+    const item = made.json.item.id;
+    await until(async () => (await ask("GET", "kuvo/work-queue/items/" + item)).json?.item?.files?.length === 2,
+      "The session's computer did not receive the brief.");
+    const show = async args => {
+      const name = "queue_show";
+      await reader.agents.holdTurn(session, { name, args });
+      const response = await nativeQueueMcp(reader.home, session, name, args, session);
+      return { isError: response.isError, text: response.content[0].text };
+    };
+    const brief = await show({ item });
+    const picture = await show({ item, file });
+    assert.equal(picture.isError, false, picture.text);
+    assert.ok(path.isAbsolute(picture.text), picture.text);
+    assert.ok(picture.text.startsWith(path.join(reader.home, "attachments", session) + path.sep), picture.text);
+    assert.equal(path.basename(picture.text), file);
+    assert.deepEqual(readFileSync(picture.text), Buffer.from(png, "base64"));
+    if (process.platform !== "win32") assert.equal((await fsPromises.stat(picture.text)).mode & 0o077, 0);
+    assert.match(brief.text, /Files: screen light\.png.*queue_show.*file/s);
+    const tools = await ask("GET", "kuvo/work-queue/tools");
+    assert.equal(tools.json.tools.find(tool => tool.name === "queue_show").inputSchema.properties.file.type, "string");
+    const originals = path.join(studio.home, "run", "work-queue", "files", item);
+    // A saved file can grow beyond the local upload limit after it was listed.
+    if (!remote) await fsPromises.truncate(path.join(originals, "large.txt"), 25_000_001);
+    const tooBig = await show({ item, file: "large.txt" });
+    assert.equal(tooBig.isError, true);
+    assert.match(tooBig.text, remote ? /too big.*Studio.*4 MB/ : /25 MB/);
+    rmSync(path.join(originals, file));
+    const missing = await show({ item, file });
+    assert.equal(missing.isError, true);
+    assert.match(missing.text, /no such file/);
+  });
+}
+
 test("a running agent adds, lists and reads its numbered work with an attachment", { timeout: 45000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const lab = await computer("Lab");
