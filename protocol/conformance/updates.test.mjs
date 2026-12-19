@@ -4146,6 +4146,36 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
   assert.deepEqual(fs.readdirSync(home).sort(), ["bin", "box", "engine", "workspace"]);
 });
 
+test("an installer over a moved home without programs offers the required download before changing anything", t => {
+  const { binary, env, key, release, body } = box(t);
+  const home = path.join(env.HOME, ".kuvo-code");
+  privateWindowsHome(home);
+  const session = path.join(home, "agents/sessions/ses_kept/session.json");
+  write(session, '{"id":"ses_kept"}');
+  write(path.join(home, "folder-version.json"), '{"version":23}');
+  write(path.join(release, "box.tar.gz"), "pack");
+  write(path.join(release, "boxes.json"), encode(envelope({
+    ...body, kuvo: "box/2", version: "0.8.1", requires: "0.8.0", launch: "rust", packs: { [target]: body.pack },
+  }, key)));
+  const mac = process.platform === "darwin";
+  const windows = process.platform === "win32";
+  const bundle = mac && macInstallerBundle(env.HOME, "run.kuvo.code.kept-fixture");
+  const asset = mac ? "KuvoCode.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : "install.sh";
+  for (const verb of mac ? ["new"] : ["status", "new"]) {
+    const args = mac ? ["install-media", release, ".kuvo-code", bundle, "--start"]
+      : [windows ? "install-windows" : "install-linux", verb, release, ".kuvo-code"];
+    const run = spawnSync(binary.file, args, {
+      cwd: env.HOME, env: { ...env, KUVO_HOME: home, KUVO_TEST_RELEASE_KEY: key.key }, encoding: "utf8", timeout: 15000,
+    });
+    assert.ifError(run.error);
+    const reply = JSON.parse(run.stdout.trim().split("\n").at(-1));
+    assert.deepEqual([run.status, reply.result, reply.download?.url],
+      [1, "refused", `https://github.com/serhatandic/kuvo/releases/download/v0.8.0/${asset}`]);
+    assert.equal(fs.readFileSync(session, "utf8"), '{"id":"ses_kept"}');
+    assert.equal(fs.existsSync(path.join(home, "trash")), false);
+  }
+});
+
 // A 0.7 Mac whose newest app was downloaded by hand: that app carries a release after 0.8.0
 // (box/2), which never moves an earlier Kuvo Code's sessions (kuvo_keeper::stone). It says so,
 // and offers 0.8.0's disk image on its own tag, as the release script publishes it; and leaves the

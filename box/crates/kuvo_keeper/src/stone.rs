@@ -36,10 +36,11 @@ pub const MAC_INSTALLER: &str = "KuvoCode.dmg";
 /// publishes it and its appcast names it: for a Mac with an earlier Kuvo Code given a newer app by
 /// hand, which takes this version (the stone) first.
 pub fn mac_installer_url(version: &str) -> String {
-    format!(
-        "{}/download/v{version}/{MAC_INSTALLER}",
-        crate::updater::RELEASES
-    )
+    download(version, MAC_INSTALLER)
+}
+
+fn download(version: &str, name: &str) -> String {
+    format!("{}/download/v{version}/{name}", crate::updater::RELEASES)
 }
 
 /// Where a computer stands against the stepping stone.
@@ -57,6 +58,19 @@ pub enum Standing {
 #[derive(Debug)]
 pub struct Behind {
     pub requires: String,
+}
+
+impl Behind {
+    /// The installer on the required release's own tag (scripts/release-check.mjs).
+    pub fn installer_url(&self, target: &str) -> String {
+        let name = match target {
+            "aarch64-pc-windows-gnullvm" => "KuvoSetup-arm64.exe",
+            "x86_64-pc-windows-gnullvm" => "KuvoSetup-x64.exe",
+            "aarch64-apple-darwin" | "x86_64-apple-darwin" => MAC_INSTALLER,
+            _ => "install.sh",
+        };
+        download(&self.requires, name)
+    }
 }
 
 impl fmt::Display for Behind {
@@ -79,21 +93,21 @@ pub fn is_behind(error: &io::Error) -> bool {
 /// Whether this computer takes `signed`: any box/1 release (as before), and a box/2 release only
 /// where nothing of Kuvo's is here yet or it's past the version the release requires.
 pub fn admit(home: &Home, signed: &SignedRelease, keys: &[String]) -> io::Result<()> {
-    let Some(requires) = signed.requires() else {
-        return Ok(());
-    };
+    match required_first(home, signed, keys) {
+        Some(behind) => Err(io::Error::new(io::ErrorKind::PermissionDenied, behind)),
+        None => Ok(()),
+    }
+}
+
+/// The same gate for installers, which also need the version to offer for download.
+pub fn required_first(home: &Home, signed: &SignedRelease, keys: &[String]) -> Option<Behind> {
+    let requires = signed.requires()?;
     let past = |at: &str| version_order(at) >= version_order(requires) && version_order(requires).is_some();
     match running(home, keys) {
-        Running::Nothing => return Ok(()),
-        Running::Rust(version) if past(&version) => return Ok(()),
-        Running::Rust(_) | Running::Other => {}
+        Running::Nothing => None,
+        Running::Rust(version) if past(&version) => None,
+        Running::Rust(_) | Running::Other => Some(Behind { requires: requires.to_owned() }),
     }
-    Err(io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        Behind {
-            requires: requires.to_owned(),
-        },
-    ))
 }
 
 /// Where this computer stands against [`STONE`].
@@ -128,29 +142,45 @@ pub async fn for_older(
     if running.requires().is_none() {
         return Ok(running.clone());
     }
-    let releases = crate::updater::releases(home)
-        .ok_or_else(|| io::Error::other("This computer doesn't know where Kuvo's releases are."))?;
-    stone_from(&releases, keys, fetcher).await
+    // A private channel can mirror the signed stone and its packs. Its frozen feed
+    // might still hold a beta, in which case try the public tag as before.
+    if let Some(url) = running.private_feed(false)
+        && let Ok(stone) = checked_stone(&url, keys, fetcher).await
+    {
+        return Ok(stone);
+    }
+    let recovery = || format!(
+        "Kuvo {STONE} is needed first. Download its signed release from {}",
+        download(STONE, RELEASE_RECORD)
+    );
+    let releases = crate::updater::releases(home).ok_or_else(|| io::Error::other(recovery()))?;
+    stone_from(&releases, keys, fetcher)
+        .await
+        .map_err(|error| io::Error::other(format!("{error} {}", recovery())))
 }
 
-/// 0.8.0's own signed record, from its tag under `releases`: a shared Rust release of 0.8.0 exactly.
 async fn stone_from(
     releases: &str,
     keys: &[String],
     fetcher: &fleet::Fetcher,
 ) -> io::Result<fleet::Candidate> {
-    let url = format!(
-        "{}/download/v{STONE}/{RELEASE_RECORD}",
-        releases.trim_end_matches('/')
-    );
+    let url = format!("{}/download/v{STONE}/{RELEASE_RECORD}", releases.trim_end_matches('/'));
+    checked_stone(&url, keys, fetcher).await
+}
+
+async fn checked_stone(
+    url: &str,
+    keys: &[String],
+    fetcher: &fleet::Fetcher,
+) -> io::Result<fleet::Candidate> {
     let stone = fetcher
-        .check(&url, keys)
+        .check(url, keys)
         .await?
         .ok_or_else(|| io::Error::other(format!("Kuvo {STONE} couldn't be found to give this computer first.")))?
         .into_shared()?;
-    if stone.version() != STONE || stone.requires().is_some() {
+    if stone.version() != STONE || stone.requires().is_some() || !stone.launches_rust() {
         return Err(io::Error::other(format!(
-            "Kuvo {STONE}'s tag holds another release ({}).",
+            "The download doesn't hold Kuvo {STONE}'s release ({}).",
             stone.version()
         )));
     }
@@ -378,6 +408,21 @@ mod tests {
         assert!(behind(admit(&home, &release(BOX2, "0.8.1"), &keys())));
     }
 
+    #[test]
+    fn a_reinstall_offers_the_required_release_for_the_computer() {
+        let (_dir, home) = running("0.8.0-beta.66", RUST, &body(BOX1, "0.8.0-beta.66", RUST));
+        let behind = super::required_first(&home, &release(BOX2, "0.8.1"), &keys()).unwrap();
+        for (target, asset) in [
+            ("aarch64-apple-darwin", "KuvoCode.dmg"),
+            ("x86_64-pc-windows-gnullvm", "KuvoSetup-x64.exe"),
+            ("aarch64-pc-windows-gnullvm", "KuvoSetup-arm64.exe"),
+            ("x86_64-unknown-linux-musl", "install.sh"),
+            ("aarch64-unknown-linux-musl", "install.sh"),
+        ] {
+            assert_eq!(behind.installer_url(target), format!("{}/download/v0.8.0/{asset}", crate::updater::RELEASES));
+        }
+    }
+
     /// A Windows PC added over SSH starts from the programs in its own `bin`, with its signed record
     /// beside it: its release is named by that record's pack, as a staged one is, so it counts as
     /// running 0.8.0 and takes what comes after it (one identity, not its program's own digest).
@@ -458,6 +503,18 @@ mod tests {
         address
     }
 
+    #[tokio::test]
+    async fn a_private_main_can_give_the_signed_stone_without_public_access() {
+        let (_dir, home) = fresh();
+        let stone = signed(&body(BOX1, "0.8.0", "ef"));
+        let address = releases(vec![("/releases/boxes.json", stone.clone())]);
+        let mut private = body(BOX2, "0.8.1", RUST);
+        private["packs"][local_target().unwrap()]["url"] = format!("{address}/pack.tar.gz").into();
+        let newer = Candidate::verify(signed(&private), &keys()).unwrap();
+        let given = super::for_older(&home, &newer, &keys(), &crate::fleet::Fetcher::default()).await.unwrap();
+        assert_eq!(given.envelope(), stone);
+    }
+
     /// A released machine (0.7.2, beta.1) takes 0.8.0 and nothing newer: a computer past 0.8.0 that
     /// brings it up to date over SSH gives it 0.8.0's own signed release, from 0.8.0's tag, never its
     /// own; one before gives its own, as before.
@@ -474,8 +531,11 @@ mod tests {
         assert_eq!(given.envelope(), own.envelope());
 
         // Past 0.8.0 (box/2): never its own (here, with no releases named, nothing at all).
-        let newer = Candidate::verify(signed(&body(BOX2, "0.8.1", RUST)), &keys()).unwrap();
-        assert!(for_older(&home, &newer, &keys(), &fetcher).await.is_err(), "not its own release");
+        let mut record = body(BOX2, "0.8.1", RUST);
+        record["packs"][local_target().unwrap()]["url"] = "https://github.com/example/pack.tar.gz".into();
+        let newer = Candidate::verify(signed(&record), &keys()).unwrap();
+        let failure = for_older(&home, &newer, &keys(), &fetcher).await.err().unwrap();
+        assert!(failure.to_string().contains("/download/v0.8.0/boxes-release.json"));
 
         // 0.8.0's own record on its tag.
         let stone = signed(&body(BOX1, "0.8.0", "ef"));
