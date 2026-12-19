@@ -950,6 +950,10 @@ impl StandIn {
         state.made = Some(made + by);
     }
 
+    pub fn request_setup_approval(&self, name: &str) {
+        self.state().areas.setup_applicant = Some(name.to_owned());
+    }
+
     /// A server joined with a setup code: it's listed among your computers as `name`.
     pub fn server_joined(&self, name: &str) {
         let mut state = self.state();

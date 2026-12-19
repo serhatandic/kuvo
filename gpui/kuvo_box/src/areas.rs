@@ -755,8 +755,21 @@ pub struct AddedComputer {
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SetupCode {
     pub code: String,
+    pub ticket: Option<String>,
+    pub problem: Option<String>,
     #[serde(default)]
     pub expires: f64,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum SetupPairing {
+    #[default]
+    Waiting,
+    Request { request: String, name: String, system: String, source: String, number: String },
+    Approved { name: String, key: String },
+    Denied,
+    Long { code: String },
 }
 
 #[derive(Deserialize)]
@@ -1694,7 +1707,15 @@ impl BoxClient {
     /// Asks the main computer for a short-lived, single-use setup code for a server with no app
     /// (`kuvo/computers/add/code`), refused in its words.
     pub fn add_setup_code(&self) -> Result<SetupCode> {
-        self.value(&Request::post("kuvo/computers/add/code", serde_json::json!({})))
+        self.value(&Request::post("kuvo/computers/add/code", serde_json::json!({"short":true})))
+    }
+
+    pub fn setup_pairing(&self, ticket: &str, action: &str, request: Option<&str>) -> Result<SetupPairing> {
+        let mut body = serde_json::json!({"ticket":ticket,"action":action});
+        if let Some(request) = request {
+            body["request"] = request.into();
+        }
+        self.value(&Request::post("kuvo/computers/add/pairing", body))
     }
 
     /// Asks the box to add the computer at `destination` (a Host from its `~/.ssh/config`, a
