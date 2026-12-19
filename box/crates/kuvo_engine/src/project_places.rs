@@ -77,11 +77,15 @@ impl Engine {
     /// A session that isn't here any more (deleted, or moved) has nothing to go: true.
     pub async fn project_ready(&self, session: &str) -> io::Result<bool> {
         if self.project_holds(session) { return Ok(false); }
-        if matches!(self.agent_session(session).await, Ok(None)) { return Ok(true); }
         let _turn = self.turn(session).await;
-        if self.queues.get(session).await.is_ok_and(|queue| !queue.has_waiting()) { return Ok(true); }
+        if !self.queues.get(session).await?.has_waiting() { return Ok(true); }
         let Ok(_admitted) = crate::session_move::admit(self, session, None).await else { return Ok(false) };
-        let Some(place) = queue::Place::passive(self, session).await else { return Ok(false) };
+        if self.agent_source().is_none() { return Ok(false); }
+        let place = match queue::Place::agents(self, session).await {
+            Ok(Some(place)) => place,
+            Ok(None) => return Ok(true),
+            Err(_) => return Ok(false),
+        };
         // (A retry may have taken the placement again while this waited.)
         if self.project_holds(session) { return Ok(false); }
         let saved = self.queues.get(session).await?;

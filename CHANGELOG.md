@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Messages waiting for a project still go through if the agent takes more than ten minutes to reconnect. Refreshing a copy keeps its local `.env` files.
 - A session you start in a worktree on another computer waits for its own checkout. If the project is still unavailable, you can try again without risking edits in the project folder.
 - Stopping a project update lets Git finish writing before sessions resume. Projects with the same name from different computers get separate folders.
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.

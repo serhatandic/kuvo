@@ -52,10 +52,9 @@ const CHUNK_WITHIN: Duration = Duration::from_secs(30);
 const WINDOW: usize = 8;
 /// Times a chunk is asked for again before the computer it's on is taken to be away.
 const CHUNK_TRIES: u32 = 4;
-/// What waited for a placement is let go this many times, this far apart, while its session's
-/// coding agent isn't there yet.
-const RELEASE_TRIES: u32 = 120;
+/// A move or an agent outage can last longer than the initial release attempts.
 const RELEASE_AGAIN: Duration = Duration::from_secs(5);
+const RELEASE_MAX_INTERVAL: Duration = Duration::from_secs(60);
 /// A first clone or copy may only touch the folder it reserved while it is still empty.
 const FOLDER_HAS_WORK: &str = "the folder has work in it now, so nothing was changed there";
 
@@ -135,6 +134,8 @@ pub struct Placements {
     unreadable: bool,
     told: watch::Sender<u64>,
     running: Arc<Mutex<HashMap<String, Running>>>,
+    /// One release worker per session. A second release wakes its worker immediately.
+    releasing: Arc<Mutex<HashMap<String, watch::Sender<()>>>>,
     /// The engine, for the sessions whose messages waited for a placement.
     engine: Arc<OnceLock<kuvo_engine::Engine>>,
 }
@@ -198,6 +199,7 @@ impl Placements {
             unreadable,
             told: watch::channel(0).0,
             running: Arc::default(),
+            releasing: Arc::default(),
             engine: Arc::default(),
         }
     }
@@ -301,22 +303,38 @@ impl Placements {
         }
     }
 
-    /// What waited for their project goes, for each of `sessions`: tried again for a while where
-    /// its coding agent isn't there yet (the box is starting).
+    /// Each session drains independently. Keep trying until its agent accepts the release,
+    /// the conversation is gone, or another placement has taken the hold again.
     fn release(&self, sessions: Vec<String>) {
-        let Some(engine) = self.engine.get().cloned() else { return };
-        if sessions.is_empty() { return; }
-        // (Each on its own: one whose agent isn't there yet never keeps the others waiting.)
+        use kuvo_engine::ProjectPlaces as _;
+        let Some(engine) = self.engine.get() else { return };
         for session in sessions {
+            let mut wake = {
+                let Ok(mut workers) = self.releasing.lock() else { return };
+                if let Some(worker) = workers.get(&session) {
+                    worker.send_replace(());
+                    continue;
+                }
+                let (send, wake) = watch::channel(());
+                workers.insert(session.clone(), send);
+                wake
+            };
             let (engine, places) = (engine.clone(), self.clone());
             tokio::spawn(async move {
-                for _ in 0..RELEASE_TRIES {
-                    use kuvo_engine::ProjectPlaces as _;
-                    // A retry took the placement again: it holds the messages until it ends,
-                    // and that later end releases them.
-                    if places.holds(&session) { break; }
-                    if matches!(engine.project_ready(&session).await, Ok(true)) { break; }
-                    tokio::time::sleep(RELEASE_AGAIN).await;
+                let mut wait = RELEASE_AGAIN;
+                loop {
+                    wake.borrow_and_update();
+                    if places.holds(&session) || matches!(engine.project_ready(&session).await, Ok(true)) {
+                        // A new release during the drain must get a turn before we retire.
+                        let Ok(mut workers) = places.releasing.lock() else { return };
+                        if wake.has_changed().unwrap_or(false) { continue; }
+                        workers.remove(&session);
+                        break;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => wait = (wait * 2).min(RELEASE_MAX_INTERVAL),
+                        _ = wake.changed() => wait = RELEASE_AGAIN,
+                    }
                 }
             });
         }
@@ -1421,6 +1439,7 @@ impl Placements {
             let done = match action["action"].as_str() {
                 Some("retry") => self.retry(&placement.id),
                 Some("cancel") => self.cancel(&placement.id),
+                Some("look") => Some(placement),
                 Some("env") => self.env_now(&placement.id),
                 _ => return Err("There's no such action.".into()),
             };
@@ -1446,10 +1465,15 @@ impl Placements {
         let here = link.and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
         if action == "copy_env" {
             let copy = copy.ok_or((400, "Say whether (copy).".to_owned()))?;
-            // (Said on the computer the project's on: its own word, kept there.)
-            let placement = if here.as_deref() == Some(computer) { self.get(id) } else { None };
-            let source = match &placement { Some(p) => p.source.clone(), None => self.remote_source(computer, id).await? };
-            self.set_copy_env(&source, copy, false);
+            // Only the source can ask the destination for this placement. The same path
+            // on a different computer could be an entirely unrelated project.
+            if here.as_deref() == Some(computer) {
+                return Err((409, "Choose whether to copy these files on the computer the project came from.".into()));
+            }
+            let source = self.remote_source(computer, id).await?;
+            if !self.set_copy_env(&source, copy, false) {
+                return Err((409, "Couldn’t save this project’s file sharing setting. Try again.".into()));
+            }
             if !copy { return Ok(json!({"placement": Value::Null})); }
             return self.forward(computer, here.as_deref(), id, "env").await;
         }
@@ -1608,6 +1632,58 @@ mod tests {
 
     fn placements(home: &Path) -> Placements {
         Placements::new(home, WorkSettings::new(home, &home.join("account"), false))
+    }
+
+    // A real queue recovered after restart. Only the agent and the clock are stand-ins.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_message_goes_when_the_agent_returns_after_ten_minutes() {
+        use kuvo_engine::{AgentCall, AgentLinePrompt, AgentSessionRead, AgentSessionSource};
+        struct Agent {
+            back: tokio::time::Instant,
+            sent: watch::Sender<Vec<String>>,
+        }
+        impl AgentSessionSource for Agent {
+            fn inventory(&self) -> AgentSessionRead<'_> { Box::pin(async { Ok(vec![]) }) }
+            fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+                Box::pin(async move {
+                    if tokio::time::Instant::now() < self.back {
+                        return Err(std::io::ErrorKind::NotConnected.into());
+                    }
+                    Ok(Some(json!({"id":id, "model":{"providerID":"test","id":"one"}}).as_object().unwrap().clone()))
+                })
+            }
+            fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+                Box::pin(async move { Ok(self.sent.borrow().iter().any(|seen| seen == id)) })
+            }
+            fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
+                Box::pin(async move {
+                    self.sent.send_modify(|sent| sent.push(prompt.id));
+                    Ok(())
+                })
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::create_dir_all(path.join("box")).unwrap();
+        std::fs::create_dir_all(path.join("run/waiting")).unwrap();
+        let placement = json!({"id":"plc_ready", "from":encode(&[7;32]), "name":"app",
+            "source":"/app", "directory":path, "state":"ready", "sessions":["ses_held"]});
+        std::fs::write(file(path), json!({"formatVersion":1, "placements":[placement]}).to_string()).unwrap();
+        let message = json!({"id":"msg_projectFirst1", "text":"first", "delivery":"queue"});
+        std::fs::write(path.join("run/queues.json"), json!({"ses_held":{"waiting":[message]}}).to_string()).unwrap();
+        std::fs::write(path.join("run/waiting/msg_projectFirst1.json"), message.to_string()).unwrap();
+        let (sent, mut received) = watch::channel(Vec::new());
+        let back = tokio::time::Instant::now() + Duration::from_secs(660);
+        let engine = kuvo_engine::Engine::new(path.to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(Arc::new(Agent { back, sent }));
+        let here = placements(path);
+        engine.attach_project_places(Arc::new(here.clone()));
+        here.attach_engine(engine);
+        tokio::time::timeout(Duration::from_secs(780), received.changed()).await.unwrap().unwrap();
+        assert_eq!(*received.borrow(), ["msg_projectFirst1"]);
     }
 
     /// A pack made here (a `.env` may be in it) is gone a day later, though no other copy is made
@@ -2586,6 +2662,17 @@ mod tests {
             assert!(folder.starts_with(&root), "{name}: {}", folder.display());
             assert_eq!(folder.parent(), Some(root.as_path()), "{name}: {}", folder.display());
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_source_computer_can_look_up_a_copy_for_env_sharing() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let first = here.place_member(&encode(&[1; 32]), "/first/app", None);
+        let look = json!({"action":{"action":"look", "placement":first.id}});
+        assert!(here.answer([2; 32], look.clone()).await.is_err());
+        let own = here.answer([1; 32], look).await.unwrap();
+        assert_eq!(own["placement"]["source"], "/first/app");
     }
 
     /// Another computer may say a project's `.env`-style files stay here (a placement there that
