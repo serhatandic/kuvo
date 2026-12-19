@@ -1613,21 +1613,22 @@ pub async fn run(
         analytics::finish(analytics, home).await;
     }
     analytics_follow.inspect(tokio::task::JoinHandle::abort);
+    let next_resident_coming = kuvo_keeper::next_resident_coming(home);
     if let Some((runs, runtime)) = agent_handover {
         // Making way for the next resident, its coding agents go on for it to take up; stopping
         // for good (turned off, paused, or with no keeper to start another), they stop with it.
-        if kuvo_keeper::next_resident_coming(home) {
+        if next_resident_coming {
             agents::hand_over(home, &runs, &runtime).await;
         } else if let Err(error) = runtime.holders().stop_all().await {
             eprintln!("Kuvo could not stop the coding agents: {error}");
         }
     }
     // (OpenCode's server goes on for the next resident, as the agents' holders do; stopping for
-    // good, it stops with it.)
+    // good, it stops with it, and nothing of it is left for one.)
     if let Some(server) = &opencode
-        && !kuvo_keeper::next_resident_coming(home)
+        && !next_resident_coming
     {
-        server.stop().await;
+        server.end().await;
     }
     kuvo_keeper::spent_next_resident(home);
     tools.shutdown().await;
@@ -1648,7 +1649,15 @@ pub async fn run(
                     eprintln!("Kuvo could not checkpoint {provider}: {error}");
                 }
             }
-            Err(_) => eprintln!("Kuvo timed out checkpointing the coding agents."),
+            Err(_) => {
+                eprintln!("Kuvo timed out checkpointing the coding agents.");
+                // (OpenCode's server goes on for the next resident all the same once its turns'
+                // notes are left, which comes before anything that can be slow; not left, it's
+                // stopped, never leaving its turns running unseen.)
+                if let Some(server) = &opencode {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server.make_way()).await;
+                }
+            }
         }
     }
     if let Some(task) = rental_lease { task.abort(); }

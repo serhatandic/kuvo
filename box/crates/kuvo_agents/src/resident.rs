@@ -352,6 +352,29 @@ impl ResidentAgents {
     }
 
     pub async fn prepare_replacement(&self) -> Vec<(Provider, io::Error)> {
+        let prepare = |entries: Vec<crate::roster::Entry>| async move {
+            futures_util::future::join_all(entries.iter().map(|entry| async move {
+                entry.agent.prepare_replacement().await.err()
+                    .map(|error| (entry.account.provider(), error))
+            })).await.into_iter().flatten().collect::<Vec<_>>()
+        };
+        // (The signed-in agents' parts at once, never behind a sign-in let go of: OpenCode leaves
+        // its turns for the next box first, before the box stops waiting.)
+        let ready = self.roster().all().iter()
+            .filter(|entry| !entry.account.pending_sign_in).cloned().collect::<Vec<_>>();
+        let known = ready.iter().map(|entry| entry.account.provider()).collect::<Vec<_>>();
+        let (mut failures, prepared) = tokio::join!(self.let_go_of_sign_ins(), prepare(ready));
+        failures.extend(prepared);
+        // (And those whose sign-in finished meanwhile.)
+        let signed = self.roster().all().iter()
+            .filter(|entry| !entry.account.pending_sign_in && !known.contains(&entry.account.provider()))
+            .cloned().collect::<Vec<_>>();
+        failures.extend(prepare(signed).await);
+        failures
+    }
+
+    /// The sign-ins under way, let go of as the box makes way.
+    async fn let_go_of_sign_ins(&self) -> Vec<(Provider, io::Error)> {
         let mut failures = Vec::new();
         for entry in self.roster().all().iter().filter(|entry| entry.account.pending_sign_in) {
             let provider = entry.account.provider();
@@ -362,12 +385,6 @@ impl ResidentAgents {
                 failures.push((provider, error));
             }
         }
-        let roster = self.roster();
-        failures.extend(futures_util::future::join_all(roster.all().iter()
-            .filter(|entry| !entry.account.pending_sign_in).map(|entry| async move {
-                entry.agent.prepare_replacement().await.err()
-                    .map(|error| (entry.account.provider(), error))
-            })).await.into_iter().flatten());
         failures
     }
 

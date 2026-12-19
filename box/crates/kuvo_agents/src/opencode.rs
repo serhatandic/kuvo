@@ -204,6 +204,33 @@ impl OpenCode {
     fn catalog_file(&self) -> PathBuf {
         Catalog::file(&self.home, "opencode", &self.provider)
     }
+
+    /// The box making way couldn't leave its turns' notes (`error`): the next box can't go on
+    /// with them, so they're stopped on the server, which still goes on for it. It shows them
+    /// ended, as any turn an update cut short.
+    async fn not_carried(&self, server: &Server, error: io::Error) -> io::Error {
+        for note in self.carried.all() {
+            if let Some(under) = carried::Under::of(&note) {
+                thread::stop_left(server, &under).await;
+            }
+        }
+        server.hand_over().await;
+        error
+    }
+
+    /// Turns begun since the box making way first left its turns' notes, which it couldn't leave
+    /// again (`error`): those the notes left tell of go on with the next box; any other is
+    /// stopped on the server.
+    async fn not_carried_since(&self, server: &Server, left: &[TurnNote], error: &io::Error) {
+        eprintln!("Kuvo could not leave OpenCode's latest turns for the next box: {error}");
+        for note in self.carried.all() {
+            if !left.iter().any(|kept| kept.session == note.session && kept.turn == note.turn)
+                && let Some(under) = carried::Under::of(&note)
+            {
+                thread::stop_left(server, &under).await;
+            }
+        }
+    }
 }
 
 /// The providers whose sign-ins signing out of OpenCode takes, of the integrations it lists: not
@@ -453,31 +480,46 @@ impl Agent for OpenCode {
     }
 
     /// Its server goes on for the next box, which takes it up as it runs, with its turns under
-    /// way.
+    /// way. Their notes are left first, so a turn slow to pause still goes on there if the box
+    /// stops waiting; turns whose notes can't be left are stopped on the server, never left
+    /// running where no box follows them. Stopping for good, its server stopped already, nothing
+    /// is left for a next box.
     fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
-            if let Some(server) = &self.server {
-                let threads = self
-                    .threads
-                    .lock()
-                    .await
-                    .values()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let frozen =
-                    futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
-                        .await;
-                self.carried.keep()?;
-                let mut result = Ok(());
-                for each in frozen.into_iter().flatten() {
-                    if let Err(error) = each.commit().await {
-                        result = Err(error);
-                    }
-                }
-                server.hand_over().await;
-                result?;
+            let Some(server) = &self.server else { return Ok(()) };
+            if server.ended() {
+                self.carried.forget();
+                return Ok(());
             }
-            Ok(())
+            if let Err(error) = self.carried.keep() {
+                self.carried.forget();
+                return Err(self.not_carried(server, error).await);
+            }
+            server.turns_left();
+            let left = self.carried.all();
+            let threads = self
+                .threads
+                .lock()
+                .await
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            let frozen =
+                futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
+                    .await;
+            // (Again, with the subagents they began meanwhile. Not left, the notes left first
+            // still tell the next box of the turns they had.)
+            let mut result = self.carried.keep();
+            if let Err(error) = &result {
+                self.not_carried_since(server, &left, error).await;
+            }
+            for each in frozen.into_iter().flatten() {
+                if let Err(error) = each.commit().await {
+                    result = Err(error);
+                }
+            }
+            server.hand_over().await;
+            result
         })
     }
 }
@@ -891,6 +933,52 @@ mod tests {
         assert_eq!(remaining, ["ses_child", "ses_mismatch", "ses_neighbor", "ses_parent", "ses_portableKept", "ses_unclaimed"]);
         maker.abort();
         let _ = maker.await;
+    }
+
+    // Turned off, with no box to follow, nothing of a turn is left for one, even one it still
+    // takes for running (its turn not yet told its server stopped): the next start would take it
+    // up on a server that never tells its end. Making way for a next box, it's left.
+    #[tokio::test]
+    async fn stopping_for_good_leaves_no_turns_for_a_next_box() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = Home::new(scratch.path().to_owned()).unwrap();
+        let folder = home.run().join("agents/opencode");
+        let notes = folder.join("turns.json");
+        let agent = |server: &Server| OpenCode {
+            home: home.clone(),
+            provider: "opencode-agent".into(),
+            server: Some(server.clone()),
+            feed: None,
+            threads: Mutex::default(),
+            carried: Arc::new(carried::Carried::load(&folder)),
+            own: None,
+        };
+        let running = |agent: &OpenCode| agent.carried.begun(&carried::Under {
+            session: "ses_run".into(),
+            turn: "turn_1".into(),
+            native: "ses_run".into(),
+            directory: scratch.path().to_string_lossy().into_owned(),
+            first: "msg_1".into(),
+            sent: vec!["msg_1".into()],
+            compact: false,
+            children: vec![],
+        });
+        let program = || OpenCodeProgram { executable: scratch.path().join("unused-opencode"), env: Default::default() };
+
+        let replaced = Server::new(scratch.path(), program());
+        let making_way = agent(&replaced);
+        running(&making_way);
+        making_way.prepare_replacement().await.unwrap();
+        assert!(notes.is_file(), "left for the next box");
+
+        let ended = Server::new(scratch.path(), program());
+        let stopping = agent(&ended);
+        running(&stopping);
+        // (One left earlier goes too.)
+        stopping.carried.keep().unwrap();
+        ended.end().await;
+        stopping.prepare_replacement().await.unwrap();
+        assert!(!notes.exists(), "nothing left for a next box that doesn't come");
     }
 
     #[test]
