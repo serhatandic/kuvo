@@ -3,7 +3,7 @@
 //! chunks in order with their sizes, SHA-256s and signed links. The service never receives the
 //! bytes. A file is data, never executed or auto-extracted.
 //!
-//! Two ways: into this box's own `exports` folder ([`download`], the first route), or as one tar
+//! Two ways: into this box's own `exports` folder ([`Download::save`], the first route), or as one tar
 //! stream that a client on this computer writes to the file its user picked ([`Exports`]). The
 //! stream checks each chunk's length and SHA-256 as it passes and holds back the archive's end
 //! until every chunk checked out, so a client that got every byte it was told of got a verified
@@ -92,9 +92,82 @@ fn checked(manifest: serde_json::Value) -> io::Result<Manifest> {
     Ok(manifest)
 }
 
-async fn transfer(http: &reqwest::Client, url: &str, file: &mut tokio::fs::File, max: u64) -> io::Result<(u64, String)> {
-    let mut response = http.get(self::url(url)?).send().await.map_err(|_| invalid())?.error_for_status().map_err(|_| invalid())?;
-    if response.content_length().is_some_and(|length| length > max) { return Err(invalid()); }
+impl Manifest {
+    /// Compare even parts already written. Only signed URLs may change.
+    fn same_files(&self, other: &Self) -> bool {
+        self.entries.len() == other.entries.len() && self.entries.iter().zip(&other.entries).all(|(a, b)| {
+            a.name == b.name && a.size == b.size && a.chunks.len() == b.chunks.len()
+                && a.chunks.iter().zip(&b.chunks).all(|(x, y)| x.size == y.size && x.sha256 == y.sha256)
+        })
+    }
+}
+
+type Refresh = Box<dyn Fn() -> futures_util::future::BoxFuture<'static, Option<serde_json::Value>> + Send + Sync>;
+
+pub(super) struct Download {
+    manifest: Manifest,
+    http: reqwest::Client,
+    refresh: Refresh,
+}
+
+impl Download {
+    pub(super) fn new<F>(manifest: serde_json::Value, refresh: impl Fn() -> F + Send + Sync + 'static) -> io::Result<Self>
+    where F: Future<Output = Option<serde_json::Value>> + Send + 'static {
+        Ok(Self { manifest: checked(manifest)?, http: client()?, refresh: Box::new(move || Box::pin(refresh())) })
+    }
+
+    async fn request(&self, file: usize, part: usize) -> io::Result<reqwest::Response> {
+        let chunk = &self.manifest.entries[file].chunks[part];
+        self.http.get(url(&chunk.url)?).send().await.map_err(|_| invalid())
+    }
+
+    /// A 403 before any bytes of this chunk may mean the links expired. Renew once for
+    /// this chunk and keep the new links for all later chunks, which may expire in turn.
+    async fn open(&mut self, file: usize, part: usize) -> io::Result<(reqwest::Response, &Chunk)> {
+        let mut response = self.request(file, part).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            drop(response);
+            let fresh = checked((self.refresh)().await.ok_or_else(invalid)?)?;
+            if !self.manifest.same_files(&fresh) { return Err(invalid()); }
+            self.manifest = fresh;
+            response = self.request(file, part).await?;
+        }
+        let chunk = &self.manifest.entries[file].chunks[part];
+        if !response.status().is_success() || response.content_length().is_some_and(|length| length != chunk.size) {
+            return Err(invalid());
+        }
+        Ok((response, chunk))
+    }
+
+    /// Downloads the export into a new folder of this box's `exports`, each file checked chunk by chunk;
+    /// any failure removes the folder whole. Its path and how many files it holds (the README aside).
+    pub(super) async fn save(mut self, home: &Path, cancel: CancellationToken) -> io::Result<(PathBuf, u32)> {
+        let root = home.join("exports");
+        std::fs::create_dir_all(&root)?;
+        if std::fs::symlink_metadata(&root)?.file_type().is_symlink() { return Err(invalid()); }
+        let folder = tempfile::Builder::new().prefix("rental-").tempdir_in(&root)?;
+        let job = async {
+            for i in 0..self.manifest.entries.len() {
+                let entry = &self.manifest.entries[i];
+                let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(folder.path().join(&entry.name)).await?;
+                for j in 0..entry.chunks.len() {
+                    let (response, chunk) = self.open(i, j).await?;
+                    let (bytes, digest) = transfer(response, &mut file, chunk.size).await?;
+                    if bytes != chunk.size || digest != chunk.sha256 { return Err(invalid()); }
+                }
+                file.sync_all().await?;
+            }
+            // Do not retain signed URLs. The verified files are exported data, not backups.
+            tokio::fs::write(folder.path().join("README.txt"), README).await?;
+            Ok::<_, io::Error>(())
+        };
+        tokio::select! { result = job => result?, () = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted,"Export cancelled")) }
+        let files = u32::try_from(self.manifest.entries.len()).map_err(|_| invalid())?;
+        Ok((folder.keep(), files))
+    }
+}
+
+async fn transfer(mut response: reqwest::Response, file: &mut tokio::fs::File, max: u64) -> io::Result<(u64, String)> {
     let mut count = 0u64;
     let mut digest = Sha256::new();
     while let Some(bytes) = response.chunk().await.map_err(|_| invalid())? {
@@ -103,33 +176,6 @@ async fn transfer(http: &reqwest::Client, url: &str, file: &mut tokio::fs::File,
         file.write_all(&bytes).await?;
     }
     Ok((count, format!("{:x}", digest.finalize())))
-}
-
-/// Downloads the export into a new folder of this box's `exports`, each file checked chunk by chunk;
-/// any failure removes the folder whole. Its path and how many files it holds (the README aside).
-pub(super) async fn download(home: &Path, manifest: serde_json::Value, cancel: CancellationToken) -> io::Result<(PathBuf, u32)> {
-    let manifest = checked(manifest)?;
-    let root = home.join("exports");
-    std::fs::create_dir_all(&root)?;
-    if std::fs::symlink_metadata(&root)?.file_type().is_symlink() { return Err(invalid()); }
-    let folder = tempfile::Builder::new().prefix("rental-").tempdir_in(&root)?;
-    let http = client()?;
-    let job = async {
-        for entry in &manifest.entries {
-            let mut file = tokio::fs::OpenOptions::new().create_new(true).write(true).open(folder.path().join(&entry.name)).await?;
-            for chunk in &entry.chunks {
-                let (bytes, digest) = transfer(&http, &chunk.url, &mut file, chunk.size).await?;
-                if bytes != chunk.size || digest != chunk.sha256 { return Err(invalid()); }
-            }
-            file.sync_all().await?;
-        }
-        // Do not retain signed URLs. The verified files are exported data, not backups.
-        tokio::fs::write(folder.path().join("README.txt"), README).await?;
-        Ok::<_, io::Error>(())
-    };
-    tokio::select! { result = job => result?, () = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted,"Export cancelled")) }
-    let files = u32::try_from(manifest.entries.len()).map_err(|_| invalid())?;
-    Ok((folder.keep(), files))
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -160,26 +206,16 @@ pub(super) struct Exports {
     runs: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// One entry of the export's tar: its name, size and where its bytes come from.
-struct Entry { name: String, size: u64, from: From }
-enum From { Bytes(Bytes), Chunks(Vec<Chunk>) }
-
 /// A checked export, ready to stream: its entries and the archive's exact length.
-pub(super) struct Archive { entries: Vec<Entry>, total: u64, http: reqwest::Client, mtime: u64 }
+pub(super) struct Archive { download: Download, total: u64, mtime: u64 }
 
 fn padded(size: u64) -> u64 { size.div_ceil(512) * 512 }
 
 impl Archive {
-    /// The manifest checked, so the whole length is known before the first byte: the README, then
-    /// the manifest's files in its order.
-    pub(super) fn prepare(manifest: serde_json::Value) -> io::Result<Self> {
-        let manifest = checked(manifest)?;
-        let http = client()?;
-        let mut entries = vec![Entry { name: "README.txt".into(), size: README.len() as u64, from: From::Bytes(Bytes::from_static(README.as_bytes())) }];
-        entries.extend(manifest.entries.into_iter().map(|listed| Entry { name: listed.name, size: listed.size, from: From::Chunks(listed.chunks) }));
-        let total = entries.iter().map(|entry| 512 + padded(entry.size)).sum::<u64>() + 1024;
-        let mtime = kuvo_store::since_epoch().as_secs();
-        Ok(Self { entries, total, http, mtime })
+    pub(super) fn prepare(download: Download) -> Self {
+        let files = download.manifest.entries.iter().map(|entry| 512 + padded(entry.size)).sum::<u64>();
+        let total = 512 + padded(README.len() as u64) + files + 1024;
+        Self { download, total, mtime: kuvo_store::since_epoch().as_secs() }
     }
 
     pub(super) fn total(&self) -> u64 { self.total }
@@ -271,35 +307,41 @@ impl Exports {
                 if let Some(job) = exports.lock().get_mut(&rental).filter(|job| job.run == run) { job.done = done; }
                 if now || told.elapsed() >= Duration::from_millis(500) { *told = Instant::now(); (exports.told)(); }
             };
-            let Archive { entries, http, mtime, .. } = archive;
-            for entry in entries {
-                let head = header(&entry.name, entry.size, mtime)?;
+            let Archive { mut download, mtime, .. } = archive;
+            let readme = README.len() as u64;
+            yield header("README.txt", readme, mtime)?;
+            yield Bytes::from_static(README.as_bytes());
+            if padded(readme) > readme { yield Bytes::from(vec![0; (padded(readme) - readme) as usize]); }
+            done += 512 + padded(readme);
+            for i in 0..download.manifest.entries.len() {
+                let entry = &download.manifest.entries[i];
+                let size = entry.size;
+                let head = header(&entry.name, size, mtime)?;
                 done += head.len() as u64;
                 yield head;
-                match entry.from {
-                    From::Bytes(bytes) => { done += bytes.len() as u64; yield bytes; }
-                    From::Chunks(chunks) => for chunk in chunks {
-                        if cancel.is_cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled"))?; }
-                        let mut response = http.get(url(&chunk.url)?).send().await.map_err(|_| invalid())?.error_for_status().map_err(|_| invalid())?;
-                        if response.content_length().is_some_and(|length| length != chunk.size) { Err(invalid())?; }
-                        let mut count = 0u64;
-                        let mut digest = Sha256::new();
-                        loop {
-                            let part: io::Result<Option<Bytes>> = tokio::select! {
-                                part = response.chunk() => part.map_err(|_| invalid()),
-                                () = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled")),
-                            };
-                            let Some(part) = part? else { break };
-                            count = count.checked_add(part.len() as u64).filter(|count| *count <= chunk.size).ok_or_else(invalid)?;
-                            digest.update(&part);
-                            done += part.len() as u64;
-                            yield part;
-                            progress(done, &mut told, false);
-                        }
-                        if count != chunk.size || format!("{:x}", digest.finalize()) != chunk.sha256 { Err(invalid())?; }
-                    },
+                for j in 0..entry.chunks.len() {
+                    let opened = tokio::select! {
+                        result = download.open(i, j) => result,
+                        () = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled")),
+                    };
+                    let (mut response, chunk) = opened?;
+                    let mut count = 0u64;
+                    let mut digest = Sha256::new();
+                    loop {
+                        let part: io::Result<Option<Bytes>> = tokio::select! {
+                            part = response.chunk() => part.map_err(|_| invalid()),
+                            () = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled")),
+                        };
+                        let Some(part) = part? else { break };
+                        count = count.checked_add(part.len() as u64).filter(|count| *count <= chunk.size).ok_or_else(invalid)?;
+                        digest.update(&part);
+                        done += part.len() as u64;
+                        yield part;
+                        progress(done, &mut told, false);
+                    }
+                    if count != chunk.size || format!("{:x}", digest.finalize()) != chunk.sha256 { Err(invalid())?; }
                 }
-                let pad = padded(entry.size) - entry.size;
+                let pad = padded(size) - size;
                 if pad > 0 { done += pad; yield Bytes::from(vec![0; pad as usize]); }
             }
             // Every chunk checked out: only now the archive's end, and the client's save is checked
@@ -469,13 +511,17 @@ mod tests {
         ]})
     }
 
+    fn download(manifest: serde_json::Value) -> super::Download {
+        super::Download::new(manifest, || async { None }).expect("checked")
+    }
+
     #[tokio::test]
     async fn a_providers_export_downloads_checked_into_its_files() {
         let (home, notes) = ((0..5000u32).flat_map(u32::to_le_bytes).collect::<Vec<u8>>(), b"remember the milk".to_vec());
         let half = home.len() / 2;
         let base = storage(vec![("/c/1?sig=x", home[..half].to_vec()), ("/c/2?sig=x", home[half..].to_vec()), ("/c/3?sig=x", notes.clone())]).await;
         let folder = tempfile::tempdir().unwrap();
-        let (path, files) = super::download(folder.path(), manifest(&base, &home, &notes, false), Default::default()).await.expect("downloaded");
+        let (path, files) = download(manifest(&base, &home, &notes, false)).save(folder.path(), Default::default()).await.expect("downloaded");
         assert_eq!(files, 2);
         let mut names: Vec<_> = std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
@@ -486,7 +532,7 @@ mod tests {
         assert!(!readme.to_lowercase().contains("boat") && readme.contains("Kuvo Sandbox"), "{readme}");
 
         // One chunk that isn't what the manifest says: no export at all, not part of one.
-        let failed = super::download(folder.path(), manifest(&base, &home, &notes, true), Default::default()).await;
+        let failed = download(manifest(&base, &home, &notes, true)).save(folder.path(), Default::default()).await;
         assert!(failed.is_err());
         assert_eq!(std::fs::read_dir(folder.path().join("exports")).unwrap().count(), 1, "only the first export's folder");
     }
@@ -499,7 +545,7 @@ mod tests {
         let base = storage(vec![("/c/1?sig=x", home[..half].to_vec()), ("/c/2?sig=x", home[half..].to_vec()), ("/c/3?sig=x", notes.clone())]).await;
         let exports = Exports::new(|| {});
 
-        let archive = super::Archive::prepare(manifest(&base, &home, &notes, false)).expect("checked");
+        let archive = super::Archive::prepare(download(manifest(&base, &home, &notes, false)));
         let total = archive.total();
         let mut stream = std::pin::pin!(exports.stream(exports.reserve("sbx_1").unwrap(), archive));
         let mut bytes = Vec::new();
@@ -517,7 +563,7 @@ mod tests {
         assert_eq!(exports.saved("sbx_1", total, None).map(|shown| shown.words.starts_with("✓ Saved")), Some(true));
 
         // A tampered chunk ends the stream with an error before the archive's end is sent.
-        let archive = super::Archive::prepare(manifest(&base, &home, &notes, true)).expect("checked");
+        let archive = super::Archive::prepare(download(manifest(&base, &home, &notes, true)));
         let total = archive.total();
         // (Boxed, so dropping it ends it, as a server does with a body that failed.)
         let mut stream = Box::pin(exports.stream(exports.reserve("sbx_1").unwrap(), archive));

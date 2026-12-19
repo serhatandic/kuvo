@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Long sandbox exports keep going when download links expire, as long as the files still match.
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.

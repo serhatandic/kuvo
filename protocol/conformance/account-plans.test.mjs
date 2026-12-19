@@ -1,12 +1,94 @@
 // Account purchase scenarios: a private service, never a real payment or account.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
+import http from "node:http";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { useService, serviceBase, clock, MINUTE, mail, call as serviceCall } from "../../account/test/http.ts";
 import { bench } from "./bench.mjs";
 import { boxBinary, openLine, until } from "./adapter.mjs";
 import { accountStandIn } from "./account-stand-in.mjs";
+
+test("rental exports renew expired links without restarting or mixing snapshots", { timeout: 60000 }, async t => {
+  const parts = ["first part", "second part", "last file"];
+  let revision, requests, change, revoked, expireAgain;
+  const reset = (mutate = () => {}) => { revision = 0; requests = []; change = mutate; revoked = expireAgain = false; };
+  const storage = http.createServer((req, res) => {
+    assert.equal(req.headers.authorization, undefined);
+    requests.push(req.url);
+    // The first link works once. The next expires before the second part starts.
+    if (req.url === "/1/0" && requests.length === 1) return res.end(parts[0]);
+    if (req.url === "/2/1") return res.end(parts[1]);
+    if (req.url === "/2/1/tampered") return res.end("second PART");
+    if (req.url === (expireAgain ? "/3/2" : "/2/2")) return res.end(parts[2]);
+    res.writeHead(403).end();
+  });
+  await new Promise(resolve => storage.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => storage.close(resolve)));
+  const chunk = i => ({
+    size: parts[i].length, sha256: createHash("sha256").update(parts[i]).digest("hex"),
+    url: `http://127.0.0.1:${storage.address().port}/${revision}/${i}`,
+  });
+  let setupId;
+  const service = await accountStandIn(t, {
+    view: () => ({setupId, paid: false, revoke: revoked && revision > 0}),
+    manifest() {
+      revision++;
+      const entries = [
+        {name: "home.tar", size: parts[0].length + parts[1].length, chunks: [chunk(0), chunk(1)]},
+        {name: "notes.txt", size: parts[2].length, chunks: [chunk(2)]},
+      ];
+      if (revision > 1) change(entries);
+      return {format: "chunks-v1", entries};
+    },
+  });
+  const { computer } = await bench(t);
+  const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
+  const ask = a.connect(await a.start().ready());
+  setupId = (await ask("GET", "kuvo/setup")).json.setup;
+  const app = { "x-kuvo-from": "mac" };
+  const start = await ask("POST", "kuvo/account/signin/start", {email: "test@example.invalid"}, app);
+  assert.equal((await ask("POST", "kuvo/account/signin/verify", {challengeId: start.json.challengeId, code: "ABCD1234"}, app)).status, 200);
+  const route = "kuvo/account/rentals/sbx_export/export";
+  reset();
+  const folder = await ask("POST", route, {}, app);
+  assert.deepEqual(requests.slice(0, 2), ["/1/0", "/1/1"]);
+  assert.equal(folder.status, 200, folder.text);
+  assert.equal(fs.readFileSync(path.join(folder.json.path, "home.tar"), "utf8"), parts[0] + parts[1]);
+  assert.equal(fs.readFileSync(path.join(folder.json.path, "notes.txt"), "utf8"), parts[2]);
+  assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1", "/2/2"]);
+
+  reset();
+  expireAgain = true;
+  const tar = await ask("GET", route + "/file", undefined, app);
+  assert.equal(tar.status, 200);
+  assert.ok(tar.bytes.includes(parts[0] + parts[1]) && tar.bytes.includes(parts[2]));
+  assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1", "/2/2", "/3/2"]);
+  assert.equal((await ask("POST", route + "/saved", {bytes: tar.bytes.length}, app)).json.state, "saved");
+
+  for (const mutate of [
+    entries => { entries[0].chunks[0].sha256 = "a".repeat(64); }, // already sent
+    entries => { entries[1].name = "other.txt"; },
+    entries => { entries[1].size++; entries[1].chunks[0].size++; },
+    entries => { entries[1].chunks[0].url = "file:///invalid"; },
+  ]) {
+    reset(mutate);
+    assert.equal((await ask("POST", route, {}, app)).status, 503);
+    assert.deepEqual(requests, ["/1/0", "/1/1"]);
+  }
+  reset();
+  revoked = true;
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.equal(revision, 1);
+  reset(entries => { entries[0].chunks[1].url += "/tampered"; });
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/tampered"]);
+  reset(entries => { entries[0].chunks[1].url += "/denied"; });
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/denied"]);
+  assert.equal(fs.readdirSync(path.dirname(folder.json.path)).length, 1);
+});
 
 test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000 }, async t => {
   const service = await accountStandIn(t);
