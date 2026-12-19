@@ -582,13 +582,17 @@ impl Store {
                 _ => return,
             }
         }
-        *self.problem.borrow_mut() = self.write().err();
+        self.retry_save();
     }
 
     /// Makes `change`, and writes the file (whole, through a file beside it, so a stop halfway
     /// leaves the one before).
     pub fn change(&mut self, change: Change) {
         change.apply(&mut self.now);
+        self.retry_save();
+    }
+
+    pub(crate) fn retry_save(&self) {
         *self.problem.borrow_mut() = self.write().err();
     }
 
@@ -940,5 +944,10 @@ mod tests {
         store.change(Change::Sound(false));
         assert!(store.problem().is_some());
         assert!(!store.now().notifications.sound);
+        std::fs::remove_file(folder.path().join("desktop")).unwrap();
+        store.retry_save();
+        assert_eq!(store.problem(), None);
+        let reopened = Store::read(Some(folder.path().join("desktop").join(FILE)));
+        assert!(!reopened.now().notifications.sound);
     }
 }

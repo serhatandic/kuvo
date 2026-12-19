@@ -2271,6 +2271,23 @@ impl SettingsView {
         }
     }
 
+    /// A warning belongs to the view that showed it. Ask the same computer
+    /// again and keep the current selection, query and fields.
+    fn retry_read(&mut self, cx: &mut Context<Self>) {
+        if self.is_searching() {
+            self.ask_everywhere(cx);
+            self.rebuild(cx);
+        } else if !matches!(self.sections, Reading::Ready(_)) && self.side == Side::Computer {
+            if !self.reading_sections { self.read_sections(cx); }
+        } else if self.reads_whole_tabs() {
+            self.try_again_tab(cx);
+        } else {
+            self.follow.clear();
+            self.tasks.retain(|name, _| !name.starts_with("follow-"));
+            self.read_open(cx);
+        }
+    }
+
     /// Try Again, on a tab its computer didn't answer for.
     pub fn try_again_tab(&mut self, cx: &mut Context<Self>) {
         if !self.reads_whole_tabs() {
@@ -2280,6 +2297,7 @@ impl SettingsView {
         self.tab_wait = None;
         self.tab_follow = None;
         self.tasks.remove("tab-follow");
+        self.tasks.remove("tab-again");
         self.read_tab(tab, cx);
         self.rebuild(cx);
     }

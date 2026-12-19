@@ -119,7 +119,12 @@ impl SettingsView {
         // The others, while they aren't read: said, never drawn as none.
         match self.computers_unread() {
             Some(Ok(())) => rows.push(div().px(space::S2).py(space::S1_5).child(kuvo_ui::small::LoadingLabel::new("settings-computers-loading", "Loading your computers…")).into_any_element()),
-            Some(Err(why)) => rows.push(div().px(space::S2).py(space::S1_5).child(kuvo_ui::CouldntLoad::new("settings-computers-failed", "Your other computers couldn’t be read.").then(why).dense()).into_any_element()),
+            Some(Err(why)) => rows.push(div().px(space::S2).py(space::S1_5).child(kuvo_ui::CouldntLoad::new("settings-computers-failed", "Your other computers couldn’t be read.").then(why).dense()
+                .on_retry(cx.listener(|this, _, _, cx| {
+                    if let Some(page) = &this.computers_page {
+                        page.update(cx, |_, cx| cx.emit(crate::computers::ComputersEvent::ReadAgain));
+                    }
+                }))).into_any_element()),
             None => {}
         }
         let adding = open.as_deref() == Some("add");
@@ -128,10 +133,11 @@ impl SettingsView {
             cx.emit(Pick { place: yours_key("add"), record: true });
         }));
         rows.push(div().debug_selector(|| "settings-add-machine".into()).pb(space::S0_5).child(add).into_any_element());
-        let quiet = |words: String| div().px(space::S2).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         if let Some(why) = self.sections_problem() {
             let name = self.computer_name();
-            rows.push(div().debug_selector(|| "settings-sections-problem".into()).child(quiet(format!("{name}’s settings couldn’t be read: {why}"))).into_any_element());
+            rows.push(CouldntLoad::new("settings-sections-problem", format!("{name}’s settings couldn’t be read."))
+                .then(why.to_owned()).dense()
+                .on_retry(cx.listener(|this, _, _, cx| this.read_sections(cx))).retrying(self.reading_sections).into_any_element());
         }
         div()
             .id("settings-sidebar")
@@ -197,7 +203,15 @@ impl SettingsView {
             },
             Item::Note { key, words, busy: false, warning: true } => div()
                 .pt(space::S4)
-                .child(kuvo_ui::Notice::said(key, kuvo_ui::Tone::Warning, words))
+                .child(kuvo_ui::Notice::said(key.clone(), kuvo_ui::Tone::Warning, words)
+                    .action("Try Again", cx.listener(move |this, _, _, cx| {
+                        if key == "note-yours-problem" {
+                            if let Some(store) = cx.try_global::<crate::yours::Store>() { store.retry_save(); }
+                            this.rebuild(cx);
+                        } else {
+                            this.retry_read(cx);
+                        }
+                    })))
                 .into_any_element(),
             Item::Note { key, words, .. } => Empty::new(SharedString::from(key), words).line().into_any_element(),
             Item::Nothing(query) => div().pt(space::S4).child(Empty::new("settings-nothing-found", format!("No settings match “{query}”.")).then("Try fewer words, or other ones.")).into_any_element(),
@@ -231,9 +245,18 @@ impl SettingsView {
             Layout::Beside => {}
         }
         let Row { key, leading, title, detail, tone, why, control, badge, notice, flow, aside, tags, account_layout, .. } = row;
+        // A failed read can arrive as a warning from any computer, including
+        // earlier releases. Keep its words and retry the view, never a write.
+        let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
+            || matches!(account_layout, Some(AccountLayout::Program(_))));
         if matches!(account_layout, Some(AccountLayout::Banner)) {
             let banner = kuvo_ui::Notice::said(key.clone(), kuvo_ui::Tone::Warning, title);
-            return div().pt(space::S4).child(banner.trailing(self.control(&key, control, cx))).into_any_element();
+            let banner = if retry {
+                banner.action("Try Again", cx.listener(|this, _, _, cx| this.retry_read(cx)))
+            } else {
+                banner.trailing(self.control(&key, control, cx))
+            };
+            return div().pt(space::S4).child(banner).into_any_element();
         }
         let program = matches!(account_layout, Some(AccountLayout::Program(_)));
         let sign_in = matches!(account_layout, Some(AccountLayout::SignIn));
@@ -243,7 +266,7 @@ impl SettingsView {
         };
         let signed_in = sign_in_chip.is_some() || matches!(account_layout, Some(AccountLayout::SignedIn { .. }));
         // A list with nothing in it (or nothing that matches): the empty state, as its card's row.
-        if !sign_in && !signed_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
+        if !retry && !sign_in && !signed_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
             return Empty::new(SharedString::from(key.clone()), detail).selector(key).in_card(first, last).into_any_element();
         }
         // A folded line: its chevron first, pressed whole to open or fold it.
@@ -339,12 +362,19 @@ impl SettingsView {
             let selector = format!("{key}-tags");
             div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S4).text_ui(TypeSize::Small).text_color(c.text_muted).children(tags)
         });
+        let control = if retry && detail.is_empty() {
+            let button = Button::new(SharedString::from(format!("{key}-try-again")), "Try Again")
+                .size(ButtonSize::Row).on_click(cx.listener(|this, _, _, cx| this.retry_read(cx)));
+            Some(div().flex().items_center().gap(space::S2).children(control).child(button).into_any_element())
+        } else { control };
         let needs_you = format!("{key}-needs-you");
         // A row that needs you (a sign-in that ended): the box's line as the one notice inside it;
         // else its quiet line.
         let line: Option<AnyElement> = (!detail.is_empty()).then(|| {
             if tone == Tone::Warning {
-                kuvo_ui::Notice::inline(needs_you, kuvo_ui::Tone::Warning, detail).into_any_element()
+                kuvo_ui::Notice::inline(needs_you, kuvo_ui::Tone::Warning, detail)
+                    .when(retry, |notice| notice.action("Try Again", cx.listener(|this, _, _, cx| this.retry_read(cx))))
+                    .into_any_element()
             } else if one_line {
                 let words = SharedString::from(detail.clone());
                 div().id(line_id.clone()).min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_middle().text_ui(TypeSize::Small).text_color(c.text_muted)
@@ -1127,7 +1157,9 @@ impl Render for SettingsView {
             // The folders in it, a pick list in the sheet: each opens the next folder down.
             let list = kuvo_ui::PickerList::new("settings-folder-list").inline().max_height(px(280.));
             let body: AnyElement = if let Some(problem) = picker.problem {
-                list.failed(problem)
+                let path = picker.path.clone();
+                CouldntLoad::new("settings-folder-list-failed", problem)
+                    .on_retry(cx.listener(move |this, _, _, cx| this.browse_folder(path.clone(), cx))).dense().into_any_element()
             } else if let Some(folder) = &picker.folder {
                 list.items(folder.folders.iter().enumerate().map(|(ix, named)| {
                     let path = named.path.clone();
@@ -1136,11 +1168,10 @@ impl Render for SettingsView {
                         .trailing(kuvo_ui::OpensMark::new())
                         .on_click(cx.listener(move |this, _, _, cx| this.browse_folder(path.clone(), cx)))
                 }))
-                .empty("No folders in here.")
+                .empty("No folders in here.").into_any_element()
             } else {
-                list.loading("Reading this folder…")
-            }
-            .into_any_element();
+                list.loading("Reading this folder…").into_any_element()
+            };
             let ready = picker.folder.is_some();
             // New Folder…: where the computer makes one by its name, once the folder's read.
             let offers_new = ready && !unread && self.client.as_ref().is_some_and(kuvo_box::BoxClient::makes_folders);

@@ -608,7 +608,7 @@ pub fn note(key: &str, words: impl Into<String>, busy: bool) -> Block {
 fn unread<T>(reading: &Reading<T>, key: &str, what: &str) -> Option<Block> {
     match reading {
         Reading::NotYet => Some(note(key, format!("Reading {what}…"), true)),
-        Reading::Failed(why) => Some(note(key, format!("{} couldn’t be read: {why}", capitalized(what)), false)),
+        Reading::Failed(why) => Some(Block::Note { key: key.into(), words: format!("{} couldn’t be read: {why}", capitalized(what)), busy: false, warning: true }),
         Reading::Ready(_) => None,
     }
 }
@@ -740,7 +740,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                     };
                     Row::new("row-share-usage", "Share anonymous usage", line, Control::Switch { on: analytics.enabled, act: Some(Act::Analytics(!analytics.enabled)) }).why(why.map(str::to_owned))
                 }
-                Reading::Failed(why) => Row::new("row-share-usage", "Share anonymous usage", line, Control::Switch { on: false, act: None }).why(Some(format!("It couldn’t be read: {why}"))),
+                Reading::Failed(why) => Row::new("row-share-usage", "Share anonymous usage", format!("It couldn’t be read: {why}"), Control::None).warning(true),
                 _ => Row::new("row-share-usage", "Share anonymous usage", line, Control::Busy("Reading…".into())),
             };
             let rows = vec![
@@ -797,7 +797,7 @@ fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> 
             let on = preferences.use_work_queue;
             Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on, act: Some(Act::UseWorkQueue(!on)) })
         }
-        Reading::Failed(why) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on: false, act: None }).why(Some(format!("It couldn’t be read: {why}"))),
+        Reading::Failed(why) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", format!("It couldn’t be read: {why}"), Control::None).warning(true),
         Reading::NotYet => return Vec::new(),
     };
     vec![Block::Group("Work Queue".into(), String::new(), vec![row])]

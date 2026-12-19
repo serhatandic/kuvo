@@ -665,7 +665,7 @@ impl Workspace {
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
                 Go::SearchBotsAndSessions => { this.open_quick_search(window, cx); }
                 Go::ReadComputers => {
-                    if this._computers_follow.is_none() {
+                    if this._computers_follow.is_none() || matches!(this.computers, Reading::Failed(_)) {
                         this.read_computers(cx);
                     }
                 }

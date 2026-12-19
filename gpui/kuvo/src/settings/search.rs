@@ -133,7 +133,7 @@ impl SettingsView {
 
     /// Asks each of your computers' boxes what the search finds there; one that can't be asked is
     /// said not to have answered.
-    fn ask_everywhere(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ask_everywhere(&mut self, cx: &mut Context<Self>) {
         let query = self.query.clone();
         let listed = self.to_ask();
         self.searches.tasks.clear();

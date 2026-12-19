@@ -413,10 +413,8 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
     let (workspace, cx) = open(cx, stand_in.clone());
     side(&workspace, cx, Side::Computer);
     assert!(shown(cx, "note-sections") && shown(cx, "settings-sections-problem"));
-    // The box answers again: coming back to its settings reads them.
     stand_in.settings_readable(true);
-    click(cx, "setting-general");
-    click(cx, "settings-computer-here");
+    click(cx, "settings-sections-problem-retry");
     assert!(shown(cx, "settings-tab-permissions") && !shown(cx, "settings-sections-problem"));
 }
 
@@ -769,7 +767,11 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Agents".to_owned(), "This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
+    click(cx, "search-no-answer-key_devbox-action");
+    assert!(!shown(cx, "search-no-answer-key_devbox"));
+    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&"devbox › Permissions".to_owned()));
     // Nothing anywhere says so.
+    click(cx, "settings-search");
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("zzzz");
     park(cx);
@@ -1606,6 +1608,41 @@ mod live {
         stand_in.agents_running(true);
         advance(cx, 2);
         assert!(shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-coding-agents-unavailable"));
+    }
+
+    #[gpui::test]
+    fn try_again_on_a_provider_refusal_reads_accounts_immediately(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let refusal = "OpenCode didn't start: try again.";
+        stand_in.providers_failed(refusal);
+        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let view = host.read_with(cx, |host, _| host.settings.clone());
+        assert!(view.read_with(cx, |view, _| view.page_words()).contains(refusal));
+        assert!(!shown(cx, "row-program-opencode-agent-add-provider"));
+        let retry = "row-program-opencode-agent-needs-you-action";
+        assert!(shown(cx, retry), "the refusal needs Try Again beside it");
+        stand_in.providers_reading(false);
+        click(cx, retry);
+        assert!(shown(cx, "row-account-engine-openrouter"));
+        assert!(!shown(cx, retry));
+    }
+
+    #[gpui::test]
+    fn try_again_on_a_settings_note_reads_the_same_tab(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (section, mut page) = kuvo::stand_in::settings::described_pages(false).into_iter()
+            .find(|(section, _)| section["id"] == "storage").unwrap();
+        page["notes"] = json!([{"tone":"warning","words":"Couldn’t check storage. Try again."}]);
+        stand_in.add_settings_section(section, page);
+        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        host.update(cx, |host, cx| host.settings.update(cx, |view, cx| view.set_place("Storage", cx)));
+        park(cx);
+        assert!(shown(cx, "note-storage-0"));
+        assert!(shown(cx, "note-storage-0-action"), "the note needs Try Again beside it");
+        describe_storage(&stand_in, 2, 2);
+        click(cx, "note-storage-0-action");
+        assert!(!shown(cx, "note-storage-0"));
+        assert!(shown(cx, "row-archived-sessions"));
     }
 
     /// While the box says it's still reading its providers, Accounts says the box's sentence, is

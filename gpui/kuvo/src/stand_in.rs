@@ -2010,6 +2010,10 @@ impl StandIn {
         self.state().settings.providers_reading = reading.then(|| json!({ "message": "Reading OpenCode’s providers. This may take a few seconds.", "reason": "providersReading" }));
     }
 
+    pub fn providers_failed(&self, message: &str) {
+        self.state().settings.providers_reading = Some(json!({ "message": message }));
+    }
+
     /// The coding agents' bridge restarting (a newer build taking over), as a box says it after
     /// waiting half a minute for it.
     pub fn agents_restarting(&self) {
