@@ -1009,8 +1009,10 @@ impl Inner {
             }
         }
 
-        if crate::program_updates::opencode_definition(&self.root).is_none()
-            && self.has_private_install()
+        // A first sign-in can arrive before the rental's background
+        // program check finishes. Join the same install under its lock.
+        if kuvo_os::rental::rented(&self.root)
+            || (crate::program_updates::opencode_definition(&self.root).is_none() && self.has_private_install())
         {
             let result = crate::program_updates::install_computer_opencode(&self.root).await;
             if !result.installed { return Err(io::Error::other(result.message.unwrap_or_else(|| "OpenCode couldn't be installed.".into()))); }
@@ -1164,7 +1166,7 @@ impl Inner {
                 let _ =
                     tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await;
                 let _ = fs::remove_file(self.record_file());
-                return Err(io::Error::other("OpenCode didn't start: try again."));
+                return Err(io::Error::other("OpenCode didn’t start. Check OpenCode in Settings › Accounts and finish any update before trying again."));
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }

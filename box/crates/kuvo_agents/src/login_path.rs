@@ -18,6 +18,9 @@ static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub async fn refresh(box_home: &std::path::Path) {
     let _reading = REFRESH.lock().await;
     let bin = box_home.join("bin");
+    // A login profile can put the image's programs first again on resume.
+    let rental = kuvo_os::rental::rented(box_home);
+    let tools = box_home.join("tools/opencode");
     let path = tokio::task::spawn_blocking(move || {
         let platform = Platform::current();
         let env: Environment = std::env::vars_os().collect();
@@ -42,6 +45,13 @@ pub async fn refresh(box_home: &std::path::Path) {
         }).collect();
         *OPENCODE_ENV.write().unwrap_or_else(|p| p.into_inner()) = Some(captured);
         // Kuvo's own scripts (such as kuvo-wake) stay ahead of the shell's commands.
+        if rental {
+            let owned = [tools, home.join(".local/bin"), home.join(".codex/bin"),
+                home.join(".grok/bin"), home.join(".claude/local")];
+            return Some(join_path(platform, std::iter::once(bin.as_os_str())
+                .chain(owned.iter().map(|dir| dir.as_os_str()))
+                .chain(std::iter::once(path.as_os_str()))));
+        }
         Some(join_path(platform, [bin.as_os_str(), path.as_os_str()]))
     })
     .await

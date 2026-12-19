@@ -1025,11 +1025,11 @@ for (const { label, name, providerId, program, grokNative } of [
 }
 
 /** Maker's registry: only the terminal installation may download a release. */
-async function opencodeRegistry(box, good, initial) {
+async function opencodeRegistry(box, good, initial, release = "2.2.6") {
   const { createHash } = await import("node:crypto");
   const { execFileSync } = await import("node:child_process");
   const pack = path.join(box.root, "fixture");
-  write(path.join(pack,"package","bin","opencode"),good("2.2.6"),{mode:0o700});
+  write(path.join(pack,"package","bin","opencode"),good(release),{mode:0o700});
   const archive = execFileSync("tar", ["-czf", "-", "-C", pack, "package"]);
   const integrity = "sha512-" + createHash("sha512").update(archive).digest("base64");
   const packageName = `@opencode%2Fcli-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
@@ -1037,14 +1037,261 @@ async function opencodeRegistry(box, good, initial) {
   const npm = http.createServer((ask,answer) => {
     const send = value => {answer.setHeader("content-type","application/json"); answer.end(JSON.stringify(value));};
     if (ask.url === "/@opencode%2Fcli/latest") send({version:said.latest});
-    else if ([`/${packageName}/latest`,`/${packageName}/2.2.6`].includes(ask.url)) {
-      send({version:"2.2.6",dist:{tarball:`http://127.0.0.1:${npm.address().port}/archive`,integrity}});
-    } else if (ask.url === "/archive") { said.downloads++; answer.end(archive); }
-    else { answer.writeHead(404); answer.end("{}"); }
+    else if ([`/${packageName}/latest`,`/${packageName}/${release}`].includes(ask.url)) {
+      send({version:release,dist:{tarball:`http://127.0.0.1:${npm.address().port}/archive`,integrity}});
+    } else if (ask.url === "/archive") {
+      said.downloads++;
+      if (said.offline) answer.writeHead(503);
+      answer.end(said.corrupt ? "corrupt" : archive);
+    } else { answer.writeHead(404); answer.end("{}"); }
   });
   await new Promise(resolve => npm.listen(0,"127.0.0.1",resolve));
   return { said, url:`http://127.0.0.1:${npm.address().port}`, close:()=>new Promise(resolve => npm.close(resolve)) };
 }
+
+// Start with a disposable computer's own setup and the broker record a
+// joined rental keeps. Only the lease service and vendor programs are fakes.
+async function startSandbox(box, t) {
+  const local = await box.start();
+  const { setup, you } = (await request(local, "GET", "kuvo/setup", undefined, headers)).json;
+  assert.ok(setup && you.key);
+  await box.stop();
+  const broker = http.createServer((req, res) => {
+    req.resume();
+    if (req.url !== "/v1/rentals/sbx_test/heartbeat") return res.writeHead(404).end();
+    res.end(JSON.stringify({ paid: true, mayWork: true, demandRevision: 1, serverAt: 1, paidUntil: 3600001 }));
+  });
+  await new Promise(resolve => broker.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => broker.close(resolve)));
+  box.env.KUVO_RENTAL_BROKER = `http://127.0.0.1:${broker.address().port}`;
+  box.env.KUVO_RENTAL_ID = "sbx_test";
+  write(path.join(box.home, "run/rental-broker.json"), JSON.stringify({
+    rental: "sbx_test", computer: you.key, setup, enrolled: true,
+    broker: Buffer.alloc(32, 7).toString("base64url"), nonce: 0, revision: 0, demand_revision: 0,
+  }));
+  return box.start();
+}
+
+const legacy = `#!/bin/sh
+case "$*" in
+  --version) echo 1.19.6;;
+  "upgrade --major") echo "Permission denied" >&2; exit 1;;
+  *) exit 2;;
+esac
+`;
+
+async function sandboxRegistry(box, t) {
+  const { installOpenCode } = await import("./stand-ins/opencode-sign-ins.mjs");
+  const fixture = path.join(installOpenCode(path.join(box.root, "vendor")), "opencode");
+  const npm = await opencodeRegistry(box, () => fs.readFileSync(fixture, "utf8"), "2.2.6");
+  t.after(() => npm.close());
+  return npm;
+}
+
+for (const older of [false, true]) test(`sandbox OpenCode starts automatically with ${older ? "a system v1" : "no installation"}`, {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const box = await scriptedCodex({ signedIn: false });
+  t.after(() => box.close());
+  const npm = await sandboxRegistry(box, t);
+  box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  const system = path.join(box.root, ".local/bin/opencode");
+  if (older) write(system, legacy, { mode: 0o755 });
+  const listener = await startSandbox(box, t);
+  // Nothing has asked for Accounts, a sign-in or a session yet.
+  await until(() => npm.said.downloads > 0, () => "No automatic download. " + box.log(), 15000);
+  const row = async () => (await rowsOf(listener))["opencode-agent"];
+  await until(async () => (await row()).version === "2.2.6", () => "Sandbox didn't get OpenCode. " + box.log(), 20000);
+  assert.equal(npm.said.downloads, 1);
+  assert.equal((await row()).compatibility, undefined);
+  if (older) assert.equal(fs.readFileSync(system, "utf8"), legacy);
+  const started = await request(listener, "GET", "kuvo/sign-in/methods?integration=openai", undefined, headers, 20000);
+  assert.equal(started.status, 200, started.text);
+  assert.ok(fs.existsSync(path.join(box.home, "tools/opencode/opencode")));
+  if (!older) {
+    const refused = await request(listener, "POST", "kuvo/sign-in/start?integration=anthropic",
+      { methodID: "nonesuch" }, headers, 20000);
+    assert.ok(refused.status >= 400);
+    assert.match(refused.json.message, /OpenCode couldn’t open.*Accounts/);
+  }
+});
+
+test("sandbox OpenCode Update All replaces the user copy even when the image returns a newer version", {
+  skip: process.platform === "win32", timeout: 45000,
+}, async t => {
+  const box = await scriptedCodex();
+  t.after(() => box.close());
+  const good = version => `#!/bin/sh
+case "$*" in
+  --version) echo ${version};;
+  "serve --help") echo "--hostname --port";;
+  "api --help") echo GET;;
+  *) exit 2;;
+esac
+`;
+  const npm = await opencodeRegistry(box, good, "2.2.7", "2.2.7");
+  t.after(() => npm.close());
+  box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  const owned = path.join(box.home, "tools/opencode/opencode");
+  const system = path.join(box.root, ".local/bin/opencode");
+  write(owned, good("2.2.6"), { mode: 0o755 });
+  write(system, good("3.0.0"), { mode: 0o755 });
+  write(path.join(box.home, "box/agents-update-themselves.json"), "false");
+  const listener = await startSandbox(box, t);
+  await until(async () => (await rowsOf(listener))["opencode-agent"].updateAll,
+    () => "The user’s copy wasn’t offered an update. " + box.log(), 15000);
+  const update = await request(listener, "POST", updates, {}, headers);
+  assert.deepEqual(update.json.data.updating, ["opencode"]);
+  const row = await waitUpdated(listener, "opencode-agent", box.log);
+  assert.equal(row.programUpdate.state, "updated");
+  assert.equal(fs.readFileSync(owned, "utf8"), good("2.2.7"));
+  assert.equal(fs.readFileSync(system, "utf8"), good("3.0.0"));
+});
+
+test("sandbox OpenCode update keeps the reason and a way forward when the download fails", {
+  skip: process.platform === "win32", timeout: 45000,
+}, async t => {
+  const box = await scriptedCodex();
+  t.after(() => box.close());
+  const npm = await sandboxRegistry(box, t);
+  npm.said.offline = true;
+  box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  write(path.join(box.root, ".local/bin/opencode"), legacy, { mode: 0o755 });
+  const listener = await startSandbox(box, t);
+  const update = await request(listener, "POST", updates + "/opencode-agent", {}, headers);
+  assert.equal(update.status, 200, update.text);
+  const row = await waitUpdated(listener, "opencode-agent", box.log);
+  assert.equal(row.version, "1.19.6");
+  assert.equal(row.programUpdate.state, "failed");
+  assert.match(row.programUpdate.reason, /download.*try again/i);
+  const catalog = await request(listener, "GET", "kuvo/accounts/catalog?fresh=1", undefined, headers, 20000);
+  const agent = catalog.json.agents.find(item => item.id === "opencode-agent");
+  assert.ok(agent.actions.some(action => action.id === "update"));
+  assert.equal(agent.metadata.programUpdate.reason, row.programUpdate.reason);
+  npm.said.offline = false;
+  npm.said.corrupt = true;
+  await request(listener, "POST", updates + "/opencode-agent", {}, headers);
+  const invalid = await waitUpdated(listener, "opencode-agent", box.log);
+  assert.match(invalid.programUpdate.reason, /verify.*try again/i);
+  assert.equal(invalid.version, "1.19.6");
+  assert.equal(fs.existsSync(path.join(box.home, "tools/opencode/opencode")), false);
+
+  npm.said.corrupt = false;
+  const retry = await request(listener, "POST", updates + "/opencode-agent", {}, headers);
+  assert.equal(retry.status, 200, retry.text);
+  const repaired = await waitUpdated(listener, "opencode-agent", box.log);
+  assert.equal(repaired.programUpdate.state, "updated");
+  assert.equal(repaired.programUpdate.version, "2.2.6");
+});
+
+test("sandbox OpenCode offers Install if the first download failed without an existing program", {
+  skip: process.platform === "win32", timeout: 45000,
+}, async t => {
+  const box = await scriptedCodex({ signedIn: false });
+  t.after(() => box.close());
+  const npm = await sandboxRegistry(box, t);
+  npm.said.offline = true;
+  box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  const listener = await startSandbox(box, t);
+  const row = await waitUpdated(listener, "opencode-agent", box.log);
+  assert.match(row.programUpdate.reason, /download.*try again/i);
+  const catalog = await request(listener, "GET", "kuvo/accounts/catalog?fresh=1", undefined, headers, 20000);
+  const agent = catalog.json.agents.find(item => item.id === "opencode-agent");
+  assert.ok(agent.actions.some(action => action.id === "install"));
+  assert.equal(agent.metadata.programUpdate.reason, row.programUpdate.reason);
+});
+
+test("OpenCode reports permission refusal instead of repeating the minimum version", {
+  skip: process.platform === "win32", timeout: 30000,
+}, async t => {
+  const box = await scriptedCodex();
+  t.after(() => box.close());
+  const npm = await registry("2.2.6", "@opencode/cli");
+  t.after(() => npm.close());
+  box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  write(path.join(box.root, ".local/bin/opencode"), legacy, { mode: 0o755 });
+  const listener = await box.start();
+  const update = await request(listener, "POST", updates + "/opencode-agent", {}, headers);
+  assert.equal(update.status, 200, update.text);
+  const row = await waitUpdated(listener, "opencode-agent", box.log);
+  assert.equal(row.programUpdate.state, "failed");
+  assert.match(row.programUpdate.reason, /permission.*user account/i);
+});
+
+test("sandbox sign-ins start independently of an incompatible OpenCode", {
+  skip: process.platform === "win32", timeout: 90000,
+}, async t => {
+  const box = await scriptedCodex({ signedIn: false });
+  t.after(() => box.close());
+  const npm = await registry("0.179.0");
+  t.after(() => npm.close());
+  box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  const { standInClaude } = await import("./stand-ins/claude-stand-in.mjs");
+  const { standInAcp } = await import("./acp.mjs");
+  const { writeStandInCursorSdk } = await import("./cursor.mjs");
+  standInClaude({ root: box.root, signedIn: false });
+  standInAcp(box.root, ["agy"]);
+  standInAcp(box.root, ["grok"], path.join(box.root, ".grok/bin"));
+  // On resume the login shell sees the image tools first. All managed
+  // programs must still come from the unprivileged user's directories.
+  for (const name of ["claude", "codex", "agy", "grok"]) {
+    write(path.join(box.root, "image", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
+  box.env.SHELL = path.join(box.root, "login");
+  write(box.env.SHELL, `#!/bin/sh
+export PATH="$HOME/image:$HOME/.local/bin:/usr/bin:/bin"
+exec /bin/sh -c "$2"
+`, { mode: 0o700 });
+  box.env.KUVO_ACP_ROOT = box.root;
+  const control = path.join(box.root, "control");
+  fs.mkdirSync(control);
+  writeStandInCursorSdk(box.home, control);
+  // Accept the sidecar only. Even a changed SDK pin cannot run a package install.
+  box.env.KUVO_CURSOR_BUN = path.join(control, "bun");
+  write(box.env.KUVO_CURSOR_BUN, `#!${process.execPath}
+const script = process.argv.at(-1);
+if (!script.endsWith("/kuvo-cursor-worker.mjs")) process.exit(1);
+import(script);
+`, { mode: 0o755 });
+  write(path.join(box.root, ".local/bin/opencode"), "#!/bin/sh\necho 1.19.6\n", { mode: 0o755 });
+  const listener = await startSandbox(box, t);
+  const programs = await rowsOf(listener);
+  assert.equal(programs["grok-cli"].program.path, "~/.grok/bin/grok");
+  const start = (id, methodID, agents = true) => request(listener, "POST",
+    "kuvo/sign-in/start?integration=" + id + (agents ? "&agents=1" : ""),
+    { methodID, browserReturn: true }, { "x-kuvo-sign-in-client": "a".repeat(32) }, 20000);
+  for (const [id, method, page] of [
+    ["codex-cli", "chatgpt", "auth.example.test"],
+    ["claude-code", "console", "claude.example.test"],
+    ["antigravity", "oauth-personal", "accounts.example.test"],
+    ["cursor", "browser", "cursor.example.test"],
+  ]) {
+    const reply = await start(id, method);
+    assert.equal(reply.status, 200, id + " " + reply.text + box.log());
+    assert.equal(new URL(reply.json.url).hostname, page);
+    assert.ok(reply.json.attemptID);
+    if (id === "codex-cli") assert.equal(reply.json.url, "https://auth.example.test/codex");
+  }
+  const refused = await start("openai", "oauth", false);
+  assert.equal(refused.status, 503, refused.text);
+  assert.match(refused.json.message, /OpenCode.*Accounts/);
+});
+
+test("sandbox sign-ins offer a device code when Codex refuses browser login", {
+  skip: process.platform === "win32", timeout: 45000,
+}, async t => {
+  const box = await scriptedCodex({ signedIn: false });
+  t.after(() => box.close());
+  box.env.KUVO_TEST_NPM_REGISTRY = "http://127.0.0.1:1";
+  box.go("codex-refuses-browser");
+  const listener = await startSandbox(box, t);
+  const reply = await request(listener, "POST", "kuvo/sign-in/start?integration=codex-cli&agents=1",
+    { methodID: "chatgpt", browserReturn: true }, { "x-kuvo-sign-in-client": "a".repeat(32) }, 20000);
+  assert.equal(reply.status, 200, reply.text);
+  assert.equal(reply.json.url, "https://auth.example.test/device");
+  assert.equal(reply.json.userCode, "ABCD-1234");
+  assert.deepEqual(box.sent("account/login/start").map(call => call.params.type), ["chatgpt", "chatgptDeviceCode"]);
+});
 
 // The maker's shell installer, the terminal's executable and npm are stand-ins. The
 // resident must discover the new login PATH, not its private conversation executable.
@@ -1141,7 +1388,7 @@ INSTALL
     const recovering = good("2.4.7").replace("--version) ", '--version) [ -f "$HOME/probe-ready" ] || exit 1; ');
     write(program,recovering,{mode:0o700});
     await row(true);
-    await until(async () => /didn't report a version/.test((await row()).message ?? ""), "The failed version probe was not reported.");
+    await until(async () => /didn’t report a version.*Accounts/.test((await row()).message ?? ""), "The failed version probe was not reported.");
     write(path.join(box.root,"probe-ready"),"");
     await row(true);
     await until(async () => (await row()).version === "2.4.7", "An unchanged executable stayed unchecked after recovery.");

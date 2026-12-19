@@ -7,6 +7,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { BoatClient, BoatProvider, parseBoat } from "../src/boat.ts";
+import { checkRentalAgents } from "./rental-agents.ts";
 import { FakeBoat } from "./fake-boat.ts";
 
 const NAME = "box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz";
@@ -48,6 +49,7 @@ describe("rentals without a template (interim)", () => {
     assert.deepEqual(create.body.files.map((f: { path: string }) => f.path), ["/tmp/kuvo-rental.env"]);
     assert.equal(create.body.noEnv, true);
     const script: string = create.body.setupScript;
+    checkRentalAgents(script);
     assert.ok(Buffer.byteLength(script) <= 64 * 1024, "within boat's 64 KB");
     assert.equal(/claim-setup|sbx_setup|KUVO_RENTAL_CLAIM=/.test(script), false, "the script holds nothing of one rental: a retry's body is the same");
     // The signed release goes beside the pack, as the box's installer needs it, exactly as given.

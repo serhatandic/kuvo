@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Each computer’s Overview in Settings groups permission warnings together and puts Kuvo’s update status above Details. Sandbox billing notices now sit with the plan.
+- New sandboxes install coding agents for the sandbox user and get a compatible OpenCode automatically. If an update fails, Accounts explains what happened and what to do next. If Codex declines browser sign-in on a sandbox, Kuvo asks it for a device code.
+
 - A Mac's Details in Settings now name the Kuvo it runs, instead of an old version from before the app updated (beta.12 on beta.67).
 - When you sign in again or change your Codex plan, Kuvo refreshes your plan, limits and available models automatically.
 - A bot's page no longer says “Couldn’t check the whole Work Queue.” when every computer answered: a computer on this version keeps its items on the main computer, so it isn't waited for. A section that couldn't be read shows Try Again instead of a grey line; one that's missing another computer's part shows what came, with its count, and names who didn't answer (“Windows PC didn’t answer.”).

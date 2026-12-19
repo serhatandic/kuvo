@@ -28,8 +28,8 @@ models and sign-ins are read.
   of its MCP servers, from the tools relay) know which conversation called them.
 - **Kuvo's instructions** go in its session's instructions entry, not in the prompt.
 - **Compatibility:** the adapter speaks OpenCode's v2 HTTP API and SSE events, and checks that the
-  server answers `GET /api/session` before use. There is no numeric minimum. A change in upstream
-  provider authentication or event shape is an adapter bug, not a reason to pin a release. The
+  server answers `GET /api/session` before use. The minimum version and command checks live in
+  `kuvo_agents/src/program_updates/opencode.rs`. The
   signed engine fields and old CLI self-test form stay only for returning to older boxes.
 
 What the adapter maps from the server:
@@ -117,15 +117,17 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   side by side under `run/agents/programs/bun/v_<version>/` with file leases). Nothing downloads
   or starts until Cursor is set up or used. Rust npm tools use the same contained Bun when system
   Node/npm is unavailable.
-- **OpenCode's program** is the computer's own install: found the way the other agents' programs
-  are (login-shell PATH), and installed and updated through the same Accounts program
-  maintenance, Update All, notices and automatic-update setting. Releases are checked against the
-  registry's integrity and their own version and published side by side under `engine/<version>/`;
-  a legacy install is found there too. The server finishes active work on its executable and
-  takes the newest installed version between uses. The current and previous managed versions are
-  kept; older ones are retired when the server is stopped. Unmarked legacy folders stay for going
-  back to older Kuvo releases. No Kuvo release installs OpenCode, and adding a computer installs
-  it only if OpenCode provider sign-ins were selected for copying.
+- **OpenCode's program** comes from the login shell's PATH. The server and Accounts share
+  the same selection. On an ordinary computer the original installer handles updates. Adding
+  a computer installs OpenCode only when its provider sign-ins were selected for copying.
+  The server runs a checked copy under `run/agents/programs/opencode` so an update leaves
+  running work alone. Old private engine folders stay available for rollback.
+- **Rented computers** can inherit a system program that their unprivileged account cannot
+  replace. After admission the background program check provisions missing or too-old OpenCode.
+  The first server start can also request the same install. Kuvo downloads the native npm
+  package, checks its integrity, version and commands, then renames it into
+  `~/.kuvo-code/tools/opencode/`. Kuvo prefers this copy to the system program and updates
+  it the same way. Later optional updates follow the ordinary automatic-update setting.
 - **Usage and limits** stay in `kuvo_services`. OpenCode's usage and OpenCode Go limits are read
   from its database without starting it (`box/crates/kuvo_services/src/usage`).
 

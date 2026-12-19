@@ -210,7 +210,7 @@ impl Engine {
             let engine = self.clone();
             let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
             let lease = start.await.ok().flatten().ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Try again.")
+                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Accounts and finish any update before signing in.")
             })?;
             let unread = || Refusal::new(
                 StatusCode::BAD_GATEWAY,
@@ -259,7 +259,7 @@ impl Engine {
             let engine = self.clone();
             let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
             let lease = start.await.ok().flatten().ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode didn't start: try again.")
+                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Accounts and finish any update before signing in.")
             })?;
             let key = method == Method::POST && path.starts_with("api/integration/") && path.ends_with("/connect/key");
             let mut until = None;

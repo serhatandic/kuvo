@@ -288,6 +288,10 @@ process.stdin.on("data", (chunk) => {
         answer({ type: "apiKey" });
         continue;
       }
+      if (params.type === "chatgpt" && fs.existsSync(own("codex-refuses-browser"))) {
+        refuse(-32603, "Browser sign-in unavailable");
+        continue;
+      }
       const loginId = "login-" + Date.now();
       if (params.type === "chatgptDeviceCode") answer({ type: "chatgptDeviceCode", loginId, verificationUrl: "https://auth.example.test/device", userCode: "ABCD-1234" });
       else answer({ type: "chatgpt", loginId, authUrl: "https://auth.example.test/codex" });

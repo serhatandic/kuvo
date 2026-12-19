@@ -22,6 +22,7 @@ const READ: Duration = Duration::from_secs(15);
 const START: Duration = Duration::from_secs(120);
 const KEY_LABEL: &str = "Use an API key";
 const SIGN_IN_LABEL: &str = "Sign in";
+const UNAVAILABLE: &str = "OpenCode is unavailable. Check OpenCode in Settings › Accounts and finish any update before signing in.";
 const LATE: &str = "It didn't answer in time. Try again.";
 
 /// Where an account's sign-ins are: OpenCode's server, or the coding agents'.
@@ -115,6 +116,7 @@ pub(super) async fn methods(side: &Side<'_>, integration: &str) -> Result<Value,
         loop {
             let listed = side.call(Method::GET, "api/integration", None, READ).await.map_err(|refusal| match refusal.status() {
                 StatusCode::GATEWAY_TIMEOUT => refusal,
+                StatusCode::SERVICE_UNAVAILABLE if !side.agents() => refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE),
                 status => refused(status, "The accounts couldn’t be read. Try again."),
             })?;
             let accounts = listed["data"].as_array().ok_or_else(|| refused(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again."))?;
@@ -156,7 +158,9 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
     let started = side.call(Method::POST, &base, Some(&asked), START).await.map_err(|refusal| match refusal.status() {
         StatusCode::GATEWAY_TIMEOUT => refusal,
         status if side.agents() && status.is_client_error() => refusal,
-        status => refused(status, "The sign-in couldn’t be started. Try again."),
+        StatusCode::SERVICE_UNAVAILABLE if !side.agents() => refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE),
+        status if side.agents() => refused(status, "The coding agent couldn’t open its sign-in page. Check the agent in Settings › Accounts and try again."),
+        status => refused(status, "OpenCode couldn’t open the provider’s sign-in page. Check OpenCode in Settings › Accounts and try again."),
     })?;
     let Some(mut started) = started.get("data").and_then(Value::as_object).cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."));

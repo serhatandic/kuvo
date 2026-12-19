@@ -511,8 +511,14 @@ never goes in the template or the service.
 **Baseline packages** (`BASELINE_PACKAGES` at the top of `setup-script.ts`, the script `build.mjs` runs; proposed, the owner
 confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus
 `nftables` for the rules. `kuvo` can't `apt install`, so whatever building needs must be here;
-rustup and Node install into kuvo's home without root. Claude Code is never preinstalled: the app
-installs agents.
+rustup and Node install into kuvo's home without root.
+
+**Coding agents.** Both the template builder and the interim setup remove Boat's copies of
+`claude`, `codex`, `opencode`, `agy` and `grok` under `/opt` and `/usr/local/bin`. The setup runs
+the stable vendor installers as `kuvo`, except for OpenCode, which Kuvo installs and checks
+after the rental joins. A failed vendor install leaves Install available in Accounts.
+Kuvo puts these directories first even when Boat restores tools on resume. Cursor uses
+Kuvo's pinned SDK, so the setup leaves both Cursor commands alone.
 
 The template holds the verified release and the service, and nothing of any computer: no Kuvo
 home, identity, sign-in, key or user data. At a rental's first start, `prepare` (root) keeps the

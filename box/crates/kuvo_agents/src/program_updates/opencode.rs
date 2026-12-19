@@ -3,17 +3,23 @@
 use super::*;
 
 pub const MINIMUM: &str = "2.2.6";
-const PACKAGE: &str = "@opencode/cli";
+pub(super) const PACKAGE: &str = "@opencode/cli";
 pub const OPENCODE_INSTALL: &str = if cfg!(windows) {
     "Install OpenCode"
 } else {
     "curl -fsSL https://opencode.ai/v2/install | bash"
 };
 
-pub(super) fn definition() -> Option<Definition> {
+pub(super) fn definition(home: &Path) -> Option<Definition> {
+    let managed = rental::executable(home);
+    let executable = if kuvo_os::rental::rented(home) && managed.is_file() {
+        managed
+    } else {
+        which("opencode")?
+    };
     Some(Definition {
         name: "OpenCode".into(),
-        executable: which("opencode")?,
+        executable,
         npm_package: Some(PACKAGE.into()),
         native: Some(Native {
             args: vec!["upgrade".into()],
@@ -36,14 +42,14 @@ pub(super) async fn compatibility(
 ) -> (Option<String>, bool) {
     let Some(version) = version else {
         return (
-            Some("OpenCode didn't report a version. Update OpenCode.".into()),
+            Some("OpenCode didn’t report a version. Check its installation in Settings › Accounts.".into()),
             true,
         );
     };
     if compare_versions(version, MINIMUM).is_lt() {
         return (
             Some(format!(
-                "OpenCode {MINIMUM} or newer is required. Update OpenCode."
+                "OpenCode {version} is too old. Install version {MINIMUM} or newer from Settings › Accounts."
             )),
             false,
         );
@@ -56,7 +62,7 @@ pub(super) async fn compatibility(
     .ok();
     let Some(scratch) = scratch else {
         return (
-            Some("OpenCode's compatibility couldn't be checked.".into()),
+            Some("Kuvo couldn’t create a folder to check OpenCode. Check available space and try again.".into()),
             true,
         );
     };
@@ -94,7 +100,7 @@ pub(super) async fn compatibility(
         .await;
         if result.as_ref().is_none_or(|ran| ran.timed_out) {
             return (
-                Some("OpenCode's compatibility couldn't be checked just now.".into()),
+                Some("OpenCode didn’t answer the compatibility check. Try again.".into()),
                 true,
             );
         }
@@ -108,7 +114,7 @@ pub(super) async fn compatibility(
         }) {
             return (
                 Some(
-                    "OpenCode doesn't provide the compatible command interface. Update OpenCode."
+                    "OpenCode is missing compatible commands. Check for updates in Settings › Accounts."
                         .into(),
                 ),
                 false,
@@ -165,7 +171,7 @@ pub(super) async fn probe_api(executable: &Path, version: &str, home: &Path) -> 
             .timeout(Duration::from_secs(10)).build().map_err(io::Error::other)?;
         let request = |path: &str| client.get(format!("http://127.0.0.1:{port}/{path}"))
             .basic_auth("opencode", Some(&password));
-        let incompatible = || io::Error::other("OpenCode doesn't provide the compatible HTTP interface. Update OpenCode.");
+        let incompatible = || io::Error::other("OpenCode didn’t answer the compatibility check. Check for updates in Settings › Accounts.");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             if request("api/session?limit=1").timeout(Duration::from_secs(1)).send().await
@@ -220,13 +226,22 @@ pub(super) fn upgrade_from_v1(
 }
 
 pub async fn install_computer_opencode(home: &Path) -> InstallResult {
+    if kuvo_os::rental::rented(home) {
+        let result = rental::install(home, false).await;
+        return InstallResult {
+            installed: result.message.is_none(),
+            version: result.version,
+            message: result.message,
+            ran_installer: result.updated,
+        };
+    }
     #[cfg(unix)]
     let mut result = install(
         "OpenCode",
         OPENCODE_INSTALL,
         &home.join("tmp"),
         home,
-        || definition().map(|found| found.executable),
+        || definition(home).map(|found| found.executable),
     )
     .await;
     #[cfg(windows)]
@@ -234,7 +249,7 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
     if !result.installed {
         return result;
     }
-    let Some(found) = definition() else {
+    let Some(found) = definition(home) else {
         return InstallResult {
             installed: false,
             message: Some("OpenCode isn't on PATH after installation.".into()),
@@ -279,7 +294,7 @@ async fn install_windows(home: &Path) -> InstallResult {
     let _one = one.lock().await;
     let result = async {
         crate::login_path::refresh(home).await;
-        if let Some(found) = definition() {
+        if let Some(found) = definition(home) {
             return Ok(found.executable);
         }
         use kuvo_os::platform::{Account, Platform, env_value};
@@ -313,7 +328,7 @@ async fn install_windows(home: &Path) -> InstallResult {
             }
         }
         crate::login_path::refresh(home).await;
-        definition().map(|found| found.executable).ok_or_else(|| io::Error::other("OpenCode isn't on PATH after installation."))
+        definition(home).map(|found| found.executable).ok_or_else(|| io::Error::other("OpenCode isn't on PATH after installation."))
     }.await;
     match result {
         Ok(executable) => InstallResult {

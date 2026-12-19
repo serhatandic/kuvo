@@ -90,7 +90,7 @@ pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<P
         .json()
         .await
         .map_err(io::Error::other)?;
-    let bad = || io::Error::other("The agent release doesn't match its registry metadata.");
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "The agent release doesn't match its registry metadata.");
     if metadata.version != version {
         return Err(bad());
     }
@@ -145,7 +145,8 @@ pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<P
         .await
         .map_err(io::Error::other)??;
     if super::installed_version(&path).await.as_deref() != Some(version) {
-        return Err(io::Error::other(
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
             "The downloaded agent did not report the expected version.",
         ));
     }
