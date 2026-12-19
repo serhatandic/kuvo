@@ -87,8 +87,8 @@ function replay(row: ChallengeRow, email: string): StartAnswer {
   return startAnswer(row);
 }
 
-function latestCodeSentAt(deps: Deps, email: string): number | null {
-  return deps.db.get<{ at: number | null }>("SELECT MAX(created_at) AS at FROM signin_challenges WHERE email = ?1", email)?.at ?? null;
+function latestCodeSentAt(deps: Deps, email: string, browser: number): number | null {
+  return deps.db.get<{ at: number | null }>("SELECT MAX(created_at) AS at FROM signin_challenges WHERE email = ?1 AND (id GLOB 'web_*') = ?2", email, browser)?.at ?? null;
 }
 
 function tooSoon(lastSentAt: number, now: number): ApiError {
@@ -104,10 +104,14 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
 
   spend(deps, "signin_start_ip", ip);
   const now = deps.clock.now();
-  const lastSentAt = latestCodeSentAt(deps, email);
+  // Browser challenges are verified separately. An app request must neither invalidate
+  // one nor spend the panel's allowance. A space cannot occur in a normalized email.
+  const browser = input.browserChallenge ? 1 : 0;
+  const recipient = browser ? `web ${email}` : email;
+  const lastSentAt = latestCodeSentAt(deps, email, browser);
   if (lastSentAt !== null && now - lastSentAt < SIGNIN_RULES.resendAfterMs) throw tooSoon(lastSentAt, now);
-  spend(deps, "signin_start_email", email);
-  spend(deps, "signin_start_email_day", email);
+  spend(deps, "signin_start_email", recipient);
+  spend(deps, "signin_start_email_day", recipient);
 
   const id = input.browserChallenge ?? randomId("chl");
   const code = randomCode();
@@ -115,7 +119,7 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
   const inserted = deps.db.get<ChallengeRow>(
     `INSERT INTO signin_challenges (id, email, code_hmac, idempotency_key, created_at, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5, ?6
-     WHERE NOT EXISTS (SELECT 1 FROM signin_challenges WHERE email = ?2 AND created_at > ?7)
+     WHERE NOT EXISTS (SELECT 1 FROM signin_challenges WHERE email = ?2 AND (id GLOB 'web_*') = ?8 AND created_at > ?7)
      ON CONFLICT (idempotency_key) DO NOTHING
      RETURNING id, email, created_at, expires_at`,
     id,
@@ -125,11 +129,12 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
     now,
     now + SIGNIN_RULES.codeLifetimeMs,
     now - SIGNIN_RULES.resendAfterMs,
+    browser,
   );
   if (!inserted) {
     const raced = challengeByKey(deps, idempotencyKey);
     if (raced) return replay(raced, email);
-    throw tooSoon(latestCodeSentAt(deps, email) ?? now, now);
+    throw tooSoon(latestCodeSentAt(deps, email, browser) ?? now, now);
   }
 
   try {
@@ -140,13 +145,13 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
     if (!input.browserChallenge) console.error("sign-in mail failed", error);
     throw new ApiError("mail_unavailable");
   }
-  // Older codes for this email stop working once a newer one is out.
+  // Replace only older codes in this flow, even if mail deliveries finish out of order.
   deps.db.run(
     `UPDATE signin_challenges SET ended_at = ?1, end_reason = 'replaced'
-     WHERE email = ?2 AND id <> ?3 AND ended_at IS NULL`,
+     WHERE email = ?2 AND (id GLOB 'web_*') = ?3 AND created_at < ?1 AND ended_at IS NULL`,
     now,
     email,
-    id,
+    browser,
   );
   return startAnswer(inserted);
 }

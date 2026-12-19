@@ -140,14 +140,15 @@ Installed boxes read these answers and drop fields they don't know, so add field
 
 - **Sign-in** (`src/signin.ts`): codes from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, typed with any case,
   spaces or hyphens; valid 10 minutes, one use, 5 wrong tries, a new code after 60 seconds (it
-  replaces the old one). Stored as an HMAC with `SIGNIN_SECRET`.
+  replaces the old one in the same flow). Stored as an HMAC with `SIGNIN_SECRET`.
 - **Sessions don't expire** (`src/sessions.ts`): a desktop app stays signed in until the person
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
 - **Feedback** (`src/feedback.ts`) accepts 10–5,000 characters after trimming, one optional reply address and optional version and OS. Every 15 minutes allow 5 submissions per installation and 20 per IP. The mailer uses a fixed sender and recipient. SQLite holds content only until mail acceptance or the final failure. A minute job retries failures after 1, 5, 30 and 120 minutes with the same provider key. It logs one generic line on exhaustion. Backups exclude pending mail. Only an opaque duplicate receipt survives for up to a day, with no content or contact information.
 - **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
   waitlist joins and 30 answers to its questions per IP, and 5 licence checkouts per account, every 15 minutes; one inbox gets at
-  most 10 codes a day, from however many IPs; nginx has its own per-route limits in front.
+  most 10 codes a day per flow. Owner panel codes and app codes have separate email limits
+  and resend timers. IP limits are shared. nginx also limits each route.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
   open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
@@ -164,7 +165,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
   effect on the sandbox at the next renewal, so there's never a refund. The minute job reads back
-  any subscription whose period ended an hour ago without word.
+  any subscription whose period ended an hour ago without word. Payments arriving while the
+  owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
+  to cancel and refund if sales will stay closed. On reopening, the minute job checks the
+  subscription again before fulfilling the order, even if no further webhook arrives.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription

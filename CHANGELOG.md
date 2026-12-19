@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo checks payments received during a sales pause when rentals reopen. Requesting an app sign-in code no longer invalidates the owner panel’s code.
+
 - If a sandbox can’t be made, Kuvo waits for cancellation to be confirmed and refunds payments that were still pending when the plan ended.
 
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.

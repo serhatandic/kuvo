@@ -6,7 +6,7 @@ import { Turnstile } from "../src/human-check.ts";
 import { checkFailureRun, openProviderPause } from "../src/pauses.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
-  mail, minuteJob, pay, setCapacity, signIn, useService } from "./http.ts";
+  mail, minuteJob, pay, restart, setCapacity, signIn, startSignIn, verify, useService } from "./http.ts";
 
 const origin = "http://localhost:8791";
 const web = { OWNER_EMAIL: ADMIN_EMAIL, TURNSTILE_SECRET: "test", TURNSTILE_SITE_KEY: "site", MAILER: "resend", RESEND_API_KEY: "test" };
@@ -285,7 +285,7 @@ describe("owner panel", () => {
     assert.match((await get(path)).text, /New &lt;incident&gt;/);
   });
 
-  it("a late checkout cannot create while closed and its event can be retried", async () => {
+  it("a late payment survives restart and is fulfilled only on reopening without a second webhook", async () => {
     const { toggle } = await browser();
     await toggle("on");
     await setCapacity(3);
@@ -293,12 +293,47 @@ describe("owner panel", () => {
     const checkout = await hold(token, "starter");
     await toggle("off");
     const paid = creem().pay(checkoutIdOf(checkout.json.checkoutUrl));
-    for (const event of paid.events) assert.equal((await deliver(event)).status, 503);
+    for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
+    await restart();
     await minuteJob();
     assert.deepEqual(db().all("SELECT id FROM sandboxes"), []);
+    assert.equal(mail.to(ADMIN_EMAIL).filter(m => m.text.includes(paid.subscriptionId)).length, 1);
     await toggle("on");
+    await minuteJob();
+    const sold = () => db().all<{ subscription_id: string }>("SELECT subscription_id FROM sandboxes").map(s => s.subscription_id);
+    assert.deepEqual(sold(), [paid.subscriptionId]);
     for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
-    assert.equal(db().all("SELECT id FROM sandboxes").length, 1);
+    assert.deepEqual(sold(), [paid.subscriptionId]);
+  });
+
+  it("rechecks deferred payments before providing access", async () => {
+    const { toggle } = await browser();
+    await toggle("on");
+    await setCapacity(2);
+    const checkout = await hold(await signIn("canceled@example.test"), "starter");
+    await toggle("off");
+    const id = await pay(checkout.json.checkoutUrl);
+    creem().sub(id).status = "canceled"; // The cancellation event never arrived.
+    await toggle("on");
+    await minuteJob();
+    assert.deepEqual(db().all("SELECT id FROM sandboxes"), []);
+    assert.equal(db().get<{status: string}>("SELECT status FROM subscriptions WHERE id=?", id)?.status, "canceled");
+  });
+
+  it("requests from the app cannot replace an owner panel code or consume its email allowance", async () => {
+    const web = await start(ADMIN_EMAIL);
+    const code = mail.codeFor(ADMIN_EMAIL);
+    clock.advance(60_000);
+    const app = await startSignIn(ADMIN_EMAIL);
+    const appCode = mail.codeFor(ADMIN_EMAIL);
+    assert.equal((await form(login, { challenge: field(web.text, "challenge"), code })).status, 303);
+    assert.equal((await verify(app.json.challengeId, appCode)).status, 200);
+    for (let i = 1; i < RATE_RULES.signin_start_email_day.limit; i++) {
+      clock.advance(16 * 60_000);
+      assert.equal((await startSignIn(ADMIN_EMAIL)).status, 202);
+    }
+    assert.equal((await startSignIn(ADMIN_EMAIL)).status, 429);
+    await browser();
   });
 
   it("enforces the session lifetime on the server", async () => {
