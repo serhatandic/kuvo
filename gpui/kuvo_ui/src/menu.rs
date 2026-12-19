@@ -41,6 +41,11 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 
+type Leading = Rc<dyn Fn() -> AnyElement>;
+
+/// The side of what [`MenuEntry::leading`] draws.
+pub const LEADING_SIDE: Pixels = px(20.);
+
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Told which entry is highlighted now (by its place among the menu's lines), or none.
 type Highlighted = Rc<dyn Fn(Option<usize>, &mut App)>;
@@ -90,6 +95,8 @@ pub struct MenuEntry {
     /// A service's mark (a provider's), drawn bare where an icon goes.
     mark: Option<SharedString>,
     swatch: Option<Swatch>,
+    /// Whatever is drawn first in the row, instead of an icon (a bot's face), at [`LEADING_SIDE`].
+    leading: Option<Leading>,
     shortcut: Option<SharedString>,
     checked: bool,
     disabled: bool,
@@ -108,6 +115,7 @@ impl MenuEntry {
             icon: None,
             mark: None,
             swatch: None,
+            leading: None,
             shortcut: None,
             checked: false,
             disabled: false,
@@ -126,6 +134,12 @@ impl MenuEntry {
     /// The mark of `service` (a provider's), bare where an icon goes; none if Kuvo has no mark for it.
     pub fn mark(mut self, service: impl Into<SharedString>) -> Self {
         self.mark = Some(service.into());
+        self
+    }
+
+    /// Something drawn first in the row, `LEADING_SIDE` square (a bot's face), where an icon goes.
+    pub fn leading(mut self, draw: impl Fn() -> AnyElement + 'static) -> Self {
+        self.leading = Some(Rc::new(draw));
         self
     }
 
@@ -430,7 +444,7 @@ impl Render for Menu {
                 None => mark,
             }
         });
-        let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || e.swatch.is_some() || mark(e).is_some() || e.loading));
+        let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || e.swatch.is_some() || e.leading.is_some() || mark(e).is_some() || e.loading));
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => crate::Divider::popover()
@@ -515,6 +529,8 @@ impl Render for Menu {
                         .when(has_leading, |d| {
                             let leading: Option<AnyElement> = if entry.checked && !check_at_end {
                                 Some(Icon::new(IconName::Check).size(IconSize::Nav).color(check_color).into_any_element())
+                            } else if let Some(draw) = &entry.leading {
+                                Some(draw())
                             } else if let Some(swatch) = entry.swatch {
                                 Some(swatch_drawn(swatch).into_any_element())
                             } else if let Some(mark) = mark(entry) {
@@ -522,7 +538,7 @@ impl Render for Menu {
                             } else {
                                 entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color).into_any_element())
                             };
-                            d.child(div().flex().w(IconSize::Nav.pixels()).flex_none()
+                            d.child(div().flex().w(if entry.leading.is_some() { LEADING_SIDE } else { IconSize::Nav.pixels() }).flex_none()
                                 .debug_selector(move || format!("menu-leading-{ix}"))
                                 .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, description_color)))
                                 .children(leading.filter(|_| !entry.loading)))

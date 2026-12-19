@@ -339,15 +339,17 @@ impl Bots {
                 };
                 let (sessions,activity)=self.work(id,now);
                 let mut answer=kuvo_protocol::bot_page::page(&bot,&json!({"sessions":sessions,"activity":activity}),&json!({"wakes":[],"watches":[],"paused":false}),self.page_queue.as_ref().unwrap_or(&json!({"items":[]})),now);
-                let choices: Vec<Value> = self.listed().into_iter().chain(self.elsewhere_said()).filter(|row| {
+                let others: Vec<Value> = self.listed().into_iter().chain(self.elsewhere_said()).filter(|row| {
                     row["id"].as_str() != Some(*id)
                         && row["unfinished"] != true
                         && row["unlisted"] != true
                         && row["name"].is_string()
-                }).map(|row| {
+                }).collect();
+                let choices: Vec<Value> = others.iter().map(|row| {
                     let id = row["id"].as_str().unwrap_or_default();
-                    let detail = [row["computer"].as_str().or(row["machine"].as_str()), row["job"].as_str()]
-                        .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    // Only a name two bots share shows its computer.
+                    let twin = others.iter().filter(|other| other["name"] == row["name"]).count() > 1;
+                    let detail = if twin { row["computer"].as_str().or(row["machine"].as_str()).unwrap_or_default() } else { "" };
                     json!({"id":id,"kind":"source","title":row["name"],"detail":detail,"meta":"","action":"add","label":"Add"})
                 }).collect();
                 let sources = json!({

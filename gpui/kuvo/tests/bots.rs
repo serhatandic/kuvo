@@ -289,6 +289,18 @@ fn memory_refuses_to_overwrite_another_edit_and_keeps_the_draft(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn add_bot_rows_lead_with_the_bots_face_and_say_no_job(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-add-source");
+    assert!(shown(cx, "menu"), "the picker opens");
+    let face = bounds(cx, "menu-leading-0").expect("the first row leads with a face");
+    assert_eq!((face.size.width, face.size.height), (px(20.), px(20.)));
+    let label = bounds(cx, "menu-label-0").expect("its name");
+    assert!(face.right() <= label.left(), "the face comes before the name");
+}
+
+#[gpui::test]
 fn a_bots_page_with_no_memory_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_memory("bot_mira", None);
