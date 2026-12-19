@@ -151,3 +151,17 @@ The first effectful reader of a socket, command, signed envelope or archive chec
 - A change in the historical origin set restarts each peer stream at zero; the serving peer includes its export eligibility in the stream epoch. An accepted origin wins a duplicate-key conflict, historical copies prefer complete observations, and an observed account, once set, stays pinned.
 - Paired restore admits only origin keys accepted in the current setup. A populated replacement merges by event ID in one SQLite transaction and keeps its own sync state; a fresh restore drops rows without an accepted origin. A pre-enrollment alias has no authenticated binding, so the restore journal gives the replacement a fresh fallback tied to its membership. If SQLite rejects reconciliation the archived index is held for review. The restore approval proof excludes display names so the previous version can still verify it.
 - An Insights detail asks the box for the conversation's current destination (accepted ownership, moves, current roster); a backup match alone does not prove a conversation was restored.
+
+## Kuvo Account service
+
+The server's external `account.sqlite` uses sequential SQL migrations and SQLite
+`user_version`. Migration 0023 only adds the single-row `owner_settings` table.
+An absent row means paid sales are off. Grants still work. The row records the opening mode
+(`off`, `test` or `live`) and the start of feedback counting in Unix milliseconds.
+A test opening never becomes a live opening. Older account binaries refuse a
+newer database. The desktop and computer protocol are unchanged.
+
+Existing `rate_counters` rows with rule `feedback_received` have an empty subject,
+a UTC minute and a count, retained for 30 days. Browser challenges use `web_`
+IDs. Browser session hashes use the `web:` prefix, expire after 12 hours and
+cannot authenticate as app tokens. Existing challenges and sessions keep their format.

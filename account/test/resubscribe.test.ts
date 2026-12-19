@@ -2,7 +2,8 @@
 // sandbox, machine and data, on a grant or paid through Creem; once it's gone, it can't.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { admin, boat, buy, call, clock, creem, DAY, db, deliver, MINUTE, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
+import { openProviderPause } from "../src/pauses.ts";
+import { admin, boat, buy, call, clock, creem, DAY, db, deps, deliver, MINUTE, minuteJob, paid, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -79,6 +80,12 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
 
   const stranger = await signIn("stranger@example.com");
   assert.equal((await call("POST", "/v1/holds", { token: stranger, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } })).status, 404);
+  // Bringing an existing machine back is still a new paid checkout.
+  openProviderPause(deps(), "boat", "failures", "Two accounts failed");
+  const paused = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
+  assert.equal(paused.json.error, "sales_paused");
+  const pause = db().get<{ id: string }>("SELECT id FROM provider_pauses WHERE kind='failures'")!;
+  await admin("POST", "/pauses/" + pause.id + "/end");
   // A plan of another size works where the provider can change it (boat can).
   const held = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
   assert.equal(held.status, 201, held.text);
@@ -157,6 +164,7 @@ it("once its old subscription is cancelled a sandbox can be resubscribed, and th
 });
 
 it("with sales paused, a grant's ended sandbox says it can come back, though its plan isn't on sale again", async () => {
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
   await setCapacity(10);
   assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
   const grant = await admin("POST", "/grants", { email: "owner@example.com", plan: "starter" });

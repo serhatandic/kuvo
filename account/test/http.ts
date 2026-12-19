@@ -116,7 +116,7 @@ function current(): Running {
  * Starts a fresh service before each test in the file (with `env` overrides) and stops it after.
  * `extraProviders` makes stand-in providers for each test, tried after the configured ones.
  */
-export function useService(env: Env = {}, withBoat = false, trustProxy = true, extraProviders: () => SandboxProvider[] = () => []): void {
+export function useService(env: Env = {}, withBoat = false, trustProxy = true, extraProviders: () => SandboxProvider[] = () => [], salesOpen = true): void {
   beforeEach(async () => {
     clock.at = START;
     mail.sent = [];
@@ -125,7 +125,7 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
     const boat = withBoat ? new FakeBoat() : null;
     await boat?.start();
     // The account key first, so a scenario can leave it out (BOAT_ACCOUNT_KEY: "").
-    const config: Config = parseConfig(testEnv({ ...(boat ? { BOAT_ACCOUNT_KEY: boat.accountKey } : {}), ...env, ...(boat ? { BOAT_API_BASE: boat.base,
+    const config: Config = parseConfig(testEnv({ CREEM_MODE: "live", ...(boat ? { BOAT_ACCOUNT_KEY: boat.accountKey } : {}), ...env, ...(boat ? { BOAT_API_BASE: boat.base,
       BOAT_API_KEY: boat.key, BOAT_TEMPLATE: "kuvo-test",
       BOAT_BROKER_URL: "https://broker.test", BOAT_BROKER_SECRET: "test-broker-secret-0123456789abcdefgh", BOAT_RELAY_WAKE_SECRET: "test-wake-secret-0123456789abcdefgh" } : {}) }));
     const folder = mkdtempSync(join(tmpdir(), "kuvo-account-test-"));
@@ -143,6 +143,8 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
       humanCheck,
     };
     const service = createService(deps);
+    // Existing scenarios exercise sales, including legacy sales without a provider.
+    if (salesOpen) db.run("UPDATE owner_settings SET new_rentals = 'live'");
     const server = createHttpServer(service, { trustProxy });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     running = { folder, db, deps, service, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, creem, boat };

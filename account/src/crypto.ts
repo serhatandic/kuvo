@@ -40,7 +40,7 @@ export function hmacHex(key: string, message: string): string {
 }
 
 /** What a keyed hash is for; part of the hashed text, so one value hashes differently per use. */
-export type HashPurpose = "code" | "rate" | "ip" | "unsubscribe";
+export type HashPurpose = "csrf" | "code" | "rate" | "ip" | "unsubscribe";
 
 /** HMAC-SHA-256 with the server secret. */
 export class Hasher {

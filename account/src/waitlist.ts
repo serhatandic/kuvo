@@ -2,6 +2,7 @@
 // at once, from the website or the app, and nothing is mailed for joining. When room opens, the
 // next people whose plan fits get a mail; nothing is reserved, the first to pay gets the room.
 
+import { paidSalesOpen } from "./owner-settings.ts";
 import type { Deps } from "./deps.ts";
 import { roomOnWaitlistMail } from "./mail.ts";
 import { PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
@@ -53,7 +54,7 @@ export interface NotifyResult {
 export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
   const result: NotifyResult = { notified: 0, failed: 0 };
   const state = salesState(deps);
-  if (state.paused || state.providersPaused) return result;
+  if (!paidSalesOpen(deps, null) || state.paused || state.providersPaused) return result;
   let free = state.freeUnits;
   if (free < SMALLEST_PLAN_UNITS) return result;
 
@@ -62,7 +63,7 @@ export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
     LOOK_AHEAD,
   );
   for (const entry of entries) {
-    if (free < SMALLEST_PLAN_UNITS) break;
+    if (free < SMALLEST_PLAN_UNITS || !paidSalesOpen(deps, null)) break;
     const { units } = PLANS[entry.plan];
     if (units > free) continue;
     // Claimed before sending, so two rounds at once never mail one person twice.

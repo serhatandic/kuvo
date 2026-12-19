@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from "node:crypto";
 import { it } from "node:test";
-import { admin, boat, call, clock, creem, DAY, hold, mail, MINUTE, minuteJob, overview, setCapacity, signIn, testEnv, useService } from "./http.ts";
+import { admin, boat, call, clock, creem, DAY, db, hold, mail, MINUTE, minuteJob, overview, setCapacity, signIn, testEnv, useService } from "./http.ts";
 
 useService({ BOAT_LIVE: "1" }, true);
 
@@ -16,6 +16,7 @@ function guestKeys() {
 }
 
 it("a granted sandbox skips checkout and runs the same lifecycle, and revoking it ends like a plan", async () => {
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
   await setCapacity(1);
   assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
   const token = await signIn("owner@example.com");
@@ -160,7 +161,7 @@ it("a grant is the grantee's only, counts against capacity and keeps the account
   assert.equal((await admin("POST", "/grants", { email: "big@example.com", plan: "starter", count: 11 })).status, 400);
   assert.equal((await admin("POST", "/grants", { email: "not an email", plan: "pro" })).status, 400);
   assert.equal((await admin("POST", "/grants", { email: "owner@example.com", plan: "huge" })).status, 400);
-  assert.equal((await call("POST", "/v1/admin/grants", { body: { email: "owner@example.com", plan: "pro" }, token })).status, 401, "only the admin grants");
+  assert.equal((await call("POST", "/v1/admin/grants", { body: { email: "owner@example.com", plan: "pro" }, token })).status, 404, "only the admin grants");
 
   // No room: the grant waits for capacity like any sale.
   const full = await call("GET", "/v1/availability", { token });

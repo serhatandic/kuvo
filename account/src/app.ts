@@ -1,7 +1,9 @@
 // The service: HTTP routes over the modules, and the minute job. Requests and answers are the
 // web's Request and Response; http.ts carries them over node:http.
 
-import { createHash } from "node:crypto";
+import { html } from "./html.ts";
+import { browserSession, ownerPage, webSignIn } from "./admin.ts";
+import { initOwnerSettings } from "./owner-settings.ts";
 import {
   cancelSubscription,
   changeSubscription,
@@ -37,7 +39,7 @@ import {
   type ReleaseList,
 } from "./release-lists.ts";
 import { availability, expireHolds, overview, releaseHold, setCapacity } from "./sales.ts";
-import { authenticate, listSessions, revokeSession, type Signedin } from "./sessions.ts";
+import { authenticate, listSessions, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
 import { joinWaitlist, leaveWaitlist } from "./waitlist.ts";
@@ -102,9 +104,12 @@ class Ctx {
     return who;
   }
 
-  requireAdmin(): void {
+  requireAdmin(browser: boolean): Signedin | null {
+    spend(this.deps, "admin_ip", this.ip());
+    if (browser) return browserSession(this.deps, this.request);
     const key = this.header("authorization")?.match(/^Bearer (\S+)$/)?.[1];
-    if (!key || !secretsEqual(key, this.deps.config.adminKey)) throw new ApiError("not_admin");
+    if (!key || !secretsEqual(key, this.deps.config.adminKey)) throw new ApiError("not_found");
+    return null;
   }
 }
 
@@ -122,30 +127,6 @@ function json(value: unknown, status = 200): Response {
 
 function noContent(): Response {
   return new Response(null, { status: 204 });
-}
-
-interface PageOptions {
-  title?: string;
-  /** Inline CSS, allowed by its hash and nothing else. */
-  style?: string;
-  /** Kept out of search engines. */
-  noindex?: boolean;
-}
-
-function html(body: string, status = 200, { title = "Kuvo", style, noindex = false }: PageOptions = {}): Response {
-  const head = [
-    `<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`,
-    noindex ? `<meta name="robots" content="noindex">` : "",
-    `<title>${title}</title>`,
-    style ? `<style>${style}</style>` : "",
-  ].join("");
-  const page = `<!doctype html><html lang="en"><head>${head}</head><body>${body}</body></html>`;
-  // The pages load nothing, can't be framed, and never pass their link (it holds a token) on.
-  let csp = "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
-  if (style) csp += `; style-src 'sha256-${createHash("sha256").update(style).digest("base64")}'`;
-  const headers = new Headers({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp, "referrer-policy": "no-referrer" });
-  if (noindex) headers.set("x-robots-tag", "noindex");
-  return new Response(page, { status, headers });
 }
 
 /** The after-payment page's look: plain and centred, the system's font, light or dark as the system is. */
@@ -210,16 +191,14 @@ export interface Service {
 }
 
 export function createService(deps: Deps): Service {
+  initOwnerSettings(deps);
   const routes: Route[] = [];
   const rentals = deps.config.rentals && deps.providers.enabled() ? new Rentals(deps) : null;
   const requireRentals = () => { if (!rentals) throw new ApiError("not_found"); return rentals; };
   const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
   const admin = (method: string, path: string, handler: Handler) =>
-    route(method, `/v1/admin${path}`, (c) => {
-      c.requireAdmin();
-      return handler(c);
-    });
+    route(method, `/v1/admin${path}`, handler);
 
   route("GET", "/health", () => {
     deps.db.get("SELECT 1");
@@ -243,10 +222,15 @@ export function createService(deps: Deps): Service {
   // plans on sale to that account; a session that doesn't check out just sees what anyone sees.
   route("GET", "/v1/availability", (c) => {
     let granted = new Map<PlanId, number>();
+    let accountId: string | null = null;
     if (c.header("authorization")) {
-      try { granted = grantedPlans(deps, c.signedIn()); } catch (error) { if (!(error instanceof ApiError)) throw error; }
+      try {
+        const who = c.signedIn();
+        accountId = who.accountId;
+        granted = grantedPlans(deps, who);
+      } catch (error) { if (!(error instanceof ApiError)) throw error; }
     }
-    return json(availability(deps, granted));
+    return json(availability(deps, granted, accountId));
   });
 
   route("POST", "/v1/feedback", async (c) => {
@@ -537,12 +521,27 @@ export function createService(deps: Deps): Service {
   }
 
   async function answer(request: Request, url: URL, clientIp: string | null): Promise<Response> {
+    const parts = url.pathname.split("/").filter(Boolean);
+    const browser = parts[0] === "admin";
+    const api = parts[0] === "v1" && parts[1] === "admin";
+    const login = url.pathname === "/v1/signin/web";
     try {
-      const found = match(request.method, url.pathname.split("/").filter(Boolean));
+      if (browser || api || login) {
+        const c = new Ctx(deps, request, url, {}, clientIp);
+        if (login) return await webSignIn(deps, request, c.ip());
+        const owner = c.requireAdmin(browser);
+        if (owner) return await ownerPage(deps, request, url, owner);
+      }
+      const found = match(request.method, parts);
       if (found === null) return json({ error: "not_found" }, 404);
       if (found === "wrong_method") return json({ error: "method_not_allowed" }, 405);
       return await found.route.handler(new Ctx(deps, request, url, found.params, clientIp));
     } catch (error) {
+      if (browser || api || login) {
+        if (error instanceof ApiError) return api && !["not_found", "no_client_address", "rate_limited"].includes(error.code)
+          ? error.toResponse() : json({ error: "not_found" }, 404);
+        return json({ error: "internal" }, 500);
+      }
       if (error instanceof ApiError) return error.toResponse();
       console.error(`${request.method} ${url.pathname} failed`, error);
       return json({ error: "internal" }, 500);
@@ -595,6 +594,8 @@ export function createService(deps: Deps): Service {
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);
       pruneSignIn(deps);
+      deps.db.run("UPDATE sessions SET revoked_at = ? WHERE token_hash GLOB 'web:*' AND created_at <= ? AND revoked_at IS NULL",
+        deps.clock.now(), deps.clock.now() - WEB_LIFETIME);
       pruneSpikeData(deps);
       await retryFeedback(deps);
     },

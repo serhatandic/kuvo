@@ -17,7 +17,6 @@ const STATUS = {
   too_many_attempts: 429,
   signed_out: 401,
   account_mismatch: 409,
-  not_admin: 401,
   not_found: 404,
   too_large: 413,
   hold_ended: 409,

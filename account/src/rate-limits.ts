@@ -1,13 +1,14 @@
 // Fixed-window limits kept in the database. Subjects (emails, IPs) are stored only as HMACs.
 // nginx in front has its own per-route limits; these are the ones that know about emails and codes.
 
-import { DAY } from "./clock.ts";
+import { DAY, MINUTE } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, secondsUntil } from "./errors.ts";
 
 const FIFTEEN_MINUTES = 15 * 60_000;
 
 export const RATE_RULES = {
+  admin_ip: { limit: 120, windowMs: MINUTE },
   feedback_ip: { limit: 20, windowMs: FIFTEEN_MINUTES },
   feedback_install: { limit: 5, windowMs: FIFTEEN_MINUTES },
   signin_start_email: { limit: 5, windowMs: FIFTEEN_MINUTES },
@@ -49,5 +50,6 @@ function count(deps: Deps, rule: RateRule, subject: string): { within: boolean; 
 
 /** Drops windows that have ended. */
 export function pruneRateCounters(deps: Deps): void {
-  deps.db.run("DELETE FROM rate_counters WHERE window_start < ?1", deps.clock.now() - LONGEST_WINDOW_MS);
+  deps.db.run(`DELETE FROM rate_counters WHERE window_start <
+    CASE WHEN rule = 'feedback_received' THEN ?1 ELSE ?2 END`, deps.clock.now() - 30 * DAY, deps.clock.now() - LONGEST_WINDOW_MS);
 }

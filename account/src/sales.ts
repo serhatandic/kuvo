@@ -3,7 +3,10 @@
 // statement so buyers at the same moment can't both take the last units. The hold names that
 // provider, and its rental is made there.
 
-import { HOUR, iso } from "./clock.ts";
+import { paidSalesOpen } from "./owner-settings.ts";
+import { runs } from "./billing.ts";
+import type { CreemStatus } from "./creem.ts";
+import { DAY, HOUR, iso, MINUTE } from "./clock.ts";
 import { productFor } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -28,6 +31,8 @@ const CAPACITY = "(SELECT capacity_units FROM sales_settings WHERE id = 1)";
 const LIVE_UNITS = "(SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live')";
 const openHold = (now: string) => `state = 'open' AND expires_at > ${now}`;
 const heldUnits = (now: string) => `(SELECT COALESCE(SUM(units), 0) FROM holds WHERE ${openHold(now)})`;
+// A paid resubscription keeps its provider and skips placement. It still needs to observe the account-wide pause.
+const FAILURE_RUN = "EXISTS (SELECT 1 FROM provider_pauses WHERE kind = 'failures' AND ended_at IS NULL)";
 const PAUSED = "EXISTS (SELECT 1 FROM pauses WHERE ended_at IS NULL)";
 
 export interface SalesState {
@@ -42,8 +47,8 @@ export interface SalesState {
 }
 
 export function salesState(deps: Deps): SalesState {
-  const row = deps.db.get<{ capacity: number; live: number; held: number; paused: number }>(
-    `SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused`,
+  const row = deps.db.get<{ capacity: number; live: number; held: number; paused: number; failures: number }>(
+    `SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused, ${FAILURE_RUN} AS failures`,
     deps.clock.now(),
   );
   if (!row) throw new Error("sales_settings has no row");
@@ -53,7 +58,7 @@ export function salesState(deps: Deps): SalesState {
     heldUnits: row.held,
     freeUnits: Math.max(0, row.capacity - row.live - row.held),
     paused: row.paused === 1,
-    providersPaused: deps.providers.enabled() && PLAN_IDS.every((id) => deps.providers.place(deps.db, id) === null),
+    providersPaused: row.failures === 1 || (deps.providers.enabled() && PLAN_IDS.every((id) => deps.providers.place(deps.db, id) === null)),
   };
 }
 
@@ -94,7 +99,7 @@ const HOLD_VERDICT = `
   WITH verdict AS (
     SELECT CASE
       ${BUYER_REFUSAL}
-      WHEN ?6 IS NULL AND ${PAUSED} THEN 'sales_paused'
+      WHEN ?6 IS NULL AND (${PAUSED} OR ${FAILURE_RUN}) THEN 'sales_paused'
       WHEN ?12 = 0 THEN 'sales_paused'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
         THEN 'hold_open'
@@ -144,10 +149,10 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
   // sees the state the refusal saw (the provider's pauses included).
   return deps.db.transaction(() => {
-    // Where its rental will be made: undefined while rentals are off, null when no provider can.
+    // Where its rental will be made: undefined without providers, null when none can take it.
     // A sandbox coming back stays where its machine is.
     const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
-    // (A grant is only a rental: with rentals off, there's nowhere to make it.)
+    // A grant needs a configured provider even when paid sales are closed.
     const placeable = provider !== null && (provider !== undefined || grantId === null);
     const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
       randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, placeable ? 1 : 0, provider ?? null, resumes?.sandboxId ?? null, quantity] as const;
@@ -343,15 +348,17 @@ export interface Availability {
  * service. A signed-in account with an admin's grant sees its granted plans on sale, even while
  * sales are paused for everyone else (the grant skips the pause, not capacity).
  */
-export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = new Map()): Availability {
+export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = new Map(), accountId: string | null = null): Availability {
   const state = salesState(deps);
+  const open = paidSalesOpen(deps, accountId);
+  const paidFits = (id: PlanId) => open && planFits(state, id);
   const grantFits = (id: PlanId) => granted.has(id) && PLANS[id].units <= state.freeUnits && typeof deps.providers.place(deps.db, id, true) === "string";
-  const fits = (id: PlanId) => planFits(state, id) || grantFits(id);
+  const fits = (id: PlanId) => paidFits(id) || grantFits(id);
   // (On sale only through its grant: as many as that grant and the capacity have room for.)
-  const most = (id: PlanId) => !planFits(state, id) && grantFits(id)
+  const most = (id: PlanId) => !paidFits(id) && grantFits(id)
     ? { most: Math.min(granted.get(id)!, Math.floor(state.freeUnits / PLANS[id].units)) } : {};
   return {
-    sales: (state.paused || state.providersPaused) && !PLAN_IDS.some((id) => granted.has(id) && fits(id)) ? "paused" : "open",
+    sales: (!open || state.paused || state.providersPaused) && !PLAN_IDS.some(grantFits) ? "paused" : "open",
     plans: PLAN_IDS.map((id) => {
       const plan = PLANS[id];
       return {
@@ -362,7 +369,7 @@ export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = 
         monthlyCents: plan.cents.monthly,
         yearlyCents: plan.cents.yearly,
         available: fits(id),
-        paused: !fits(id) && (state.paused || state.providersPaused),
+        paused: !fits(id) && (!open || state.paused || state.providersPaused),
         ...most(id),
         cpus: plan.spec.vcpu,
         memoryGb: plan.spec.memoryGb,
@@ -373,11 +380,15 @@ export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = 
         recommended: plan.recommended,
       };
     }),
-    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: !state.paused },
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: open && !state.paused },
   };
 }
 
 export interface Overview extends SalesState {
+  accounts: number;
+  openRentals: number;
+  includedLicences: number;
+  feedback: { since: number; day: number; week: number; month: number };
   usedUnits: number;
   overCapacity: boolean;
   overCapacitySales: number;
@@ -438,15 +449,28 @@ export function overview(deps: Deps): Overview {
     overCapacitySales += row.over;
   }
   const licences: Record<Billing, number> = { monthly: 0, yearly: 0 };
-  for (const row of deps.db.all<{ product_id: string }>(
-    "SELECT product_id FROM subscriptions WHERE kind = 'licence' AND status <> 'canceled'",
+  const now = deps.clock.now();
+  for (const row of deps.db.all<{ product_id: string; status: CreemStatus; period_end: number | null }>(
+    `SELECT product_id, status, period_end FROM subscriptions b JOIN accounts a ON b.account_id = a.id
+      WHERE b.kind = 'licence' AND a.blocked_at IS NULL AND status <> 'canceled'`,
   )) {
+    if (!runs({ status: row.status, periodEnd: row.period_end }, now)) continue;
     const product = productFor(deps.config, row.product_id);
     if (product) licences[product.billing]++;
   }
   const usedUnits = state.liveUnits + state.heldUnits;
   return {
     ...state,
+    accounts: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM accounts")!.n,
+    openRentals: deps.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
+      WHERE s.state = 'live' AND r.ended_at IS NULL AND r.deleted_at IS NULL AND r.erase_requested = 0`)!.n,
+    includedLicences: deps.db.get<{ n: number }>(`SELECT COUNT(DISTINCT s.account_id) AS n FROM sandboxes s
+      JOIN accounts a ON a.id = s.account_id WHERE s.state = 'live' AND a.blocked_at IS NULL`)!.n,
+    feedback: deps.db.get<Overview["feedback"]>(`SELECT (SELECT feedback_since FROM owner_settings WHERE id = 1) AS since,
+      COALESCE(SUM(count) FILTER (WHERE window_start >= ?1), 0) AS day,
+      COALESCE(SUM(count) FILTER (WHERE window_start >= ?2), 0) AS week, COALESCE(SUM(count), 0) AS month
+      FROM rate_counters WHERE rule = 'feedback_received' AND subject = '' AND window_start >= ?3`,
+      ...[1, 7, 30].map(days => now - now % MINUTE - days * DAY))!,
     usedUnits,
     overCapacity: usedUnits > state.capacityUnits,
     overCapacitySales,
