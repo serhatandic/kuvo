@@ -330,7 +330,8 @@ async fn an_ask_made_while_the_connection_was_down_is_shown_once_and_answered_on
     .await;
     assert_eq!(
         *shown.asks.lock().unwrap(),
-        ["toolu_before", "toolu_during"],
+        // (Named by their holder, the same as each is listed again.)
+        ["claude-0123456789ab-toolu_before", "claude-0123456789ab-toolu_during"],
         "each shown once"
     );
     assert!(matches!(

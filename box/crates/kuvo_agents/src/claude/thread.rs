@@ -65,6 +65,9 @@ const NOTIFICATION_GRACE: Duration = Duration::from_secs(5);
 
 struct Pipe {
     holder_id: String,
+    /// Started by a Kuvo that names its asks by their holder too (one an earlier Kuvo started
+    /// named them by Claude Code's IDs alone, and answers saved then go by those).
+    asks_by_holder: bool,
     /// Through the link that takes the same holder up again when only its socket drops.
     input: Writer,
     output: mpsc::Receiver<Output>,
@@ -114,6 +117,8 @@ impl Pipe {
         let process = AgentProcess::capture(&controller.welcome);
         let mut pipe = Self {
             holder_id: controller.holder_id.clone(),
+            asks_by_holder: controller.welcome.meta.get("claudeAsksByHolder")
+                == Some(&Value::Bool(true)),
             input: Writer::new(writes),
             output,
             resumed: watch::channel(0).1,
@@ -196,6 +201,17 @@ impl Pipe {
         };
         pipe.resumed = link::start(controller, process, frames, written, Dialect::Claude);
         pipe
+    }
+
+    /// What Kuvo calls the ask Claude Code names `native` (its tool call's ID, or its request's):
+    /// the same when its holder says it again, and never another process's. A new process may give
+    /// the same ID to another request.
+    fn ask_name(&self, native: &str) -> String {
+        if self.asks_by_holder {
+            format!("claude-{}-{native}", self.holder_id)
+        } else {
+            native.to_owned()
+        }
     }
 
     fn task_meta(&mut self, snapshot: Value, through: Option<u64>) -> Metadata {
@@ -3594,7 +3610,11 @@ impl Actor {
             return Ok(());
         }
         let request = serde_json::from_value::<Request>(data.clone())?;
-        let stable = request.stable_id(&request_id).to_owned();
+        let stable = request.stable_id(&request_id);
+        let stable = match &self.pipe {
+            Some(pipe) => pipe.ask_name(stable),
+            None => stable.to_owned(),
+        };
         let stopped = request.stopped();
         let child_call = request
             .agent_id()
@@ -4071,6 +4091,13 @@ fn turn_note(note: Option<&TurnNote>) -> io::Result<Metadata> {
     )]))
 }
 
+/// A test standing in for a Claude Code an earlier Kuvo started, whose asks went by Claude Code's
+/// own IDs.
+fn older_ask_names() -> bool {
+    std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && std::env::var_os("KUVO_TEST_CLAUDE_OLDER_ASKS").is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn turn_launch(
     program: Program,
@@ -4167,6 +4194,9 @@ fn turn_launch(
         if compact.is_some() { "0" } else { "1" }.into(),
     );
     let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at, "claudeBot": bot });
+    if !older_ask_names() {
+        meta["claudeAsksByHolder"] = json!(true);
+    }
     if let Some(plugin) = &skills.plugin {
         meta["claudeSkills"] = json!(plugin);
         meta["kuvoSkillSets"] = json!([plugin]);

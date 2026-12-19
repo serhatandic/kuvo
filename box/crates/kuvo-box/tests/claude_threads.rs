@@ -2194,10 +2194,19 @@ impl TurnSink for Sink {
         })
     }
 }
+/// Claude Code's own ID for the ask Kuvo names `id`, which has its holder in front.
+fn native(id: &str) -> &str {
+    let (_, native) = id
+        .strip_prefix("claude-")
+        .and_then(|rest| rest.split_once('-'))
+        .unwrap_or_else(|| panic!("{id} isn't named by its holder"));
+    native
+}
+
 impl kuvo_agents::session::AskSink for Sink {
     fn preflight(&self, ask: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> {
         Box::pin(async move {
-            if ask.id == "old-hook" {
+            if native(&ask.id) == "old-hook" {
                 return std::future::pending().await;
             }
             Ok(Preflight::Ask)
@@ -2212,7 +2221,7 @@ impl kuvo_agents::session::AskSink for Sink {
             );
             assert_eq!(ask.action, "shell");
             assert_eq!(ask.resources, ["echo fixture"]);
-            self.asks.send(ask.id).unwrap();
+            self.asks.send(native(&ask.id).into()).unwrap();
             self.allow.notified().await;
             if self.draining {
                 self.decision_started.notify_one();
@@ -2239,7 +2248,7 @@ impl kuvo_agents::session::AskSink for Sink {
 
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            self.withdrawn.lock().unwrap().push(id.into());
+            self.withdrawn.lock().unwrap().push(native(id).into());
             Ok(())
         })
     }
