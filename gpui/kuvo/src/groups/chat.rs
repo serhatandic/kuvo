@@ -192,6 +192,18 @@ impl GroupChatView {
         view
     }
 
+    fn retry_chat(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        if self.live {
+            self.follow_task = None;
+            self.follow = None;
+            self.follow(cx);
+            cx.notify();
+        } else {
+            self.refresh(cx);
+        }
+    }
+
     /// Follows the chat on its box, as it comes on screen.
     fn follow(&mut self, cx: &mut Context<Self>) {
         if !self.live || self.follow.is_some() {
@@ -952,7 +964,7 @@ impl Render for GroupChatView {
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
-                Some(why) => kuvo_ui::CouldntLoad::new("group-failed", "Couldn’t Read This Chat").then(why.clone()).quiet().into_any_element(),
+                Some(why) => kuvo_ui::CouldntLoad::new("group-failed", "Couldn’t Read This Chat").then(why.clone()).quiet().on_retry(cx.listener(|this, _, _, cx| this.retry_chat(cx))).into_any_element(),
                 None => kuvo_ui::LoadingLabel::new("group-loading", "Loading the chat…").fill().into_any_element(),
             }
         } else if self.rows.is_empty() {

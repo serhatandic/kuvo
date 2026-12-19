@@ -639,8 +639,15 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     for (item, why) in [("wqi_228", "old-mini needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has."), ("wqi_229", "shared-box needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has.")] {
         click(cx, "item-back");
         assert!(shown(cx, &format!("item-{item}-why")) && !shown(cx, &format!("item-{item}-more")));
+        click(cx, &format!("item-{item}-why-retry"));
+        assert!(!shown(cx, "item-page"));
         click(cx, &format!("item-{item}"));
         assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some(why));
+        let path = format!("kuvo/work-queue/items/{item}");
+        let reads = stand_in.seen_at("GET", &path).len();
+        click(cx, "item-why-retry");
+        assert_eq!(stand_in.seen_at("GET", &path).len(), reads + 1);
+        assert!(stand_in.seen_at("PATCH", &path).is_empty());
         assert!(shown(cx, "chip-status-fact") && !shown(cx, "item-finish") && !shown(cx, "item-edit") && !shown(cx, "item-more"));
         click(cx, "chip-status");
         assert_eq!(menu(&page, cx), None);

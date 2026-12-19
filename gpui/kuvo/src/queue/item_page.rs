@@ -854,7 +854,7 @@ impl QueueView {
             };
             let note: AnyElement = match key {
                 "item-loading" => LoadingLabel::new(key, words).into_any_element(),
-                "item-failed" => kuvo_ui::CouldntLoad::new(key, words).line().into_any_element(),
+                "item-failed" => kuvo_ui::CouldntLoad::new(key, words).line().on_retry(cx.listener(|this, _, _, cx| this.read(cx))).into_any_element(),
                 _ => kuvo_ui::Empty::new(key, words).line().into_any_element(),
             };
             return div().size_full().flex().flex_col().child(self.page_bar(None, cx)).child(div().px(space::S8).child(note)).into_any_element();
@@ -1041,11 +1041,17 @@ impl QueueView {
         field.update(cx, |field, cx| field.set_disabled(!can_edit, cx));
         let mut lines: Vec<AnyElement> = Vec::new();
         for (key, icon, words) in self.page_lines(item) {
-            let restore = (key == "item-deleted" && item.can.restore).then(|| Button::new("item-restore", "Restore").size(ButtonSize::Small).on_click(cx.listener({
-                let id = item.id.clone();
-                move |this, _, _, cx| this.act(Act::Restore(id.clone()), cx)
-            })));
-            lines.push(self.quiet_line(key, icon, words, restore, cx));
+            let action = match key {
+                "item-deleted" if item.can.restore => {
+                    let id = item.id.clone();
+                    Some(Button::new("item-restore", "Restore").size(ButtonSize::Small)
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Restore(id.clone()), cx))))
+                }
+                "item-why" => Some(Button::new("item-why-retry", "Try Again").ghost().size(ButtonSize::Small)
+                    .on_click(cx.listener(|this, _, _, cx| this.read(cx)))),
+                _ => None,
+            };
+            lines.push(self.quiet_line(key, icon, words, action, cx));
         }
         if meanwhile && can_edit {
             lines.push(self.meanwhile_line(Spot::Title, cx));
@@ -1120,7 +1126,7 @@ impl QueueView {
         }
         let Some(whole) = whole else {
             let why = match &self.whole { Reading::Failed(why) => why.clone(), _ => String::new() };
-            return kuvo_ui::CouldntLoad::new("item-failed", format!("The rest of it couldn’t be read: {why}")).line().into_any_element();
+            return kuvo_ui::CouldntLoad::new("item-failed", format!("The rest of it couldn’t be read: {why}")).line().on_retry(cx.listener(|this, _, _, cx| this.read(cx))).into_any_element();
         };
         if whole.told {
             // (Its computer isn't answering: why is said once, under its title.)

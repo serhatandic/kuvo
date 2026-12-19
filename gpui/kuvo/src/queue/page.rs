@@ -345,8 +345,13 @@ impl QueueView {
             self.item_menu(&item, cx).or_else(|| {
                 let why = item.can.why.clone()?;
                 let selector = format!("item-{id}-why");
-                Some(div().id(SharedString::from(selector.clone())).debug_selector(move || selector).flex().items_center().justify_center().size(px(28.))
-                    .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)).child(Icon::new(IconName::Info).color(faint_color)).into_any_element())
+                let retry = Button::icon_only(SharedString::from(format!("{selector}-retry")), IconName::Refresh, "Try Again")
+                    .ghost().size(ButtonSize::Small).tooltip(format!("Try Again\n{why}"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this.query.is_empty() { cx.emit(super::QueueEvent::ReadAgain); } else { this.search(cx); }
+                    }));
+                Some(div().debug_selector(move || selector).child(retry).into_any_element())
             })
         };
         // (A sub-item's thin line: down from under the centre of its parent's mark, or from the
