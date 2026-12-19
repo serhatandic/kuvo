@@ -613,6 +613,37 @@ impl Living {
                 .map(drop)
         }
     }
+    // A load handler can replace the navigation entry before even the first
+    // getNavigationHistory reply. Capture the title in the loading document,
+    // in an isolated world where the site can't call the binding itself.
+    async fn watch_visit_titles(&self, session: &str) -> io::Result<()> {
+        self.pipe
+            .call("Runtime.enable", json!({}), Some(session))
+            .await?;
+        self.pipe
+            .call(
+                "Runtime.addBinding",
+                json!({"name":"kuvoVisitTitle","executionContextName":"kuvo-history"}),
+                Some(session),
+            )
+            .await?;
+        let source = r#"
+            if (window === top && /^https?:$/.test(location.protocol)) {
+                addEventListener("load", event => {
+                    if (event.isTrusted && document.title)
+                        kuvoVisitTitle(JSON.stringify([location.href, document.title.slice(0, 1024)]));
+                }, {capture: true, once: true});
+            }
+        "#;
+        self.pipe
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"worldName":"kuvo-history","source":source}),
+                Some(session),
+            )
+            .await
+            .map(drop)
+    }
     async fn attach(&self, target: &str) -> io::Result<Page> {
         // A viewer can ask for the new tab before Chrome tells us it's paused.
         // Serialize setup per tab, leaving the event handler free to resume it.
@@ -672,6 +703,9 @@ impl Living {
                 self.pipe.call("Page.reload", json!({}), Some(&id)).await?;
             }
             self.install_passkeys(&id).await?;
+            if preview.is_none() {
+                let _ = self.watch_visit_titles(&id).await;
+            }
             let mut tabs = self.tabs.lock().await;
             tabs.attaching.remove(target);
             if !tabs.open(target) {
@@ -1122,6 +1156,23 @@ impl Living {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(session);
+                }
+            }
+            "Runtime.bindingCalled" if event.params["name"] == "kuvoVisitTitle" => {
+                // Only enrich the existing tab. The normal load event remains
+                // the single source of visits and their addresses.
+                if let Some(id) = target
+                    && let Some(payload) = event.params["payload"].as_str()
+                    && let Ok((url, title)) = serde_json::from_str::<(String, String)>(payload)
+                    && let Some(tab) = self
+                        .tabs
+                        .lock()
+                        .await
+                        .targets
+                        .iter_mut()
+                        .find(|tab| tab.target_id == id && tab.url == url)
+                {
+                    tab.title = title;
                 }
             }
             "Runtime.bindingCalled" if event.params["name"] == passkeys::BINDING => {

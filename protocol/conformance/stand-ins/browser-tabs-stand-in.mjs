@@ -61,6 +61,9 @@ function answer({id,method,params,sessionId}){
     case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
     case "Emulation.setDeviceMetricsOverride":tab.metrics=params;break;
     case "Emulation.setPageScaleFactor":tab.zoom=params.pageScaleFactor;break;
+    case "Runtime.addBinding":
+      if(params.executionContextName==="kuvo-history")tab.titleBinding=params.name;
+      break;
     case "Page.navigate":after=()=>load(tab,params.url);break;
     case "Page.getNavigationHistory":result={currentIndex:tab.at,entries:tab.entries};break;
     case "Page.navigateToHistoryEntry":after=()=>{tab.at=tab.entries.findIndex(entry=>entry.id===params.entryId);show(tab,tab.entries[tab.at].url);};break;
@@ -105,6 +108,18 @@ const steps={
   tabs:()=>[...tabs.values()].map(tab=>info(tab)),
   open:({url,opener})=>open(url,opener).id,
   follow:({id,url})=>load(tabs.get(id),url),
+  // A load handler replaces the first page. The events are in order, but
+  // even the first query for navigation history already sees the second page.
+  redirect:({id,url,title,next})=>{
+    const tab=tabs.get(id);
+    tab.entries.push({id:2,url:next,title:titled(next)});tab.at++;
+    tell("Page.frameNavigated",{frame:{id,url}},tab);
+    tell("Target.targetInfoChanged",{targetInfo:{...info(tab),url,title:new URL(url).host}});
+    tell("Page.domContentEventFired",{},tab);
+    if(tab.titleBinding)tell("Runtime.bindingCalled",{name:tab.titleBinding,payload:JSON.stringify([url,title])},tab);
+    tell("Page.loadEventFired",{},tab);
+    show(tab,next);
+  },
   click:({id,click})=>{tabs.get(id).click=click;},
   clicking:({id})=>!!tabs.get(id).release,
   releaseClick:({id})=>{const tab=tabs.get(id);tab.click=null;tab.release();delete tab.release;},

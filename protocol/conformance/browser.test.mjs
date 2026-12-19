@@ -1151,6 +1151,18 @@ async function watchTabs(record) {
 }
 const site="http://tabs.test";
 
+test("a redirect keeps the original title when the navigation entry is already replaced",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t),tabs=await watchTabs(record);
+  try{
+    const id=(await tabs.told(f=>f.active)).active;
+    const url=site+"/",next="http://other.test/receipt";
+    await chrome.step("redirect",{id,url,title:"Moving page",next});
+    await tabs.told(f=>tabs.page(f,id)?.title==="Page /receipt"&&!tabs.page(f,id).loading);
+    const {sites}=(await box.connect(record)("GET","kuvo/browser/history")).json;
+    assert.deepEqual(sites.map(s=>[s.url,s.title,s.visits]).sort(),[[next,"Page /receipt",1],[url,"Moving page",1]]);
+  }finally{await tabs.close();}
+});
+
 test("an agent sees the most recently used local pane on a shared page",tabCases,async t=>{
   const {box,record,chrome}=await tabsBench(t);
   const mcp=await browserMcp(box);

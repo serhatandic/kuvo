@@ -430,7 +430,9 @@ mod platform {
                             if event.method=="Page.screencastFrame" {
                                 if let Some(id)=event.session_id && let Some(stream)=streams.get(&id)
                                     && stream.try_send(event.params).is_err(){ streams.remove(&id); }
-                            }else{
+                            }else if !event.method.starts_with("Runtime.") || event.method=="Runtime.bindingCalled" {
+                                // Runtime is enabled for document bindings. Console traffic and
+                                // execution context events mustn't fill the control backlog.
                                 if event.method=="Target.detachedFromTarget" && let Some(id)=event.params["sessionId"].as_str(){ streams.remove(id); }
                                 let _=events.send(event);
                             }
