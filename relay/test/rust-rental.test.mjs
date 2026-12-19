@@ -9,8 +9,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { admin, boat, clock, creem, DAY, db, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
-import { boxBinary, boxCommand, isolatedEnv, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
+import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
+import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
@@ -656,6 +656,74 @@ test('a sandbox that gave main back to the Mac takes it again when a scheduled r
     const listed=(await guest.ask('GET','kuvo/work-queue?owner=all&glance=1')).json?.items?.find(item=>item.title==='Overnight build failed');
     assert.ok(Number.isInteger(listed?.number),JSON.stringify(listed));
   } finally { await provider?.stop(); await pair.cleanup(); }
+});
+
+test('a sandbox sleeps with the Mac connected and following Work Queue copies after a bot finishes', {timeout:180000}, async t => {
+  const beats={}, broker=await brokerSaying(beats);
+  t.after(broker.close);
+  const session='ses_idleBot', bot='bot_idlecheck', idle=10000;
+  const pair=await grantedPair('idle-lists',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:String(idle)},undefined,guest=>{
+    const folder=path.join(guest.home,'bots',bot), workspace=path.join(folder,'workspace');
+    fs.mkdirSync(workspace,{recursive:true});
+    guest.agents.seed(session,{directory:workspace,title:'Idle check'});
+    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Idle check',model:{providerID:'grok-cli',id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
+    for(const [file,value] of [['directory',workspace],['session',session],['via','bridge'],['MEMORY.md','']]) write(path.join(folder,file),value);
+  });
+  const {main,guest,machine}=pair;
+  let line;
+  try {
+    const staysAwake=async reason=>{
+      const after=Date.now()+idle;
+      await until(()=>{clock.at=Date.now();return beats.accepted?.at>=after;},reason,30000,200);
+      assert.equal(beats.accepted.drained,false,reason);
+    };
+    await guest.agents.holdTurn(session);
+    await staysAwake('a held bot turn is work');
+    await guest.agents.finishTurn(session);
+    const wakes=`kuvo/wakes/${session}`, due=Math.floor(Date.now()/1000)+100;
+    const added=await guest.ask('POST',wakes,{due,note:'Check the build'});
+    assert.equal(added.status,200,added.text);
+    await staysAwake('a wake due within two minutes keeps the sandbox ready');
+    assert.equal(beats.accepted.deadline,due*1000);
+    const cancelled=await guest.ask('POST',wakes+'/cancel',{wake:added.json.wakes[0].id});
+    assert.equal(cancelled.status,200,cancelled.text);
+
+    // The line and each topic go through the resident dispatcher. Keep them open across stop.
+    const watch=Buffer.from(JSON.stringify({work:'kuvo/work/events',background:'kuvo/work/background/events',
+      waiting:'kuvo/waiting/events',wakes:'kuvo/wakes/events',asks:'kuvo/asks/events',menu:'kuvo/box/at-work/events',
+      groups:'kuvo/groups/events',marks:'kuvo/work/oversight/events',projects:'kuvo/work/asks/events',
+      queue:'kuvo/work-queue/events?owner=all&glance=1'})).toString('base64url');
+    line=await openLine(guest.running().record,'?watch='+watch,'kuvo/line',{'x-kuvo-from':'app'},120000);
+    assert.equal(line.status,200);
+    const addedOnMac=await main.ask('POST','kuvo/work-queue/items',{operation:'idle-copy',title:'Copied while idle'});
+    assert.equal(addedOnMac.status,200,addedOnMac.text);
+    const frames=line.frames();
+    await until(async()=>{
+      const {done,value}=await frames.next();
+      assert.ok(!done);
+      return value.t==='queue' && value.d?.items?.some(item=>item.id===addedOnMac.json.item.id);
+    },'the sandbox received the Mac’s queue copy',30000);
+    await until(async()=>{
+      clock.at=Date.now();
+      const list=await guest.ask('GET','kuvo/work-queue?owner=all&glance=1');
+      assert.equal(list.status,200,list.text);
+      return beats.accepted?.drained;
+    },'passive lists and queue copies allowed the sandbox to drain',35000,500);
+    assert.equal(beats.accepted.deadline,null);
+    assert.equal((await guest.ask('GET','kuvo/work-queue?owner=all&glance=0&glance=1')).status,503,
+      'the full view can refresh GitHub and still needs admission');
+    // Demand before the provider stops it: more than one drained heartbeat, one log entry.
+    const wake=await call('POST','/v1/rentals/wake-from-relay',{
+      token:'test-wake-secret-0123456789abcdefgh',headers:{'x-real-ip':''},body:{setupId:pair.setup,computerKey:pair.key},
+    });
+    assert.equal(wake.status,202,wake.text);
+    const log=()=>guest.running().log();
+    await until(()=>log().includes('drained=false (new demand)'),'the guest reported the wake',25000);
+    assert.equal(log().match(/Rental heartbeat drained=true/g)?.length,1);
+    assert.equal(beats.accepted.drained,false);
+    await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
+      'the sandbox slept with the subscriptions still open',35000,500);
+  } finally { line?.close(); await pair.cleanup(); }
 });
 
 test('a sandbox sleeps after the idle time its broker gives: never while it says null, after a minute when it says 60', {timeout:300000}, async () => {
