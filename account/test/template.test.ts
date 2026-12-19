@@ -149,7 +149,8 @@ describe("template build", () => {
       assert.equal(boat.saved.get("kuvo-test")?.status, "ready");
       const create = boat.calls.find((c) => c.method === "POST" && c.path === "/sandboxes")!;
       const script: string = create.body.setupScript;
-      assert.equal(script.includes("curl -fsSL"), false, "the builder downloads nothing");
+      checkRentalAgents(script);
+      assert.doesNotMatch(script, /\bcurl\b[^\n]*\$M\//, "the builder never downloads the uploaded release pack");
       assert.equal(script.includes("ts.net"), false);
       // The parts went in through boat's API, each under its limit, then the mark that they're all there.
       const puts = boat.calls.filter((c) => c.method === "PUT");
