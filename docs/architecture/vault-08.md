@@ -69,6 +69,10 @@ the client reaches. New item fields are optional for older computers.
   supported members; show the route's explanation rather than saving a divergent list. After an
   accepted change whose copy is still being kept, refresh rather than repeat Add. Older items with the
   same name are both kept; the non-main one takes the computer's name as a suffix.
+- During first sync the writer finishes importing its own older items before preparing an edit.
+  The main checks for a prior list and finishes importing its originals before deciding a new
+  proposal. A refusal while waiting for either step is final for that proposal. An unanswered
+  proposal can still be recovered using its original revision.
 - A shared project grant carries a `computer` key, so equal-looking folder paths on different computers
   aren't the same grant. Integration credentials stay computer-local; the one exception rides the same
   encrypted peer mail, a Marketplace token pasted for another computer

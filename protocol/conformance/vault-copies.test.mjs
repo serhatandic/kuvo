@@ -59,6 +59,47 @@ async function connect(t, bench, main, primary, name, old, { mainHears = true } 
   return { other, process, ask, key };
 }
 
+test("an add during first sync succeeds once and both computers keep all items", { timeout: 90000 }, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const before = await add(primary, "Before", secret("before"));
+  const second = await add(primary, "Second", secret("second"));
+  const member = await connect(t, fixture, main, primary, "Desk");
+  const during = await add(member.ask, "During", secret("during"));
+  const after = await add(primary, "After", secret("after"));
+  const expected = [before, second, during, after].map(item => item.id).sort();
+  for (const ask of [primary, member.ask]) {
+    await until(async () => (await listed(ask)).filter(item => item.availableHere).length === expected.length,
+      "all four items should be available", 45000);
+    assert.deepEqual((await listed(ask)).map(item => item.id).sort(), expected);
+    for (const [entry, label] of [[before, "before"], [second, "second"], [during, "during"], [after, "after"]]) {
+      assert.ok(await same(ask, entry.id, secret(label)));
+    }
+  }
+});
+
+test("a joining computer checks new names against the main's older items before saving", { timeout: 90000 }, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const first = await add(primary, "First", secret("first"));
+  const existing = await add(primary, "Existing", secret("original"));
+  const member = await connect(t, fixture, main, primary, "Desk", { name: "Desk item", value: secret("private"), onlyHere: true });
+  const conflict = await member.ask("POST", VAULT + "/items", item("Existing", secret("other")), header);
+  assert.equal(conflict.status, 409);
+  const local = await listed(member.ask);
+  assert.equal(local.length, 3);
+  const kept = local.find(entry => entry.name === "Desk item");
+  assert.equal(kept.onlyOnComputer, member.key);
+  assert.ok(await same(member.ask, kept.id, secret("private")));
+  assert.deepEqual((await listed(primary)).map(entry => entry.id).sort(), [first.id, existing.id, kept.id].sort());
+  assert.ok(await same(primary, existing.id, secret("original")));
+  assert.ok(!fs.existsSync(itemPath(main, kept.id)));
+});
+
 test("an edit forwarded to the only computer keeping a value is conditional there too", {timeout:90000}, async t => {
   const fixture = await bench(t);
   const main = await fixture.computer("Main");

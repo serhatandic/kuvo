@@ -358,6 +358,10 @@ impl Assemblies {
     }
 }
 
+fn needs_import(item: &Item, setup: &str) -> bool {
+    item.fleet_setup.as_deref() != Some(setup) && item.can_adopt() && !item.integration_credential()
+}
+
 fn invalid() -> Error {
     Error::refused(400, "This vault change cannot be read.")
 }
@@ -738,11 +742,11 @@ impl Fleet {
         Ok(())
     }
 
-    async fn catalogue_available(
+    async fn catalogue_ready(
         &self,
         resident: &Arc<Resident>,
         setup: &VaultSetup,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let setup_id = setup.id.clone();
         if setup.value.is_none()
             && blocking(resident, move |vault| vault.had_fleet_catalogue(&setup_id)).await?
@@ -770,14 +774,73 @@ impl Fleet {
                     id == &setup.id && *epoch == setup.epoch && !*seen
                 })
             }) {
-                return Err(Error::refused(
-                    503,
-                    "Kuvo is checking whether the other computers already have a vault list.",
-                ));
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     }
+
+    async fn catalogue_available(&self, resident: &Arc<Resident>, setup: &VaultSetup) -> Result<()> {
+        if self.catalogue_ready(resident, setup).await? {
+            return Ok(());
+        }
+        Err(Error::refused(
+            503,
+            "Kuvo is checking whether the other computers already have a vault list.",
+        ))
+    }
+
+    // Called under serial, before preparing a local edit or deciding a peer's
+    // proposal. Finish the same import as background sync, including recovery
+    // of any published intent. Votes and signed catalogue updates arrive
+    // independently of serial. Never stage the edit against a partial list.
+    async fn prepare_catalogue(
+        &self,
+        resident: &Arc<Resident>,
+        initial: &VaultSetup,
+    ) -> Result<VaultSetup> {
+        // Leave time for the peer's answer before its request deadline.
+        let deadline = tokio::time::Instant::now() + WAIT / 2;
+        loop {
+            let mut local = resident.changes();
+            let mut signed = self.setup.vault_catalog_changes();
+            let setup = self.setup.vault_setup().filter(|next| {
+                next.id == initial.id && next.epoch == initial.epoch && next.primary == initial.primary
+            }).ok_or_else(offline)?;
+            self.capable_setup(&setup)?;
+            let ready = self.catalogue_ready(resident, &setup).await;
+            // The Vault thread may already have recorded the first signed list
+            // while we were checking whether one had ever been received.
+            if setup.value.is_none() && self.setup.vault_setup().is_some_and(|next| next.value.is_some()) {
+                continue;
+            }
+            let ready = ready?;
+            let id = setup.id.clone();
+            if ready && !blocking(resident, move |vault| {
+                Ok(vault.fleet_items()?.iter().any(|item| needs_import(item, &id)))
+            }).await? {
+                return Ok(setup);
+            }
+
+            // A definite refusal before publication must not look like a
+            // lost reply (503), which would let the sender replay the add.
+            let waiting = || Error::refused(409, if ready {
+                "Kuvo is bringing over older vault items. Try again in a moment."
+            } else {
+                "Kuvo is checking whether the other computers already have a vault list."
+            });
+            if tokio::time::Instant::now() >= deadline {
+                return Err(waiting());
+            }
+            self.reconcile_locked(resident).await?;
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => return Err(waiting()),
+                changed = local.changed() => changed.map_err(|_| offline())?,
+                changed = signed.changed() => if !changed { return Err(offline()); },
+            }
+        }
+    }
+
     async fn decide(
         &self,
         resident: &Arc<Resident>,
@@ -796,22 +859,6 @@ impl Fleet {
         }
         let here = self.here()?;
         blocking(resident, |vault| vault.check_fleet_health()).await?;
-        let setup_id = setup.id.clone();
-        if from != here
-            && blocking(resident, move |vault| {
-                Ok(vault.fleet_items()?.iter().any(|item| {
-                    item.fleet_setup.as_deref() != Some(&setup_id)
-                        && item.can_adopt()
-                        && !item.integration_credential()
-                }))
-            })
-            .await?
-        {
-            return Err(Error::refused(
-                503,
-                "The main computer is bringing over its older vault items. Try again in a moment.",
-            ));
-        }
         let mut catalogue = Catalogue::of(&setup)?;
         if proposal.accepted(&catalogue) {
             return Ok(());
@@ -1176,25 +1223,9 @@ impl Fleet {
         if matches!(&edit, Edit::Add(_, Some(_))) && let Some(name) = self.main_without_chosen(&setup)? {
             return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
         }
-        self.capable_setup(&setup)?;
-        self.catalogue_available(resident, &setup).await?;
+        let setup = self.prepare_catalogue(resident, &setup).await?;
         let catalogue = Catalogue::of(&setup)?;
         let here = self.here()?;
-        let setup_id = setup.id.clone();
-        if blocking(resident, move |vault| {
-            Ok(vault.fleet_items()?.iter().any(|item| {
-                item.fleet_setup.as_deref() != Some(&setup_id)
-                    && item.can_adopt()
-                    && !item.integration_credential()
-            }))
-        })
-        .await?
-        {
-            return Err(Error::refused(
-                503,
-                "This computer is bringing over its older vault items. Try again in a moment.",
-            ));
-        }
         let (setup_id, here_) = (setup.id.clone(), here.clone());
         let mut proposal = blocking(resident, move |vault| {
             vault.prepare_fleet_edit(&setup_id, &here_, &catalogue, by, edit)
@@ -1362,7 +1393,16 @@ impl Fleet {
                     return;
                 }
                 let revision = proposal.revision.clone();
-                let result = self.decide(resident, &encode(&key), proposal).await;
+                let result = async {
+                    let setup = self.setup.vault_setup()
+                        .filter(|setup| setup.main_here && setup.id == proposal.setup)
+                        .ok_or_else(offline)?;
+                    self.prepare_catalogue(resident, &setup).await?;
+                    if self.host(&key).is_none() {
+                        return Err(offline());
+                    }
+                    self.decide(resident, &encode(&key), proposal).await
+                }.await;
                 let (status, message) = match result {
                     Ok(()) => (200, String::new()),
                     Err(error) => (error.status, error.to_string()),
@@ -1473,6 +1513,10 @@ impl Fleet {
 
     async fn reconcile(&self, resident: &Arc<Resident>) -> Result<bool> {
         let _serial = self.serial.lock().await;
+        self.reconcile_locked(resident).await
+    }
+
+    async fn reconcile_locked(&self, resident: &Arc<Resident>) -> Result<bool> {
         let Some(setup) = self.setup.vault_setup() else {
             return Ok(false);
         };
@@ -1616,11 +1660,9 @@ impl Fleet {
         }
         // Register any old, still local item before considering managed
         // deletions. This is the one-time import of separate older vaults.
-        if let Some(legacy) = current.iter().find(|item| {
-            item.fleet_setup.as_deref() != Some(&setup.id)
-                && item.can_adopt()
-                && !item.integration_credential()
-        }) && self.check_copy_features().is_ok() {
+        if let Some(legacy) = current.iter().find(|item| needs_import(item, &setup.id))
+            && self.check_copy_features().is_ok()
+        {
             let (setup_id, here_, catalogue_, legacy) =
                 (setup.id.clone(), here.clone(), catalogue.clone(), legacy.clone());
             let proposal = blocking(resident, move |vault| {
