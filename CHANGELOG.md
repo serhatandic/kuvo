@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings keeps the last known data read-only while it reconnects to another computer.
 - Messages waiting for a computer to wake stay queued if the relay temporarily can’t check which computers are linked.
 
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
