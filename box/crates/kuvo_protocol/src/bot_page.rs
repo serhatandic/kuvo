@@ -29,17 +29,25 @@ pub fn failed(section: &mut Value, words: &str) {
 /// Some computers didn't answer: what they did shows, counted as ever, with one quiet line naming
 /// the ones that didn't (`partial`; `note` for an older app). Never "empty": theirs may not be.
 pub fn partial<'a>(section: &mut Value, names: impl IntoIterator<Item = &'a str>) {
-    let mut named: Vec<&str> = vec![];
+    let who = together(names).unwrap_or_else(|| "Some computers".to_owned());
+    partial_line(section, format!("{who} didn’t answer."));
+}
+
+fn together<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut named = vec![];
     for name in names.into_iter().filter(|name| !name.is_empty()) {
         if !named.contains(&name) {
             named.push(name);
         }
     }
-    let words = match named.as_slice() {
-        [] => "Some computers didn’t answer.".to_owned(),
-        [one] => format!("{one} didn’t answer."),
-        [first @ .., last] => format!("{} and {last} didn’t answer.", first.join(", ")),
-    };
+    match named.as_slice() {
+        [] => None,
+        [one] => Some((*one).to_owned()),
+        [first @ .., last] => Some(format!("{} and {last}", first.join(", "))),
+    }
+}
+
+fn partial_line(section: &mut Value, words: String) {
     section.as_object_mut().unwrap().remove("empty");
     section["partial"] = json!(words);
     section["note"] = json!(words);
@@ -73,6 +81,15 @@ fn schedule(every: &Value) -> String {
 }
 
 pub fn page(bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now: f64) -> Value {
+    page_with_computer_names(bot, work, schedule_read, queue, now, |_| None)
+}
+
+/// Activity identifies a session's computer by key. Only use a name the roster
+/// can confirm. A computer may have been unlinked since the activity was read.
+pub fn page_with_computer_names<'a>(
+    bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now: f64,
+    name: impl Fn(&str) -> Option<&'a str>,
+) -> Value {
     let mut page = json!({"bot":bot});
     let mut sessions = vec![];
     let mut counts = [0, 0];
@@ -118,14 +135,34 @@ pub fn page(bot: &Value, work: &Value, schedule_read: &Value, queue: &Value, now
         "No sessions yet. Open its chat to give it a first task.",
         4,
     );
-    // (A computer that's away is named too: its sessions, last seen at work, aren't listed here.)
-    let away = rows(&work["activity"]["lastSeenSessions"]).map(|session| session["computer"].as_str().unwrap_or_default());
+    let pending = &work["activity"]["pendingComputers"];
+    let away = &work["activity"]["lastSeenSessions"];
     if !work["sessions"].is_array() {
         failed(&mut work_section, "Couldn’t load sessions.");
-    } else if rows(&work["activity"]["pendingComputers"]).next().is_some()
-        || rows(&work["activity"]["lastSeenSessions"]).next().is_some()
-    {
-        partial(&mut work_section, names(&work["activity"]["pendingComputers"]).chain(away));
+    } else if rows(away).next().is_some() {
+        // Only last-seen activity is known to be offline. A pending computer
+        // can be connected and simply have yet to send its first answer.
+        let mut offline = Vec::new();
+        for session in rows(away) {
+            if let Some(computer) = session["computer"].as_str().and_then(&name)
+                && !computer.is_empty() && !offline.contains(&computer)
+            {
+                offline.push(computer);
+            }
+        }
+        let mut words = match offline.as_slice() {
+            [one] => format!("{one} is offline. Its sessions will appear when it’s back."),
+            _ => {
+                let who = together(offline.iter().copied()).unwrap_or_else(|| "Some computers".to_owned());
+                format!("{who} are offline. Their sessions will appear when they’re back.")
+            }
+        };
+        if let Some(who) = together(names(pending).filter(|n| !offline.contains(n))) {
+            words.push_str(&format!(" {who} didn’t answer."));
+        }
+        partial_line(&mut work_section, words);
+    } else if rows(pending).next().is_some() {
+        partial(&mut work_section, names(pending));
     } else {
         for field in ["status", "oldStatus"] {
             let words = [(counts[1], "waiting on you"), (counts[0], "working")]
@@ -200,7 +237,11 @@ mod tests {
     use super::*;
 
     fn sections(work: Value, schedule: Value, queue: Value) -> Vec<Value> {
-        page(&json!({"id":"bot_a"}), &work, &schedule, &queue, 10_000.)["sections"].as_array().unwrap().clone()
+        page_with_computer_names(&json!({"id":"bot_a"}), &work, &schedule, &queue, 10_000., |key| match key {
+            "key_studio" => Some("Studio"),
+            "key_windows" => Some("Windows PC"),
+            _ => None,
+        })["sections"].as_array().unwrap().clone()
     }
 
     fn items(n: usize) -> Value {
@@ -225,19 +266,34 @@ mod tests {
         let queue = json!({"items":items(303),"statuses":[{"id":OPEN,"name":"Todo","closed":false}],
             "pendingComputers":[{"id":"k1","name":"Windows PC"},{"id":"k2","name":"lokum"},{"id":"k3","name":"Windows PC"}]});
         let work = json!({"sessions":[{"session":"ses_a","state":"working"}],"activity":{"pendingComputers":[],
-            "lastSeenSessions":[{"session":"ses_b","computer":"Studio"}]}});
+            "lastSeenSessions":[{"session":"ses_b","computer":"key_studio"}]}});
         let [sessions, _, tasks] = <[Value; 3]>::try_from(sections(work, json!({"wakes":[],"watches":[]}), queue)).unwrap();
         assert_eq!(tasks["partial"], "Windows PC and lokum didn’t answer.");
         assert_eq!(tasks["rows"].as_array().unwrap().len(), 303);
         assert_eq!(tasks["more"], "Show all 303", "the count of what's shown");
         assert!(tasks.get("failed").is_none() && tasks.get("empty").is_none(), "{tasks}");
-        assert_eq!(sessions["partial"], "Studio didn’t answer.", "an away computer's sessions aren't listed");
+        assert_eq!(sessions["partial"], "Studio is offline. Its sessions will appear when it’s back.");
         assert_eq!(sessions["rows"][0]["id"], "ses_a");
 
         let none = json!({"items":[],"statuses":[],"pendingComputers":[{"id":"k","name":"A"},{"id":"l","name":"B"},{"id":"m","name":"C"}]});
         let tasks = &sections(json!({"sessions":[]}), json!({"wakes":[],"watches":[]}), none)[2];
         assert_eq!(tasks["partial"], "A, B and C didn’t answer.");
         assert!(tasks.get("empty").is_none(), "theirs may not be empty: {tasks}");
+    }
+
+    #[test]
+    fn a_partial_session_list_distinguishes_offline_from_unanswered() {
+        let work = json!({"sessions":[], "activity":{
+            "pendingComputers":[{"name":"Kitchen"}],
+            "lastSeenSessions":[{"computer":"key_windows"},{"computer":"key_windows"}]
+        }});
+        let sessions = &sections(work, Value::Null, Value::Null)[0];
+        assert_eq!(sessions["partial"], "Windows PC is offline. Its sessions will appear when it’s back. Kitchen didn’t answer.");
+        assert_eq!(sessions["note"], sessions["partial"]);
+        assert!(sessions.get("empty").is_none());
+        let unlinked = json!({"sessions":[], "activity":{"lastSeenSessions":[{"computer":"unlinked_key"}]}});
+        let sessions = &sections(unlinked, Value::Null, Value::Null)[0];
+        assert_eq!(sessions["partial"], "Some computers are offline. Their sessions will appear when they’re back.");
     }
 
     #[test]
