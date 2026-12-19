@@ -456,7 +456,7 @@ type ApplyHold = (tokio::sync::mpsc::UnboundedSender<()>, tokio::sync::oneshot::
 #[cfg(test)]
 type Holds = std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>>;
 #[cfg(test)]
-static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
+pub(super) static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 #[cfg(test)]
 static FETCHED_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 
@@ -477,7 +477,7 @@ fn hold_at(holds: &Holds, folder: &Path) -> (tokio::sync::mpsc::UnboundedReceive
 }
 
 #[cfg(test)]
-async fn held(holds: &Holds, folder: &Path) {
+pub(super) async fn held(holds: &Holds, folder: &Path) {
     let hold = holds.lock().ok().and_then(|mut slot| slot.remove(folder));
     if let Some((reached, release)) = hold {
         let _ = reached.send(());
@@ -493,7 +493,12 @@ async fn held(holds: &Holds, folder: &Path) {
 pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
-    let unpacked = staging.join("unpacked");
+    // A cancelled blocking unpack can outlive its task. Its cleanup must only ever touch
+    // that unpack, even if the same pack is immediately requested again.
+    std::fs::create_dir_all(staging).map_err(|error| error.to_string())?;
+    let scratch = tempfile::Builder::new().prefix("unpacked-").tempdir_in(staging)
+        .map_err(|error| error.to_string())?;
+    let unpacked = scratch.path().to_owned();
     let (pack_, unpacked_, unpack_cancel) = (pack.to_owned(), unpacked.clone(), cancel.clone());
     let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;

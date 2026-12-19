@@ -322,17 +322,21 @@ impl Placements {
         }
     }
 
-    /// The folder `id` goes in here, decided (and made, empty) once: its sessions start in it
-    /// before it's there.
+    /// Reserve a single destination for the placement and its sessions.
     fn reserve(&self, id: &str) -> Option<PathBuf> {
-        let placement = self.get(id)?;
-        let folder = match placement.directory.as_deref() {
-            Some(folder) => PathBuf::from(folder),
-            None => self.new_folder(&placement.name),
-        };
-        std::fs::create_dir_all(&folder).ok()?;
-        let shown = folder.to_string_lossy().into_owned();
-        self.update(id, |p| p.directory = Some(shown));
+        // A session can arrive while the clone or copy is choosing its destination. Publish
+        // one reservation under the same lock for all three callers.
+        let mut kept = self.kept.lock().ok()?;
+        let placement = kept.placements.iter_mut().find(|p| p.id == id)?;
+        if let Some(folder) = placement.directory.as_deref() {
+            std::fs::create_dir_all(folder).ok()?;
+            return Some(PathBuf::from(folder));
+        }
+        let folder = self.new_folder(&placement.name).ok()?;
+        placement.directory = Some(folder.to_string_lossy().into_owned());
+        self.save(&kept);
+        drop(kept);
+        self.told.send_modify(|count| *count += 1);
         Some(folder)
     }
 
@@ -574,7 +578,7 @@ impl Placements {
 
     /// Where a new project called `name` goes here: in the projects folder (your home's Projects
     /// while there's none), under a name that's free.
-    fn new_folder(&self, name: &str) -> PathBuf {
+    fn new_folder(&self, name: &str) -> std::io::Result<PathBuf> {
         let root = self.settings.projects_folder().unwrap_or_else(|| self.settings.account().join("Projects"));
         // (The name is the other computer's: never a path, only a name in the projects folder.)
         let name: String = name.chars()
@@ -582,10 +586,16 @@ impl Placements {
             .take(100).collect();
         let name = name.trim().trim_matches('.').trim();
         let name = if name.is_empty() { "project" } else { name };
-        let free = |folder: &Path| !folder.exists() || std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
-        let first = root.join(name);
-        if free(&first) { return first; }
-        (2..).map(|n| root.join(format!("{name}-{n}"))).find(|folder| free(folder)).unwrap_or(first)
+        std::fs::create_dir_all(&root)?;
+        // Even an empty folder can belong to another placement or the person.
+        for n in 1..=u32::MAX {
+            let folder = if n == 1 { root.join(name) } else { root.join(format!("{name}-{n}")) };
+            match std::fs::create_dir(&folder) {
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                result => return result.map(|()| folder),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
     }
 
     async fn ask_facts(&self, placement: &Placement) -> Asked {
@@ -616,6 +626,10 @@ impl Placements {
             Asked::Unanswered => None,
             // (It answered, and it has no such project: nothing to wait for, until it's tried again.)
             Asked::NoSuchProject => {
+                if placement.placed.is_none() && self.finish_moved(&placement).await {
+                    self.update(id, |p| p.current = None);
+                    return;
+                }
                 self.remove_staging(&placement);
                 let placed = placement.directory.as_deref().is_some_and(|folder| Path::new(folder).is_dir()) && placement.placed.is_some();
                 self.update(id, |p| {
@@ -925,7 +939,8 @@ impl Placements {
 
     async fn clone_here(&self, placement: &Placement, remote: &str) -> Result<(), CloneFailure> {
         let reserved = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
-        let folder = reserved.clone().unwrap_or_else(|| self.new_folder(&placement.name));
+        let folder = self.reserve(&placement.id)
+            .ok_or_else(|| CloneFailure::Local("Couldn't make the project's folder here.".into()))?;
         // (Anything in the reserved folder now is the person's or an agent's: never empty it.)
         if !Self::empty(&folder) {
             let error = CloneFailure::Local(FOLDER_HAS_WORK.into());
@@ -1085,7 +1100,9 @@ impl Placements {
         let id = placement.id.as_str();
         let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
         let first = here.is_none() || placement.placed.is_none();
-        let folder = here.unwrap_or_else(|| self.new_folder(&placement.name));
+        let Some(folder) = self.reserve(id) else {
+            return self.copy_failed(id, "Couldn't make the project's folder here.".into());
+        };
         // (Anything in the reserved folder now is the person's or an agent's: never overwrite it.)
         if first && !Self::empty(&folder) {
             return self.copy_failed(id, FOLDER_HAS_WORK.into());
@@ -1253,14 +1270,36 @@ impl Placements {
             self.update(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
             return;
         }
-        let quick = !placement.env_only && placement.pulling.is_none() && placed.files.is_empty() && facts.remote.is_some() && !facts.unpushed && !facts.dirty;
+        let quick = is_git && head.is_some() && !placement.env_only && placement.pulling.is_none() && placed.files.is_empty() && facts.remote.is_some() && !facts.unpushed && !facts.dirty;
         if quick && let Some(target) = &facts.head {
             self.update(id, |p| p.state = State::Updating);
             let fetched = projects::reach_remote(&["fetch", "--quiet", "origin"], Some(folder), folder, &self.home).await;
-            let merged = fetched.is_none() && projects::git(folder, &["merge", "--ff-only", "--quiet", target], &[]).await.is_some();
-            if merged {
-                self.update(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; p.placed = Some(Placed { head: Some(target.clone()), files: Default::default() }); });
-                return;
+            if fetched.is_none() {
+                // Stop can interrupt the fetch, but a fast-forward writes the live index and
+                // working tree. Keep the sessions held until Git exits and we record its result.
+                let writing = self.running.lock().ok().and_then(|running| running.get(id)
+                    .filter(|run| Arc::ptr_eq(&run.cancel, &cancel)).map(|run| run.writing.clone()));
+                if let Some(writing) = &writing { writing.store(true, Ordering::SeqCst); }
+                if cancel.load(Ordering::SeqCst) {
+                    self.update(id, |p| p.state = State::Cancelled);
+                    return;
+                }
+                #[cfg(test)]
+                pack::held(&pack::APPLY_HOLD, folder).await;
+                let merged = pack::git_long(folder, &["merge", "--ff-only", "--quiet", "--", target]).await.is_ok();
+                if merged {
+                    self.update(id, |p| {
+                        p.state = if cancel.load(Ordering::SeqCst) { State::Cancelled } else { State::Ready };
+                        p.current = Some(true); p.behind_reason = None;
+                        p.placed = Some(Placed { head: Some(target.clone()), files: Default::default() });
+                    });
+                    return;
+                }
+                if let Some(writing) = writing { writing.store(false, Ordering::SeqCst); }
+                if cancel.load(Ordering::SeqCst) {
+                    self.update(id, |p| p.state = State::Cancelled);
+                    return;
+                }
             }
         }
         self.copy_here(placement, cancel).await;
@@ -2094,7 +2133,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restart_after_moving_a_copy_finishes_ready() {
+    async fn a_moved_copy_is_registered_even_when_the_source_is_gone() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
         let reserved = home.path().join("reserved");
@@ -2117,10 +2156,11 @@ mod tests {
         let kept = json!({"formatVersion": 1, "placements": [placement]});
         std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
         let here = placements(home.path());
-        here.work("plc_copy_resume", not_cancelled()).await;
+        here.work_with("plc_copy_resume", Asked::NoSuchProject, not_cancelled()).await;
         let ended = here.get("plc_copy_resume").unwrap();
         assert_eq!(ended.state, State::Ready);
         assert!(ended.placed.is_some());
+        assert_eq!(ended.current, None);
         assert!(!staging.exists());
     }
 
@@ -2269,6 +2309,43 @@ mod tests {
         let kept = json!({"formatVersion": 1, "placements": [placement]});
         std::fs::write(file(home), serde_json::to_vec(&kept).unwrap()).unwrap();
         Refresh { folder, staging, part, placed, new_head }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_fast_forward_keeps_the_hold_until_the_new_commit_is_recorded() {
+        let home = tempfile::tempdir().unwrap();
+        let Refresh { folder, new_head, .. } = refresh_pulled(home.path(), "plc_fast").await;
+        let source = home.path().join("source");
+        projects::git(&folder, &["remote", "add", "origin", source.to_str().unwrap()], &[]).await.unwrap();
+        let facts = Facts { git: true, remote: Some("origin".into()), head: new_head.clone(), ..Facts::default() };
+        let here = placements(home.path());
+        let (mut reached, release) = pack::hold_apply_at(&folder);
+        here.start("plc_fast", false, move |places, id, cancel| async move {
+            places.work_with(&id, Asked::Facts(facts), cancel).await;
+        });
+        tokio::time::timeout(Duration::from_secs(15), reached.recv()).await.unwrap().unwrap();
+        assert_eq!(here.cancel("plc_fast").unwrap().state, State::Updating);
+        assert_eq!(held_sessions(home.path()), ["ses_held"]);
+        release.send(()).unwrap();
+        let ended = settled(&here, "plc_fast").await;
+        assert_eq!(ended.state, State::Cancelled);
+        assert_eq!(ended.placed.unwrap().head, new_head);
+        assert_eq!(std::fs::read_to_string(folder.join("README.md")).unwrap(), "second\n");
+        assert!(!folder.join(".git/index.lock").exists());
+        assert!(held_sessions(home.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_reservations_for_the_same_name_have_separate_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let first = here.place_member(&encode(&[1; 32]), "/first/app", None);
+        let second = here.place_member(&encode(&[2; 32]), "/other/app", None);
+        let a = here.reserve(&first.id).unwrap();
+        let b = here.reserve(&second.id).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a, here.reserve(&first.id).unwrap());
+        assert!(a.is_dir() && b.is_dir());
     }
 
     #[tokio::test]
@@ -2480,7 +2557,7 @@ mod tests {
         let root = home.path().join("account").join("Projects");
         let outside = home.path().join("elsewhere");
         for name in ["../../elsewhere", outside.to_str().unwrap(), ".."] {
-            let folder = here.new_folder(name);
+            let folder = here.new_folder(name).unwrap();
             assert!(folder.starts_with(&root), "{name}: {}", folder.display());
             assert_eq!(folder.parent(), Some(root.as_path()), "{name}: {}", folder.display());
         }
