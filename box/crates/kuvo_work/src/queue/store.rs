@@ -29,7 +29,7 @@ pub(super) enum Error {
     Migration(String),
     #[error("The Work Queue is still updating its copy. Try again in a moment.")]
     Transition,
-    #[error("The Work Queue is still starting. Try again in a moment.")]
+    #[error("The Work Queue is still starting.")]
     Starting,
     #[error("The Work Queue is busy. Try again in a moment.")]
     Busy,
