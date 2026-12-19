@@ -569,13 +569,14 @@ pub enum RowSpacing {
 /// shown under the pointer can take the place of. A row that folds has its chevron in the gutter
 /// before it, so its title lines up with the rest. One that opens what it names is pressed whole,
 /// its › at the end. In a card drawn a row at a time ([`ListRow::in_card`]), it draws its piece of
-/// the card's edge and a hairline under it, but under the last. Its title stays one line (an
-/// ellipsis); its description wraps, so the box's words are never cut.
+/// the card's edge and a hairline under it, but under the last. Titles stay on one line unless
+/// [`ListRow::wrap_title`] is set. Descriptions always wrap.
 #[derive(IntoElement)]
 pub struct ListRow {
     id: ElementId,
     selector: Option<String>,
     title: SharedString,
+    wrap_title: bool,
     title_extra: Vec<AnyElement>,
     description: Option<AnyElement>,
     below: Vec<AnyElement>,
@@ -603,6 +604,7 @@ impl ListRow {
             id: id.into(),
             selector: None,
             title: title.into(),
+            wrap_title: false,
             title_extra: Vec::new(),
             description: None,
             below: Vec::new(),
@@ -640,6 +642,17 @@ impl ListRow {
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
         self.selector = Some(selector.into());
         self
+    }
+
+    /// Keep instructions and warnings readable beside an action in a narrow window.
+    pub fn wrap_title(mut self) -> Self {
+        self.wrap_title = true;
+        self
+    }
+
+    /// Align a small icon, dot or spinner with the other status marks in a group of rows.
+    pub fn status_mark(self, mark: impl IntoElement) -> Self {
+        self.start_slot(div().flex().items_center().justify_center().size(space::S5).child(mark))
     }
 
     /// Its quiet line under the title, wrapping.
@@ -783,7 +796,7 @@ impl RenderOnce for ListRow {
                             .items_center()
                             .gap(space::S2)
                             .min_w_0()
-                            .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(if self.danger { c.danger } else if self.muted { c.text_muted } else { c.text }).child(self.title))
+                            .child(div().min_w_0().when(!self.wrap_title, |d| d.truncate()).text_ui(TypeSize::Body).medium().text_color(if self.danger { c.danger } else if self.muted { c.text_muted } else { c.text }).child(self.title))
                             .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                 })

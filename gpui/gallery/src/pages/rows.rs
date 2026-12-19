@@ -16,6 +16,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         vec![
             section("A sidebar, and a card of accounts", body(cx), cx),
             section("Headed cards, dividers and callouts", cards(cx), cx),
+            section("Status rows with an action or a disclosure", status_rows(cx), cx),
             section("A listed notification", Notice::listed("n-listed", Tone::Info, "Codex 2.0.0 is available")
                 .mark(kuvo_ui::icon::Mark::of_service("codex").unwrap())
                 .detail("Studio")
@@ -25,6 +26,26 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         ],
         cx,
     )
+}
+
+fn status_rows(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    div().flex().flex_col().max_w(px(720.))
+        .child(ListHeader::new("permissions", "Permissions"))
+        .child(ListRow::new("screen", "Agents can’t look at the screen")
+            .wrap_title()
+            .description("Turn on Kuvo Helper under Screen Recording.")
+            .status_mark(kuvo_ui::Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
+            .end_slot(Button::new("open-settings", "Open System Settings").outlined().size(ButtonSize::Row))
+            .in_card(true, true))
+        .child(div().h(space::S6))
+        .child(ListRow::new("current", "Kuvo is up to date")
+            .status_mark(kuvo_ui::Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
+            .in_card(true, false))
+        .child(ListRow::new("details", "Details")
+            .description("macOS 27.0.1")
+            .end_slot(kuvo_ui::Disclosure::new(false).vertical().nav().strong())
+            .in_card(false, true))
 }
 
 fn time(text: &'static str, cx: &App) -> impl IntoElement {
