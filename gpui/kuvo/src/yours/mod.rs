@@ -765,7 +765,7 @@ pub mod desk {
         {
             use gpui::AppContext as _;
             cx.background_spawn(async move {
-                done(super::mac::post(&tag, &title, &body, sound));
+                done(super::mac::post(&tag, &title, &body, sound).await);
             })
             .detach();
         }

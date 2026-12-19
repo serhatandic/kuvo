@@ -51,33 +51,65 @@ fn permission(center: &UNUserNotificationCenter) -> Permission {
     }
 }
 
-/// Asks macOS's permission (the first time it asks you), returning whether it was allowed.
-fn request(center: &UNUserNotificationCenter) -> bool {
-    let (tx, rx) = mpsc::channel();
-    let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
-        let _ = tx.send(granted.as_bool());
+/// A first-time prompt can stay open as long as the person needs. Let macOS keep the block
+/// and suspend just this post until it answers or releases it.
+fn request(
+    start: impl FnOnce(&block2::DynBlock<dyn Fn(Bool, *mut NSError)>),
+) -> impl Future<Output = Permission> {
+    let (tx, rx) = async_channel::bounded(1);
+    let answered = RcBlock::new(move |granted: Bool, error: *mut NSError| {
+        let permission = if !error.is_null() {
+            Permission::Unknown
+        } else if granted.as_bool() {
+            Permission::Allowed
+        } else {
+            Permission::Denied
+        };
+        let _ = tx.try_send(permission);
     });
-    center.requestAuthorizationWithOptions_completionHandler(
-        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
-        &answered,
-    );
-    rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
+    start(&answered);
+    async move { rx.recv().await.unwrap_or(Permission::Unknown) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+
+    #[gpui::test]
+    fn notification_prompt_waits_for_the_choice(cx: &mut gpui::TestAppContext) {
+        for (choice, expected) in [(Bool::YES, Permission::Allowed), (Bool::NO, Permission::Denied)] {
+            let (tx, prompt) = mpsc::channel();
+            let mut result = Box::pin(request(move |callback| tx.send(callback.copy()).unwrap()));
+            assert_eq!(result.as_mut().now_or_never(), None);
+            cx.executor().advance_clock(Duration::from_secs(30));
+            assert_eq!(result.as_mut().now_or_never(), None);
+            prompt.try_recv().unwrap().call((choice, std::ptr::null_mut()));
+            assert_eq!(result.now_or_never(), Some(expected));
+        }
+        assert_eq!(request(|_| {}).now_or_never(), Some(Permission::Unknown));
+    }
 }
 
 /// Posts a notification: `sound`, macOS's notification sound, which Focus and your choices in
 /// System Settings › Notifications silence with the banner. Nothing outside an app bundle (the
 /// framework stops a program that isn't one). It may wait on macOS: call it off the UI's thread.
-pub fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
+pub async fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
     if bundle_id().is_none() {
         return Delivery { permission: Permission::Unavailable, shown: false };
     }
-    let center = UNUserNotificationCenter::currentNotificationCenter();
-    let permission = match permission(&center) {
+    let current = permission(&UNUserNotificationCenter::currentNotificationCenter());
+    let permission = match current {
         Permission::Denied => return Delivery { permission: Permission::Denied, shown: false },
         Permission::Unknown => {
-            let granted = request(&center);
-            let permission = if granted { Permission::Allowed } else { Permission::Denied };
-            if !granted {
+            let permission = request(|answered| {
+                let center = UNUserNotificationCenter::currentNotificationCenter();
+                center.requestAuthorizationWithOptions_completionHandler(
+                    UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                    answered,
+                );
+            }).await;
+            if permission != Permission::Allowed {
                 return Delivery { permission, shown: false };
             }
             permission
@@ -95,6 +127,7 @@ pub fn post(tag: &str, title: &str, body: &str, sound: bool) -> Delivery {
     let answered = RcBlock::new(move |error: *mut NSError| {
         let _ = tx.send(error.is_null());
     });
+    let center = UNUserNotificationCenter::currentNotificationCenter();
     center.addNotificationRequest_withCompletionHandler(&request, Some(&answered));
     let shown = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
     Delivery { permission, shown }
