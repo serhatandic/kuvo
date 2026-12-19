@@ -1334,6 +1334,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-plans-week-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_pin_week) },
     Screen { slug: "rail-rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "rail-card-every-kind-0", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-every-kind-1", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "rail-card-every-kind-2", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
+    Screen { slug: "rail-card-every-kind-3", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_3) },
+    Screen { slug: "rail-card-every-kind-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_4) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
@@ -5190,6 +5195,14 @@ fn ring_card_2(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Works
     workspace.rings().update(cx, |rings, cx| rings.show_card(2, cx));
 }
 
+fn ring_card_3(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| rings.show_card(3, cx));
+}
+
+fn ring_card_4(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| rings.show_card(4, cx));
+}
+
 /// Codex's card, its ↻ turning while the box reads the limits again.
 fn ring_card_refreshing(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| {
@@ -5979,6 +5992,7 @@ fn main() -> anyhow::Result<()> {
                 "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
                 "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
                 "rail-rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
+                slug if slug.starts_with("rail-card-every-kind-") => stand_in.set_usage_sample(UsageSample::CardsEveryKind),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
             },

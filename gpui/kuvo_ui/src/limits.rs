@@ -172,26 +172,26 @@ pub fn provider_stack(marks: impl IntoIterator<Item = (String, Option<Mark>)>, c
     }))
 }
 
-/// The two parts of a name that stack rather than shorten together (a model over its span).
-#[derive(Clone)]
-pub struct UsageNameParts {
-    pub lead: gpui::SharedString,
-    pub span: gpui::SharedString,
-    pub lead_selector: Option<gpui::SharedString>,
-    pub span_selector: Option<gpui::SharedString>,
-}
-
-/// The meter always shows usage. Only a drag replaces its percentage with
-/// the snapped setting. The reset stays beside the readout at the right.
+/// Every limit's line, the one kind a usage card has: its name, on one line, then at the right
+/// how old its reading is (where it's old), when it resets and the share used, over a full-width
+/// meter. The right side gives way before the name does. The meter always shows usage. Only a
+/// drag replaces its percentage with the snapped setting. A limit with no figure (it started over
+/// since it was read) has no percentage.
 pub struct UsageTrack {
     pub name: gpui::SharedString,
+    /// Why its reading isn't current ("40m old"), said quietly; empty where it is.
+    pub note: gpui::SharedString,
+    /// When it resets, short ("1h 22m", "15d 5h"); empty where that isn't known.
     pub reset: gpui::SharedString,
+    /// The share used ("53%"); empty where it isn't known.
     pub usage: gpui::SharedString,
     pub preview: gpui::SharedString,
+    /// Its reading is old: the percentage is muted with the rest.
+    pub quiet: bool,
     pub slider: LimitSlider,
-    /// Named for tests: the line's name, percentage and reset words.
+    /// Named for tests: the line's name, note, percentage and reset words.
     pub name_selector: Option<gpui::SharedString>,
-    pub name_parts: Option<UsageNameParts>,
+    pub note_selector: Option<gpui::SharedString>,
     pub percent_selector: Option<gpui::SharedString>,
     pub reset_selector: Option<gpui::SharedString>,
     pub reset_words_selector: Option<gpui::SharedString>,
@@ -201,45 +201,50 @@ impl UsageTrack {
     pub fn row(self, cx: &App, control: impl FnOnce(Div) -> AnyElement) -> Div {
         let c = &cx.theme().colors;
         let dragging = self.slider.dragging;
-        let show_reset = !self.reset.is_empty();
-        let reset_words = self.reset.clone();
-        let reset = show_reset.then(|| {
-            let words = match self.reset_words_selector.clone() {
-                Some(selector) => div().debug_selector(move || selector.to_string()).child(reset_words.clone()),
-                None => div().child(reset_words.clone()),
+        let caption = |words: gpui::SharedString, outer: Option<gpui::SharedString>, inner: Option<gpui::SharedString>| {
+            (!words.is_empty()).then(|| {
+                let words = match inner {
+                    Some(selector) => div().debug_selector(move || selector.to_string()).truncate().child(words),
+                    None => div().truncate().child(words),
+                };
+                let caption = div().min_w_0().text_ui(TypeSize::Caption).child(words);
+                match outer {
+                    Some(selector) => caption.debug_selector(move || selector.to_string()),
+                    None => caption,
+                }
+            })
+        };
+        let note = caption(self.note.clone(), None, self.note_selector.clone()).map(|note| note.text_color(c.text_faint).into_any_element());
+        let reset = caption(self.reset.clone(), self.reset_selector.clone(), self.reset_words_selector.clone()).map(IntoElement::into_any_element);
+        let usage_text = if dragging { self.preview.clone() } else { self.usage.clone() };
+        let percent = (!usage_text.is_empty()).then(|| {
+            let ink = if dragging {
+                c.accent_text
+            } else if self.quiet {
+                c.text_muted
+            } else {
+                c.text
             };
-            let reset = div().flex_none().text_ui(TypeSize::Caption).child(words);
-            match self.reset_selector.clone() {
-                Some(selector) => reset.debug_selector(move || selector.to_string()).into_any_element(),
-                None => reset.into_any_element(),
+            let percent = div().flex_none().whitespace_nowrap().medium().text_color(ink);
+            match self.percent_selector.clone() {
+                Some(selector) => {
+                    let outer = selector.clone();
+                    let inner = format!("{selector}-{usage_text}");
+                    percent.debug_selector(move || outer.to_string()).child(div().debug_selector(move || inner.clone()).child(usage_text)).into_any_element()
+                }
+                None => percent.child(usage_text).into_any_element(),
             }
         });
-        let usage_text = if dragging { self.preview.clone() } else { self.usage.clone() };
-        let percent = div().flex_none().medium().text_color(if dragging { c.accent_text } else { c.text });
-        let percent = match self.percent_selector.clone() {
-            Some(selector) => {
-                let outer = selector.clone();
-                let inner = format!("{selector}-{usage_text}");
-                percent.debug_selector(move || outer.to_string()).child(div().debug_selector(move || inner.clone()).child(usage_text))
+        // (What's there at the right, a dot between each.)
+        let mut right: Vec<AnyElement> = Vec::new();
+        for part in [note, reset, percent].into_iter().flatten() {
+            if !right.is_empty() {
+                right.push(div().flex_none().child("·").into_any_element());
             }
-            None => percent.child(usage_text),
-        };
-        let name = match self.name_parts.clone() {
-            Some(parts) => {
-                let lead = div().max_w_full().truncate().child(parts.lead);
-                let lead = match parts.lead_selector {
-                    Some(selector) => lead.debug_selector(move || selector.to_string()),
-                    None => lead,
-                };
-                let span = div().max_w_full().truncate().child(parts.span);
-                let span = match parts.span_selector {
-                    Some(selector) => span.debug_selector(move || selector.to_string()),
-                    None => span,
-                };
-                div().flex_1().min_w_0().overflow_hidden().text_color(c.text).flex().flex_col().justify_center().items_start().text_ui(TypeSize::Caption).child(lead).child(span)
-            }
-            None => div().min_w_0().flex_1().truncate().child(self.name.clone()),
-        };
+            right.push(part);
+        }
+        // (Never wrapped: cut short only past three quarters of the row.)
+        let name = div().flex_none().max_w(relative(0.75)).truncate().child(self.name.clone());
         let name = match self.name_selector.clone() {
             Some(selector) => name.debug_selector(move || selector.to_string()),
             None => name,
@@ -251,9 +256,7 @@ impl UsageTrack {
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(name)
-            .children(reset)
-            .children(show_reset.then_some("·"))
-            .child(percent);
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().justify_end().gap(space::S1_5).children(right));
         div()
             .px(space::S3)
             .pt(space::S3)

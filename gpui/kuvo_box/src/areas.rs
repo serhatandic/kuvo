@@ -1365,12 +1365,12 @@ pub struct CardResets {
     pub confirm: CardConfirm,
 }
 
-/// Words that replace the update time when one or more limits go stale.
+/// When lines' readings stop being current (`freshness[].at`): from the first, a line is greyed
+/// at its own `freshUntil`. (Its `header`, "1 of 4 limits current", was for released clients;
+/// a card's head always says when it was updated, and an old line says so itself.)
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CardFreshness {
     pub at: f64,
-    pub header: String,
-    pub current: Option<String>,
 }
 
 /// An account's card, as the box words it (PROTOCOL.md, "Cards and the rail").
@@ -1394,12 +1394,16 @@ pub struct Card {
     /// Its numbers aren't current: as of when (`asOf`), said quietly; empty where they are.
     #[serde(default, deserialize_with = "readable")]
     pub as_of: Vec<CardWord>,
-    /// When its current numbers were read (`updated`: "Updated 3m ago"), beside its refresh;
-    /// empty where `asOf` says it.
+    /// When its newest numbers were read (`updated`: "Updated 3m ago"), beside its refresh. An
+    /// older box sends it only where every reading is current.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
     #[serde(default, deserialize_with = "readable")]
     pub freshness: Vec<CardFreshness>,
+    /// Limits read longer ago than their whole window, so started over since (`unread`): a line
+    /// each after `lines`, with no figure; none from an older box.
+    #[serde(default, deserialize_with = "readable")]
+    pub unread: Vec<CardLine>,
     /// All its readings are old (the box's word, with `asOf`): its ring is drawn muted.
     #[serde(default)]
     pub stale: bool,

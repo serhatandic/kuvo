@@ -2,7 +2,7 @@
 //! settings supply the next resting position and the version for the next edit.
 use super::*;
 use kuvo_box::plan_caps::{AccountCaps, Thresholds};
-use kuvo_ui::limits::{Change, LimitSlider, UsageNameParts, UsageTrack, adjustable};
+use kuvo_ui::limits::{Change, LimitSlider, UsageTrack, adjustable};
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -15,6 +15,16 @@ pub(super) struct Controls {
 }
 
 impl Rings {
+    /// A click on a ring pins its card open; on the ring whose card is pinned, it unpins and
+    /// closes it. Another ring's click moves the pin there.
+    pub fn click_ring(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.controls.pinned && self.card == Some(ix) {
+            self.close_card(cx);
+        } else {
+            self.pin_card(ix, cx);
+        }
+    }
+
     pub fn pin_card(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.opening = None;
         self.closing = None;
@@ -68,6 +78,14 @@ impl Rings {
             return;
         }
         let snap = |x: f32| ((x * 20.).round() as u8).clamp(1, 20) * 5;
+        // (A card shown on hover pins itself as an edit starts, as a click on its ring would: the
+        // pointer leaving it mid-drag never closes it. A click on its ring unpins it.)
+        if !self.controls.pinned && !matches!(event, Change::Cancel) {
+            self.controls.pinned = true;
+            self.opening = None;
+            self.closing = None;
+            self.more_closing = None;
+        }
         self.controls.failure = None;
         match event {
             Change::Preview(x) => self.controls.preview = Some((id.to_owned(), snap(x))),
@@ -86,72 +104,78 @@ impl Rings {
     }
 }
 
+/// One limit's line, the one kind a card draws for every limit (`UsageTrack`): its name; at its
+/// right how old its reading is where it's old, how long until it resets and the share used; under
+/// them a full-width bar. The bar takes the pause handle only where a pause applies: a current
+/// 5-hour or week of a signed-in account. A limit that started over since it was read (`unread`,
+/// or its window `expired`) says so in the box's words, with no figure and no bar.
 pub(super) fn track(
     account: &Account,
     line: &CardLine,
+    unread: bool,
     now: f64,
     controls: &Controls,
     cx: &mut Context<Rings>,
-) -> Option<AnyElement> {
-    if line_stale(account, line, now) {
-        return None;
-    }
-    let window = account.windows.iter().find(|window| window.id == line.window && !window.expired)?;
-    let minutes = window.minutes?;
+) -> AnyElement {
     let key = account_key(account);
-    let account = account.id.clone().filter(|id| !id.is_empty())?;
-    let caps = controls.accepted.as_ref();
-    let field = |t: &Thresholds| if minutes == 300 { t.session } else { t.weekly };
-    let name = match minutes {
-        300 => "5 hours",
-        10080 => "Week",
-        _ => return None,
-    };
-    let name = match &line.lead {
-        Some(lead) if !line.grouped => format!("{lead} · {name}"),
-        _ => name.to_owned(),
-    };
-    let id = format!("usage-cap-{}", line.window);
-    let preview = controls.preview.as_ref().filter(|(key, _)| key == &id).map(|(_, value)| *value);
-    let dragging = preview.is_some();
-    let cap = preview.or_else(|| caps.and_then(|caps| caps.accounts.get(&account).and_then(field).or_else(|| field(&caps.default)))).unwrap_or(0);
-    let off = cap == 0;
-    let position = if off { 1. } else { cap as f32 / 100. };
-    let when_words = resets_of(line, now);
-    let reset = when_words
-        .as_ref()
-        .map(|when| {
-            let relative = line.resets.as_ref().is_some_and(|word| word.written_as.as_deref() == Some("in"));
-            if relative { format!("Resets in {when}") } else { format!("Resets {when}") }
-        })
-        .unwrap_or_default();
-    let reading = (1. - line.left).clamp(0., 1.);
-    let c = &cx.theme().colors;
     let prefix = format!("card-{key}-line-{}", line.window);
+    let started_over = unread || account.windows.iter().any(|window| window.id == line.window && window.expired);
+    let stale = started_over || line_stale(account, line, now);
+    let minutes = account.windows.iter().find(|window| window.id == line.window).and_then(|window| window.minutes);
+    let span = match minutes {
+        Some(300) => Some("5 hours"),
+        Some(10080) => Some("Week"),
+        _ => None,
+    };
+    // (Under a heading of what leads it, its span alone, set in from the heading.)
+    let name = match (line.lead.as_deref(), span) {
+        (Some(_), Some(span)) if line.grouped => span.to_owned(),
+        (Some(_), None) if line.grouped => line.span.clone().unwrap_or_else(|| line.title.clone()),
+        (Some(lead), Some(span)) => format!("{lead} · {span}"),
+        (None, Some(span)) => span.to_owned(),
+        _ => line.title.clone(),
+    };
+    let note = if started_over {
+        line.words.iter().map(|word| written(word, now)).collect()
+    } else if stale {
+        line.age.as_ref().map(|age| written(age, now)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let when_words = (!started_over).then(|| resets_of(line, now)).flatten();
+    let reading = if started_over { 0. } else { (1. - line.left).clamp(0., 1.) };
+    let c = cx.theme().colors.clone();
+    let fill = if stale { c.text_faint } else { tone_color(line.tone, cx).unwrap_or(c.text_muted) };
     let how = match line.tone {
+        _ if stale => "muted",
         CardTone::Danger => "danger",
         CardTone::Warning => "warning",
         _ => "calm",
     };
-    let name_parts = match (line.lead.as_deref(), line.span.as_deref()) {
-        (Some(lead), Some(span)) if !line.grouped => Some(UsageNameParts {
-            lead: lead.into(),
-            span: span.into(),
-            lead_selector: Some(format!("{prefix}-name-lead").into()),
-            span_selector: Some(format!("{prefix}-name-span").into()),
-        }),
-        _ => None,
-    };
+    // (A pause applies to a current 5-hour or week of a signed-in account alone.)
+    let pause = span.zip(minutes).filter(|_| !stale).zip(account.id.clone().filter(|id| !id.is_empty()));
+    let caps = controls.accepted.as_ref();
+    let id = format!("usage-cap-{}", line.window);
+    let preview = pause.as_ref().and_then(|_| controls.preview.as_ref()).filter(|(key, _)| key == &id).map(|(_, value)| *value);
+    let dragging = preview.is_some();
+    let cap = pause.as_ref().and_then(|((_, minutes), account)| {
+        let field = |t: &Thresholds| if *minutes == 300 { t.session } else { t.weekly };
+        preview.or_else(|| caps.and_then(|caps| caps.accounts.get(account).and_then(field).or_else(|| field(&caps.default))))
+    }).unwrap_or(0);
+    let off = cap == 0;
+    let position = if off { 1. } else { cap as f32 / 100. };
     let track = UsageTrack {
         name: name.into(),
-        reset: reset.into(),
-        usage: format!("{:.0}%", reading * 100.).into(),
+        note: note.clone().into(),
+        reset: when_words.clone().unwrap_or_default().into(),
+        usage: if started_over { String::new() } else { format!("{:.0}%", reading * 100.) }.into(),
         preview: if off { "Off".into() } else { format!("Pause at {cap}% used") }.into(),
+        quiet: stale,
         slider: LimitSlider {
             reading,
             position,
             dragging,
-            fill: tone_color(line.tone, cx).unwrap_or(c.text_muted),
+            fill,
             ink: if dragging {
                 c.accent
             } else if off {
@@ -159,36 +183,40 @@ pub(super) fn track(
             } else {
                 c.text
             },
-            selector: Some(format!("{prefix}-toned").into()),
+            selector: Some(format!("{prefix}-{}", if stale { "muted" } else { "toned" }).into()),
         },
         name_selector: Some(format!("{prefix}-name").into()),
-        name_parts,
+        note_selector: (!note.is_empty()).then(|| format!("{prefix}-freshness-{note}").into()),
         percent_selector: Some(format!("{prefix}-percent-{how}").into()),
         reset_selector: Some(format!("{prefix}-when").into()),
         reset_words_selector: when_words.map(|when| format!("{prefix}-when-{when}").into()),
     };
     let weak = cx.weak_entity();
     let row_selector = prefix.clone();
+    let track_selector = format!("{prefix}-track");
     let hint = "Drag to pause at a usage limit. Drag to the end to turn pausing off.";
-    Some(
-        track
-            .row(cx, |strip| {
-                if caps.is_none() {
-                    // Keep the same layout while the edit is loading, or when an older
-                    // computer offers only usage. No thumb until we know its position.
-                    return div().mt(-space::S1).h(space::S6).flex().flex_col().justify_center()
-                        .child(kuvo_ui::Meter::new(reading).thin().color(tone_color(line.tone, cx).unwrap_or(c.text_muted))).into_any_element();
-                }
-                if controls.saving {
-                    return strip.into_any_element();
-                }
-                adjustable(strip, id.clone(), dragging, position, 0.05, move |event, _, cx| {
-                    weak.update(cx, |this, cx| this.adjust_cap(event, &id, &account, minutes, cx)).ok();
-                })
-                .tooltip(move |_, cx| Tooltip::new(hint).build(cx))
-                .into_any_element()
-            })
-            .debug_selector(move || row_selector.clone())
-            .into_any_element(),
-    )
+    let saving = controls.saving;
+    let row = track.row(cx, move |strip| {
+        // (The meter alone, in the strip's place: no handle where no pause applies, or until
+        // its edit is known, or from an older computer that offers only usage.)
+        let meter = || div().mt(-space::S1).h(space::S6).flex().flex_col().justify_center()
+            .child(kuvo_ui::Meter::new(reading).thin().color(fill).selector(format!("{prefix}-{}", if stale { "muted" } else { "toned" })));
+        if started_over {
+            let selector = format!("{prefix}-muted");
+            return div().debug_selector(move || selector).h(space::S2).into_any_element();
+        }
+        let Some(((_, minutes), account)) = pause.filter(|_| caps.is_some()) else {
+            return meter().into_any_element();
+        };
+        if saving {
+            return strip.into_any_element();
+        }
+        adjustable(strip, id.clone(), dragging, position, 0.05, move |event, _, cx| {
+            weak.update(cx, |this, cx| this.adjust_cap(event, &id, &account, minutes, cx)).ok();
+        })
+        .tooltip(move |_, cx| Tooltip::new(hint).build(cx))
+        .into_any_element()
+    });
+    let row = if line.grouped && line.lead.is_some() { row.pl(space::S3 + GROUP_INDENT) } else { row };
+    div().debug_selector(move || row_selector).child(div().debug_selector(move || track_selector).child(row)).into_any_element()
 }

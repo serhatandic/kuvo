@@ -387,7 +387,7 @@ mod notice_and_peer_tests {
             .find(|line| line["window"] == window).unwrap()["resets"].clone();
         assert_eq!(resets("primary"), serde_json::json!({"text":"","at":five,"as":"in","tone":"muted",
             "words":"2h 9m","wordsChangeAt":START + MIN + 1}));
-        assert_eq!((&resets("secondary")["words"], &resets("secondary")["at"]), (&"Tue 17:00".into(), &week.into()));
+        assert_eq!((&resets("secondary")["words"], &resets("secondary")["at"]), (&"3d 23h".into(), &week.into()));
         // The first to change anywhere on the cards: when they were read.
         assert_eq!(data["rows"][0]["card"]["updated"][0]["words"], "Updated just now");
         assert_eq!(data["wordsChangeAt"], START + MIN);

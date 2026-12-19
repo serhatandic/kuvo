@@ -57,7 +57,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
 - `spinner`, `turning`: work under way.
 - `Meter` shows how full something is, as a bar or in steps.
-- Use `limits::LimitSlider` with `adjustable` for a draggable limit over a measured value. `UsageTrack` keeps a reset time and reading above the strip and shows the proposed limit during a drag.
+- Use `limits::LimitSlider` with `adjustable` for a draggable limit over a measured value. `UsageTrack` is the one line a usage card draws for every limit: its name on one line, then how old an old reading is, the reset time and the reading above the strip; it shows the proposed limit during a drag. Where no limit can be set, pass a plain thin `Meter` as the strip.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `Disclosure`: the chevron of something that folds.
