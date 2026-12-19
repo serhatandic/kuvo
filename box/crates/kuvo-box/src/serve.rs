@@ -1252,7 +1252,7 @@ pub async fn run(
         peers.clone(),
         setup.handle(),
         engine.clone(),
-    );
+    ).await;
     let rental_lease = rental_runtime.map(|runtime| rental::start(runtime, wakes.clone(), setup.handle(), engine.clone(), sessions.clone(), agent_handover.as_ref().map(|(runs, _)| runs.clone()), terminals.clone(), peers.clone(), updates.as_ref().map(crate::updates::Worker::rental_wake)));
     crate::updates::register_check(
         &mut routes,

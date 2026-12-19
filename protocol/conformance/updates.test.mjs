@@ -1249,6 +1249,49 @@ async function pairedUpdateComputers(t, { agents = false } = {}) {
   return { main, member, relay };
 }
 
+test("a sandbox on the current release without an updater is not behind", async t => {
+  const { computer, relay } = await bench(t);
+  const here = await computer("Checking updates");
+  const { member, spare, save } = seedPeerSetup(here.home, relay.url, 1, 3);
+  for (const seed of [2, 3]) {
+    const peer = relay.device(Buffer.alloc(32, 50 + seed));
+    t.after(() => peer.leave());
+  }
+  const { body, key } = box(t);
+  const version = "0.8.0-beta.67";
+  const release = { ...body, version, launch: "rust", packs: { [target]: body.pack } };
+  const selected = `versions/${version}-${body.pack.sha256.slice(0, 12)}`;
+  write(path.join(here.home, "active-release"), selected + "/bin");
+  write(path.join(here.home, selected, "boxes.json"), encode(envelope(release, key)));
+  // A rental announces its installed version even when it runs no feed worker.
+  // A second guest with an explicit different build must still be behind.
+  const at = Date.now();
+  const features = ["rental.guest", "update.fleet", "clients.kind", "messages.send",
+    "queue.stop.arriving", "sessions.list", "sessions.start.empty"];
+  const guest = extra => ({ at, heard: at, list: [], features, computer: { kuvo: version, version, ...extra } });
+  save("run/peer-agents.json", {
+    [member.key]: guest({}),
+    [spare.key]: guest({ releaseTarget: target, installedSha256: digest("different build") }),
+  });
+  const child = here.start(boxBinary(), {
+    KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json", KUVO_TEST_RELEASE_KEY: key.key,
+  });
+  const resident = await child.ready();
+  const list = await until(async () => {
+    const { json } = await request(resident, "GET", "kuvo/computers");
+    return json?.fleetUpdate?.target === version && json;
+  }, () => child.log());
+  const sandbox = list.computers.find(row => row.key === member.key);
+  assert.equal(sandbox.kuvo, version);
+  assert.equal(sandbox.reach, "connected");
+  assert.deepEqual(list.setupUpdate.behind.map(row => row.key), [spare.key]);
+  assert.equal(list.setupUpdate.behindReasons[member.key], undefined);
+  assert.match(list.setupUpdate.behindReasons[spare.key], /different build/);
+  assert.deepEqual(sandbox.status, { tone: "quiet" });
+  assert.equal(sandbox.fleetUpdate.line.phase, "done");
+  assert.equal(list.fleetUpdate.done, 2);
+});
+
 test("a member preparing a release prompts the main to check its own signed feed", { timeout: 240000 }, async t => {
   const { main, member } = await pairedUpdateComputers(t);
   const binary = boxBinary();

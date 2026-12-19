@@ -72,6 +72,23 @@ pub struct Status {
     pub detail: Option<String>,
 }
 
+/// The computer's own pack and the pack for its platform in the listed release.
+/// A missing digest isn't evidence of a different build.
+pub struct ListedBuild<'a> {
+    pub current: Option<&'a str>,
+    pub current_sha256: Option<&'a str>,
+    pub target_sha256: Option<&'a str>,
+}
+
+impl<'a> ListedBuild<'a> {
+    pub fn mismatch(&self, target: &str) -> Option<&'a str> {
+        let expected = self.target_sha256?;
+        (self.current? == target && self.current_sha256? != expected).then_some(expected)
+    }
+}
+
+pub const DIFFERENT_BUILD: &str = "This computer runs a different build of the same Kuvo version.";
+
 fn short(version: &str) -> &str {
     version.split_once('-').map_or(version, |(_, beta)| beta)
 }
@@ -136,6 +153,25 @@ pub fn target<'a>(
 }
 
 impl Read {
+    /// Only use the listing's build evidence for the release the resident
+    /// just confirmed. An old listing can't confirm startup or override a
+    /// newer version, a timeout or an offline result.
+    pub fn status_with_build(&self, name: &str, target: &str, build: Option<ListedBuild<'_>>) -> Status {
+        let status = self.status(name, target);
+        if status.mark == Mark::Current
+            && let Self::Answer(reply) = self
+            && reply.running_release.as_deref() == Some(target)
+            && build.is_some_and(|b| b.mismatch(target).is_some())
+        {
+            return Status::new(
+                Mark::Failed,
+                format!("{} · Different build", short(target)),
+                Some(DIFFERENT_BUILD.into()),
+            );
+        }
+        status
+    }
+
     /// A computer can have learned about a new switch before the one
     /// listing the setup. Only the work computer can advance this target.
     pub fn target<'a>(&'a self, listed: &'a str) -> &'a str {

@@ -177,7 +177,22 @@ fn updates_itself(home: &Home) -> bool {
     !kuvo_setup::leaving::rented(home.root())
 }
 
-pub fn start(
+/// A rental still has a signed installation, even though it runs no feed worker.
+/// Announce only the confirmed pack, just as on a computer that updates itself.
+fn rental_installation(home: &Home, profile: &Path) -> Option<UpdateFacts> {
+    let (keys, _) = update_config(home, profile)?;
+    let working = fleet::installed(home).ok()?.1?;
+    let signed = Candidate::verify(fleet::installed_envelope(home, &working)?, &keys).ok()?;
+    let pack = signed.local().ok()?;
+    (pack.target().ok()? == working).then_some(UpdateFacts {
+        kuvo: Some(pack.version),
+        release_target: Some(local_target().ok()?.into()),
+        installed_sha256: Some(pack.sha256),
+        ..UpdateFacts::default()
+    })
+}
+
+pub async fn start(
     home: Home,
     profile: &Path,
     peers: Arc<ResidentPeers>,
@@ -185,6 +200,12 @@ pub fn start(
     _engine: kuvo_engine::Engine,
 ) -> Option<Worker> {
     if !updates_itself(&home) {
+        if let Some(facts) = rental_installation(&home, profile) {
+            peers.announce_update(Arc::new(UpdatePublication {
+                facts,
+                ..UpdatePublication::default()
+            })).await;
+        }
         return None;
     }
     let (key, scratch) = update_config(&home, profile)?;
@@ -312,6 +333,8 @@ async fn update_peers_changed(
                         || a.address != b.address
                         || a.name != b.name
                         || a.kind != b.kind
+                        || before.advertises(&a.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE)
+                            != after.advertises(&b.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE)
                         || before.peer_updates(&a.key, now) != after.peer_updates(&b.key, now)
                 });
         *before = after;
@@ -782,7 +805,8 @@ impl StatusPublisher {
                 }) {
                     feed_warning_row(&peer.name, facts, target, signed_release)
                 } else {
-                    progress::row(signed_release?, facts.as_ref(), presence, false, now)
+                    let rental = view.advertises(&peer.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE);
+                    progress::row(signed_release?, facts.as_ref(), presence, rental, now)
                 };
                 Some((peer.key, row))
             })
