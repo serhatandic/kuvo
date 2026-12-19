@@ -78,7 +78,8 @@ describe("private feedback", () => {
   it("backs off and deletes after the final failure with a single private log", async (t) => {
     const log = t.mock.method(console, "error", () => {});
     mail.failing = true;
-    assert.equal((await send()).status, 202);
+    const key = freshKey();
+    assert.equal((await send({ message }, key)).status, 202);
     for (const minutes of [1, 5, 30, 120]) {
       clock.advance(minutes * MINUTE - 1);
       await minuteJob();
@@ -89,6 +90,10 @@ describe("private feedback", () => {
     assert.deepEqual(pending(), []);
     assert.equal(log.mock.calls.length, 1);
     assert.equal(JSON.stringify(log.mock.calls[0]?.arguments).includes(message), false);
+    // A sender that missed the first acknowledgement can explicitly try again.
+    mail.failing = false;
+    assert.equal((await send({ message }, key)).status, 202);
+    assert.equal(mail.sent.length, 1);
   });
 });
 

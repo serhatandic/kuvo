@@ -85,7 +85,10 @@ async function deliver(deps: Deps, row: Pending) {
       }
     }
   }
-  db.run("DELETE FROM feedback WHERE id = ?", row.id);
+  db.transaction(() => {
+    db.run("DELETE FROM feedback WHERE id = ?", row.id);
+    db.run("DELETE FROM feedback_receipts WHERE id = ?", row.id);
+  });
   console.error("Feedback mail delivery exhausted its retries.");
 }
 
