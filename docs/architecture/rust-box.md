@@ -36,12 +36,15 @@ shares types, rules and test vectors with the desktop.
   displaces a newer controller. `hold/1` has no receipt for a line: with a request left that no answer or
   later note shows arrived, it ends as lost instead. An answer to the agent's own request then goes only
   once the holder lists that very line as still open, since the agent may have given its number to another
-  request meanwhile, and every answer names that line's SHA-256 (`answers` beside `i`): a holder with
-  another request open under the number refuses it, one without the field goes as before, and older
+  request meanwhile. An adapter answers the very request it was told of (`Rpc::answer`, by its line),
+  so an answer whose request another took the number of since never goes; every answer also names
+  that line's SHA-256 (`answers` beside `i`): a holder with another request open under the number
+  refuses it, one without the field goes as before, and older
   holders ignore it. Claude Code's connection goes through the same link: after each message it writes a
   note (`claudeSaid`, a fresh value) as proof the message arrived, and since its holder keeps none of
   Claude Code's requests, the conversation sends `initialize` again and shows from
-  `pending_permission_requests` only the asks it hasn't shown, by ID.
+  `pending_permission_requests` only the asks it hasn't shown, by ID (mid-turn that's all it does:
+  the turn under way and what ended meanwhile are left as they are).
 - `keep`: the keeper. `route`, `route-to`: the SSH entries. `mcp`: the stdio MCP forwarder agents start.
   `fence-exec`: the Linux sandbox shim. Install and uninstall modes.
 

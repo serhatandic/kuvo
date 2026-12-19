@@ -24,7 +24,7 @@ use tokio::{
 
 use crate::{
     hold::TurnNote,
-    rpc::{Failure, Rpc, RpcError},
+    rpc::{Asked, Failure, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, CardAnswer, Delivery, EventEnvelope, Field, FieldKind, FormOption,
@@ -1663,7 +1663,11 @@ impl Actor {
                     return Ok(());
                 }
                 if let Some(current) = self.server.clone().filter(|current| current.id == key.0) {
-                    current.rpc.respond(ask.request, answer).await;
+                    let asked = Asked {
+                        id: ask.request,
+                        sequence: key.1,
+                    };
+                    current.rpc.answer(asked, answer).await;
                 }
                 Ok(())
             }

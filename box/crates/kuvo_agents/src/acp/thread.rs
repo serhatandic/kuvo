@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     background::{AgentTask, Helper, WorkOrder},
     hold::TurnNote,
-    rpc::{Failure, RpcError},
+    rpc::{Asked, Failure, RpcError},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
@@ -392,7 +392,7 @@ struct Own {
 enum Settled {
     Asked {
         process: Arc<Process>,
-        id: Value,
+        id: Asked,
         answer: Result<Value, RpcError>,
         after: After,
         cancellable: bool,
@@ -403,7 +403,7 @@ enum Settled {
 
 impl Settled {
     /// An answer that leaves nothing for the turn.
-    fn plain(process: Arc<Process>, id: Value, answer: Value) -> Self {
+    fn plain(process: Arc<Process>, id: Asked, answer: Value) -> Self {
         let after = After::default();
         Self::Asked {
             process,
@@ -1626,6 +1626,7 @@ impl Actor {
         params: Value,
         sequence: u64,
     ) {
+        let id = Asked { id, sequence };
         let flavour = self.shared.flavour.clone();
         let stable = process.ask_name(sequence);
         let name = self.shared.name();
@@ -1703,7 +1704,7 @@ impl Actor {
                 }
                 process
                     .rpc
-                    .respond(id, Err(RpcError::not_found(&method)))
+                    .answer(id, Err(RpcError::not_found(&method)))
                     .await;
             }
         }
@@ -1712,7 +1713,7 @@ impl Actor {
     /// A permission ask (`stable`: what Kuvo calls it): shown on its step, your answer told back
     /// as the option it offered (never its "always", which Kuvo keeps). Antigravity's questions
     /// come this way too.
-    fn permission(&mut self, process: Arc<Process>, id: Value, stable: String, params: Value) {
+    fn permission(&mut self, process: Arc<Process>, id: Asked, stable: String, params: Value) {
         let options: Vec<(String, String, String)> = params["options"]
             .as_array()
             .into_iter()
@@ -1876,7 +1877,7 @@ impl Actor {
     fn file(
         &mut self,
         process: Arc<Process>,
-        id: Value,
+        id: Asked,
         stable: String,
         method: String,
         params: Value,
@@ -1964,7 +1965,7 @@ impl Actor {
                 } else {
                     answer
                 };
-                process.rpc.respond(id, answer).await;
+                process.rpc.answer(id, answer).await;
                 let native = self.native.clone().unwrap_or_default();
                 let flavour = self.shared.flavour.clone();
                 let mut events = Vec::new();

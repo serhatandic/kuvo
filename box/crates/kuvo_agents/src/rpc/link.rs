@@ -11,9 +11,11 @@
 //! An answer to the agent's own request names only its number, which the agent
 //! may have withdrawn and given to another request meanwhile. So once a
 //! connection was lost, an answer goes out only after the holder said on the new
-//! one that the very request it's for, by its line, is open. Every answer also
-//! names that line's digest, so a holder that has another request open under the
-//! number refuses it.
+//! one that the very request it's for, by its line, is open. The adapter says
+//! which request it answers by the line it came on ([`super::Rpc::answer`]): an
+//! answer whose request another took the number of since never goes. Every answer
+//! also names that line's digest, so a holder that has another request open under
+//! the number refuses it.
 //!
 //! Claude Code's connection is carried the same way ([`Dialect::Claude`]). Its
 //! holder never tells a request again, so on the new connection the conversation
@@ -43,6 +45,8 @@ use tokio::{
 const WITHIN: Duration = Duration::from_secs(5);
 /// Writes kept track of. Past it nothing is certain until the agent's next answer.
 const TRACKED: usize = 1000;
+/// How long the socket stays after the last write when that included a signal.
+const LINGER: Duration = Duration::from_secs(1);
 
 /// Which agent protocol the lines are in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -141,7 +145,11 @@ impl Link {
             while let Ok(frame) = output.next().await {
                 // (Counted only once there's room for it: what isn't passed on comes again.)
                 let Ok(room) = frames.reserve().await else {
+                    // Nothing reads the agent any more. What's still written (a stop, say) goes
+                    // before the socket does, once writing ends too: its output is read on,
+                    // unheard, meanwhile.
                     lock(sent).over = true;
+                    while output.next().await.is_ok() {}
                     return;
                 };
                 let pass = match &frame {
@@ -159,7 +167,8 @@ impl Link {
                             }
                             pass
                         };
-                        if !pass {
+                        // (An answer it held back, or one the agent's list shows lost, may go now.)
+                        if !lock(sent).waiting.is_empty() {
                             more.notify_one();
                         }
                         pass
@@ -187,8 +196,18 @@ impl Link {
                             // Let go of: the agent is the next resident's. (Everything written
                             // went first.) Once nothing reads what it says either, the socket goes.
                             None => {
-                                lock(sent).over = true;
+                                let signalled = {
+                                    let mut sent = lock(sent);
+                                    sent.over = true;
+                                    sent.signal.is_some()
+                                };
                                 frames.closed().await;
+                                // A holder writing to a socket that's gone lets go of it, maybe
+                                // before reading a signal still in it: the socket stays a moment,
+                                // unless the holder closes it first.
+                                if signalled {
+                                    tokio::time::sleep(LINGER).await;
+                                }
                                 return;
                             }
                         },
@@ -307,7 +326,7 @@ impl Writer {
 
 async fn send(input: &mut ControllerInput, source: &Source, write: Write) -> io::Result<()> {
     match write {
-        Write::Line(line) => match source {
+        Write::Line(line) | Write::Answer(line, _) => match source {
             Source::Answer {
                 digest: Some(digest),
                 ..
@@ -545,10 +564,23 @@ impl Sent {
     /// Takes in a write of the adapter's. An answer is tied to the request it's for, and after a
     /// lost connection kept until the holder says that one is still open.
     fn queue(&mut self, write: Write) {
+        let (write, asked) = match write {
+            Write::Answer(line, asked) => (Write::Line(line), Some(asked)),
+            write => (write, None),
+        };
         if let Write::Line(line) = &write
             && let Kind::Answer(id, _) = self.dialect.kind(line)
         {
             let id = id.to_string();
+            // Its request is over: answered, or withdrawn and its number another's since. (An
+            // answer that doesn't say which it's for is taken as the last's.)
+            if asked.is_some_and(|asked| {
+                self.unanswered
+                    .get(&id)
+                    .is_none_or(|ask| ask.sequence != asked)
+            }) {
+                return;
+            }
             match self.unanswered.remove(&id) {
                 Some(Ask {
                     sequence,
@@ -588,7 +620,7 @@ impl Sent {
         let at = self.count;
         self.moved |= source != Source::Again;
         match write {
-            Write::Line(line) => match self.dialect.kind(&line) {
+            Write::Line(line) | Write::Answer(line, _) => match self.dialect.kind(&line) {
                 Kind::Answer(id, _) => {
                     if let Source::Answer { asked, digest } = source {
                         self.replies.push(Reply {

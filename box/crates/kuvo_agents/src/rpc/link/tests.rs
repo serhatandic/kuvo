@@ -4,9 +4,10 @@ use crate::{
         Replay,
         stand_in::{StandIn, Wire},
     },
-    rpc::{Failure, Incoming, Options, Rpc},
+    rpc::{Asked, Failure, Incoming, Options, Rpc},
 };
 use serde_json::json;
+use std::sync::Arc;
 
 /// An RPC connection to the stand-in over the wire's first connection.
 async fn connect() -> (Wire, StandIn, Rpc, mpsc::Receiver<Incoming>) {
@@ -263,6 +264,80 @@ async fn an_answer_given_while_the_connection_is_gone_arrives_once_if_still_aske
     // It wasn't asked again.
     assert_eq!(said(next(&mut incoming).await), json!("after"));
     assert!(incoming.try_recv().is_err());
+}
+
+/// The request the adapter is told of next, about `what`.
+async fn told(incoming: &mut mpsc::Receiver<Incoming>, what: &str) -> Asked {
+    match next(incoming).await {
+        Incoming::Request {
+            id,
+            params,
+            sequence,
+            ..
+        } if id == 17 && params == what => Asked { id, sequence },
+        other => panic!("expected to be asked about {what}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_answer_for_a_withdrawn_request_never_reaches_one_that_took_its_number() {
+    let (_wire, mut agent, rpc, mut incoming) = connect().await;
+    ask(&agent, "first").await;
+    let first = told(&mut incoming, "first").await;
+    agent
+        .say(r#"{"method":"serverRequest/resolved","params":{"requestId":17}}"#)
+        .await;
+    ask(&agent, "second").await;
+    assert_eq!(said(next(&mut incoming).await), json!({ "requestId": 17 }));
+    let second = told(&mut incoming, "second").await;
+
+    // The person's answer to the first was on its way as the agent withdrew it.
+    rpc.answer(first, Ok(json!("run the first"))).await;
+    rpc.answer(second, Ok(json!("not the second"))).await;
+    let heard = agent.hear().await;
+    assert_eq!(heard, json!({ "id": 17, "result": "not the second" }));
+    hears_a_new_request(&rpc, &mut agent).await;
+    assert!(agent.heard.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn what_is_written_last_reaches_the_holder_though_nothing_reads_the_agent_any_more() {
+    let (wire, agent) = Wire::start().await;
+    let agent = Arc::new(agent);
+    let controller = wire
+        .holders
+        .adopt(&agent.record(), Replay::Idle)
+        .await
+        .unwrap();
+    let process = AgentProcess::capture(&controller.welcome);
+    let (frames, output) = mpsc::channel(1);
+    let (writes, written) = mpsc::channel(8);
+    start(controller, process, frames, written, Dialect::Claude);
+    let mut input = Writer::new(writes);
+    // The agent keeps printing, and what read it stops, as a stop that outwaited it does.
+    let printing = tokio::spawn({
+        let agent = agent.clone();
+        async move {
+            let mut n = 0;
+            loop {
+                agent.say(&json!({ "n": n }).to_string()).await;
+                n += 1;
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+    });
+    until("its output backs up", || agent.journaled(r#""n":5"#)).await;
+    drop(output);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let _ = input.signal("SIGKILL").await;
+    let _ = input.bye().await;
+    drop(input);
+    until("the stop reached the holder", || {
+        agent.reported("controller signalled child") == 1
+    })
+    .await;
+    printing.abort();
 }
 
 #[tokio::test]

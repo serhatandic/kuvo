@@ -84,12 +84,14 @@ impl Claude {
         self.0.say(&message.to_string()).await;
     }
 
-    /// Hears `initialize` and answers it, listing `asking` as what it's still asking.
+    /// Hears `initialize` and answers it as it does in a turn, listing `asking` as what it's still
+    /// asking.
     async fn initialized(&mut self, asking: &[Value]) {
         let heard = self.hear().await;
         assert_eq!(heard["request"]["subtype"], "initialize", "heard {heard}");
         self.say(json!({"type":"control_response","response":{
-            "subtype":"success", "request_id":heard["request_id"], "response":{},
+            "subtype":"success", "request_id":heard["request_id"],
+            "response":{"session_state":"running"},
             "pending_permission_requests":asking,
         }}))
         .await;
@@ -229,6 +231,58 @@ async fn a_claude_turn_goes_on_when_only_its_connection_drops_and_finishes_once(
         "{finished:?}"
     );
     assert_eq!(claude.unread(), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn taken_up_again_mid_turn_it_leaves_your_turn_and_what_ended_meanwhile_alone() {
+    let shown = Arc::new(Shown::default());
+    let (wire, mut claude, _turn, _scratch) = turn_under_way(shown.clone()).await;
+    // A command it runs in the background ends while your turn goes on: its end waits for after it.
+    claude
+        .say(
+            json!({"type":"assistant", "message":{"id":"background", "role":"assistant",
+            "content":[{"type":"tool_use", "id":"background-call", "name":"Bash",
+                "input":{"command":"make", "run_in_background":true}}]}}),
+        )
+        .await;
+    claude
+        .say(
+            json!({"type":"system", "subtype":"task_started", "task_id":"background-task",
+            "task_type":"local_bash", "tool_use_id":"background-call", "description":"make",
+            "is_backgrounded":true}),
+        )
+        .await;
+    claude
+        .say(json!({"type":"system", "subtype":"task_notification",
+            "task_id":"background-task", "tool_use_id":"background-call", "status":"completed",
+            "summary":"make finished"}))
+        .await;
+    claude.speaks(&shown).await;
+    wire.cut(0);
+
+    // Taken up again: Claude Code says what it's asking (nothing), and that it's at work.
+    claude.initialized(&[]).await;
+    claude.speaks(&shown).await;
+    claude.say(result()).await;
+    until("the turn's end", || {
+        !shown.finished.lock().unwrap().is_empty()
+    })
+    .await;
+    let finished = shown.finished.lock().unwrap().clone();
+    assert!(
+        matches!(finished.as_slice(), [Outcome::Succeeded]),
+        "{finished:?}"
+    );
+    let interrupts: Vec<_> = claude
+        .unread()
+        .into_iter()
+        .filter(|heard| heard["request"]["subtype"] == "interrupt")
+        .collect();
+    assert_eq!(
+        interrupts,
+        Vec::<Value>::new(),
+        "your turn was never stopped"
+    );
 }
 
 #[tokio::test]

@@ -127,6 +127,14 @@ pub enum Incoming {
     Exited { code: i32, signal: Option<String> },
 }
 
+/// The agent's request as the adapter was told of it ([`Incoming::Request`]'s `id` and
+/// `sequence`), to answer with [`Rpc::answer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub id: Value,
+    pub sequence: u64,
+}
+
 /// How the connection starts.
 pub struct Options {
     pub framing: Framing,
@@ -154,6 +162,8 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Write {
     Line(String),
+    /// An answer to the agent's request that came on line `.1`.
+    Answer(String, u64),
     Ack(u64),
     Note(Metadata),
     Prepare(u64),
@@ -185,6 +195,8 @@ enum Command {
     Respond {
         id: Value,
         answer: Result<Value, RpcError>,
+        /// The line its request came on, if known.
+        asked: Option<u64>,
     },
     Stop,
     Note(Metadata),
@@ -216,7 +228,13 @@ impl Rpc {
         let cursor = controller.cursor;
         let (frames, read) = mpsc::channel(64);
         let (writes, written) = mpsc::channel::<Write>(64);
-        link::start(controller, agent.clone(), frames, written, link::Dialect::JsonRpc);
+        link::start(
+            controller,
+            agent.clone(),
+            frames,
+            written,
+            link::Dialect::JsonRpc,
+        );
         let (mut rpc, incoming) = Self::over_frames(read, writes, options, early, cursor);
         rpc.agent = agent;
         (rpc, incoming)
@@ -327,7 +345,27 @@ impl Rpc {
 
     /// Answer the agent's request `id`.
     pub async fn respond(&self, id: Value, answer: Result<Value, RpcError>) {
-        let _ = self.commands.send(Command::Respond { id, answer }).await;
+        let _ = self
+            .commands
+            .send(Command::Respond {
+                id,
+                answer,
+                asked: None,
+            })
+            .await;
+    }
+
+    /// Answer the very request the adapter was told of: never another one the agent gave its
+    /// number to since, as it may after withdrawing this one.
+    pub async fn answer(&self, asked: Asked, answer: Result<Value, RpcError>) {
+        let _ = self
+            .commands
+            .send(Command::Respond {
+                id: asked.id,
+                answer,
+                asked: Some(asked.sequence),
+            })
+            .await;
     }
 
     /// Stop the agent: its holder ends it and its process group.
@@ -655,7 +693,7 @@ impl Connection {
                 }
                 self.write(message).await;
             }
-            Command::Respond { id, answer } => {
+            Command::Respond { id, answer, asked } => {
                 let mut message = Map::new();
                 message.insert("id".into(), id);
                 match answer {
@@ -669,7 +707,7 @@ impl Connection {
                         );
                     }
                 }
-                self.write(message).await;
+                self.write_as(message, asked).await;
             }
             Command::Stop => {
                 if !self.closed {
@@ -699,6 +737,11 @@ impl Connection {
     }
 
     async fn write(&mut self, message: Map<String, Value>) {
+        self.write_as(message, None).await;
+    }
+
+    /// `message`, answering the request that came on line `asked` if it does.
+    async fn write_as(&mut self, message: Map<String, Value>, asked: Option<u64>) {
         if self.closed {
             return;
         }
@@ -712,7 +755,11 @@ impl Connection {
             }
         };
         let line = Value::Object(message).to_string();
-        if self.writes.send(Write::Line(line)).await.is_err() {
+        let write = match asked {
+            Some(asked) => Write::Answer(line, asked),
+            None => Write::Line(line),
+        };
+        if self.writes.send(write).await.is_err() {
             self.close(Some(-1));
             let _ = self.incoming.send(Incoming::Exited {
                 code: -1, signal: Some("lost".into()),

@@ -81,6 +81,9 @@ struct Pipe {
     replay_through: Option<u64>,
     replay_cursor: u64,
     reconnect: Option<String>,
+    /// That `initialize` only asks again what Claude Code asked while the socket was down: the
+    /// conversation saw everything else as it happened.
+    relisting: bool,
     can_reconnect: bool,
     needs_initialize: bool,
     exited: bool,
@@ -130,6 +133,7 @@ impl Pipe {
             replay_through: replay.then_some(controller.welcome.seq),
             replay_cursor: controller.cursor,
             reconnect: None,
+            relisting: false,
             can_reconnect: controller.welcome.meta.get("claudeReconnect")
                 == Some(&Value::Bool(true)),
             needs_initialize: false,
@@ -243,6 +247,8 @@ impl Pipe {
             ));
         }
         if let Some(initialize) = self.initialize.clone() {
+            // (One sent to take the conversation over and still unanswered does all it did.)
+            self.relisting |= self.reconnect.is_none();
             self.reconnect = Some(self.send(initialize).await?);
         }
         self.reattached = false;
@@ -2969,6 +2975,7 @@ impl Actor {
     async fn reconnected(&mut self, body: wire::ReplyBody) -> io::Result<()> {
         let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
         pipe.reconnect.take();
+        let relisting = std::mem::take(&mut pipe.relisting);
         let wire::ReplyBody::Success {
             pending_permission_requests: Some(asks),
             response,
@@ -2983,10 +2990,14 @@ impl Actor {
         };
         pipe.can_reconnect = true;
         pipe.needs_initialize = false;
-        if matches!(
-            response["session_state"].as_str(),
-            Some("running" | "requires_action")
-        ) {
+        // Only after a takeover is what it's doing news: a turn already under way, its own or
+        // yours, goes on as it was.
+        if !relisting
+            && matches!(
+                response["session_state"].as_str(),
+                Some("running" | "requires_action")
+            )
+        {
             let sequence = pipe.sequence;
             self.native_activity(&[]);
             if self.own.is_none() && !self.pending_completions.is_empty() {
