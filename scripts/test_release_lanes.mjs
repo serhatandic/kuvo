@@ -204,3 +204,16 @@ test("a retry refuses an unsigned copy of the scheduled manifest", t => {
   assert.notEqual(result.status, 0);
   assert.ok(!fs.existsSync(path.join(site, "download/beta/boxes.json")));
 });
+
+test("the publication plan refuses a list cut short at a line boundary", t => {
+  const dir = folder(t), file = path.join(dir, "files.txt");
+  const names = ["appcast.xml", "install.sh"];
+  for (const name of [...names, "boxes.json"]) fs.writeFileSync(path.join(dir, name), name);
+  const planFor = entries => {
+    fs.writeFileSync(file, entries.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
+    return lanes(["plan", "0.8.0-beta.100", file]);
+  };
+  assert.equal(planFor(names).status, 0);
+  assert.notEqual(planFor(names.slice(0, 1)).status, 0);
+  assert.notEqual(planFor([names[0], names[0]]).status, 0);
+});

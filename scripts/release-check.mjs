@@ -20,7 +20,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
+import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
@@ -521,8 +521,7 @@ function listed(folder) {
   staged(folder);
   // (And the list it was staged with is the files that are there.)
   const dir = path.join(folder, "release");
-  for (const line of fs.readFileSync(path.join(dir, "files.txt"), "utf8").split("\n").filter(Boolean)) {
-    const [sum, size, name] = line.trim().split(/\s+/);
+  for (const [sum, size, name] of readListing(path.join(dir, "files.txt"))) {
     const data = fs.readFileSync(path.join(dir, name));
     if (sha256(data) !== sum || data.length !== Number(size)) fault(`${name} changed since it was staged.`);
   }

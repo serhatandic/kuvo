@@ -105,6 +105,19 @@ export function gatewayPins(file = process.env.RELEASE_GATEWAY || path.join(root
   return pins.files;
 }
 
+/** The list must account for the whole staged directory before a plan uses its names.
+ * boxes.json gets a publication time and signature separately. */
+export function readListing(file) {
+  const rows = fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => line.trim().split(/\s+/));
+  const expected = new Set(fs.readdirSync(path.dirname(file))
+    .filter(name => !name.startsWith(".") && name !== "files.txt" && name !== "boxes.json"));
+  for (const row of rows) {
+    if (row.length !== 3 || !expected.delete(row[2])) throw new Error(`Unexpected or repeated file in files.txt: ${row.join(" ")}`);
+  }
+  if (expected.size) throw new Error(`Missing from files.txt: ${[...expected].join(", ")}`);
+  return rows;
+}
+
 const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
 
 /**
@@ -158,7 +171,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
         files: { "appcast.xml": pin(rest[0]), "boxes.json": pin(rest[1]) } }, null, 2));
     }
     else if (what === "plan" && rest.length === 2) {
-      const names = fs.readFileSync(rest[1], "utf8").split("\n").filter(Boolean).map(line => line.trim().split(/\s+/)[2]);
+      const names = readListing(rest[1]).map(row => row[2]);
       console.log(JSON.stringify(plan(rest[0], names)));
     } else if (what === "pinned" && rest.length === 2) {
       process.exit(isPinned(fs.readFileSync(rest[0]), rest[1], gatewayPins()) ? 0 : 1);
