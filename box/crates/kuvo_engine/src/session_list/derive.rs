@@ -147,6 +147,8 @@ struct Decor {
     subagents: Option<Vec<String>>,
     helper_note: Option<String>,
     asked: Option<u64>,
+    unread_ask: bool,
+    quiet_child: bool,
     child_ask: bool,
     own_ask: bool,
     ask_for_bot: bool,
@@ -170,8 +172,14 @@ impl Decor {
                 messages["note"] = json!(note);
             }
         }
+        if self.quiet_child {
+            facts.extra.remove("unread");
+        }
         if let Some(at) = self.asked {
             facts.extra.insert("asked".into(), json!(at));
+            if self.unread_ask {
+                facts.extra.insert("unread".into(), json!(at));
+            }
         }
         if self.child_ask {
             facts.extra.insert("childAsk".into(), json!(true));
@@ -605,7 +613,8 @@ fn decorate(
     // The conversation a subagent at work is under is at work too (#5751): by the same rule, never
     // for a command one of them left running (#5633).
     for (id, at) in &at_work {
-        if !*at {
+        let unread = base.get(*id).is_some_and(|row| row.facts.extra.contains_key("unread"));
+        if !*at && !unread {
             continue;
         }
         let mut current = *id;
@@ -613,7 +622,13 @@ fn decorate(
             let Some(up) = parent(current) else { break };
             let Some(row) = base.get(up) else { break };
             if row.facts.kind != Kind::Subagent {
-                decor.entry(up.to_owned()).or_default().at_work = Some(true);
+                if *at {
+                    decor.entry(up.to_owned()).or_default().at_work = Some(true);
+                }
+                // Hidden subagents would otherwise put their dot on the delegated root.
+                if unread && super::unfollowed(&row.row.session, row.facts.kind) {
+                    decor.entry((*id).to_owned()).or_default().quiet_child = true;
+                }
                 break;
             }
             current = up;
@@ -731,14 +746,15 @@ fn decorate(
     }
     let mut needs = Vec::new();
     for (session, ask) in &asked {
-        if !base.contains_key(session) {
-            continue;
-        }
+        let Some(row) = base.get(session) else { continue };
         let entry = decor.entry(session.clone()).or_default();
         if external.contains(session.as_str()) {
             entry.ask_for_bot = false;
         }
         entry.asked = Some(ask.at);
+        entry.unread_ask = !entry.ask_for_bot
+            && super::unfollowed(&row.row.session, row.facts.kind)
+            && ask.at > row.row.session.time.viewed.unwrap_or_default();
         entry.child_ask = !direct.contains_key(session.as_str());
         needs.push((session.clone(), ask.at, json!(ask.asks)));
     }

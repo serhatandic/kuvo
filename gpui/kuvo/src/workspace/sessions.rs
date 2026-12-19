@@ -95,13 +95,18 @@ impl Workspace {
         if self.area != Area::Sessions {
             return;
         }
-        let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };
+        // Tell the owner about the opening even before a first reply. A list update
+        // clearing a reply we just read doesn't need another request.
+        let Some(facts) = self.listing.facts(session) else { return };
+        let unread = facts.unread;
         let computer = self.listing.computer_of(session).map(|on| on.id.clone());
-        let told = (computer, session.clone(), unread);
-        if self.read_told.as_ref() == Some(&told) {
+        if self.read_told.as_ref().is_some_and(|(on, id, last)| {
+            on == &computer && id == session && (unread.is_none() || unread == *last)
+        }) {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
+        let told = (computer, session.clone(), unread);
         self.read_told = Some(told.clone());
         let id = told.1.clone();
         let read = move || client.read_session(&id);
