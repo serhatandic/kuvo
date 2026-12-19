@@ -597,11 +597,17 @@ impl QueueView {
             if !self.narrowing().is_empty() {
                 self.search(cx);
             }
-            // COMPAT(2027-03-11): a box from before `wordsChangeAt` words ages anew on the list alone:
-            // the item shown is read again with them. (A newer one's is read at its own moment,
-            // `keep_ages`.)
-            if self.whole().is_some_and(|whole| whole.words_change_at.is_none() && self.queue().and_then(|list| list.items.iter().find(|each| each.id == whole.item.id)).is_some_and(|listed| listed.updated.at == whole.item.updated.at && listed.updated.at_words != whole.item.updated.at_words)) {
-                self.read_ages(cx);
+            if let Some(whole) = self.whole()
+                && let Some(listed) = self.queue().and_then(|list| list.items.iter().find(|each| each.id == whole.item.id))
+            {
+                // The list can announce another writer's change before the next page read.
+                // An editor already in use keeps the version its words were written over.
+                if listed.updated.at > whole.item.updated.at && !self.being_written() {
+                    self.read(cx);
+                } else if whole.words_change_at.is_none() && listed.updated.at == whole.item.updated.at && listed.updated.at_words != whole.item.updated.at_words {
+                    // COMPAT(2027-03-11): older computers word ages anew on the list alone.
+                    self.read_ages(cx);
+                }
             }
             self.rebuild(cx);
         }
@@ -808,7 +814,12 @@ impl QueueView {
                         this.read_whole(&value, cx);
                         Reading::Ready(value)
                     }
-                    (Err(_), Reading::Ready(value)) if !value.partial => Reading::Ready(value.clone()),
+                    (Err(error), Reading::Ready(value)) => {
+                        if !matches!(this.page.file_refresh, item_page::FileRefresh::Current) {
+                            this.page.file_refresh = item_page::FileRefresh::Failed(said(&error));
+                        }
+                        Reading::Ready(value.clone())
+                    }
                     (Err(kuvo_box::Error::NeedsUpdating { .. }), _) => {
                         this.scope = Scope::All;
                         this.shown = Shown::List(Scope::All);
@@ -866,6 +877,9 @@ impl QueueView {
     /// read again); one whose computer answers but whose read didn't bring the rest is read again
     /// in a moment.
     fn read_whole(&mut self, whole: &Whole, cx: &mut Context<Self>) {
+        if !whole.partial && !whole.told {
+            self.page.file_refresh = item_page::FileRefresh::Current;
+        }
         let mut moved = false;
         for said in [&mut self.said, &mut self.found] {
             if let Reading::Ready(said) = said {
@@ -1262,16 +1276,27 @@ impl QueueView {
                     let waiting = self.waiting.entry(item).or_default();
                     merge(waiting, &change);
                 } else {
-                    // A guarded change can advance drafts over its own write without
-                    // concealing an intervening edit from another computer.
-                    if let Some(whole) = self.whole().filter(|whole| whole.item.id == item)
-                        && self.editing_words()
-                    {
-                        change.if_updated = Some(whole.item.updated.at);
-                    }
+                    let draft_base = self.whole()
+                        .filter(|whole| whole.item.id == item && self.editing_words())
+                        .filter(|_| change.if_updated.is_none() && change.title.is_none() && change.body.is_none())
+                        .map(|whole| whole.item.updated.at);
                     self.flying.insert(item.clone(), (*change).clone());
                     let asked = item.clone();
-                    self.change(&item, move |client| client.change_work_item(&asked, &change), cx);
+                    self.change_with_base(&item, move |client| {
+                        // A property is independent of the draft. Try to prove we can
+                        // advance the draft over this write. A version conflict means
+                        // the property can still go, but the draft keeps its old base.
+                        if let Some(base) = draft_base {
+                            change.if_updated = Some(base);
+                            match client.change_work_item(&asked, &change) {
+                                Err(kuvo_box::Error::Refused(why)) if why.reason.as_deref() == Some("changed-meanwhile") => {
+                                    change.if_updated = None;
+                                }
+                                answer => return answer.map(|item| (item, Some(base))),
+                            }
+                        }
+                        client.change_work_item(&asked, &change).map(|item| (item, None))
+                    }, cx);
                 }
             }
             // (Neither while a change to it is on its way: `change` takes one at a time.)
@@ -1366,20 +1391,22 @@ impl QueueView {
     /// A change to one item: busy while it goes, then the box's answer drawn, or its refusal over
     /// the page. One at a time for an item.
     fn change(&mut self, item: &str, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<Item> + Send + 'static, cx: &mut Context<Self>) {
-        if self.busy.contains(item) {
-            return;
-        }
-        self.problem = None;
-        self.busy.insert(item.to_owned());
+        self.change_with_base(item, move |client| work(client).map(|item| (item, None)), cx);
+    }
+
+    /// The optional version is the base the computer confirmed for this write.
+    fn change_with_base(&mut self, item: &str, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<(Item, Option<f64>)> + Send + 'static, cx: &mut Context<Self>) {
+        if !self.busy.insert(item.to_owned()) { return; }
+        self.problem = self.page_words().and_then(item_page::ItemWords::failed);
         let id = item.to_owned();
         self.run(
             format!("change-{item}"),
             work,
             move |this, answer, cx| {
                 this.busy.remove(&id);
-                let base = this.flying.remove(&id).and_then(|change| change.if_updated);
+                this.flying.remove(&id);
                 match answer {
-                    Ok(now) => {
+                    Ok((now, base)) => {
                         this.advance_drafts(&id, base, now.updated.at, cx);
                         this.took(now, cx);
                     }

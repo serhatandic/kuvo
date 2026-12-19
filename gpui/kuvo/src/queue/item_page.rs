@@ -54,6 +54,8 @@ pub(super) struct Page {
     pub filled: Option<String>,
     /// Which of its fields has the keyboard.
     pub writing: Option<Spot>,
+    /// A file save returns the item without the new description's permanent links.
+    pub file_refresh: FileRefresh,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
     /// Comments being sent, by their box ("comment", or a reply's key).
@@ -67,6 +69,14 @@ pub(super) struct Page {
     /// change is on its way.
     pub note_editing: Option<(String, Entity<Composer>)>,
     pub note_saving: bool,
+}
+
+#[derive(Default)]
+pub(super) enum FileRefresh {
+    #[default]
+    Current,
+    Reading,
+    Failed(String),
 }
 
 /// A field written in place.
@@ -236,7 +246,7 @@ impl ItemWords {
     }
 
     /// Why its words couldn't be saved, where one couldn't.
-    fn failed(&self) -> Option<String> {
+    pub(super) fn failed(&self) -> Option<String> {
         self.spots.iter().find_map(|spot| match &spot.held {
             Some(Held::Failed(why)) => Some(why.clone()),
             _ => None,
@@ -389,7 +399,7 @@ impl QueueView {
         }
         let title = self.item(&id).map(|item| item.title.clone());
         let whole = self.whole().map(|whole| (whole.body.clone(), whole.item.can.attach, writable(whole)));
-        let partial = self.whole().is_some_and(|whole| whole.partial);
+        let partial = self.whole().is_some_and(|whole| whole.partial) || !matches!(self.page.file_refresh, FileRefresh::Current);
         let writable = whole.as_ref().map(|(.., writable)| *writable);
         let writing = self.page.writing;
         let Some(words) = self.pages.get_mut(&id) else { return };
@@ -519,7 +529,7 @@ impl QueueView {
     /// Begins writing the description in place, as a press on it does.
     pub fn write_body(&mut self, cx: &mut Context<Self>) {
         self.fill_page(cx);
-        if !self.whole().is_some_and(|whole| writable(whole) && !whole.partial) { return; }
+        if !self.whole().is_some_and(|whole| writable(whole) && !whole.partial) || !matches!(self.page.file_refresh, FileRefresh::Current) { return; }
         let Some(words) = self.whole().map(|whole| whole.item.id.clone()).and_then(|id| self.pages.get_mut(&id)) else { return };
         if words.saving(Spot::Body) { return; }
         words.editing_body = true;
@@ -620,9 +630,8 @@ impl QueueView {
         self.busy.remove(&id);
         if let Ok(item) = &answer {
             self.advance_drafts(&id, base, item.updated.at, cx);
-        } else {
-            self.waiting.remove(&id);
         }
+        // A refused text edit leaves the person's property picks independent of it.
         let shown = self.shown == Shown::Item(id.clone());
         let writing = shown && self.page.writing == Some(spot);
         let Some(words) = self.pages.get_mut(&id) else {
@@ -665,7 +674,7 @@ impl QueueView {
                     if let Some(body) = saved {
                         shown.body = body;
                     } else {
-                        shown.partial = true;
+                        self.page.file_refresh = FileRefresh::Reading;
                     }
                 }
                 let at = item.updated.at;
@@ -1128,7 +1137,10 @@ impl QueueView {
 /// Why something can't be done to it, in one line each, in the box's words: it's deleted, on its
     /// way elsewhere, or anything else the box says (its computer isn't answering).
     pub fn page_lines(&self, item: &Item) -> Vec<(&'static str, IconName, String)> {
-        let why = item.can.why.clone().filter(|why| !why.trim().is_empty());
+        let why = item.can.why.clone().filter(|why| !why.trim().is_empty()).or_else(|| match &self.page.file_refresh {
+            FileRefresh::Failed(why) => Some(why.clone()),
+            _ => None,
+        });
         if let Some(removed) = &item.removed {
             let why = why.unwrap_or_else(|| "It’s kept a while, to bring back.".into());
             return vec![("item-deleted", IconName::Trash, match &removed.at_words { Some(when) => format!("Deleted {when}. {why}"), None => format!("Deleted. {why}") })];
@@ -1173,7 +1185,7 @@ impl QueueView {
         let whole = self.whole().cloned();
         let loading = match &whole {
             None => !matches!(self.whole, Reading::Failed(_)),
-            Some(whole) => whole.partial,
+            Some(whole) => whole.partial || matches!(self.page.file_refresh, FileRefresh::Reading),
         };
         if loading {
             return div().debug_selector(|| "item-body-loading".into()).min_h(px(72.)).child(LoadingLabel::new("item-body-loading-label", "Loading…").compact()).into_any_element();
@@ -1188,7 +1200,7 @@ impl QueueView {
         }
         let Some((composer, editing_body, meanwhile, saving)) = self.pages.get(&item.id).map(|words| (words.composer.clone(), words.editing_body, words.meanwhile(Spot::Body), words.saving(Spot::Body))) else { return div().into_any_element() };
         // (Its own save on its way: it waits, shown as saved. The title's doesn't hold it up.)
-        let can_edit = whole.item.can.edit && self.return_to_draft.is_none() && !saving;
+        let can_edit = whole.item.can.edit && self.return_to_draft.is_none() && !saving && matches!(self.page.file_refresh, FileRefresh::Current);
         let editing = editing_body && can_edit;
         let block = if editing {
             let extras = self.decorate_editor(false, false, true, cx);
@@ -1200,6 +1212,9 @@ impl QueueView {
                     Button::new("item-body-attach", "Attach").icon(IconName::Paperclip).ghost().size(ButtonSize::Small)
                         .on_click(move |_, _, cx| pick.update(cx, |composer, cx| composer.pick_files(cx))))))
                 .into_any_element()
+        } else if whole.body.trim().is_empty() && matches!(self.page.file_refresh, FileRefresh::Failed(_)) {
+            // The title's retry line says why the new description isn't available.
+            div().into_any_element()
         } else if whole.body.trim().is_empty() {
             div().id("item-no-body").debug_selector(|| "item-no-body".into()).min_h(px(28.)).text_ui(TypeSize::Body).text_color(c.text_faint)
                 .when(can_edit, |d| d.cursor_text().on_click(cx.listener(|this, _, _, cx| this.write_body(cx))))
