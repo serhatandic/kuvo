@@ -11,7 +11,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
 import type { ProviderAlarm, ProviderPauseKind } from "./providers.ts";
-import { raiseAlert } from "./spikes.ts";
+import { clearAlert, raiseAlert } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
 export type PauseKind = "admin" | "disputes";
@@ -160,16 +160,19 @@ export function listProviderPauses(deps: Deps, limit = 50): ProviderPauseView[] 
  * ends it). A key that may not make a call the service uses alerts the admin and pauses nothing.
  */
 export async function checkProviderAlarms(deps: Deps): Promise<void> {
+  let scopeOpen = false;
+  let unknown = false;
   for (const provider of deps.providers.all()) {
     let alarms: ProviderAlarm[];
     let asked = true;
     try { alarms = await provider.alarms(); }
-    catch { alarms = [{ kind: "unreachable", reason: "Its limits could not be checked" }]; asked = false; }
-    await alertScope(deps, provider.id, alarms);
+    catch { alarms = [{ kind: "unreachable", reason: "Its limits could not be checked" }]; asked = false; unknown = true; }
+    if (await alertScope(deps, provider.id, alarms)) scopeOpen = true;
     const pausing = alarms.flatMap((alarm) => alarm.kind === "scope" ? [] : [{ ...alarm, kind: alarm.kind }]);
     for (const alarm of pausing) await pauseProvider(deps, provider.id, alarm.kind, alarm.reason, alarm.cause ?? null);
     if (asked) await endPassed(deps, provider.id, new Set(pausing.flatMap((alarm) => alarm.cause ? [alarm.cause] : [])));
   }
+  if (!scopeOpen && !unknown) clearAlert(deps, "provider_scope");
 }
 
 /**
@@ -187,13 +190,14 @@ export async function checkProviderAccess(deps: Deps): Promise<void> {
 }
 
 /** A key without a scope the service uses: the admin hears (at most daily while it lasts). */
-async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[]): Promise<void> {
+async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[]): Promise<boolean> {
   const scope = alarms.filter((alarm) => alarm.kind === "scope");
-  if (!scope.length) return;
+  if (!scope.length) return false;
   const text = [...scope.map((alarm) => `${alarm.reason}.`.replace(/\.\.$/, ".")),
     "Fix it and restart the service. Nothing is paused for it: sales go on."].join("\n\n");
   const summary = scope.find((alarm) => alarm.summary)?.summary ?? `${provider}'s key lacks a scope the service uses`;
   await raiseAlert(deps, "provider_scope", summary, text, DAY);
+  return true;
 }
 
 /** Ends the provider's automatic pauses whose cause its latest check no longer raises. */
