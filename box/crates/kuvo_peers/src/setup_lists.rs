@@ -1221,6 +1221,14 @@ impl Resident {
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
                 )?;
+                let mut missing_archive = false;
+                if let Some(at) = payload.get("archiveAt").and_then(Value::as_i64) {
+                    if let Some(copy) = self.view.archive_copies.get_mut(&key).filter(|copy| copy.at == at) {
+                        Arc::make_mut(copy).seen = now;
+                    } else {
+                        missing_archive = true;
+                    }
+                }
                 if let Some(value) = payload.remove("activity") {
                     activity::take(
                         &self.run,
@@ -1242,7 +1250,10 @@ impl Resident {
                 }
                 let full_directory = payload.get("ask").and_then(Value::as_str) == Some("agentsFull");
                 let ask = full_directory || payload.get("ask").and_then(Value::as_str) == Some("agents");
-                let reply = if agents_at.is_some() && !confirmed {
+                let reply = if missing_archive {
+                    peer.host()
+                        .map(|host| (host, envelope(json!({"at":now,"ask":"archive"}))))
+                } else if agents_at.is_some() && !confirmed {
                     peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"agentsFull"}))))
                 } else if !self.view.transfers
                     && let (Some(movement), Some(host)) = (payload.get("move"), peer.host())
@@ -1258,7 +1269,8 @@ impl Resident {
                     None
                 };
                 return Ok(Received {
-                    refresh: (back || was_quiet || ask).then_some(key),
+                    refresh: (back || was_quiet || ask || payload.get("ask").is_some_and(|ask| ask == "archive"))
+                        .then_some(key),
                     full_directory,
                     bot_names_changed,
                     bell_changed,
@@ -1784,6 +1796,26 @@ mod announced_tests {
         assert_eq!(away.away_since(&encode(&[7; 32])), Some(1_000));
         resident.receive(relay::Event::Unreachable([8; 16]), 2_000).unwrap();
         assert!(Arc::ptr_eq(&away, &resident.view.reach), "the same reach");
+    }
+
+    #[test]
+    fn an_archive_heartbeat_confirms_only_the_copy_we_have() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail {
+            from: [8; 16],
+            key: [7; 32],
+            envelope: envelope(value),
+        };
+        resident
+            .receive(mail(json!({"archiveCopy":{"at":10,"groups":[]}})), 10)
+            .unwrap();
+        let now = 10 + crate::reach::COPY_QUIET_AFTER + 1;
+        let confirmed = resident.receive(mail(json!({"archiveAt":10})), now).unwrap();
+        assert!(confirmed.reply.is_none());
+        assert_eq!(resident.view.archives(now)[0].standing, Standing::Live);
+        let missed = resident.receive(mail(json!({"archiveAt":20})), now + 1).unwrap();
+        assert_eq!(missed.reply.unwrap().1.0["ask"], "archive");
     }
 
     /// An old notice publication is not evidence that an otherwise answering computer is away.

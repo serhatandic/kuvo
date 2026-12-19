@@ -35,7 +35,7 @@ use super::{
     store::{self, Error, Item, QueueLock, Store, limit, owner_id, plain_name},
     told, view,
 };
-use fences::{Compaction, Fence};
+use fences::Fence;
 pub(crate) use fences::fenced_reply;
 use http::{HeaderMap, StatusCode};
 use kuvo_engine::{Engine, LocalSessions};
@@ -908,6 +908,8 @@ impl Writer {
         body: Value,
         local: bool,
     ) -> Result<Value, Refusal> {
+        let role = self.copies.role();
+        let top = body["top"].as_bool() == Some(true);
         let nonce = nonce(headers, &body)?;
         let setup = self.setup.queue_setup();
         let scope = setup.as_ref().map_or("", |setup| setup.id.as_str());
@@ -919,19 +921,11 @@ impl Writer {
             .collect();
         let digest = key(Value::Object(selected));
         let now = kuvo_store::now_ms();
-        let guard = self.lock().await?;
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            let (all, compaction) = writer.changes(now)?;
-            if let Some(receipt) = writer.receipt(&all, &id)? {
-                if receipt["operation"].as_str() == Some(&operation) && receipt["digest"].as_str() == Some(&digest) {
-                    compaction.finish(&writer, now)?;
-                    return Ok(Prepared::Replay(receipt["answer"]["value"].clone()));
-                }
-                return Err(reused());
-            }
-            if all.iter().any(|item| item.id == id) {
-                return Err(reused());
+            let all = writer.before_add()?;
+            if let Some(answer) = writer.created(&all, &id, &operation, &digest)? {
+                return Ok(Prepared::Replay(answer));
             }
             let assignees = Assignees::read(&writer.store);
             let assignee = assignee(&body, &assignees)?;
@@ -949,39 +943,30 @@ impl Writer {
                 let parsed = Item::read(&owner, &item).expect("new queue item");
                 edit::pictures_to_remove(&parsed, images)?;
             }
-            let document = writer.read_owner(&owner, now)?;
-            Ok(Prepared::New { item, document: Box::new(document), assignees, all, operation, digest, staged, compaction: Box::new(compaction), body_changed: body.get("body").is_some() })
+            Ok::<_, Refusal>(Prepared::New { item, owner, assignees, all, operation, digest, staged, body_changed: body.get("body").is_some() })
         }).await.map_err(internal)??;
-        let Prepared::New {
-            mut item,
-            mut document,
-            assignees,
-            all,
-            operation,
-            digest,
-            staged,
-            mut compaction,
-            body_changed,
-        } = prepared
+        let Prepared::New { mut item, owner, assignees, all: before, operation, digest, staged, body_changed } = prepared
         else {
-            let Prepared::Replay(value) = prepared else {
-                unreachable!()
-            };
+            let Prepared::Replay(value) = prepared else { unreachable!() };
             return Ok(value);
         };
-        let assigned = self
-            .numbers
-            .allocate(1, highest(&all), now)
-            .await
-            .map_err(storage_refusal)?;
-        if let Some(number) = assigned.first() {
-            item["number"] = (*number).into();
-            compaction.numbered(&all);
-        }
+        let (guard, number) = self.reserve_for_add(role, &before, now).await?;
         let writer = self.clone();
         let answer = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let owner = document.owner.clone();
+            let (all, mut compaction) = writer.changes(now)?;
+            let id = item["id"].as_str().expect("new item id");
+            if let Some(answer) = writer.created(&all, id, &operation, &digest)? {
+                return Ok(answer);
+            }
+            writer.admit(&owner)?;
+            if !Arc::ptr_eq(&all, &before) {
+                position_new(&all, &owner, &mut item, top)?;
+            }
+            if let Some(number) = number.filter(|n| !all.iter().any(|row| row.number == Some(*n as f64))) {
+                item["number"] = number.into();
+                compaction.numbered(&all);
+            }
             let published =
                 writer
                     .files
@@ -994,9 +979,8 @@ impl Writer {
             item["creationReceipt"] = json!({
                 "operation":operation, "digest":digest, "answer":{"status":200,"value":answer}
             });
-            document.items.push(item);
             published.commit();
-            document.save(&writer.store).map_err(storage_refusal)?;
+            writer.insert_item(&owner, item, now)?;
             compaction.finish(&writer, now)?;
             Ok::<_, Refusal>(answer)
         })
@@ -1006,6 +990,50 @@ impl Writer {
             feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
         });
         Ok(answer)
+    }
+
+    fn created(&self, all: &[Item], id: &str, operation: &str, digest: &str) -> Result<Option<Value>, Refusal> {
+        if let Some(receipt) = self.receipt(all, id)? {
+            if receipt["operation"].as_str() == Some(operation) && receipt["digest"].as_str() == Some(digest) {
+                return Ok(Some(receipt["answer"]["value"].clone()));
+            }
+            return Err(reused());
+        }
+        if all.iter().any(|item| item.id == id) { return Err(reused()); }
+        Ok(None)
+    }
+
+    fn before_add(&self) -> Result<Arc<Vec<Item>>, Refusal> {
+        match self.store.committed_items() {
+            Err(Error::Transition) => {
+                let _guard = lock_queue(&self.store).map_err(storage_refusal)?;
+                self.store.committed_items().map_err(storage_refusal)
+            }
+            read => read.map_err(storage_refusal),
+        }
+    }
+
+    /// The ledger has its own lock and can wait for a lease. Take the queue
+    /// only afterwards, rechecking the authority, receipt, space and order.
+    #[track_caller]
+    fn reserve_for_add(&self, role: Role, before: &[Item], now: i64) -> impl std::future::Future<Output = Result<(QueueLock, Option<u64>), Refusal>> + Send {
+        let lock = self.lock();
+        let high = highest(before);
+        async move {
+            if self.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
+            let number = self.numbers.allocate(1, high, now).await.map_err(storage_refusal)?.first().copied();
+            let guard = lock.await?;
+            if self.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
+            Ok((guard, number))
+        }
+    }
+
+    fn insert_item(&self, owner: &str, row: Value, now: i64) -> Result<(), Refusal> {
+        let row = Item::read(owner, &row).expect("new item").normalized();
+        if storage::save_one(&self.store, owner, &row).map_err(storage_refusal)? { return Ok(()); }
+        let mut document = self.read_owner(owner, now)?;
+        document.items.push(row);
+        document.save(&self.store).map_err(storage_refusal)
     }
 
     fn new_row(
@@ -1032,24 +1060,12 @@ impl Writer {
         if title.is_empty() {
             return Err(bad("Say what it is (title), in a line."));
         }
-        if all
-            .iter()
-            .filter(|item| {
-                item.owner == owner && item.removed.is_none() && !status::closed(&item.status)
-            })
-            .count()
-            >= 2000
-        {
-            return Err(bad(
-                "Your queue has 2000 open items already: mark some done or remove them first.",
-            ));
-        }
         let status = body
             .get("status")
             .map(status_of)
             .transpose()?
             .unwrap_or("todo");
-        let position = place(all, None, status, body["top"].as_bool() == Some(true));
+
         let label_book = labels::shown(&self.store, self.setup.queue_setup().as_ref())
             .map_err(storage_refusal)?;
         let labels = body
@@ -1059,10 +1075,11 @@ impl Writer {
             .unwrap_or_default();
         let stamp = json!({"at":now,"by":who});
         let mut item = json!({
-            "id":id, "owner":owner, "title":title, "body":"", "status":status, "order":position,
+            "id":id, "owner":owner, "title":title, "body":"", "status":status,
             "labels":labels, "notes":[], "files":[], "links":[], "sessions":[],
             "created":stamp, "updated":stamp, "mentionIndex":{"body":[],"notes":[],"targets":[]},
         });
+        position_new(all, owner, &mut item, body["top"].as_bool() == Some(true))?;
         if status::closed(status) {
             item["doneAt"] = now.into();
         }
@@ -1251,10 +1268,20 @@ impl Writer {
         ))
     }
 
+    async fn assignees(&self) -> Result<Assignees, Refusal> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || Assignees::read(&store)).await.map_err(internal)
+    }
+
     #[track_caller]
     fn lock(&self) -> impl std::future::Future<Output = Result<QueueLock, Refusal>> + Send + 'static {
-        let (store, by) = (self.store.clone(), std::panic::Location::caller());
-        async move { blocking(move || lock_queue_by(&store, Duration::from_secs(3), by)).await }
+        let (writer, by) = (self.clone(), std::panic::Location::caller());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                writer.expire_deleted(kuvo_store::now_ms())?;
+                lock_queue_by(&writer.store, Duration::from_secs(3), by).map_err(storage_refusal)
+            }).await.map_err(internal)?
+        }
     }
 
     /// The queue's writer lock for a round, its failure kept as it was: a busy lock is
@@ -1266,11 +1293,13 @@ impl Writer {
 
     /// Every owner's queue, and every item: as kept in memory (`memory`), each file read only
     /// once it changed.
-    fn strict_items(&self, now: i64) -> Result<(Vec<String>, Arc<Vec<Item>>), Refusal> {
+    fn strict_items(&self, now: i64) -> Result<Arc<Vec<Item>>, Refusal> {
         let items = self.store.shared_items().map_err(storage_refusal)?;
         // (Each owner's rows are looked through for an ID in two only where what's kept can't
         // say there's none.)
-        let unique = self.store.own_ids_unique() == Some(true);
+        if self.store.own_ids_unique() == Some(true) {
+            return Ok(items);
+        }
         let mut owners = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut repeated = std::collections::HashSet::new();
@@ -1283,9 +1312,7 @@ impl Writer {
                 .and_then(|name| name.to_str())
                 .filter(|name| owner_id(name))
             {
-                let rows = if unique { Vec::new() } else {
-                    storage::owner_rows(&file, owner).map_err(storage_refusal)?.unwrap_or_default()
-                };
+                let rows = storage::owner_rows(&file, owner).map_err(storage_refusal)?.unwrap_or_default();
                 for row in rows.iter().map(|row| &row.value) {
                     if let Some(id) = row["id"].as_str().filter(|id| store::item_id(id))
                         && row["title"].is_string()
@@ -1324,12 +1351,15 @@ impl Writer {
                 }
             }
         }
-        Ok((owners, items))
+        Ok(items)
     }
 
     fn read_owner(&self, owner: &str, _now: i64) -> Result<Document, Refusal> {
         let path = self.store.root.join("queues").join(format!("{owner}.json"));
-        let before = storage::owner_rows(&path, owner).map_err(storage_refusal)?.unwrap_or_default();
+        let before = match self.store.current_rows(owner) {
+            Some(rows) => rows,
+            None => storage::owner_rows(&path, owner).map_err(storage_refusal)?.unwrap_or_default(),
+        };
         Ok(Document {
             owner: owner.into(),
             path,
@@ -1427,17 +1457,34 @@ enum Removal {
     Restore,
 }
 
+fn position_new(all: &[Item], owner: &str, row: &mut Value, top: bool) -> Result<(), Refusal> {
+    if all
+        .iter()
+        .filter(|item| {
+            item.owner == owner && item.removed.is_none() && !status::closed(&item.status)
+        })
+        .count()
+        >= 2000
+    {
+        return Err(bad(
+            "Your queue has 2000 open items already: mark some done or remove them first.",
+        ));
+    }
+    let status = row["status"].as_str().expect("new item status");
+    row["order"] = json!(place(all, None, status, top));
+    Ok(())
+}
+
 enum Prepared {
     Replay(Value),
     New {
         item: Value,
-        document: Box<Document>,
+        owner: String,
         assignees: Assignees,
         all: Arc<Vec<Item>>,
         operation: String,
         digest: String,
         staged: Staged,
-        compaction: Box<Compaction>,
         body_changed: bool,
     },
 }
@@ -1513,15 +1560,26 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     queue.check_ready()?;
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
-    let lock = QueueLock::take_by(&queue.root, wait, by)
-        .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
+    let started = std::time::Instant::now();
+    let lock = loop {
+        // Only a migration or recovery needs to prepare rows under the lock.
+        let warm = !moved_path(queue).try_exists()?
+            && !crate::queue::copies::files::transition_pending(queue)?
+            && migration::split(&queue.root)?
+            && queue.shared_items().is_ok();
+        let lock = QueueLock::take_by(&queue.root, wait.saturating_sub(started.elapsed()), by)
+            .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
+        if !warm || queue.prepared(false)? { break lock; }
+        drop(lock);
+        if started.elapsed() >= wait { return Err(Error::Busy); }
+    };
     // A newer writer may have changed the model while we waited for the lock.
     // Check again before replaying a transition or converting any files.
     migration::current(&queue.root)?;
     crate::queue::copies::files::recover_transition(queue)?;
     migration::upgrade_storage_locked(&queue.root)?;
     // (Not while the queue's exact bytes are the receipt of its move to the main.)
-    if !moved_path(queue).try_exists()? {
+    if !moved_path(queue).try_exists()? && !queue.headers_complete() {
         storage::set_aside_ownerless(&queue.root.join("queues"))?;
     }
     if let Err(error) = migration::clean_status_backup(&queue.root) {
@@ -1845,6 +1903,37 @@ fn assignee(body: &Value, assignees: &Assignees) -> Result<Option<Value>, Refusa
 #[cfg(test)]
 mod item_storage_scenarios {
     use super::*;
+
+    #[test]
+    fn a_warm_queue_does_not_stat_every_item_under_the_next_writer_lock() {
+        use crate::queue::memory::STAMPS_HELD;
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let path = store.root.join("queues/usr_you.json");
+        let rows: Vec<_> = (0..100).map(|i| json!({
+            "id":format!("wqi_{i:020}"), "number":i+1, "title":format!("Work {i}"),
+            "order":i, "status":"todo", "created":{"at":1,"by":{"user":true}}
+        })).collect();
+        store::write(&path, kuvo_store::format::ObjectFormat::additive("Work Queue owner file"),
+            Fields::from_iter([("owner".into(), "usr_you".into()), ("items".into(), rows.into())])).unwrap();
+        files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":2}"#).unwrap();
+        {
+            let _lock = lock_queue(&store).unwrap();
+            assert_eq!(store.shared_items().unwrap().len(), 100);
+        }
+        STAMPS_HELD.set(0);
+        for title in ["Edited", "Edited again"] {
+            let _lock = lock_queue(&store).unwrap();
+            let before = storage::owner_rows(&path, "usr_you").unwrap().unwrap();
+            let mut items = rows::Rows::kept(&before);
+            items.find_mut(|row| row["id"] == "wqi_00000000000000000000").unwrap()["title"] = title.into();
+            Document { owner: "usr_you".into(), path: path.clone(), items, before }.save(&store).unwrap();
+            let all = store.shared_items().unwrap();
+            assert_eq!(all.len(), 100);
+            assert_eq!(all[0].title, title);
+        }
+        assert!(STAMPS_HELD.get() <= 4, "{} file checks for two edits", STAMPS_HELD.get());
+    }
 
     #[test]
     fn a_large_queue_migrates_after_the_keeper_trial_and_only_the_edited_item_is_written() {

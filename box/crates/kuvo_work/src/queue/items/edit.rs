@@ -62,6 +62,7 @@ impl Writer {
                 .await
                 .map_err(internal)??
             };
+        let people = self.assignees().await?;
         let guard = self.lock().await?;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -77,7 +78,6 @@ impl Writer {
                 .find(&all, &reference)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
-            let people = Assignees::read(&writer.store);
             let answer = if RouteWrite::replay(write.as_ref(), &writer.store, item)? {
                 view::mutation(item, &people)
             } else if let Some(relation) = fields.get("itemRelation") {
@@ -365,7 +365,9 @@ impl Writer {
         let same_status = |other: &&Item| {
             other.id != item.id && other.removed.is_none() && other.status == new_status
         };
-        let old_index = all
+        let ordering = status_changed || to_top || fields.get("before").is_some() || fields.get("after").is_some();
+        let ordered = if ordering { all } else { &[] };
+        let old_index = ordered
             .iter()
             .filter(|other| {
                 other.id != item.id
@@ -374,7 +376,7 @@ impl Writer {
                     && other.order < item.order
             })
             .count();
-        let mut peers: Vec<_> = all
+        let mut peers: Vec<_> = ordered
             .iter()
             .filter(same_status)
             .map(|other| (other, other.order))
@@ -536,15 +538,18 @@ impl Writer {
         if fields.get("removeInlineImages").is_some() {
             answer["inlineImagesApplied"] = true.into();
         }
-        let source = self.document(&mut documents, &item.owner, now)?;
-
-        if destination == item.owner {
+        if destination == item.owner && documents.is_empty() {
+            published.commit();
+            self.replace_item(item, parsed, now)?;
+        } else if destination == item.owner {
+            let source = self.document(&mut documents, &item.owner, now)?;
             *source
                 .items
                 .find_mut(|saved| saved["id"] == item.id)
                 .expect("changed queue item") = row;
             published.commit();
         } else {
+            let source = self.document(&mut documents, &item.owner, now)?;
             source.items.retain(|saved| saved["id"] != item.id);
             let target = self.document(&mut documents, destination, now)?;
             target.items.retain(|saved| saved["id"] != item.id);
@@ -564,6 +569,20 @@ impl Writer {
             eprintln!("Work Queue: could not reclaim removed attachments: {error}");
         }
         Ok(answer)
+    }
+
+    /// A single edit needs neither a copy nor a diff of its owner's other items.
+    pub(super) fn replace_item(&self, item: &Item, updated: Item, now: i64) -> Result<(), Refusal> {
+        let row = updated.normalized();
+        if storage::save_one(&self.store, &item.owner, &row).map_err(storage_refusal)? {
+            return Ok(());
+        }
+        let mut document = self.read_owner(&item.owner, now)?;
+        *document
+            .items
+            .find_mut(|saved| saved["id"] == item.id)
+            .expect("changed queue item") = row;
+        document.save(&self.store).map_err(storage_refusal)
     }
 
     pub(super) fn document<'a>(

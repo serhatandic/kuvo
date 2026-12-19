@@ -1480,6 +1480,77 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
     .expect("the computer started, shared its Library and was measured");
 }
 
+/// Observe a complete copy heartbeat on the relay after the initial handshake.
+#[tokio::test]
+#[ignore = "a real minute on the relay, run by hand"]
+async fn measure_an_idle_minute_of_library_and_archive_copies() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = relay_socket().await;
+    let url = relay_url(&listener);
+    fixture(home.path(), &url, 1, Some(2));
+    let _relay = run_relay(listener);
+    let (_resident, _record) = start(home.path()).await;
+    let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+    let at = system_clock();
+    let announce = json!({"at":at,"agents":{"at":at,"list":[],"features":[
+        "line.setup-lists", "library", "line.merged-library", "data.library-change-copy",
+        "line.merged-archives", "line.archive-revision"
+    ]}});
+    for mail in [announce, json!({"ask":"library-copy"})] {
+        peer.sender
+            .mail(host(1), Envelope(mail.as_object().unwrap().clone()))
+            .await
+            .unwrap();
+    }
+    let (mut library, mut archive) = (None, None);
+    time::timeout(Duration::from_secs(45), async {
+        while library.is_none() || archive.is_none() {
+            if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap() {
+                if let Some(mut copy) = envelope.0.get("libraryCopy").cloned() {
+                    copy.as_object_mut().unwrap().shift_remove("at");
+                    library = Some(encode(&Sha256::digest(serde_json::to_vec(&copy).unwrap())));
+                }
+                if let Some(copy) = envelope.0.get("archiveCopy") {
+                    archive = copy["at"].as_i64();
+                }
+            }
+        }
+    })
+    .await
+    .expect("both initial copies arrived");
+    // Re-establish readiness as after a reconnect, with the Library already saved.
+    let ready = json!({"ask":"library-copy","libraryDigest":library.unwrap()});
+    peer.sender
+        .mail(host(1), Envelope(ready.as_object().unwrap().clone()))
+        .await
+        .unwrap();
+    let deadline = time::Instant::now() + Duration::from_secs(65);
+    let mut confirmed = 0;
+    let mut ready = false;
+    let mut repeated = Vec::new();
+    while let Ok(Some(event)) = time::timeout_at(deadline, peer.events.recv()).await {
+        if let Event::Mail { envelope, .. } = event {
+            ready |= envelope.0.get("libraryReady") == Some(&Value::Bool(true));
+            for key in ["libraryCopy", "archiveCopy"] {
+                if envelope.0.contains_key(key) {
+                    repeated.push(key);
+                }
+            }
+            if let Some(at) = envelope.0.get("archiveAt") {
+                assert_eq!(at.as_i64(), archive);
+                confirmed += 1;
+            }
+        }
+    }
+    eprintln!("65 seconds after initial copies, {confirmed} confirmations, repeated {repeated:?}");
+    assert!(repeated.is_empty());
+    assert!(confirmed > 0);
+    assert!(
+        ready,
+        "a peer that only lost its subscription can publish its next edit"
+    );
+}
+
 /// The other computer reads the handed-over picture from the originating computer's Library,
 /// rather than the worktree that has since been removed.
 #[tokio::test]
@@ -6121,4 +6192,284 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
         have.push(json!([encode(&replica.origin), replica.kind, replica.n, replica.digest()]));
         assert_eq!(exchange(&mut peer, &have).await.len(), 0);
     }).await.unwrap();
+}
+
+/// Costs on the main while another computer's agent starts and stops linked work.
+/// Read the changed file on the member to observe delivery without generating
+/// more queue route traffic inside the measurement.
+#[cfg(all(unix, feature = "agent-runtime-fixture"))]
+#[tokio::test]
+#[ignore = "a measurement: run by hand"]
+async fn measure_a_linked_turn_on_a_large_queue() {
+    time::timeout(Duration::from_secs(480), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path().join("main");
+        let member = scratch.path().join("member");
+        fs::create_dir_all(member.join("run")).unwrap();
+        fs::write(
+            member.join("run/agent-fixture-program"),
+            std::env::current_exe().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let ids = generated_queue(&main, 3_000, 0, 0);
+        let mut queue = read(&main, "run/work-queue/queues/usr_you.json");
+        let mut queues = std::collections::BTreeMap::<String, Vec<Value>>::new();
+        let mut turns = Vec::new();
+        for (i, mut row) in queue["items"].as_array_mut().unwrap().drain(..).enumerate() {
+            let owner = if i % 167 == 0 {
+                "usr_you".to_string()
+            } else {
+                format!("ses_owner{}", i % 167)
+            };
+            row["owner"] = json!(owner);
+            row["body"] = json!("measured ".repeat(330));
+            if (1..=3).contains(&i) {
+                let session = format!("ses_linked{i}");
+                write(
+                    &member,
+                    &format!("agents/sessions/{session}/session.json"),
+                    json!({
+                        "id":session,"title":"Member work","projectID":"fixture","agent":"build",
+                        "location":{"directory":member},"model":{"providerID":"codex-cli","id":"stand-in"},
+                        "time":{"created":1,"updated":1},
+                    }),
+                );
+                row["status"] = "todo".into();
+                row["sessions"] = json!([{"session":session,"since":1,"onIt":true,"computer":encode(&public(2))}]);
+                turns.push((
+                    session,
+                    format!("run/work-queue/copy/queues/{owner}~{}.json", hex_of(ids[i].as_bytes())),
+                ));
+            }
+            queues.entry(owner).or_default().push(row);
+        }
+        for (owner, items) in queues {
+            write(
+                &main,
+                &format!("run/work-queue/queues/{owner}.json"),
+                json!({"owner":owner,"formatVersion":1,"items":items}),
+            );
+        }
+        let (_, _relay, [(main_process, _a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
+        let files = fs::read_dir(main.join("run/work-queue/queues"))
+            .unwrap()
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .collect::<Vec<_>>();
+        eprintln!("{} queue files and {} bytes", files.len(), files.iter().sum::<u64>());
+        time::sleep(Duration::from_secs(3)).await;
+        let from = fs::metadata(&logs[0]).unwrap().len() as usize;
+        let pid = main_process.id().unwrap();
+        let before = cpu_seconds(pid);
+        for (session, file) in &turns {
+            for (action, state) in [("prompt", "in-progress"), ("interrupt", "todo")] {
+                let route = format!("kuvo/agents/api/session/{session}/{action}");
+                let body = (action == "prompt")
+                    .then(|| json!({"id":format!("msg_{session}"),"text":"wait for interrupt"}));
+                let (code, reply) = request(&b, "POST", &route, body, true).await;
+                assert_eq!(code, 200, "{reply}");
+                while read(&member, file)["items"][0]["status"] != state {
+                    time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+        time::sleep(Duration::from_secs(2)).await;
+        let cpu = cpu_seconds(pid) - before;
+        let holds = held_by(&logs[0], from);
+        let changes = (turns.len() * 2) as f64;
+        let held: f64 = holds.iter().map(|(seconds, ..)| seconds).sum();
+        eprintln!(
+            "{changes} changes, main CPU {:.1} ms/change, locked {:.1} ms/change, holds {holds:?}",
+            cpu * 1e3 / changes,
+            held * 1e3 / changes
+        );
+        assert!(holds.iter().any(|(_, _, by)| by.contains("mutate.rs")));
+    })
+    .await
+    .expect("linked changes reached both computers");
+}
+
+/// Only the worker loses its connection. The main must solicit the next page
+/// even if the worker has no further edits to push.
+#[tokio::test]
+async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
+    async fn pulled(peer: &mut Relay) -> Value {
+        loop {
+            if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap()
+                && let Some(mail) = envelope.0.get("seat")
+                && mail["kind"] == "insights"
+                && mail["action"] == "pull"
+            {
+                return mail.clone();
+            }
+        }
+    }
+    async fn send(peer: &Relay, body: Value) {
+        for frame in kuvo_peers::usage_peer_mails(body, system_clock()).unwrap() {
+            peer.sender.mail(host(1), frame).await.unwrap();
+        }
+    }
+    time::timeout(Duration::from_secs(30), async {
+        let home = tempfile::tempdir().unwrap();
+        let (url, _relay) = stand_in().await;
+        fixture(home.path(), &url, 1, Some(2));
+        let mut worker = connecting_client(&url, 2, vec![host(1)]).await;
+        let (_main, _) = start(home.path()).await;
+        assert_eq!(pulled(&mut worker).await["after"], 0);
+        // A page can advance past rows which aren't exported to this reader.
+        let page = |after, next| {
+            json!({"kind":"insights", "action":"page", "after":after,
+            "next":next, "epoch":"known", "more":false, "records":[]})
+        };
+        send(&worker, page(0, 100)).await;
+        assert_eq!(pulled(&mut worker).await["after"], 100);
+        drop(worker);
+        time::sleep(Duration::from_secs(3)).await;
+        let mut worker = connecting_client(&url, 2, vec![host(1)]).await;
+        let snapshot = kuvo_services::usage::history_peers::Snapshot::new(Vec::new(), system_clock());
+        send(&worker, snapshot.probe(system_clock())).await;
+        let request = pulled(&mut worker).await;
+        assert_eq!(request["after"], 100);
+        assert_eq!(request["epoch"], "known");
+        send(&worker, page(100, 125)).await;
+        assert_eq!(pulled(&mut worker).await["after"], 125);
+        send(&worker, page(125, 125)).await;
+        let until = time::Instant::now() + Duration::from_secs(6);
+        while let Ok(Some(event)) = time::timeout_at(until, worker.events.recv()).await {
+            if let Event::Mail { envelope, .. } = event {
+                assert!(!envelope.0.contains_key("seatPart"));
+                if let Some(mail) = envelope.0.get("seat") {
+                    assert_ne!(mail["action"], "pull");
+                }
+            }
+        }
+    })
+    .await
+    .expect("the main resumed the worker's history");
+}
+
+/// A number is reserved outside the writer lock. A competing add or
+/// expiration in that gap must not resurrect a stale owner document.
+#[tokio::test]
+async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
+    let home = tempfile::tempdir().unwrap();
+    let (url, _relay) = stand_in().await;
+    fixture(home.path(), &url, 1, None);
+    let ids = generated_queue(home.path(), 3, 1, 64);
+    let path = "run/work-queue/queues/usr_you.json";
+    let mut queue = read(home.path(), path);
+    queue["items"][0]["removed"] = json!({"at":1,"by":{"user":true}});
+    queue["items"][1]["relations"] = json!([{"kind":"related","item":ids[0]}]);
+    write(home.path(), path, queue);
+    let (_resident, record) = start(home.path()).await;
+    get_after_loading(
+        &record,
+        &format!("kuvo/work-queue/items/{}", ids[1]),
+        true,
+        "The Work Queue is still starting.",
+    )
+    .await;
+    let add = |n: usize| {
+        request(
+            &record,
+            "POST",
+            "kuvo/work-queue/items",
+            Some(json!({"operation":format!("add_{n}"), "title":format!("New item {n}")})),
+            true,
+        )
+    };
+    let (first, second) = tokio::join!(add(1), add(2));
+    for (i, result) in [first, second].into_iter().enumerate() {
+        assert_eq!(result.0, 200, "{}", result.1);
+        assert_eq!(add(i + 1).await, result);
+        let id = result.1["item"]["id"].as_str().unwrap();
+        let (status, shown) = request(&record, "GET", &format!("kuvo/work-queue/items/{id}"), None, true).await;
+        assert_eq!(status, 200);
+        assert_eq!(shown["item"]["title"], format!("New item {}", i + 1));
+    }
+    let item = |id: &str| format!("run/work-queue/queues/usr_you~{}.json", hex_of(id.as_bytes()));
+    assert!(!home.path().join(item(&ids[0])).exists());
+    assert!(!home.path().join("run/work-queue/files").join(&ids[0]).exists());
+    assert!(read(home.path(), &item(&ids[1]))["items"][0].get("relations").is_none());
+}
+
+/// A member can be idle while the relay still delivers old pages, copies
+/// it already holds, or deltas from beyond its position. Only a completed
+/// change can require a writer turn. Exercise the actual member subscriber.
+#[tokio::test]
+async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
+    async fn send(main: &Relay, copy: Value) {
+        for frame in kuvo_peers::work_queue_mails(json!({"copy":copy}), system_clock()).unwrap() {
+            main.sender.mail(host(2), frame).await.unwrap();
+        }
+    }
+    async fn held(main: &mut Relay) -> u64 {
+        loop {
+            if let Event::Mail { envelope, .. } = main.events.recv().await.unwrap()
+                && let Some(queue) = envelope.0.get("workQueue")
+                && let Some(seq) = queue["copyHeld"]["seq"].as_u64()
+            {
+                return seq;
+            }
+        }
+    }
+    time::timeout(Duration::from_secs(180), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("member");
+        let source = scratch.path().join("source");
+        let log = scratch.path().join("member.log");
+        let (url, _relay) = stand_in().await;
+        fixture(&home, &url, 2, Some(1));
+        let count = if std::env::var_os("KUVO_TEST_MEASURE_INSIGHTS").is_some() {
+            3000
+        } else {
+            40
+        };
+        let ids = generated_queue(&source, count, 0, 0);
+        let mut queue = read(&source, "run/work-queue/queues/usr_you.json");
+        let setup = format!("set_{}", encode(&[1; 16]));
+        let state = "run/work-queue/copy/state.json";
+        write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
+        write(
+            &home,
+            state,
+            json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7,"formatVersion":1}),
+        );
+        write(&home, "run/work-queue/copy/queues/usr_you.json", queue.clone());
+        let mut main = connecting_client(&url, 1, vec![host(2)]).await;
+        let (_process, member) = start_logged(&home, &log).await;
+        while !matches!(main.events.recv().await.unwrap(), Event::Mail { .. }) {}
+        let item = format!("kuvo/work-queue/items/{}", ids[0]);
+        get_after_loading(&member, &item, true, "The Work Queue is still starting.").await;
+        let delta =
+            |seq, base, rows: Value| json!({"setup":setup,"term":1,"seq":seq,"base":base,"rows":rows,"gone":[]});
+        send(&main, delta(7, 6, json!([]))).await;
+        assert_eq!(held(&mut main).await, 7);
+        let from = fs::metadata(&log).unwrap().len() as usize;
+        for _ in 0..12 {
+            send(
+                &main,
+                json!({"setup":setup,"term":1,"seq":10,"page":0,"of":3,"rows":[]}),
+            )
+            .await;
+            send(&main, delta(9, 8, json!([]))).await;
+            send(&main, delta(7, 6, json!([]))).await;
+            assert_eq!(held(&mut main).await, 7);
+        }
+        let idle = held_by(&log, from);
+        let from = fs::metadata(&log).unwrap().len() as usize;
+        queue["items"][0]["title"] = "Received".into();
+        let changed = json!([{"owner":"usr_you","item":queue["items"][0]}]);
+        send(&main, delta(8, 7, changed)).await;
+        assert_eq!(held(&mut main).await, 8);
+        assert_eq!(read(&home, state)["seq"], 8);
+        let (code, reply) = request(&member, "GET", &item, None, true).await;
+        assert_eq!(code, 200, "{reply}");
+        assert_eq!(reply["item"]["title"], "Received");
+        let edits = held_by(&log, from);
+        eprintln!("{count} items, holds on 36 idle deliveries {idle:?}, one real change {edits:?}");
+        assert!(idle.iter().all(|(_, _, by)| !by.starts_with("copies.rs:")));
+        assert_eq!(edits.iter().filter(|(_, _, by)| by.starts_with("copies.rs:")).count(), 1);
+    })
+    .await
+    .expect("the member acknowledged its copy and received its next change");
 }

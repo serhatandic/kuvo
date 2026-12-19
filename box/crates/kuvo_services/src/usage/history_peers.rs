@@ -408,6 +408,9 @@ impl Book {
             &serde_json::to_vec(self).map_err(std::io::Error::other)?,
         )
     }
+    pub(super) fn has_copy(&self, id: &str) -> bool {
+        self.peers.get(id).is_some_and(|peer| peer.digest.is_some())
+    }
     pub fn roster(&mut self, names: &BTreeMap<String, String>) -> bool {
         let before = self.peers.len();
         let mut changed = self.roster != *names;
@@ -441,7 +444,11 @@ impl Book {
             if let Some(peer) = self.peers.get_mut(id) {
                 peer.heard = now;
                 fresh(&mut peer.accounts, mail, off, now);
-                return Some(peer.digest.as_ref() != Some(&given));
+                // The legacy digest deliberately excludes fallback prices.
+                let changed = mail["fallbackRevision"]
+                    .as_str()
+                    .is_some_and(|revision| revision != fallback_revision(&peer.accounts));
+                return Some(changed || peer.digest.as_ref() != Some(&given));
             }
             return Some(true);
         };
@@ -523,11 +530,8 @@ pub struct Snapshot {
     pub digest: String,
     pub fallback_revision: String,
 }
-impl Snapshot {
-    pub fn new(accounts: Vec<Account>, now: i64) -> Self {
-        let accounts = bounded(accounts.into_iter().map(Told::from_account).collect(), now);
-        let digest = digest(&accounts);
-        let fallback_revision = hex::encode(Sha256::digest(kuvo_wire::json::ordinary(&json!(
+pub fn fallback_revision(accounts: &[Told]) -> String {
+    hex::encode(Sha256::digest(kuvo_wire::json::ordinary(&json!(
             accounts
                 .iter()
                 .map(|a| (
@@ -539,7 +543,13 @@ impl Snapshot {
                         .collect::<Vec<_>>()
                 ))
                 .collect::<Vec<_>>()
-        ))));
+        ))))
+}
+impl Snapshot {
+    pub fn new(accounts: Vec<Account>, now: i64) -> Self {
+        let accounts = bounded(accounts.into_iter().map(Told::from_account).collect(), now);
+        let digest = digest(&accounts);
+        let fallback_revision = fallback_revision(&accounts);
         Self {
             accounts,
             digest,
@@ -578,6 +588,12 @@ impl Snapshot {
         self.with_fresh(
             json!({"kind":"usage","at":at,"from":from,"accounts":accounts,"digest":self.digest}),
         )
+    }
+    pub fn probe(&self, at: i64) -> Value {
+        let mut mail = self.heartbeat(at);
+        mail["fallbackRevision"] = json!(self.fallback_revision);
+        mail["check"] = json!(true);
+        mail
     }
     pub fn heartbeat(&self, at: i64) -> Value {
         self.with_fresh(json!({"kind":"usage","at":at,"digest":self.digest}))
@@ -744,6 +760,9 @@ mod account_wide_tests {
             book.take("a", &with_fallback.heartbeat(AT + 60_000), AT + 60_000),
             Some(false)
         );
+        assert_eq!(book.take("a", &with_fallback.probe(AT), AT), Some(true));
+        assert_eq!(book.take("a", &with_fallback.full(AT, false, false), AT), Some(false));
+        assert_eq!(book.take("a", &with_fallback.probe(AT), AT), Some(false));
     }
     #[test]
     fn computers_with_the_same_name_and_path_count_distinct_machine_places() {

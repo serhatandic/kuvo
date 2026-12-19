@@ -26,7 +26,57 @@ struct Sent {
     at: i64,
     asked: i64,
     read_for: i64,
+    // The next pull acknowledges this page. A local change before
+    // then must not replay it from the last acknowledged cursor.
+    awaiting_pull: bool,
+    pending: Option<Cursor>,
+    next_page: i64,
+    // A legacy receiver ignores check. Give it one offer from the
+    // last cursor it acknowledged if it doesn't request a page.
+    resume: Option<i64>,
 }
+// Lagged leaves the inbox full. An expensive response to that error can
+// itself guarantee another overrun before even one message has been read.
+#[derive(Default)]
+struct Repair {
+    lagged: bool,
+    next: i64,
+}
+impl Repair {
+    fn due(&mut self, now: i64) -> bool {
+        if !self.lagged || now < self.next {
+            return false;
+        }
+        self.lagged = false;
+        self.next = now.saturating_add(60_000);
+        true
+    }
+}
+
+fn probe(sent: &Sent, snapshot: &Snapshot, now: i64, missing: bool, refresh: bool) -> Value {
+    // Resume with a delta if the local copy changed while offline.
+    // Older readers only know fallback flags from a whole copy.
+    let mut mail = if sent
+        .fallback_revision
+        .as_ref()
+        .is_some_and(|old| old != &snapshot.fallback_revision)
+    {
+        snapshot.full(now, false, false)
+    } else if sent.digest.as_ref().is_some_and(|old| old != &snapshot.digest) {
+        snapshot.recent(now)
+    } else {
+        snapshot.probe(now)
+    };
+    mail["check"] = json!(true);
+    if missing {
+        mail["ask"] = json!(true);
+    }
+    if refresh {
+        mail["refresh"] = json!(true);
+    }
+    mail
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, Box<dyn std::error::Error>> + Send + 'static,
 ) -> Option<T> {
@@ -88,13 +138,23 @@ async fn page(
     cursor: Cursor,
     remember: bool,
     at: i64,
-) -> bool {
+    sent: &mut Sent,
+) {
     let service = service.clone();
     let id = id.to_owned();
     let Some(Some(mail)) = blocking(move || service.peer_page(&id, cursor, remember)).await else {
-        return false;
+        return;
     };
-    send_insight(relay, host, mail, at).await
+    // The receiver asks again for every advancing page, including the
+    // last, and stops at an empty reply. A lost page recovers on its
+    // ordinary pull or reconnect, independently of new activity here.
+    let advancing = matches!(&mail, Mail::Page { after, next, reset, .. } if *reset || next > after);
+    // A full history can span thousands of pages. Pace only multi-page
+    // catch-up, leaving the event loop free to drain other relay mail.
+    if matches!(&mail, Mail::Page { more: true, .. }) {
+        sent.next_page = at.saturating_add(2_000);
+    }
+    sent.awaiting_pull = send_insight(relay, host, mail, at).await && advancing;
 }
 
 /// How soon after it was read a change reads this computer's usage again (ms). The TypeScript box
@@ -154,6 +214,8 @@ pub async fn follow(
     let mut built = None::<i64>;
     let mut dirty = true;
     let mut tell_pages = true;
+    let mut next_push = 0;
+    let mut repair = Repair::default();
     let mut force = false;
     loop {
         let view = directory.view();
@@ -182,14 +244,31 @@ pub async fn follow(
             last_scope = scope;
         }
         if view.relay_connected && !connected {
-            told.clear();
+            // Each receiver asks from its durable cursor. A push from the
+            // sender's last observation can be a page behind after a drop.
+            for id in hosts.keys() {
+                let sent = told.entry(id.clone()).or_default();
+                sent.resume = Some(now.saturating_add(5_000));
+                sent.pending = None;
+                sent.at = 0;
+            }
             pulled.clear();
-            tell_pages = true;
+            tell_pages = false;
+            repair = Repair::default();
         }
         connected = view.relay_connected;
         let mut deadline = None;
         let mut wake = |at: i64| deadline = Some(deadline.map_or(at, |old: i64| old.min(at)));
         if connected && !hosts.is_empty() {
+            if repair.due(now) {
+                for sent in told.values_mut() {
+                    sent.at = 0;
+                }
+                pulled.clear();
+            }
+            if repair.lagged {
+                wake(repair.next);
+            }
             let identities = limits
                 .peer_snapshot(None, now as u64)
                 .accounts
@@ -216,11 +295,11 @@ pub async fn follow(
             if let Some(snapshot) = &cached {
                 for (id, host) in &hosts {
                     let sent = told.entry(id.clone()).or_default();
-                    // A request to refresh the other computer is independent of
-                    // delivering our own changed history. Never record a new digest
-                    // as sent when the mail contained only a heartbeat.
-                    let mail = if sent.digest.is_none() {
-                        Some(snapshot.full(now, true, force))
+                    // Offer the digest first. A receiver with that copy
+                    // needs only the freshness stamp. A missing digest
+                    // triggers the existing whole-history request.
+                    let mail = if sent.at == 0 {
+                        Some(probe(sent, snapshot, now, !service.has_history(id), force))
                     } else if sent.fallback_revision.as_ref() != Some(&snapshot.fallback_revision)
                         || force && sent.digest.as_ref() != Some(&snapshot.digest)
                     {
@@ -237,7 +316,11 @@ pub async fn follow(
                         None
                     };
                     if let Some(mail) = mail {
+                        let asked = mail["ask"] == true;
                         if send(&relay, host.clone(), mail, now).await {
+                            if asked {
+                                sent.asked = now;
+                            }
                             sent.digest = Some(snapshot.digest.clone());
                             sent.fallback_revision = Some(snapshot.fallback_revision.clone());
                             sent.at = now;
@@ -251,6 +334,14 @@ pub async fn follow(
                 }
             } else {
                 wake(now.saturating_add(60_000));
+            }
+            // Coalesce index notifications independently from requested pages.
+            let push = tell_pages && (force || now >= next_push);
+            if push {
+                next_push = now.saturating_add(5_000);
+                tell_pages = false;
+            } else if tell_pages {
+                wake(next_push);
             }
             for (id, host) in &hosts {
                 // Cursor retry on a connection/roster change, while an initial
@@ -276,18 +367,27 @@ pub async fn follow(
                 }
                 // An absent computer cannot advance its cursor. Replaying the
                 // same page on every local change only fills the relay.
-                if tell_pages && !view.away(&host.key) {
+                let sent = told.entry(id.clone()).or_default();
+                if let Some(at) = sent.resume.filter(|at| *at > now) {
+                    wake(at);
+                    continue;
+                }
+                let resume = sent.resume.take().is_some();
+                if sent.pending.is_some() && now < sent.next_page {
+                    wake(sent.next_page);
+                } else if let Some(cursor) = sent.pending.take() {
+                    page(&service, &relay, id, host.clone(), cursor, true, now, sent).await;
+                } else if (resume || push && !sent.awaiting_pull) && !view.away(&host.key) {
                     let worker = service.clone();
                     let id_copy = id.clone();
                     if let Some(Some(cursor)) =
                         blocking(move || worker.served_cursor(&id_copy)).await
                     {
-                        page(&service, &relay, id, host.clone(), cursor, false, now).await;
+                        page(&service, &relay, id, host.clone(), cursor, false, now, sent).await;
                     }
                 }
             }
         }
-        tell_pages = false;
         force = false;
         tokio::select! {
             changed=directory.changed()=>{if changed.is_err(){break;}},
@@ -316,6 +416,7 @@ pub async fn follow(
                         Some("usage")=>{
                             let now=limits::now() as i64;
                             let ask_back=value["ask"]==true;
+                            let check=value["check"]==true;
                             let refresh=value["refresh"]==true;
                             let worker=service.clone();let id_copy=id.clone();
                             let Some(Some(missing))=blocking(move||worker.take_history(&id_copy,&value,now)).await else{continue;};
@@ -325,12 +426,30 @@ pub async fn follow(
                                 let worker=service.clone();
                                 tokio::spawn(async move{worker.refresh_usage().await;});
                             }
-                            if ask_back||missing&&now.saturating_sub(entry.asked)>=60_000{
+                            // A sender can reconnect while we remain online.
+                            // Ask at our committed offset even if its last
+                            // page was lost before this check.
+                            if check && pulled.get(&id).is_some_and(|at| now.saturating_sub(*at) > 2_000) {
+                                pulled.remove(&id);
+                            }
+                            let ask = missing && now.saturating_sub(entry.asked) >= 60_000;
+                            if ask_back || ask || check {
                                 if cached.is_none(){cached=snapshot(&service,now).await;built=Some(now);}
                                 if let Some(snapshot)=&cached{
-                                    let ask=missing&&!ask_back;
-                                    if ask{entry.asked=now;}
-                                    if send(&relay,host,snapshot.full(now,ask,false),now).await{entry.digest=Some(snapshot.digest.clone());entry.fallback_revision=Some(snapshot.fallback_revision.clone());entry.at=now;}
+                                    let mut reply = if ask_back {
+                                        snapshot.full(now, false, false)
+                                    } else {
+                                        snapshot.heartbeat(now)
+                                    };
+                                    if ask { reply["ask"] = json!(true); }
+                                    if send(&relay,host,reply,now).await {
+                                        if ask { entry.asked = now; }
+                                        if ask_back {
+                                            entry.digest = Some(snapshot.digest.clone());
+                                            entry.fallback_revision = Some(snapshot.fallback_revision.clone());
+                                            entry.at = now;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -339,9 +458,11 @@ pub async fn follow(
                             let now=limits::now() as i64;
                             match mail{
                                 Mail::Pull{cursor,refresh}=>{
-                                    page(&service,&relay,&id,host,cursor,true,now).await;
+                                    // One pending request per authenticated computer.
+                                    let entry=told.entry(id.clone()).or_default();
+                                    entry.pending = Some(cursor);
+                                    entry.resume = None;
                                     if refresh{
-                                        let entry=told.entry(id.clone()).or_default();
                                         if now.saturating_sub(entry.read_for)>=60_000{
                                             entry.read_for=now;
                                             let worker=service.clone();tokio::spawn(async move{worker.recount().await;});
@@ -360,9 +481,98 @@ pub async fn follow(
                         _=>{}
                     }
                 },
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{told.clear();pulled.clear();},
+                // A busy inbox may have dropped any kind of mail. Recheck
+                // cursors and digests once instead of flooding it with copies.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{repair.lagged=true;},
                 Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuvo_services::usage::history_peers::{Book, Told, bounded, digest, fallback_revision};
+    use tokio::sync::broadcast::{channel, error::TryRecvError};
+
+    #[test]
+    fn a_reconnect_with_a_full_inbox_settles_without_replaying_the_same_six_parts() {
+        // A busy minute had 604 pulls for four computers, about six
+        // parts per pull. Use 35 days of real slot encoding and a relay
+        // subscriber which fell behind while handling the reconnect.
+        let now = 1_794_916_800_000i64;
+        let slot = now / 900_000;
+        let used = (0..2950)
+            .flat_map(|i| [0, 1].map(move |model| (slot - 2950 + i, model, 1_234_567, 1.234567)))
+            .collect::<Vec<_>>();
+        let account: Told = serde_json::from_value(json!({
+            "provider":"fixture", "service":"fixture",
+            "slots":{"models":["a","b"],"used":used}
+        }))
+        .unwrap();
+        let accounts = bounded(vec![account], now);
+        let snapshot = Snapshot {
+            digest: digest(&accounts),
+            fallback_revision: fallback_revision(&accounts),
+            accounts,
+        };
+        let mut receiver = Book::default();
+        receiver.roster(&BTreeMap::from([("worker".into(), "Worker".into())]));
+        let remote = kuvo_wire::keys::Identity::from_bytes([2; 32], [0; 32]).public();
+        let measure = |body| {
+            let frames = usage_peer_mails(body, now).unwrap();
+            let bytes = frames
+                .iter()
+                .map(|frame| frame.seal(&[1; 32], &remote).unwrap().len() + 17)
+                .sum::<usize>();
+            (frames.len(), bytes)
+        };
+        let full = snapshot.full(now, true, false);
+        let (parts, bytes) = measure(full.clone());
+        assert_eq!(parts, 6);
+        assert_eq!(
+            receiver.take("worker", &probe(&Sent::default(), &snapshot, now, true, false), now),
+            Some(true)
+        );
+        assert_eq!(receiver.take("worker", &full, now), Some(false));
+
+        let (relay, mut inbox) = channel(128);
+        for _ in 0..129 {
+            relay.send(()).unwrap();
+        }
+        let mut repair = Repair::default();
+        let mut old_copies = 0;
+        let mut probes = 0;
+        // The old loop cleared all four send records on every Lagged.
+        // With one incoming response before the next recv it stayed full.
+        for round in 0..151 {
+            let at = now + round * 395;
+            assert!(matches!(inbox.try_recv(), Err(TryRecvError::Lagged(_))));
+            old_copies += 4;
+            repair.lagged = true;
+            if repair.due(at) {
+                probes += 4;
+            }
+            relay.send(()).unwrap();
+        }
+        // Stop adding mail, drain the backlog and run the scheduled repair.
+        while inbox.try_recv().is_ok() {}
+        assert!(repair.due(now + 60_000));
+        assert!(!repair.due(now + 120_000));
+        assert_eq!(probes, 4);
+        let check = probe(&Sent::default(), &snapshot, now, false, false);
+        assert_ne!(check["ask"], true);
+        assert_eq!(receiver.take("worker", &check, now), Some(false));
+        let (frames, size) = measure(check);
+        eprintln!(
+            "backlogged minute, usage alone: {} parts / {} bytes before, {} probes / {} bytes after",
+            parts * old_copies,
+            bytes * old_copies,
+            probes * frames,
+            probes * size
+        );
+        assert_eq!(frames, 1);
+        assert!(size < 512);
     }
 }

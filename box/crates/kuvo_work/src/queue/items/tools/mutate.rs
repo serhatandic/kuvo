@@ -55,10 +55,10 @@ impl Writer {
         let item = id.clone();
         let target = blocking(move || {
             Ok(existing
-                .kept()?
-                .into_iter()
+                .shared_items()?
+                .iter()
                 .find(|row| row.id == item)
-                .map(|row| Value::Object(Arc::unwrap_or_clone(row.saved))))
+                .map(|row| Value::Object((*row.saved).clone())))
         })
         .await?
         .ok_or_else(|| bad("There's no item like that."))?;
@@ -96,6 +96,7 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
+        let people = self.assignees().await?;
         let guard = self.lock().await?;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -134,7 +135,6 @@ impl Writer {
             if item.removed.is_some() {
                 return Err(deleted(item));
             }
-            let people = Assignees::read(&writer.store);
             let actor = actor(&caller);
             let initial = if let Some(issue) = &linked {
                 writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &item.owner, Some(&id))?;
@@ -446,6 +446,7 @@ impl Writer {
         caller: ActiveTool,
         operation: Option<String>,
     ) -> Result<(Value, String), Refusal> {
+        let role = self.copies.role();
         let owner = self.tool_owner(&caller, true)?;
         self.admit_async(&owner).await?;
         let now = kuvo_store::now_ms();
@@ -469,19 +470,18 @@ impl Writer {
         let mut bytes = [0; 15];
         getrandom::fill(&mut bytes).map_err(internal)?;
         let id = format!("wqi_{}", kuvo_wire::keys::encode(&bytes));
-        let guard = self.lock().await?;
+        let people = self.assignees().await?;
+        let top = args["top"].as_bool() == Some(true);
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            let (all, compaction) = writer.changes(now)?;
+            let all = writer.before_add()?;
             if let Some(kept) = operation
                 .as_deref()
                 .map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten()
             {
-                compaction.finish(&writer, now)?;
                 return Ok(AgentAdd::Replay(kept));
             }
             writer.admit(&owner)?;
-            let people = Assignees::read(&writer.store);
             let mut row = writer.new_row(
                 &id,
                 &owner,
@@ -502,23 +502,19 @@ impl Writer {
             fields(&mut row, &args, now, &who)?;
             Ok::<_, Refusal>(AgentAdd::New {
                 all,
-                document: writer.read_owner(&owner, now)?,
                 owner,
                 row,
                 staged,
-                compaction: Box::new(compaction),
                 operation,
             })
         })
         .await
         .map_err(internal)??;
         let AgentAdd::New {
-            all,
+            all: before,
             owner,
-            mut document,
             mut row,
             staged,
-            mut compaction,
             operation,
         } = prepared
         else {
@@ -527,18 +523,26 @@ impl Writer {
             };
             return Ok(kept);
         };
-        let allocated = self
-            .numbers
-            .allocate(1, highest(&all), now)
-            .await
-            .map_err(storage_refusal)?;
-        if let Some(number) = allocated.first() {
-            row["number"] = (*number).into();
-            compaction.numbered(&all);
-        }
+        let (guard, number) = self.reserve_for_add(role, &before, now).await?;
         let writer = self.clone();
         let added = tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            let (all, mut compaction) = writer.changes(now)?;
+            if let Some(kept) = operation
+                .as_deref()
+                .map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten()
+            {
+                return Ok(kept);
+            }
+            writer.admit(&owner)?;
+            if !Arc::ptr_eq(&all, &before) {
+                position_new(&all, &owner, &mut row, top)?;
+            }
+            let number = number.filter(|n| !all.iter().any(|row| row.number == Some(*n as f64)));
+            if let Some(number) = number {
+                row["number"] = number.into();
+                compaction.numbered(&all);
+            }
             let published = writer.files.publish(&writer.store, &mut row, &staged, true, now)?;
             let item = Item::read(&owner, &row).expect("new Work Queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
@@ -550,15 +554,14 @@ impl Writer {
                 let (computer, _) = writer.computer_words();
                 format!("Added \"{}\" as {where_}. It has no number yet: {computer} gets one from the user's main computer, which isn't answering now. Name it as {} meanwhile.", item.title, item.id)
             });
-            if let Some(number) = allocated.first().copied() {
+            if let Some(number) = number {
                 answer["queueNumber"] = number.into();
             }
             if let Some(operation) = operation {
                 row["toolReplies"] = json!({operation:answer});
             }
-            document.items.push(row);
             published.commit();
-            document.save(&writer.store).map_err(storage_refusal)?;
+            writer.insert_item(&owner, row, now)?;
             compaction.finish(&writer, now)?;
             Ok::<_, Refusal>((answer, item.id))
         }).await.map_err(internal)??;
@@ -574,10 +577,8 @@ enum AgentAdd {
     New {
         all: Arc<Vec<Item>>,
         owner: String,
-        document: Document,
         row: Value,
         staged: Staged,
-        compaction: Box<Compaction>,
         operation: Option<String>,
     },
 }

@@ -740,9 +740,21 @@ async fn sync_peer_snapshots(
                 Ok(event) => match event.as_ref() {
                     RelayEvent::Mail { key, envelope, .. } => {
                         let key_str = encode(key);
-                        if envelope.0.get("ask").and_then(Value::as_str) == Some("library-copy") {
+                        let request = envelope.0.get("ask").and_then(Value::as_str) == Some("library-copy");
+                        if request || envelope.0.get("libraryReady") == Some(&Value::Bool(true)) {
                             copies.ready.insert(*key);
-                            copies.sent.retain(|(recipient, _), _| recipient != key);
+                            // A single computer can lose its subscription. If its digest
+                            // matches, no copy will arrive to tell it we're ready too.
+                            let stream = (*key, "libraryCopy");
+                            if request { copies.sent.remove(&stream); }
+                            if let Some(digest) = envelope.0.get("libraryDigest")
+                                .and_then(Value::as_str).and_then(decode_exact)
+                            {
+                                copies.sent.insert(stream, SentCopy { digest, at: tokio::time::Instant::now() });
+                                if request && let Some(host) = peers.view().roster.member(key).and_then(|m| m.host()) {
+                                    let _ = relay.sender.mail(host, copies.ready_mail(key, false)).await;
+                                }
+                            }
                         }
                         let now = kuvo_store::now_ms();
                         let mut updated = false;
@@ -782,6 +794,11 @@ async fn sync_peer_snapshots(
                                     continue;
                                 }
                                 if library {
+                                    // Match Stream::prepare, without the two clocks.
+                                    doc.shift_remove("at");
+                                    doc.shift_remove("seen");
+                                    let digest = Sha256::digest(serde_json::to_vec(&doc).expect("Library copy"));
+                                    copies.kept.insert(*key, encode(&digest));
                                     news.receiving.lock().unwrap().remove(key);
                                     news.library_came();
                                 } else {
@@ -916,6 +933,8 @@ impl Stream {
 
 struct Copies {
     sent: HashMap<([u8; 32], &'static str), SentCopy>,
+    /// Only copies that were fully assembled and saved during this run.
+    kept: HashMap<[u8; 32], String>,
     // A peer can announce agents before its Library receiver is installed. Modern
     // recipients explicitly say they are ready, so an initial copy cannot be lost.
     requested: HashSet<[u8; 32]>,
@@ -931,9 +950,21 @@ struct Copies {
 }
 
 impl Copies {
+    fn ready_mail(&self, key: &[u8; 32], request: bool) -> Envelope {
+        let mut payload = if request {
+            Map::from_iter([("ask".into(), json!("library-copy"))])
+        } else {
+            Map::from_iter([("libraryReady".into(), json!(true))])
+        };
+        if let Some(digest) = self.kept.get(key) {
+            payload.insert("libraryDigest".into(), json!(digest));
+        }
+        Envelope(payload)
+    }
+
     fn new() -> Self {
         Self {
-            sent: HashMap::new(), requested: HashSet::new(), ready: HashSet::new(),
+            sent: HashMap::new(), kept: HashMap::new(), requested: HashSet::new(), ready: HashSet::new(),
             built: None, stale: false, too_large: HashSet::new(),
             source_watches: FileSet::new(WatchHub::default()),
         }
@@ -1020,6 +1051,7 @@ async fn push_snapshot(
 ) -> Option<tokio::time::Instant> {
     let view = peers.view();
     let recipients = view.roster.members.iter().filter(|member| member.address.is_some() && !view.away(&member.key)).collect::<Vec<_>>();
+    copies.kept.retain(|key, _| view.roster.member(key).is_some());
     copies.sent.retain(|(key, _), _| recipients.iter().any(|member| member.key == *key));
     copies.requested.retain(|key| recipients.iter().any(|member| member.key == *key));
     // Relay mail and the peer projection are independently scheduled. A ready
@@ -1033,8 +1065,16 @@ async fn push_snapshot(
     }
     for member in &recipients {
         if view.advertises(&member.key, CHANGES_FEATURE) && !copies.requested.contains(&member.key) {
-            let payload = Map::from_iter([("ask".into(), json!("library-copy"))]);
-            if relay.sender.mail(Host { address: member.address.expect("filtered"), key: member.key }, Envelope(payload)).await.is_ok() {
+            let host = Host {
+                address: member.address.expect("filtered"),
+                key: member.key,
+            };
+            if relay
+                .sender
+                .mail(host, copies.ready_mail(&member.key, true))
+                .await
+                .is_ok()
+            {
                 copies.requested.insert(member.key);
                 // (Until it comes, its first copy is said to be coming, for a while.)
                 news.copy_asked.lock().unwrap().insert(member.key, peers.now());

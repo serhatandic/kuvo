@@ -3,11 +3,9 @@
 //! files it changes, not every item (#5701: a main's 1,480 items were read three or four times for
 //! each change, under the queue's lock).
 //!
-//! A file is read again only once it changed. Outside a hold of the queue's lock each file's stamp
-//! says so. While this program holds the lock no other program writes the queue, so what was
-//! checked once in a hold stays true until it's let go: but for the files this program writes
-//! itself, which it notes as it writes them (`written`), and for anything written without saying
-//! which file (`store::wrote`), after which each file's stamp is checked again.
+//! Queue writers publish by atomic replacement. Check file stamps before taking the writer
+//! lock, then validate the directory stamp under it. A competing publication while we waited
+//! invalidates that check. Within the hold only our own named writes need checking again.
 
 use super::store::Error;
 use kuvo_store::files::{self, FileStamp};
@@ -22,6 +20,19 @@ use std::{
     },
 };
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static STAMPS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn item_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    #[cfg(test)]
+    if held(path).is_some() {
+        STAMPS_HELD.set(STAMPS_HELD.get() + 1);
+    }
+    files::file_stamp(path)
+}
+
 /// What was read from one file: kept as the reader made it (a header, an item).
 pub(super) type Read = Arc<dyn Any + Send + Sync>;
 
@@ -33,7 +44,8 @@ struct Folder {
     /// When it was last listed and each file's stamp checked: the hold of the queue's lock it was
     /// in and the unnamed writes made by then. Trusted, but for `written`, until either moves on.
     checked: Option<(u64, u64)>,
-    /// The folder itself when checked: one put in its place (a copy taken over) is listed again.
+    /// A scan made before a writer took its turn, valid until the next atomic replacement.
+    prepared: Option<(FileStamp, u64)>,
     identity: Option<(u64, u128)>,
     /// Files this program wrote or removed since it was checked.
     written: BTreeSet<OsString>,
@@ -50,7 +62,11 @@ struct Kept {
 static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<Folder>>>>> = LazyLock::new(Default::default);
 
 /// The holds of the queue's lock this program has now, by queue folder (`run/work-queue`).
-static HOLDS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+struct Hold {
+    id: u64,
+    changed: bool,
+}
+static HOLDS: LazyLock<Mutex<HashMap<PathBuf, Hold>>> = LazyLock::new(Default::default);
 static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
 
 /// Writes to queue folders that didn't say which files they changed.
@@ -67,22 +83,33 @@ fn lock(folder: &Mutex<Folder>) -> std::sync::MutexGuard<'_, Folder> {
 /// This program took the queue's lock at `root`: until `release`, nothing else writes there.
 pub(super) fn hold(root: &Path) -> u64 {
     let hold = NEXT_HOLD.fetch_add(1, Ordering::AcqRel);
-    HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(root.to_owned(), hold);
+    HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(root.to_owned(), Hold { id: hold, changed: false });
     hold
 }
 
 /// This program let go of the queue's lock at `root`.
-pub(super) fn release(root: &Path, hold: u64) {
+pub(super) fn release(root: &Path, hold: u64) -> bool {
     let mut holds = HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if holds.get(root) == Some(&hold) {
-        holds.remove(root);
+    if holds.get(root).is_some_and(|entry| entry.id == hold) {
+        return holds.remove(root).is_some_and(|entry| entry.changed);
     }
+    false
+}
+
+/// Wake subscribers once the entire change is committed and the lock is free.
+pub(super) fn defer_notice(path: &Path) -> bool {
+    let mut holds = HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((_, entry)) = holds.iter_mut().find(|(root, _)| path.starts_with(root)) else {
+        return false;
+    };
+    entry.changed = true;
+    true
 }
 
 /// The hold of the queue's lock that covers `folder` now.
 fn held(folder: &Path) -> Option<u64> {
     let holds = HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    holds.iter().find(|(root, _)| folder.starts_with(root)).map(|(_, hold)| *hold)
+    holds.iter().find(|(root, _)| folder.starts_with(root)).map(|(_, hold)| hold.id)
 }
 
 /// Files of a queue folder this program wrote or removed: read again.
@@ -98,6 +125,13 @@ pub(super) fn written<'a>(paths: impl IntoIterator<Item = &'a Path>) {
             continue;
         };
         let mut kept = lock(&kept);
+        if trusted(parent, &kept) {
+            // Record the new directory stamp before releasing the writer
+            // lock. The next reader need only reopen the named files.
+            kept.prepared = files::file_stamp(parent).ok().flatten()
+                .filter(|stamp| Some((stamp.device, stamp.file)) == kept.identity)
+                .map(|stamp| (stamp, UNNAMED.load(Ordering::Acquire)));
+        }
         kept.written.extend(names.into_iter().map(OsStr::to_owned));
         kept.version += 1;
     }
@@ -106,6 +140,41 @@ pub(super) fn written<'a>(paths: impl IntoIterator<Item = &'a Path>) {
 /// Queue files were written without saying which: each is checked again.
 pub(super) fn unnamed() {
     UNNAMED.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Validate a prepared listing after taking the writer lock. Never scan
+/// here. A competing writer means dropping the lock and preparing again.
+pub(super) fn prepared(path: &Path, version: u64) -> Result<bool, Error> {
+    let kept = folder(path);
+    let kept = lock(&kept);
+    if kept.version != version || !kept.written.is_empty() {
+        return Ok(false);
+    }
+    let directory = files::file_stamp(path)?;
+    Ok(match &kept.prepared {
+        Some((stamp, generation)) => Some(stamp) == directory.as_ref()
+            && *generation == UNNAMED.load(Ordering::Acquire),
+        None => directory.is_none() && kept.files.is_empty(),
+    })
+}
+
+pub(super) fn version(path: &Path) -> Result<u64, Error> {
+    let kept = folder(path);
+    let mut kept = lock(&kept);
+    check(path, &mut kept)?;
+    Ok(kept.version)
+}
+
+/// The item files for one owner form a contiguous range in the sorted listing.
+pub(super) fn items(path: &Path, owner: &str) -> Result<Vec<PathBuf>, Error> {
+    let kept = folder(path);
+    let mut kept = lock(&kept);
+    check(path, &mut kept)?;
+    let prefix = format!("{owner}~");
+    Ok(kept.files.range(OsString::from(&prefix)..)
+        .take_while(|(name, _)| name.to_str().is_some_and(|name| name.starts_with(&prefix)))
+        .map(|(name, _)| path.join(name))
+        .collect())
 }
 
 /// `folder`'s `.json` files, sorted, as they are now; and its version, which moves on with any
@@ -133,7 +202,7 @@ pub(super) fn read<T: Any + Send + Sync>(
     // (Its stamp from before it's read: a change while reading shows as a new stamp next time.)
     let stamp = match &was.stamp {
         Some(stamp) if trusted(parent, &folder) && !written => Some(stamp.clone()),
-        _ => files::file_stamp(path)?,
+        _ => item_stamp(path)?,
     };
     if !written
         && was.stamp.is_some()
@@ -167,10 +236,17 @@ fn trusted(path: &Path, folder: &Folder) -> bool {
 /// Brings `folder`'s list up to date: the whole of it, unless it's trusted, then only what this
 /// program wrote there.
 fn check(path: &Path, folder: &mut Folder) -> Result<(), Error> {
-    let identity = files::file_stamp(path)?.map(|stamp| (stamp.device, stamp.file));
-    if trusted(path, folder) && identity == folder.identity {
-        for name in std::mem::take(&mut folder.written) {
-            let stamp = files::file_stamp(&path.join(&name))?;
+    let directory = files::file_stamp(path)?;
+    let identity = directory.as_ref().map(|stamp| (stamp.device, stamp.file));
+    let hold = held(path);
+    let unnamed = UNNAMED.load(Ordering::Acquire);
+    let prepared = folder.prepared.as_ref().is_some_and(|(stamp, generation)| {
+        Some(stamp) == directory.as_ref() && unnamed == *generation
+    });
+    if prepared || (trusted(path, folder) && identity == folder.identity) {
+        while let Some(name) = folder.written.first().cloned() {
+            let stamp = item_stamp(&path.join(&name))?;
+            folder.written.remove(&name);
             match stamp {
                 None => {
                     folder.files.remove(&name);
@@ -182,29 +258,32 @@ fn check(path: &Path, folder: &mut Folder) -> Result<(), Error> {
             }
             folder.version += 1;
         }
+        folder.checked = hold.map(|hold| (hold, unnamed));
+        folder.prepared = directory.map(|stamp| (stamp, unnamed));
         return Ok(());
     }
-    let hold = held(path);
-    let unnamed = UNNAMED.load(Ordering::Acquire);
+    folder.prepared = None;
+    folder.checked = None;
     let mut names = files::list_checked(path)?;
     names.retain(|name| name.to_str().is_some_and(|name| name.ends_with(".json")));
     let mut files = BTreeMap::new();
     let mut changed = names.len() != folder.files.len();
     for name in names {
-        let stamp = files::file_stamp(&path.join(&name))?;
+        let stamp = item_stamp(&path.join(&name))?;
         let Some(stamp) = stamp else { continue };
-        let kept = folder.files.remove(&name).filter(|kept| {
+        let kept = folder.files.get(&name).filter(|kept| {
             kept.stamp.as_ref() == Some(&stamp) && !folder.written.contains(&name)
-        });
+        }).cloned();
         changed |= kept.is_none();
         files.insert(name, kept.unwrap_or(Kept { stamp: Some(stamp), read: None }));
     }
-    if changed || !folder.files.is_empty() {
+    if changed || files.len() != folder.files.len() {
         folder.version += 1;
     }
     folder.files = files;
     folder.written.clear();
     folder.identity = identity;
+    folder.prepared = directory.map(|stamp| (stamp, unnamed));
     folder.checked = hold.map(|hold| (hold, unnamed));
     Ok(())
 }

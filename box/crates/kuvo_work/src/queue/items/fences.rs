@@ -27,23 +27,12 @@ impl Fence {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Compaction {
-    expired: HashSet<String>,
-    owners: Vec<String>,
     sync_mentions: Option<std::collections::HashMap<String, u32>>,
 }
 
 impl Compaction {
-    fn new(expired: HashSet<String>, owners: Vec<String>) -> Self {
-        // No mention sync: an ordinary write gives out no number, so nothing unbound can bind.
-        // (A write that does says so, with `numbered`.)
-        Self {
-            expired,
-            owners,
-            sync_mentions: None,
-        }
-    }
-
     /// The write gives out a number, or brings back an item that has one: after it, mentions of
     /// that number bind to its item. `before` is the queue as it was, so only a number that is new
     /// to it binds. The sync reads the whole queue, so it starts only here, and only while some
@@ -147,16 +136,21 @@ impl Writer {
     }
 
     pub(super) fn changes(&self, now: i64) -> Result<(Arc<Vec<Item>>, Compaction), Refusal> {
-        let (owners, mut items) = self.strict_items(now)?;
-        let mut expired = HashSet::new();
-        for item in items.iter() {
-            if !item
-                .removed
-                .as_ref()
-                .is_some_and(|stamp| now as f64 - stamp.at > RETAIN_DELETED as f64)
-            {
-                continue;
-            }
+        Ok((self.strict_items(now)?, Compaction::default()))
+    }
+
+    /// Expiration has its own write. Ordinary edits never walk unrelated
+    /// owners or wait with the queue locked for attachment trees to go.
+    pub(super) fn expire_deleted(&self, now: i64) -> Result<(), Refusal> {
+        let due = |item: &Item| item.removed.as_ref()
+            .is_some_and(|stamp| now as f64 - stamp.at > RETAIN_DELETED as f64);
+        if !self.store.shared_items().is_ok_and(|items| items.iter().any(due)) {
+            return Ok(());
+        }
+        let guard = lock_queue(&self.store).map_err(storage_refusal)?;
+        let items = self.strict_items(now)?;
+        let mut gone = HashSet::new();
+        for item in items.iter().filter(|item| due(item)) {
             let path = Fence::Deleted.path(&self.store, &item.id);
             let mut record = Fields::from_iter([
                 ("id".into(), item.id.clone().into()),
@@ -180,23 +174,37 @@ impl Writer {
             if let Some(replies) = item.saved.get("toolReplies") {
                 write_tool_replies(&self.store, &item.id, replies)?;
             }
-            expired.insert(item.id.clone());
+            gone.insert(item.id.clone());
         }
-        if !expired.is_empty() {
-            Arc::make_mut(&mut items).retain_mut(|item| {
-                if expired.contains(&item.id) {
-                    return false;
-                }
-                // (Only one that links to them is copied to be changed.)
-                if pruned(&item.saved, &expired) {
-                    prune(Arc::make_mut(&mut item.saved), &expired);
-                    item.digest = Default::default();
-                }
-                true
-            });
+        if gone.is_empty() { return Ok(()); }
+        let owners = items.iter().filter(|item| gone.contains(&item.id) || pruned(&item.saved, &gone))
+            .map(|item| item.owner.as_str()).collect::<std::collections::BTreeSet<_>>();
+        for owner in owners {
+            let mut document = self.read_owner(owner, now)?;
+            document.items.retain(|row| !expired(&gone, &row["id"]));
+            for row in document.items.iter_mut().filter_map(Value::as_object_mut) {
+                prune(row, &gone);
+            }
+            document.save(&self.store).map_err(storage_refusal)?;
         }
-        Ok((items, Compaction::new(expired, owners)))
+        drop(guard);
+        let parent = self.store.root.join("files");
+        if let Ok(resolved) = parent.canonicalize()
+            && resolved.parent() == self.store.root.canonicalize().ok().as_deref()
+            && resolved.file_name() == parent.file_name()
+        {
+            for id in gone {
+                let path = parent.join(id);
+                let result = match fs::symlink_metadata(&path) {
+                    Ok(meta) if !meta.is_dir() => files::remove_file_synced(&path),
+                    _ => files::remove_tree_synced(&path),
+                };
+                result.map_err(Error::from).map_err(storage_refusal)?;
+            }
+        }
+        Ok(())
     }
+
     /// Only the rows whose unbound index changed need writing. This
     /// runs on the disk worker, under the caller's existing queue lock.
     pub(super) fn sync_mentions(
@@ -236,41 +244,6 @@ impl Writer {
 
 impl Compaction {
     pub(super) fn finish(self, writer: &Writer, now: i64) -> Result<(), Refusal> {
-        if self.expired.is_empty() {
-            return if let Some(before) = self.sync_mentions {
-                writer.sync_mentions(now, &before)
-            } else {
-                Ok(())
-            };
-        }
-        for owner in &self.owners {
-            let mut document = writer.read_owner(owner, now)?;
-            let before = document.items.len();
-            document
-                .items
-                .retain(|row| !expired(&self.expired, &row["id"]));
-            let mut changed = document.items.len() != before;
-            for row in document.items.iter_mut().filter_map(Value::as_object_mut) {
-                changed |= prune(row, &self.expired);
-            }
-            if changed {
-                document.save(&writer.store).map_err(storage_refusal)?;
-            }
-        }
-        let parent = writer.store.root.join("files");
-        if let Ok(resolved) = parent.canonicalize()
-            && resolved.parent() == writer.store.root.canonicalize().ok().as_deref()
-            && resolved.file_name() == parent.file_name()
-        {
-            for id in self.expired {
-                let path = parent.join(id);
-                let result = match fs::symlink_metadata(&path) {
-                    Ok(meta) if !meta.is_dir() => files::remove_file_synced(&path),
-                    _ => files::remove_tree_synced(&path),
-                };
-                result.map_err(Error::from).map_err(storage_refusal)?;
-            }
-        }
         if let Some(before) = self.sync_mentions {
             writer.sync_mentions(now, &before)?;
         }
@@ -375,14 +348,14 @@ mod scenarios {
             before_numbering(&items).is_some(),
             "a saved mention of #9000 is unbound: this is what started the sync on every write"
         );
-        let ordinary = Compaction::new(HashSet::new(), Vec::new());
+        let ordinary = Compaction::default();
         assert!(!ordinary.syncs_mentions());
     }
 
     #[test]
     fn a_write_that_gives_a_number_binds_a_mention_of_it() {
         let items = queue(false);
-        let mut creating = Compaction::new(HashSet::new(), Vec::new());
+        let mut creating = Compaction::default();
         creating.numbered(&items);
         assert!(creating.syncs_mentions());
         // The new item takes #9000: only a number new since `before` binds.
@@ -396,7 +369,7 @@ mod scenarios {
 
     #[test]
     fn a_number_given_with_nothing_unbound_syncs_nothing() {
-        let mut creating = Compaction::new(HashSet::new(), Vec::new());
+        let mut creating = Compaction::default();
         creating.numbered(&queue(true));
         assert!(!creating.syncs_mentions());
     }

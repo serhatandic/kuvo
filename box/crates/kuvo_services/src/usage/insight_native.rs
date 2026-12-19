@@ -292,11 +292,8 @@ pub(super) fn reconcile_native_step(
             // A native observation may land in overlapping portable turns; the
             // first claimant owns it, including after a restart.
             let owner: Option<Option<String>> = db
-                .query_row(
-                    "SELECT supersedes FROM event WHERE key=?",
-                    [&native_key],
-                    |r| r.get(0),
-                )
+                .prepare_cached("SELECT supersedes FROM event WHERE key=?")?
+                .query_row([&native_key], |r| r.get(0))
                 .optional()?;
             if owner.is_some_and(|owner| owner.as_deref() != Some(key)) {
                 continue;

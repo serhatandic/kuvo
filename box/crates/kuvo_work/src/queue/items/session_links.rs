@@ -178,10 +178,8 @@ impl StartLink {
                     json!({"at":now,"by":starter,"kind":"linked","to":session}),
                 );
                 row["updated"] = json!({"at":now,"by":starter});
-                let mut document = writer.read_owner(&item.owner, now)?;
-                document.items.retain(|each| each["id"] != item.id);
-                document.items.push(row);
-                document.save(&writer.store).map_err(storage_refusal)?;
+                let updated = Item::read(&item.owner, &row).expect("linked queue item");
+                writer.replace_item(&item, updated, now)?;
             }
             compaction.finish(&writer, now)
         })

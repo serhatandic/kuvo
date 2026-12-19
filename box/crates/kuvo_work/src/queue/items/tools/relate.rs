@@ -172,6 +172,7 @@ impl Writer {
         if links.is_empty() {
             return Ok(String::new());
         }
+        let people = self.assignees().await?;
         let guard = self.lock().await?;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -213,7 +214,6 @@ impl Writer {
                         }
                     },
                 };
-                let people = Assignees::read(&writer.store);
                 let directive = json!({"item": other, "kind": kind.map(Kind::id)});
                 writer.relate(&all, item, &directive, now, &people, &who)?;
                 let name = all

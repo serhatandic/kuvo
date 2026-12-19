@@ -190,6 +190,9 @@ impl Service {
             now,
         ))
     }
+    pub fn has_history(&self, sender: &str) -> bool {
+        self.history_peers.lock().expect("usage peer book").has_copy(sender)
+    }
     pub fn take_history(&self, sender: &str, mail: &Value, now: i64) -> Result<Option<bool>> {
         let scope = self.scope();
         if !valid_sender(&scope, sender) {
@@ -328,9 +331,34 @@ impl Service {
             set(&tx, "epoch", &json!(epoch))?;
             epoch
         };
-        let (eligible, _) = self.keys(&scope, None);
-        let export_scope = hash(&json!([scope.setup, eligible]));
-        let epoch = hash(&json!([index_epoch, export_scope]));
+        // A new reader starts at zero. It doesn't change the sequence already
+        // served to anyone else. Keep the previous release's epoch on upgrade,
+        // then pin it to the origins we export, independent of who is reading.
+        // A rebuilt index, a different computer/setup or a change of historical
+        // origins still requires a fresh traversal.
+        let origin = hash(&json!([
+            index_epoch,
+            scope.setup,
+            scope.own,
+            self.own_key(),
+            self.alias(),
+            history_scope(&scope)
+        ]));
+        let saved = get(&tx, "export-epoch")?;
+        let epoch = match saved
+            .as_ref()
+            .filter(|v| v["origin"] == origin)
+            .and_then(|v| v["epoch"].as_str())
+        {
+            Some(epoch) => epoch.to_owned(),
+            None => {
+                let (eligible, _) = self.keys(&scope, None);
+                let export_scope = hash(&json!([scope.setup, eligible]));
+                let epoch = hash(&json!([index_epoch, export_scope]));
+                set(&tx, "export-epoch", &json!({"origin":origin,"epoch":epoch}))?;
+                epoch
+            }
+        };
         let mut sequence = integer(&tx, "sequence")?;
         // A survivor can relay a historical origin after the signed membership
         // accepted its retirement. Current peers' copied rows are not re-exported.
