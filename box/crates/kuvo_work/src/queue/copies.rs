@@ -181,12 +181,13 @@ struct Pages {
 impl Pages {
     /// Adds a page of `at`; all of them, once each is in.
     fn add(&mut self, at: (u64, u64), page: usize, of: usize, rows: Vec<Row>) -> Option<Vec<Row>> {
+        if page >= of {
+            return None;
+        }
         if self.at != at || self.of != of {
             *self = Pages { of, at, got: BTreeMap::new() };
         }
-        if page < of {
-            self.got.insert(page, rows);
-        }
+        self.got.insert(page, rows);
         (self.got.len() == of).then(|| std::mem::take(&mut self.got).into_values().flatten().collect())
     }
 }
@@ -437,6 +438,7 @@ impl Copies {
                 let stepping_down = |mark: &MainMark| mark.setup == setup &&
                     self.0.peers.view().advertises(&main, FEATURE);
                 if mark.as_ref().is_some_and(&drops) || was_main.as_ref().is_some_and(&stepping_down) {
+                    let mut counting = self.0.main.lock().await;
                     let _guard = self.lock().await?;
                     if self.role() != (Role::Member { setup: setup.clone(), main }) { return Ok(None); }
                     let (was_main, mark) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
@@ -446,7 +448,7 @@ impl Copies {
                     if let Some(was) = was_main.filter(stepping_down) {
                         let mark = Mark { setup: setup.clone(), main: sender.clone(), term: was.term, seq: was.seq };
                         self.blocking(move |store| files::step_down(store, mark)).await?;
-                        *self.0.main.lock().await = MainSide::default();
+                        *counting = MainSide::default();
                     }
                 }
                 // A quick restart can go unnoticed by the main. Check even a saved copy
@@ -495,24 +497,64 @@ impl Copies {
         }
     }
 
+    /// Publishers serialize on MainSide before taking the writer lock. The
+    /// snapshot is immutable. A later edit goes in the next publication.
+    async fn checkpoint(
+        &self,
+        before: u64,
+        mark: MainMark,
+        rows: HashMap<String, String>,
+        known: Vec<String>,
+    ) -> Result<(), Error> {
+        let copies = self.clone();
+        self.blocking(move |store| {
+            let expected = MainMark {
+                seq: before,
+                ..mark.clone()
+            };
+            files::write_counted(store, &mark, rows, known, Some(&expected), || {
+                copies.role()
+                    == (Role::Main {
+                        setup: mark.setup.clone(),
+                        term: mark.term,
+                    })
+            })
+        })
+        .await
+    }
+
+    async fn snapshot(&self) -> Result<Arc<Vec<Item>>, Error> {
+        match self.blocking(Store::committed_items).await {
+            Err(Error::Transition) => {
+                // A simultaneous multi-file write. Wait for its turn and
+                // finish any interrupted journal before counting the result.
+                drop(self.lock().await?);
+                self.blocking(Store::committed_items).await
+            }
+            result => result,
+        }
+    }
+
     /// The main's changes since it last sent: sent on, counted. The count it's at.
     async fn publish(&self, setup: &str, term: u64) -> Result<u64, Error> {
-        // The mark belongs to the same authority as the owner rows. Unlike
-        // mail delivery, counting them must share the queue writer lock.
-        let guard = self.lock().await?;
         let mut main = self.0.main.lock().await;
-        if self.role() != (Role::Main { setup: setup.into(), term }) || !self.ready(setup, term) {
+        let mark = self
+            .blocking(files::checked_main)
+            .await?
+            .filter(|mark| mark.setup == setup && mark.term == term && mark.ready)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?;
+        if self.role()
+            != (Role::Main {
+                setup: setup.into(),
+                term,
+            })
+        {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         }
-        if main.term != term || main.setup != setup {
-            let (mark, counted) = self.blocking(|store| {
-                let mark = files::checked_main(store)?;
-                let counted = mark.as_ref().and_then(|mark| files::counted(store, mark));
-                Ok((mark, counted))
-            }).await?;
-            let mark = mark.filter(|mark| mark.setup == setup && mark.term == term);
-            let seq = mark.as_ref().map_or(0, |mark| mark.seq);
-            if let Some((sent, named)) = mark.and(counted) {
+        if main.term != term || main.setup != setup || main.seq != mark.seq {
+            let seq = mark.seq;
+            let counted = self.blocking(move |store| Ok(files::counted(store, &mark))).await?;
+            if let Some((sent, named)) = counted {
                 // A restart is not a change of authority. Resume counting
                 // from the last durable position and publish any writes
                 // that happened before the previous process could count them.
@@ -523,14 +565,13 @@ impl Copies {
                 // once without claiming to know which rows changed.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 let seq = seq + 1;
-                let items = self.blocking(Store::shared_items).await?;
+                let items = self.snapshot().await?;
                 let sent: HashMap<_, _> = items.iter().map(|item| (item.id.clone(), hash(&item.owner, &item.saved))).collect();
                 let mark = MainMark { setup: setup.into(), term, seq, ready: true };
                 let counted = sent.clone();
                 // (No computer is at this position by this count yet.)
-                self.blocking(move |store| files::write_counted(store, &mark, counted, Vec::new())).await?;
+                self.checkpoint(seq - 1, mark, counted, Vec::new()).await?;
                 *main = MainSide { setup: setup.into(), term, seq, base: seq, sent, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
-                drop(guard);
                 let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
                 let online = self.online();
                 self.ask_where(&mut main, &online);
@@ -540,14 +581,13 @@ impl Copies {
                 return Ok(seq);
             }
         }
-        if main.unsaved {
-            let mark = MainMark { setup: setup.into(), term, seq: main.seq, ready: true };
-            let (sent, named) = (main.sent.clone(), main.named());
-            self.blocking(move |store| files::write_counted(store, &mark, sent, named)).await?;
-            main.unsaved = false;
-        }
-        let items = self.blocking(Store::shared_items).await?;
-        if main.items.as_ref().is_some_and(|before| std::ptr::eq(before.as_ptr(), Arc::as_ptr(&items))) {
+        let items = self.snapshot().await?;
+        if !main.unsaved
+            && main
+                .items
+                .as_ref()
+                .is_some_and(|before| std::ptr::eq(before.as_ptr(), Arc::as_ptr(&items)))
+        {
             return Ok(main.seq);
         }
         let mut current = HashMap::new();
@@ -562,13 +602,24 @@ impl Copies {
         }
         let gone: Vec<String> = main.sent.keys().filter(|id| !current.contains_key(*id)).cloned().collect();
         if changed.is_empty() && gone.is_empty() {
+            if main.unsaved {
+                let mark = MainMark {
+                    setup: setup.into(),
+                    term,
+                    seq: main.seq,
+                    ready: true,
+                };
+                self.checkpoint(main.seq, mark, current, main.named()).await?;
+                main.unsaved = false;
+            }
             main.items = Some(Arc::downgrade(&items));
             return Ok(main.seq);
         }
         let delta = Delta { seq: main.seq + 1, base: main.seq, rows: changed, gone };
         let mark = MainMark { setup: setup.into(), term, seq: delta.seq, ready: true };
         let (counted, named) = (current.clone(), main.named());
-        self.blocking(move |store| files::write_counted(store, &mark, counted, named)).await?;
+        self.checkpoint(main.seq, mark, counted, named).await?;
+        main.unsaved = false;
         main.sent = current;
         main.items = Some(Arc::downgrade(&items));
         main.seq = delta.seq;
@@ -576,7 +627,6 @@ impl Copies {
         while main.history.len() > HISTORY {
             main.history.pop_front();
         }
-        drop(guard);
         let value = json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,"base":delta.base,
             "rows":delta.rows,"gone":delta.gone}});
         // (Posted while counted, so each member gets them in order, after any whole queue posted
@@ -622,9 +672,6 @@ impl Copies {
             }
             return Ok(false);
         }
-        drop(main);
-        let guard = self.lock().await?;
-        let mut main = self.0.main.lock().await;
         if self.role() != (Role::Main { setup: setup.into(), term }) || !self.ready(setup, term)
             || main.setup != setup || main.term != term
         {
@@ -643,7 +690,7 @@ impl Copies {
         if !named.contains(&key) {
             named.push(key);
         }
-        self.blocking(move |store| files::write_counted(store, &mark, sent, named)).await?;
+        self.checkpoint(main.seq, mark, sent, named).await?;
         main.seq = seq;
         main.base = seq;
         main.learn(from, seq);
@@ -651,7 +698,6 @@ impl Copies {
         // (What it kept to send is of the count before: an ask from there gets the whole queue.)
         main.history.clear();
         main.full_offers.clear();
-        drop(guard);
         let said = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
         let online = self.online();
         self.ask_where(&mut main, &online);
@@ -797,18 +843,21 @@ impl Copies {
         term: u64,
         caught_up: Option<Vec<Row>>,
     ) -> Result<Option<i64>, Error> {
+        let mut main = self.0.main.lock().await;
         let guard = self.lock().await?;
         if self.role() != (Role::Main { setup: setup.into(), term }) { return Ok(None); }
         // (Under the lock, with any journal finished: one that took the queue over in this term
         // already doesn't take it over again.)
         if self.ready(setup, term) {
-            self.0.main.lock().await.catching = None;
+            main.catching = None;
             return Ok(Some(kuvo_store::now_ms() + 1_000));
         }
         // In a term that had a count, it counts on from the furthest of it anyone holds: its own
         // (as the main, or kept as it stepped down) and what the others said. From 0, a computer
         // further on in the count would take none of its changes.
-        let heard = self.0.main.lock().await.catching.as_ref()
+        let heard = main
+            .catching
+            .as_ref()
             .filter(|catching| catching.term == term)
             .and_then(|catching| catching.answers.values().filter(|at| at.0 == term).map(|at| at.1).max())
             .unwrap_or(0);
@@ -823,7 +872,6 @@ impl Copies {
             files::take_over(store, &mark, caught_up)
         })
         .await?;
-        let mut main = self.0.main.lock().await;
         main.catching = None;
         // (Primed afresh: every member is told the new term, and asks for the whole queue.)
         main.term = 0;
@@ -970,50 +1018,118 @@ impl Copies {
             return Ok(());
         };
         let main = kuvo_wire::keys::decode_exact::<32>(sender).expect("the main's key");
-        let _guard = self.lock().await?;
         if self.role() != (Role::Member { setup: setup.into(), main }) { return Ok(()); }
-        let (held, sender_key) = (setup.to_owned(), sender.to_owned());
-        self.blocking(move |store| {
-            if let Some(was) = files::checked_main(store)?.filter(|mark| mark.setup == held) {
-                files::step_down(store, Mark { setup: held, main: sender_key, term: was.term, seq: was.seq })?;
-            }
-            Ok(())
+        // A member can be idle and still receive retries of a change
+        // already on disk, or a delta beyond a gap. Acknowledge or ask
+        // again from the durable position without opening the queue.
+        // Recovery and step-down must still run under the lock.
+        let base = copy["base"].as_u64();
+        let page = copy["page"].as_u64().zip(copy["of"].as_u64());
+        let (was_main, kept, pending) = self.blocking(|store| {
+            Ok((files::checked_main(store)?, files::checked_mark(store)?, files::transition_pending(store)?))
         }).await?;
-        let mark = Mark { setup: setup.into(), main: sender.into(), term: at.0, seq: at.1 };
-        let kept = self.blocking(files::checked_mark).await?;
-        if let Some(kept) = kept.as_ref().filter(|kept| kept.setup == setup && kept.main == sender && kept.position() >= at) {
-            self.held(setup, &main, kept.position());
-            return Ok(());
+        if !pending && !was_main.is_some_and(|mark| mark.setup == setup) {
+            let kept = kept.filter(|mark| mark.setup == setup && mark.main == sender);
+            if let Some(mark) = kept.as_ref().filter(|mark| mark.position() >= at) {
+                self.held(setup, &main, mark.position());
+                return Ok(());
+            }
+            if page.is_none() && kept.is_none_or(|mark| mark.term != at.0 || Some(mark.seq) != base) {
+                self.ask(setup, &main).await?;
+                return Ok(());
+            }
         }
-        if let (Some(page), Some(of)) = (copy["page"].as_u64(), copy["of"].as_u64()) {
+        // A page in transit changes no local file. Only the completed
+        // snapshot or a delta needs the writer lock.
+        enum Delivery {
+            Whole(Vec<Row>),
+            Delta(Vec<Row>, Vec<String>),
+        }
+        let delivery = if let Some((page, of)) = page {
             let mut member = self.0.member.lock().await;
             let Some(rows) = member.pages.add(at, page as usize, of as usize, rows_of(&copy["rows"])?) else {
                 return Ok(());
             };
             member.asked = None;
-            drop(member);
-            // What was newer under the earlier main remains an obligation
-            // until a durable copy from the new main proves it has those rows.
-            self.blocking(move |store| {
-                if kept.as_ref().is_some_and(|kept| kept.setup == mark.setup && kept.term < at.0) {
-                    let later = files::newer_than(files::copy_rows(store)?, &rows);
-                    files::keep_merges(store, &mark.setup, later)?;
+            Delivery::Whole(rows)
+        } else {
+            let gone = serde_json::from_value(copy["gone"].clone()).map_err(io::Error::other)?;
+            Delivery::Delta(rows_of(&copy["rows"])?, gone)
+        };
+
+        // One blocking job owns the lock for the entire commit, even if
+        // the subscriber is cancelled. Revalidate after waiting our turn.
+        let mark = Mark {
+            setup: setup.into(),
+            main: sender.into(),
+            term: at.0,
+            seq: at.1,
+        };
+        let copies = self.clone();
+        let role = Role::Member {
+            setup: setup.into(),
+            main,
+        };
+        let held = self
+            .blocking(move |store| {
+                let _guard = loop {
+                    let warm = matches!(delivery, Delivery::Delta(..))
+                        && !files::transition_pending(store)?
+                        && store.copy_items().is_ok();
+                    let guard = (copies.0.lock)(std::panic::Location::caller())?;
+                    if !warm || store.prepared(true)? {
+                        break guard;
+                    }
+                    drop(guard);
+                };
+                if copies.role() != role {
+                    return Ok(None);
                 }
-                files::replace_marked(store, mark, rows)
-            }).await?;
-            self.held(setup, &main, at);
-            return Ok(());
-        }
-        let base = copy["base"].as_u64();
-        match kept.filter(|kept| kept.setup == setup && kept.main == sender && kept.term == at.0) {
-            Some(kept) if Some(kept.seq) == base => {
-                let rows = rows_of(&copy["rows"])?;
-                let gone: Vec<String> = serde_json::from_value(copy["gone"].clone()).map_err(io::Error::other)?;
-                self.blocking(move |store| files::apply_marked(store, mark, rows, &gone)).await?;
-                self.held(setup, &main, at);
+                if let Some(was) = files::checked_main(store)?.filter(|was| was.setup == mark.setup) {
+                    files::step_down(
+                        store,
+                        Mark {
+                            term: was.term,
+                            seq: was.seq,
+                            ..mark.clone()
+                        },
+                    )?;
+                }
+                let kept = files::checked_mark(store)?.filter(|kept| kept.setup == mark.setup);
+                let current = kept.as_ref().filter(|kept| kept.main == mark.main);
+                if let Some(kept) = current.filter(|kept| kept.position() >= at) {
+                    return Ok(Some(kept.position()));
+                }
+                match delivery {
+                    Delivery::Whole(rows) => {
+                        // Retain newer work under the earlier main until a
+                        // durable copy from the new one proves it has those rows.
+                        if kept.as_ref().is_some_and(|kept| kept.term < at.0) {
+                            let later = files::newer_than(files::copy_rows(store)?, &rows);
+                            files::keep_merges(store, &mark.setup, later)?;
+                        }
+                        files::replace_marked(store, mark, rows)?;
+                    }
+                    Delivery::Delta(rows, gone) => {
+                        if current.is_none_or(|kept| kept.term != at.0 || Some(kept.seq) != base) {
+                            return Ok(None);
+                        }
+                        files::apply_marked(store, mark, rows, &gone)?;
+                    }
+                }
+                Ok(Some(at))
+            })
+            .await?;
+        if self.role()
+            == (Role::Member {
+                setup: setup.into(),
+                main,
+            })
+        {
+            match held {
+                Some(at) => self.held(setup, &main, at),
+                None => self.ask(setup, &main).await?,
             }
-            Some(kept) if kept.seq >= at.1 => self.held(setup, &main, kept.position()),
-            _ => self.ask(setup, &main).await?,
         }
         Ok(())
     }

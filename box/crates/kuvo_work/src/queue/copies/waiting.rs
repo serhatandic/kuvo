@@ -156,7 +156,7 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
         return Ok(());
     }
     kuvo_store::files::remove_file_synced(&folder(store).join(format!("{id}.json")))?;
-    store::wrote_state();
+    store::wrote_state(&store.root);
     Ok(())
 }
 

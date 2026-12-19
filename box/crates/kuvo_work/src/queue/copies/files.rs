@@ -138,9 +138,41 @@ pub fn counted(store: &Store, mark: &MainMark) -> Option<(HashMap<String, String
     (counted.counts_on && counted.position == *mark).then_some((counted.rows, counted.known))
 }
 
-pub fn write_counted(store: &Store, mark: &MainMark, rows: HashMap<String, String>, known: Vec<String>) -> Result<(), Error> {
-    write_state(&counted_path(store), &Counted { position: mark.clone(), rows, counts_on: true, known })?;
-    write_main(store, mark)
+/// Prepare and flush the fingerprint file without the writer lock. Only its
+/// rename and the small authority mark must commit together, in that order.
+/// A crash between them leaves a mismatched cache, ignored by `counted`.
+pub fn write_counted(
+    store: &Store,
+    mark: &MainMark,
+    rows: HashMap<String, String>,
+    known: Vec<String>,
+    expected: Option<&MainMark>,
+    still_main: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    let cache = Counted {
+        position: mark.clone(),
+        rows,
+        counts_on: true,
+        known,
+    };
+    let fields = serde_json::from_value(json!(cache)).map_err(io::Error::other)?;
+    let bytes = serde_json::to_vec(&STATE.encode(fields)).map_err(io::Error::other)?;
+    let mut guard = None;
+    disk::write_atomic_checked(&counted_path(store), &bytes, || {
+        guard = Some(store::QueueLock::take(&store.root, std::time::Duration::from_secs(3))?);
+        if !still_main()
+            || transition_pending(store).map_err(io::Error::other)?
+            || checked_main(store).map_err(io::Error::other)?.as_ref() != expected
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        migration::current(&store.root).map_err(io::Error::other)?;
+        Ok(())
+    })?;
+    if expected != Some(mark) {
+        write_main(store, mark)?;
+    }
+    Ok(())
 }
 
 pub fn remove_main(store: &Store) -> Result<(), Error> {
@@ -347,6 +379,35 @@ fn replace_plan(folder: &Path, rows: Vec<Row>) -> Result<Changes, Error> {
 
 pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     validate_rows(&rows)?;
+    if migration::split(&store.root)? {
+        // The main already sent a delta. Find only the old owners of these IDs
+        // (before any overlay of unmerged local work), including handoffs.
+        let mut desired: HashMap<&str, Option<&str>> = gone.iter().map(|id| (id.as_str(), None)).collect();
+        desired.extend(
+            rows.iter()
+                .map(|row| (row.id().expect("validated row"), Some(row.owner.as_str()))),
+        );
+        let mut patches = Patches::new();
+        let owners = store.copy_owners()?;
+        for (id, destination) in desired {
+            if let Some(owner) = owners.get(id)
+                && destination != Some(owner.as_ref())
+            {
+                patches.entry(owner.to_string()).or_default().remove.push(id.to_owned());
+            }
+        }
+        for row in rows {
+            patches.entry(row.owner).or_default().put.push(row.item);
+        }
+        return begin_transition(
+            store,
+            Transition::CopyItems {
+                mark,
+                patches,
+                gone: gone.to_vec(),
+            },
+        );
+    }
     let changes = put_plan(&copy_queues(store), rows, gone, false)?;
     commit_copy(store, mark, changes, gone.to_vec())
 }
@@ -359,9 +420,16 @@ pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), E
 
 fn commit_copy(store: &Store, mark: Mark, changes: Changes, gone: Vec<String>) -> Result<(), Error> {
     if migration::split(&store.root)? {
-        begin_transition(store, &Transition::CopyItems { mark, patches: patches(&copy_queues(store), changes)?, gone })
+        begin_transition(
+            store,
+            Transition::CopyItems {
+                mark,
+                patches: patches(&copy_queues(store), changes)?,
+                gone,
+            },
+        )
     } else {
-        begin_transition(store, &Transition::Copy { mark, changes, gone })
+        begin_transition(store, Transition::Copy { mark, changes, gone })
     }
 }
 
@@ -465,14 +533,14 @@ pub fn merged_rows(kept: Vec<Row>, incoming: Vec<Row>) -> Vec<Row> {
     merged
 }
 
-fn begin_transition(store: &Store, transition: &Transition) -> Result<(), Error> {
-    let bytes = serde_json::to_vec(transition).map_err(io::Error::other)?;
+fn begin_transition(store: &Store, transition: Transition) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(&transition).map_err(io::Error::other)?;
     {
         let _turn = store::journal_turn();
         disk::write_atomic(&transition_path(store), &bytes)?;
     }
     storage::kill::reached(&store.root, "journal");
-    recover_transition(store)
+    apply_transition(store, transition)
 }
 
 /// COMPAT(2027-03-11): Called under the writer lock, before the caller reads or changes either
@@ -481,13 +549,28 @@ fn begin_transition(store: &Store, transition: &Transition) -> Result<(), Error>
 pub fn recover_transition(store: &Store) -> Result<(), Error> {
     let path = transition_path(store);
     let Some(bytes) = disk::read(&path)? else { return Ok(()) };
-    let _transition = store.transition_guard();
     disk::sync_file_through(&path, &store.root)?;
-    store::wrote_state();
     let transition: Transition = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    // Only an interrupted batch can have left drafts. An ordinary delta
+    // never needs to walk the directory looking for them.
+    let folder = match &transition {
+        Transition::CopyItems { .. } => Some(copy_queues(store)),
+        Transition::OwnItems { .. } => Some(own_queues(store)),
+        _ => None,
+    };
+    if let Some(folder) = folder.filter(|path| path.is_dir()) {
+        disk::sweep_drafts(&folder, std::time::Duration::ZERO)?;
+    }
+    apply_transition(store, transition)
+}
+
+fn apply_transition(store: &Store, transition: Transition) -> Result<(), Error> {
+    let path = transition_path(store);
+    let _transition = store.transition_guard();
+    store::wrote_state(&store.root);
     match transition {
         Transition::StepDown { mark, rows } => {
-            store::wrote();
+            store::wrote(store);
             validate_rows(&rows)?;
             replace_at(&copy_queues(store), rows)?;
             write_mark(store, &mark)?;
@@ -498,7 +581,7 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
             remove_main(store)?;
         }
         Transition::TakeOver { main, rows, moved, aside } => {
-            store::wrote();
+            store::wrote(store);
             validate_rows(&rows)?;
             if let Some(aside) = aside {
                 archive_moved(store, &aside)?;
@@ -528,7 +611,7 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
     }
     let _turn = store::journal_turn();
     disk::remove_file_synced(&path)?;
-    store::wrote_state();
+    store::wrote_state(&store.root);
     Ok(())
 }
 
@@ -581,7 +664,15 @@ pub fn take_over(store: &Store, main: &MainMark, given: Option<Vec<Row>>) -> Res
         }
     }
     let rows = live;
-    begin_transition(store, &Transition::TakeOver { main: main.clone(), rows, moved: moved.is_some(), aside })
+    begin_transition(
+        store,
+        Transition::TakeOver {
+            main: main.clone(),
+            rows,
+            moved: moved.is_some(),
+            aside,
+        },
+    )
 }
 
 /// Archive the old, already transferred local queue under the name chosen in
@@ -690,7 +781,7 @@ pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Re
         } else {
             disk::write_atomic(&merge_path(store, setup), &serde_json::to_vec(&remaining).map_err(io::Error::other)?)?;
         }
-        store::wrote();
+        store::wrote(store);
     }
     Ok(())
 }
@@ -728,15 +819,24 @@ pub(in crate::queue) fn save_local_patch<'a>(
     patch: OwnerPatch,
 ) -> Result<(), Error> {
     if patch.empty() { return Ok(()); }
-    begin_transition(store, &Transition::OwnItems { patches: BTreeMap::from([(owner.into(), patch)]) })
-        .inspect_err(|_| {
-            // An edit refused here is told it wasn't made: it mustn't be made later by replaying its
-            // journal. What of it was written is put back; when even that can't be done, the
-            // journal stays, so the edit is finished whole rather than left half made.
-            if let Err(error) = undo_local_owner(store, owner, before) {
-                eprintln!("Work Queue: a refused edit of {owner}'s queue will be finished later ({error}).");
-            }
-        })
+    if let [row] = patch.put.as_slice()
+        && patch.remove.is_empty()
+        && storage::save_one(store, owner, row)?
+    {
+        return Ok(());
+    }
+    let result = begin_transition(
+        store,
+        Transition::OwnItems {
+            patches: BTreeMap::from([(owner.into(), patch)]),
+        },
+    );
+    result.inspect_err(|_| {
+        // A refused edit must not be made later by replaying its journal.
+        if let Err(error) = undo_local_owner(store, owner, before) {
+            eprintln!("Work Queue: couldn't roll back a refused edit of {owner}'s queue ({error}).");
+        }
+    })
 }
 
 fn undo_local_owner<'a>(store: &Store, owner: &str, before: impl IntoIterator<Item = &'a Value>) -> Result<(), Error> {
@@ -752,7 +852,7 @@ fn undo_local_owner<'a>(store: &Store, owner: &str, before: impl IntoIterator<It
         storage::apply_patch(&folder, owner, &undo)?;
     }
     disk::remove_file_synced(&transition_path(store))?;
-    store::wrote_state();
+    store::wrote_state(&store.root);
     Ok(())
 }
 
@@ -761,7 +861,12 @@ fn undo_local_owner<'a>(store: &Store, owner: &str, before: impl IntoIterator<It
 pub fn replace_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
     let changes = put_plan(&own_queues(store), rows, &[], false)?;
     if migration::split(&store.root)? {
-        begin_transition(store, &Transition::OwnItems { patches: patches(&own_queues(store), changes)? })
+        begin_transition(
+            store,
+            Transition::OwnItems {
+                patches: patches(&own_queues(store), changes)?,
+            },
+        )
     } else {
         save_changes(&own_queues(store), changes)
     }
@@ -783,9 +888,14 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
     if !live.is_empty() {
         let changes = put_plan(&own_queues(store), live, &[], true)?;
         if migration::split(&store.root)? {
-            begin_transition(store, &Transition::OwnItems { patches: patches(&own_queues(store), changes)? })?;
+            begin_transition(
+                store,
+                Transition::OwnItems {
+                    patches: patches(&own_queues(store), changes)?,
+                },
+            )?;
         } else {
-            begin_transition(store, &Transition::OwnChanges { changes })?;
+            begin_transition(store, Transition::OwnChanges { changes })?;
         }
     }
     Ok(retired)
@@ -796,7 +906,7 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
 pub fn step_down(store: &Store, mark: Mark) -> Result<(), Error> {
     recover_transition(store)?;
     let rows = merged_rows(copy_rows(store)?, own_rows(store)?);
-    begin_transition(store, &Transition::StepDown { mark, rows })
+    begin_transition(store, Transition::StepDown { mark, rows })
 }
 
 pub fn remove_copy(store: &Store) -> Result<(), Error> {
@@ -812,7 +922,7 @@ pub fn remove_copy(store: &Store) -> Result<(), Error> {
         Err(error) => return Err(error.into()),
     }
     disk::remove_tree_synced(&retired)?;
-    store::wrote();
+    store::wrote(store);
     Ok(())
 }
 
@@ -899,7 +1009,7 @@ mod tests {
         let store = Store::new(home.path());
         let mark = MainMark { setup: "lab".into(), term: 3, seq: 7, ready: true };
         let rows = HashMap::from([("wqi_a".to_owned(), "digest".to_owned())]);
-        write_counted(&store, &mark, rows.clone(), vec!["member".into()]).unwrap();
+        write_counted(&store, &mark, rows.clone(), vec!["member".into()], None, || true).unwrap();
         assert_eq!(counted(&store, &mark), Some((rows.clone(), vec!["member".into()])));
         let mut saved: Value = serde_json::from_slice(&fs::read(counted_path(&store)).unwrap()).unwrap();
         saved.as_object_mut().unwrap().remove("known");

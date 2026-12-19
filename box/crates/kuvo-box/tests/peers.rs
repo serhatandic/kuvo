@@ -6043,3 +6043,224 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
         assert_eq!(exchange(&mut peer, &have).await.len(), 0);
     }).await.unwrap();
 }
+
+/// Costs on the main while another computer's agent starts and stops linked work.
+/// Read the changed file on the member to observe delivery without generating
+/// more queue route traffic inside the measurement.
+#[cfg(all(unix, feature = "agent-runtime-fixture"))]
+#[tokio::test]
+#[ignore = "a measurement: run by hand"]
+async fn measure_a_linked_turn_on_a_large_queue() {
+    time::timeout(Duration::from_secs(480), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path().join("main");
+        let member = scratch.path().join("member");
+        fs::create_dir_all(member.join("run")).unwrap();
+        fs::write(
+            member.join("run/agent-fixture-program"),
+            std::env::current_exe().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let ids = generated_queue(&main, 3_000, 0, 0);
+        let mut queue = read(&main, "run/work-queue/queues/usr_you.json");
+        let mut queues = std::collections::BTreeMap::<String, Vec<Value>>::new();
+        let mut turns = Vec::new();
+        for (i, mut row) in queue["items"].as_array_mut().unwrap().drain(..).enumerate() {
+            let owner = if i % 167 == 0 {
+                "usr_you".to_string()
+            } else {
+                format!("ses_owner{}", i % 167)
+            };
+            row["owner"] = json!(owner);
+            row["body"] = json!("measured ".repeat(330));
+            if (1..=3).contains(&i) {
+                let session = format!("ses_linked{i}");
+                write(
+                    &member,
+                    &format!("agents/sessions/{session}/session.json"),
+                    json!({
+                        "id":session,"title":"Member work","projectID":"fixture","agent":"build",
+                        "location":{"directory":member},"model":{"providerID":"codex-cli","id":"stand-in"},
+                        "time":{"created":1,"updated":1},
+                    }),
+                );
+                row["status"] = "todo".into();
+                row["sessions"] = json!([{"session":session,"since":1,"onIt":true,"computer":encode(&public(2))}]);
+                turns.push((
+                    session,
+                    format!("run/work-queue/copy/queues/{owner}~{}.json", hex_of(ids[i].as_bytes())),
+                ));
+            }
+            queues.entry(owner).or_default().push(row);
+        }
+        for (owner, items) in queues {
+            write(
+                &main,
+                &format!("run/work-queue/queues/{owner}.json"),
+                json!({"owner":owner,"formatVersion":1,"items":items}),
+            );
+        }
+        let (_, _relay, [(main_process, _a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
+        let files = fs::read_dir(main.join("run/work-queue/queues"))
+            .unwrap()
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .collect::<Vec<_>>();
+        eprintln!("{} queue files and {} bytes", files.len(), files.iter().sum::<u64>());
+        time::sleep(Duration::from_secs(3)).await;
+        let from = fs::metadata(&logs[0]).unwrap().len() as usize;
+        let pid = main_process.id().unwrap();
+        let before = cpu_seconds(pid);
+        for (session, file) in &turns {
+            for (action, state) in [("prompt", "in-progress"), ("interrupt", "todo")] {
+                let route = format!("kuvo/agents/api/session/{session}/{action}");
+                let body = (action == "prompt")
+                    .then(|| json!({"id":format!("msg_{session}"),"text":"wait for interrupt"}));
+                let (code, reply) = request(&b, "POST", &route, body, true).await;
+                assert_eq!(code, 200, "{reply}");
+                while read(&member, file)["items"][0]["status"] != state {
+                    time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+        time::sleep(Duration::from_secs(2)).await;
+        let cpu = cpu_seconds(pid) - before;
+        let holds = held_by(&logs[0], from);
+        let changes = (turns.len() * 2) as f64;
+        let held: f64 = holds.iter().map(|(seconds, ..)| seconds).sum();
+        eprintln!(
+            "{changes} changes, main CPU {:.1} ms/change, locked {:.1} ms/change, holds {holds:?}",
+            cpu * 1e3 / changes,
+            held * 1e3 / changes
+        );
+        assert!(holds.iter().any(|(_, _, by)| by.contains("mutate.rs")));
+    })
+    .await
+    .expect("linked changes reached both computers");
+}
+
+/// A number is reserved outside the writer lock. A competing add or
+/// expiration in that gap must not resurrect a stale owner document.
+#[tokio::test]
+async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
+    let home = tempfile::tempdir().unwrap();
+    let (url, _relay) = stand_in().await;
+    fixture(home.path(), &url, 1, None);
+    let ids = generated_queue(home.path(), 3, 1, 64);
+    let path = "run/work-queue/queues/usr_you.json";
+    let mut queue = read(home.path(), path);
+    queue["items"][0]["removed"] = json!({"at":1,"by":{"user":true}});
+    queue["items"][1]["relations"] = json!([{"kind":"related","item":ids[0]}]);
+    write(home.path(), path, queue);
+    let (_resident, record) = start(home.path()).await;
+    get_after_loading(
+        &record,
+        &format!("kuvo/work-queue/items/{}", ids[1]),
+        true,
+        "The Work Queue is still starting.",
+    )
+    .await;
+    let add = |n: usize| {
+        request(
+            &record,
+            "POST",
+            "kuvo/work-queue/items",
+            Some(json!({"operation":format!("add_{n}"), "title":format!("New item {n}")})),
+            true,
+        )
+    };
+    let (first, second) = tokio::join!(add(1), add(2));
+    for (i, result) in [first, second].into_iter().enumerate() {
+        assert_eq!(result.0, 200, "{}", result.1);
+        assert_eq!(add(i + 1).await, result);
+        let id = result.1["item"]["id"].as_str().unwrap();
+        let (status, shown) = request(&record, "GET", &format!("kuvo/work-queue/items/{id}"), None, true).await;
+        assert_eq!(status, 200);
+        assert_eq!(shown["item"]["title"], format!("New item {}", i + 1));
+    }
+    let item = |id: &str| format!("run/work-queue/queues/usr_you~{}.json", hex_of(id.as_bytes()));
+    assert!(!home.path().join(item(&ids[0])).exists());
+    assert!(!home.path().join("run/work-queue/files").join(&ids[0]).exists());
+    assert!(read(home.path(), &item(&ids[1]))["items"][0].get("relations").is_none());
+}
+
+/// A member can be idle while the relay still delivers old pages, copies
+/// it already holds, or deltas from beyond its position. Only a completed
+/// change can require a writer turn. Exercise the actual member subscriber.
+#[tokio::test]
+async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
+    async fn send(main: &Relay, copy: Value) {
+        for frame in kuvo_peers::work_queue_mails(json!({"copy":copy}), system_clock()).unwrap() {
+            main.sender.mail(host(2), frame).await.unwrap();
+        }
+    }
+    async fn held(main: &mut Relay) -> u64 {
+        loop {
+            if let Event::Mail { envelope, .. } = main.events.recv().await.unwrap()
+                && let Some(queue) = envelope.0.get("workQueue")
+                && let Some(seq) = queue["copyHeld"]["seq"].as_u64()
+            {
+                return seq;
+            }
+        }
+    }
+    time::timeout(Duration::from_secs(180), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("member");
+        let source = scratch.path().join("source");
+        let log = scratch.path().join("member.log");
+        let (url, _relay) = stand_in().await;
+        fixture(&home, &url, 2, Some(1));
+        let count = if std::env::var_os("KUVO_TEST_MEASURE_INSIGHTS").is_some() {
+            3000
+        } else {
+            40
+        };
+        let ids = generated_queue(&source, count, 0, 0);
+        let mut queue = read(&source, "run/work-queue/queues/usr_you.json");
+        let setup = format!("set_{}", encode(&[1; 16]));
+        let state = "run/work-queue/copy/state.json";
+        write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
+        write(
+            &home,
+            state,
+            json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7,"formatVersion":1}),
+        );
+        write(&home, "run/work-queue/copy/queues/usr_you.json", queue.clone());
+        let mut main = connecting_client(&url, 1, vec![host(2)]).await;
+        let (_process, member) = start_logged(&home, &log).await;
+        while !matches!(main.events.recv().await.unwrap(), Event::Mail { .. }) {}
+        let item = format!("kuvo/work-queue/items/{}", ids[0]);
+        get_after_loading(&member, &item, true, "The Work Queue is still starting.").await;
+        let delta =
+            |seq, base, rows: Value| json!({"setup":setup,"term":1,"seq":seq,"base":base,"rows":rows,"gone":[]});
+        send(&main, delta(7, 6, json!([]))).await;
+        assert_eq!(held(&mut main).await, 7);
+        let from = fs::metadata(&log).unwrap().len() as usize;
+        for _ in 0..12 {
+            send(
+                &main,
+                json!({"setup":setup,"term":1,"seq":10,"page":0,"of":3,"rows":[]}),
+            )
+            .await;
+            send(&main, delta(9, 8, json!([]))).await;
+            send(&main, delta(7, 6, json!([]))).await;
+            assert_eq!(held(&mut main).await, 7);
+        }
+        let idle = held_by(&log, from);
+        let from = fs::metadata(&log).unwrap().len() as usize;
+        queue["items"][0]["title"] = "Received".into();
+        let changed = json!([{"owner":"usr_you","item":queue["items"][0]}]);
+        send(&main, delta(8, 7, changed)).await;
+        assert_eq!(held(&mut main).await, 8);
+        assert_eq!(read(&home, state)["seq"], 8);
+        let (code, reply) = request(&member, "GET", &item, None, true).await;
+        assert_eq!(code, 200, "{reply}");
+        assert_eq!(reply["item"]["title"], "Received");
+        let edits = held_by(&log, from);
+        eprintln!("{count} items, holds on 36 idle deliveries {idle:?}, one real change {edits:?}");
+        assert!(idle.iter().all(|(_, _, by)| !by.starts_with("copies.rs:")));
+        assert_eq!(edits.iter().filter(|(_, _, by)| by.starts_with("copies.rs:")).count(), 1);
+    })
+    .await
+    .expect("the member acknowledged its copy and received its next change");
+}

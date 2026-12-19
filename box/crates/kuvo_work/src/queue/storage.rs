@@ -39,7 +39,7 @@ pub(super) fn owner_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// Item files whose owner has no header.
-fn ownerless(paths: &[PathBuf]) -> Vec<&PathBuf> {
+pub(super) fn ownerless(paths: &[PathBuf]) -> Vec<&PathBuf> {
     let owners: BTreeSet<_> = paths
         .iter()
         .filter_map(|path| {
@@ -110,15 +110,7 @@ fn item_path(folder: &Path, owner: &str, id: &str) -> PathBuf {
 }
 
 fn item_files(folder: &Path, owner: &str) -> Result<Vec<PathBuf>, Error> {
-    let prefix = format!("{owner}~");
-    Ok(store::queue_files_kept(folder)?
-        .into_iter()
-        .filter(|path| {
-            path.file_stem()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(&prefix))
-        })
-        .collect())
+    super::memory::items(folder, owner)
 }
 
 fn invalid(path: &Path) -> Error {
@@ -337,6 +329,42 @@ fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+/// An edit of one item with an existing split header has one atomic
+/// replacement. Keep readers out until the flush succeeds or is undone.
+/// Creating a header and changing several files still need a journal.
+pub(super) fn save_one(store: &store::Store, owner: &str, item: &Value) -> Result<bool, Error> {
+    let folder = store.root.join("queues");
+    if !store::owner_id(owner) || !header(&owner_path(&folder, owner), owner)?.is_some_and(|h| h.version == 2) {
+        return Ok(false);
+    }
+    let (path, fields) = item_file(&folder, owner, item)?;
+    let before = if path.try_exists()? {
+        read_item(&path, owner)?
+    } else {
+        None
+    };
+    if before.as_ref().is_some_and(|row| row.value == *item) {
+        return Ok(true);
+    }
+    let _transition = store.transition_guard();
+    if let Err(error) = store::write(&path, QUEUE, fields) {
+        // An error can follow a successful rename. Undo only that item.
+        let undo = match before {
+            Some(row) => write_item(&folder, owner, &row.value),
+            None => {
+                let removed = files::remove_file_synced(&path);
+                store::wrote_files([path.as_path()]);
+                removed.map_err(Error::from)
+            }
+        };
+        if let Err(undo) = undo {
+            eprintln!("Work Queue: couldn't roll back a refused edit of {owner}'s item ({undo}).");
+        }
+        return Err(error.into());
+    }
+    Ok(true)
+}
+
 fn header_fields(owner: &str, mut fields: Fields) -> Fields {
     fields.insert("owner".into(), owner.into());
     fields.remove("items");
@@ -450,7 +478,7 @@ pub(super) fn save_owner(
     Ok(())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct OwnerPatch {
     pub(super) put: Vec<Value>,
     pub(super) remove: Vec<String>,
@@ -560,8 +588,6 @@ pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch
     if owners.is_empty() {
         return Ok(());
     }
-    // (Drafts an interrupted batch left: only a writer holding the queue's lock makes them.)
-    files::sweep_drafts(folder, std::time::Duration::ZERO)?;
     write_batch(folder, headers, &[])?;
     kill::reached(folder, "headers");
     let mut items = Vec::new();
