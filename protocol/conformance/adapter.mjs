@@ -8,7 +8,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
 let scratchCleanupTied = false;
@@ -63,6 +63,16 @@ export function privateHome(home) {
   // (Owned by the user itself: an administrator's new folders can be the Administrators group's.)
   execFileSync(icacls, [home, "/setowner", user], { stdio: "ignore" });
   execFileSync(icacls, [home, "/inheritance:r", "/grant:r", `${user}:(OI)(CI)F`], { stdio: "ignore" });
+}
+
+export function holderAddress(folder, id) {
+  if (process.platform !== "win32") return path.join(folder, id + ".sock");
+  const homeKey = Buffer.from(fs.readFileSync(path.join(folder, "../../socket.key"), "utf8").trim(), "hex");
+  const whoami = path.join(process.env.SystemRoot, "System32", "whoami.exe");
+  const user = execFileSync(whoami, ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
+  const sid = user.match(/"((?:S-1-)(?:\d+-)*\d+)"/)[1];
+  return "\\\\.\\pipe\\kuvo-" + createHmac("sha256", homeKey)
+    .update(`kuvo-local-ipc-v1\0${sid}\0holder:${id}`).digest("hex");
 }
 
 export function write(file, data, options) {

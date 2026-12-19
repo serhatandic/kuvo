@@ -430,6 +430,14 @@ fn verify_acl(folder: &File, sid: &str) -> io::Result<bool> {
             && ace.sid == sid))
 }
 
+/// Check whether the next pipe instance is listening without consuming it.
+pub fn pipe_ready(path: &Path) -> bool {
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-terminated pipe name, valid throughout the one millisecond wait.
+    unsafe { WaitNamedPipeW(name.as_ptr(), 1) != 0 }
+}
+
 pub fn system_directory() -> io::Result<std::path::PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;

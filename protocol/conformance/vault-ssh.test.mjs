@@ -8,7 +8,7 @@ import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { boxBinary, launch, readJSON, until, write } from "./adapter.mjs";
+import { boxBinary, holderAddress, launch, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex } from "./codex.mjs";
@@ -16,6 +16,7 @@ import { scriptedCodex } from "./codex.mjs";
 const app = { "x-kuvo-from": "app" };
 const vault = "kuvo/vault";
 const unix = process.platform !== "win32";
+const keygen = unix ? "ssh-keygen" : path.join(process.env.SystemRoot, "System32", "OpenSSH", "ssh-keygen.exe");
 
 test("pasting a private key preserves its lines and generation returns only a public key", { timeout: 30000 }, async t => {
   const { computer } = await bench(t);
@@ -52,6 +53,8 @@ test("pasting a private key preserves its lines and generation returns only a pu
   assert.equal(imported.json.item.sshKeyType, "Ed25519");
   assert.equal(imported.json.item.sshKeyBits, 256);
   const listing = (await ask("GET", vault, undefined, app)).json;
+  assert.equal(listing.state.sshAgent, true, listing.state.sshAgentReason);
+  assert.equal(listing.state.sshAgentReason, undefined);
   const listed = listing.items.find(item => item.id === imported.json.item.id);
   assert.equal(listed.sshFingerprint, imported.json.item.sshFingerprint);
   const changed = await ask("PATCH", vault + "/items/" + generated.json.item.id, { values: { private_key: pasted } }, app);
@@ -115,11 +118,64 @@ test("checking pasted SSH keys needs a client and never makes or changes a vault
   }
 });
 
-test("a bot's real holder signs with a vault key through its inherited private socket", { skip: !unix, timeout: 30000 }, async t => {
+function assertEndpoint(socket) {
+  assert.ok(socket && path.isAbsolute(socket));
+  if (unix) {
+    assert.equal(fs.lstatSync(socket).mode & 0o777, 0o600);
+    assert.equal(fs.lstatSync(socket).isSocket(), true);
+  } else {
+    assert.match(socket, /^\\\\\.\\pipe\\kuvo-[a-f0-9]{64}$/);
+  }
+}
+
+async function retired(socket) {
+  if (unix) return !fs.existsSync(socket);
+  // A busy pipe still exists. Only a missing name proves the last instance closed.
+  return new Promise(resolve => {
+    const client = net.createConnection(socket);
+    client.once("connect", () => { client.destroy(); resolve(false); });
+    client.once("error", error => resolve(error.code === "ENOENT"));
+  });
+}
+
+async function holderComputer(t, name) {
+  // Close holders before the bench removes their working folders on Windows.
+  const holders = [];
+  t.after(() => Promise.all(holders.map(holder => holder.stop())));
   const { computer } = await bench(t);
-  const box = await computer("Vault SSH");
+  const box = await computer(name);
+  // Windows OpenSSH exits before reading its arguments without ProgramData.
+  if (!unix) box.env.ProgramData = box.env.HOME;
   const folder = path.join(box.home, "run", "agents", "hold");
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const start = (session, cwd, agent) => startHolder(t, holders, box, folder, session, cwd, agent);
+  return { box, folder, start };
+}
+
+async function startHolder(t, holders, box, folder, session, elsewhere, agent) {
+  const holderId = randomBytes(6).toString("hex");
+  const key = randomBytes(24).toString("hex");
+  const holder = launch(boxBinary().file, ["hold", folder, holderId, "raw"], { ...box.env, KUVO_HOME: box.home }, elsewhere, "pipe");
+  holders.push(holder);
+  const starting = createInterface({ input: holder.child.stdout })[Symbol.asyncIterator]();
+  holder.child.stdin.end(JSON.stringify({
+    key, spec: { command: [process.execPath, agent], cwd: elsewhere,
+      bridge: process.pid, meta: { kind: "claude", session }, orphan: 10000, linger: 100,
+    },
+  }));
+  const ready = JSON.parse((await starting.next()).value);
+  assert.equal(ready.ready, "hold/1", holder.log());
+  const controller = net.createConnection(holderAddress(folder, holderId));
+  controller.on("error", () => {});
+  t.after(() => controller.destroy());
+  const frames = createInterface({ input: controller })[Symbol.asyncIterator]();
+  controller.write(JSON.stringify({ hello: "hold/1", key, generation: 1 }) + "\n");
+  assert.equal(JSON.parse((await frames.next()).value).hello, "hold/1");
+  return { holderId, holder, controller };
+}
+
+test("a bot's real holder signs with a vault key through its inherited private socket", { timeout: 60000 }, async t => {
+  const { box, folder, start } = await holderComputer(t, "Vault SSH");
   const bot = "bot_vaultsign", session = "ses_vaultsign";
   const project = path.join(box.home, "project");
   const elsewhere = path.join(box.home, "elsewhere");
@@ -163,65 +219,80 @@ import { createInterface } from "node:readline";
 for await (const line of createInterface({input:process.stdin})) {
   if (line === "sign" || line === "sign-fallback") {
     const marker = ["-----BEGIN", "OPENSSH PRIVATE KEY-----"].join(" ");
-    let signed = false;
+    let signed = false, problem;
     try {
-      execFileSync("ssh-keygen", ["-Y","sign","-q","-f",line==="sign-fallback"?${JSON.stringify(fallbackFile)}:${JSON.stringify(publicFile)},"-n","file",${JSON.stringify(message)}],{stdio:"ignore",timeout:8000});
+      execFileSync(${JSON.stringify(keygen)}, ["-Y","sign","-q","-f",line==="sign-fallback"?${JSON.stringify(fallbackFile)}:${JSON.stringify(publicFile)},"-n","file",${JSON.stringify(message)}],{stdio:"pipe",timeout:8000});
       signed = true;
-    } catch {
-      // A scoped key must not sign when this holder is ambiguous.
+    } catch (error) {
+      problem = error.stderr?.toString() || error.message;
     } finally {
       fs.writeFileSync(${JSON.stringify(report)},JSON.stringify({
         socket:process.env.SSH_AUTH_SOCK ?? null,
+        gitSsh:process.env.GIT_SSH,
         leaked:Object.values(process.env).some(value=>value.includes(marker)),
-        signed
+        signed, problem
       }));
     }
     console.log("signed");
   } else if (line === "done") process.exit(0);
 }
 `);
-  const holderId = randomBytes(6).toString("hex");
-  const key = randomBytes(24).toString("hex");
-  const holder = launch(boxBinary().file, ["hold", folder, holderId, "raw"], { ...box.env, KUVO_HOME: box.home }, elsewhere, "pipe");
-  t.after(() => holder.stop());
-  const starting = createInterface({ input: holder.child.stdout })[Symbol.asyncIterator]();
-  holder.child.stdin.end(JSON.stringify({
-    key, spec: { command: [process.execPath, agent], cwd: elsewhere,
-      bridge: process.pid, meta: { kind: "claude", session }, orphan: 10000, linger: 100,
-    },
-  }));
-  const ready = JSON.parse((await starting.next()).value);
-  assert.equal(ready.ready, "hold/1", holder.log());
-  const controller = net.createConnection(path.join(folder, holderId + ".sock"));
-  controller.on("error", () => {});
-  t.after(() => controller.destroy());
-  const frames = createInterface({ input: controller })[Symbol.asyncIterator]();
-  controller.write(JSON.stringify({ hello: "hold/1", key, generation: 1 }) + "\n");
-  assert.equal(JSON.parse((await frames.next()).value).hello, "hold/1");
+  const { holderId, holder, controller } = await start(session, elsewhere, agent);
   controller.write(JSON.stringify({ i: "sign" }) + "\n");
   const outcome = await until(() => fs.existsSync(report) && readJSON(report), () => "The agent did not sign: " + holder.log());
-  assert.equal(outcome.signed, true);
+  assert.equal(outcome.signed, true, outcome.problem);
   assert.equal(outcome.leaked, false);
-  assert.ok(outcome.socket && path.isAbsolute(outcome.socket));
-  assert.equal(fs.lstatSync(outcome.socket).mode & 0o777, 0o600);
-  assert.equal(fs.lstatSync(outcome.socket).isSocket(), true);
-  execFileSync("ssh-keygen", ["-Y","verify","-q","-f",allowed,"-I","fixture","-n","file","-s",message+".sig"], {
+  assertEndpoint(outcome.socket);
+  if (!unix) assert.equal(path.normalize(outcome.gitSsh).toLowerCase(), path.join(path.dirname(keygen), "ssh.exe").toLowerCase());
+  execFileSync(keygen, ["-Y","verify","-q","-f",allowed,"-I","fixture","-n","file","-s",message+".sig"], {
     env: box.env, input: fs.readFileSync(message), stdio: ["pipe","ignore","ignore"],
   });
   const activity = await ask("GET", vault + "/activity", undefined, app);
   assert.ok(activity.json.entries.some(entry => entry.what === "used" && entry.program === "ssh" &&
     entry.holder === holderId && entry.session === session), "the signature is attributed to its holder and bot's conversation");
-  // The same holder becomes shared, with two recorded roots: its socket
-  // is unchanged but no longer identifies a specific bot or project.
   const stranger = "ses_other_vault";
   box.engine.sessions.push(sessionOf({ id: stranger, title: "Other", directory: elsewhere }));
+  // Even with the same working directory and public key, this holder
+  // gets a different endpoint and cannot use the bot's grant.
+  fs.rmSync(report);
+  fs.rmSync(message + ".sig");
+  const other = await start(stranger, elsewhere, agent);
+  other.controller.write(JSON.stringify({ i: "sign" }) + "\n");
+  const denied = await until(() => fs.existsSync(report) && readJSON(report), "The other holder did not sign or refuse");
+  assertEndpoint(denied.socket);
+  assert.notEqual(denied.socket, outcome.socket);
+  assert.equal(denied.signed, false);
+  assert.equal(fs.existsSync(message + ".sig"), false);
+  // A missing or broken pipe must not count as a refusal.
+  fs.rmSync(report);
+  other.controller.write(JSON.stringify({ i: "sign-fallback" }) + "\n");
+  const unscoped = await until(() => fs.existsSync(report) && readJSON(report), "The other holder did not answer");
+  assert.equal(unscoped.socket, denied.socket);
+  assert.equal(unscoped.signed, true, unscoped.problem);
+  fs.rmSync(message + ".sig");
+  other.controller.write(JSON.stringify({ i: "done" }) + "\n");
+  await other.holder.exited;
+  await until(() => retired(denied.socket), "The other holder's endpoint was not retired");
+
+  // A grant removed while the original holder is running stops it too.
+  const grant = how => ask("POST", vault + "/grants", { item: item.id, who: { bot }, how }, app);
+  assert.equal((await grant(null)).status, 200);
+  fs.rmSync(report);
+  controller.write(JSON.stringify({ i: "sign" }) + "\n");
+  const revoked = await until(() => fs.existsSync(report) && readJSON(report), "The holder did not answer after revocation");
+  assert.equal(revoked.signed, false);
+  assert.equal(revoked.socket, outcome.socket);
+  assert.equal(fs.existsSync(message + ".sig"), false);
+  assert.equal((await grant("own")).status, 200);
+
+  // The same holder becomes shared, with two recorded roots: its socket
+  // is unchanged but no longer identifies a specific bot or project.
   controller.write(JSON.stringify({ meta: { session: null, turns: {
     first: { session, from: 0 }, second: { session: stranger, from: 0 },
   } } }) + "\n");
   const recordPath = path.join(folder, holderId + ".json");
   await until(() => readJSON(recordPath).meta.turns?.second, "The shared holder did not publish its active roots");
   fs.rmSync(report);
-  fs.rmSync(message + ".sig");
   controller.write(JSON.stringify({ i: "sign" }) + "\n");
   const refused = await until(() => fs.existsSync(report) && readJSON(report), "The shared holder did not finish its scoped request");
   assert.equal(refused.signed, false);
@@ -238,7 +309,7 @@ for await (const line of createInterface({input:process.stdin})) {
   fs.rmSync(report);
   controller.write(JSON.stringify({ i: "sign-fallback" }) + "\n");
   const usable = await until(() => fs.existsSync(report) && readJSON(report), "The shared holder did not finish its unscoped request");
-  assert.equal(usable.signed, true, "the unscoped grant still works on an ambiguous holder");
+  assert.equal(usable.signed, true, usable.problem);
   assert.equal(usable.leaked, false);
   // No private key file was staged in the fixture agent's environment or
   // working tree. Regular files only; never follow a link to another place.
@@ -254,12 +325,12 @@ for await (const line of createInterface({input:process.stdin})) {
   }
   controller.write(JSON.stringify({ i: "done" }) + "\n");
   await holder.exited;
-  await until(() => !fs.existsSync(outcome.socket), "The ended holder's socket was not retired");
+  await until(() => retired(outcome.socket), "The ended holder's socket was not retired");
 });
 
 // Codex's app-server is shared. Its native thread configuration gets the
 // exact conversation socket, distinct from the holder's shared fallback.
-test("Codex's native thread config names its own SSH socket", { skip: !unix, timeout: 60000 }, async () => {
+test("Codex's native thread config names its own SSH socket", { timeout: 60000 }, async () => {
   const codex = await scriptedCodex({});
   const session = "ses_vault_codex";
   try {
@@ -270,10 +341,7 @@ test("Codex's native thread config names its own SSH socket", { skip: !unix, tim
     const started = codex.sent("thread/start").find(message => message.params?.config?.["shell_environment_policy.set.OPENCODE_SESSION_ID"] === session);
     assert.ok(started, "Codex's actual thread start was not recorded");
     const socket = started.params.config["shell_environment_policy.set.SSH_AUTH_SOCK"];
-    assert.equal(typeof socket, "string");
-    assert.ok(path.isAbsolute(socket));
-    assert.equal(fs.lstatSync(socket).mode & 0o777, 0o600);
-    assert.equal(fs.lstatSync(socket).isSocket(), true);
+    assertEndpoint(socket);
   } finally {
     await codex.close();
   }
@@ -282,9 +350,10 @@ test("Codex's native thread config names its own SSH socket", { skip: !unix, tim
 // A project the person asks for on this computer is cloned over ssh by the box's own git. With no
 // agent of its own here (a sandbox, say), it signs through the Vault: with a key every bot may use
 // as its own, never one kept for one bot, and its socket is gone once the clone ends.
-test("the box's own clone signs over ssh with a key every bot may use, never one kept for one bot", { skip: !unix, timeout: 60000 }, async t => {
+test("the box's own clone signs over ssh with a key every bot may use, never one kept for one bot", { timeout: 60000 }, async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault clone");
+  if (!unix) box.env.ProgramData = box.env.HOME;
   const beside = path.dirname(box.home);
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: box.env, encoding: "utf8" }).trim();
   // The repository the address names, served by the ssh stand-in below.
@@ -327,13 +396,13 @@ test("the box's own clone signs over ssh with a key every bot may use, never one
 import fs from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 const signs = file => { try { fs.rmSync(${JSON.stringify(message)} + ".sig", { force: true });
-  execFileSync("ssh-keygen", ["-Y","sign","-q","-f",file,"-n","file",${JSON.stringify(message)}], { stdio: "ignore", timeout: 8000 }); return true; } catch { return false; } };
+  execFileSync(${JSON.stringify(keygen)}, ["-Y","sign","-q","-f",file,"-n","file",${JSON.stringify(message)}], { stdio: "ignore", timeout: 8000 }); return true; } catch { return false; } };
 const [host, command] = process.argv.slice(2);
 fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ host, command, socket: process.env.SSH_AUTH_SOCK ?? null,
   shared: signs(${JSON.stringify(sharedFile)}), kept: signs(${JSON.stringify(keptFile)}) }));
 process.exit(spawnSync("git", ["upload-pack", ${JSON.stringify(bare)}], { stdio: "inherit" }).status ?? 1);
 `);
-  fs.appendFileSync(box.env.GIT_CONFIG_GLOBAL, `[core]\n\tsshCommand = '${process.execPath}' '${ssh}'\n[ssh]\n\tvariant = simple\n`);
+  fs.appendFileSync(box.env.GIT_CONFIG_GLOBAL, `[core]\n\tsshCommand = '${process.execPath.replaceAll("\\", "/")}' '${ssh.replaceAll("\\", "/")}'\n[ssh]\n\tvariant = simple\n`);
 
   const folder = path.join(beside, "projects", "app");
   const made = await ask("POST", "kuvo/projects/new", { name: "app", folder, clone: "git@example.invalid:team/app.git" }, app);
@@ -345,7 +414,7 @@ process.exit(spawnSync("git", ["upload-pack", ${JSON.stringify(bare)}], { stdio:
   assert.ok(said.socket && path.isAbsolute(said.socket));
   assert.equal(said.shared, true, "a key every bot may use signs");
   assert.equal(said.kept, false, "a key kept for one bot doesn't");
-  assert.equal(fs.existsSync(said.socket), false, "the clone's socket is gone once it ended");
+  await until(() => retired(said.socket), "the clone's socket is gone once it ended");
   const activity = await ask("GET", vault + "/activity", undefined, app);
   assert.ok(activity.json.entries.some(entry => entry.what === "used" && entry.program === "ssh" && entry.item === shared.id
     && entry.holder?.startsWith("clone-")), "the signature is recorded as the clone's");

@@ -78,7 +78,6 @@ pub(super) async fn run(
     if let Some(bun) = boot.spec.bun {
         env.insert("BUN_BE_BUN".into(), bun.into());
     }
-    #[cfg(unix)]
     let _ssh = {
         env.retain(|name, _| !name.eq_ignore_ascii_case("SSH_AUTH_SOCK"));
         let home = folder.parent().and_then(Path::parent).and_then(Path::parent)
@@ -91,7 +90,7 @@ pub(super) async fn run(
             };
             if let Ok(path) = kuvo_store::vault_ssh::register(home, &registration) {
                 kuvo_store::vault_ssh::ready(home, &path).await;
-                env.insert("SSH_AUTH_SOCK".into(), path.into_os_string());
+                kuvo_store::vault_ssh::set_agent(&mut env, path);
             }
             Some(HolderSsh { home: home.to_owned(), id: id.into() })
         } else { None }
@@ -201,10 +200,8 @@ pub(super) async fn run(
     result
 }
 
-#[cfg(unix)]
 struct HolderSsh { home: PathBuf, id: String }
 
-#[cfg(unix)]
 impl Drop for HolderSsh {
     fn drop(&mut self) {
         kuvo_store::vault_ssh::retire_holder(&self.home, &self.id);

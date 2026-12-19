@@ -144,14 +144,12 @@ pub(crate) async fn git(folder: &Path, args: &[&str], env: &[(&str, &str)]) -> O
 /// The Vault's SSH agent for one clone the person asked for, where this computer has no agent of
 /// its own (a sandbox, say): a private socket that signs only with a key every bot may use as its
 /// own (`Registration::Clone`), gone when the clone ends.
-#[cfg(unix)]
 struct CloneAgent {
     home: PathBuf,
     name: String,
     socket: PathBuf,
 }
 
-#[cfg(unix)]
 impl CloneAgent {
     async fn start(home: &Path) -> Option<Self> {
         let process = kuvo_os::process::ProcessIdentity::read(std::process::id()).ok()??;
@@ -165,7 +163,6 @@ impl CloneAgent {
     }
 }
 
-#[cfg(unix)]
 impl Drop for CloneAgent {
     fn drop(&mut self) {
         kuvo_store::vault_ssh::retire(&self.home, &self.name);
@@ -174,15 +171,24 @@ impl Drop for CloneAgent {
 
 /// How git runs ssh for a clone, never asking anything: a host it hasn't met is added to Kuvo's own
 /// list of known hosts (and the person's own list is read too), as Kuvo's other ssh does.
-fn clone_ssh(home: &Path) -> String {
+fn clone_ssh(home: &Path, _vault: bool) -> String {
+    let ssh = "ssh";
+    #[cfg(windows)]
+    let ssh = if _vault && let Some(native) = kuvo_store::vault_ssh::native_ssh() {
+        // Git passes sshCommand through its shell. Quote the system path there.
+        let path = native.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+        format!("'{path}'")
+    } else {
+        ssh.to_owned()
+    };
     let known = home.join("ssh/known_hosts");
     let plain = |text: &str| !text.contains(|ch: char| ch.is_whitespace() || "'\"\\$`".contains(ch));
     let known_text = known.to_string_lossy();
     if !plain(&known_text) || std::fs::create_dir_all(home.join("ssh")).is_err() {
-        return "ssh -o BatchMode=yes".into();
+        return format!("{ssh} -o BatchMode=yes");
     }
     format!(
-        "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o 'UserKnownHostsFile={known_text} ~/.ssh/known_hosts'"
+        "{ssh} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o 'UserKnownHostsFile={known_text} ~/.ssh/known_hosts'"
     )
 }
 
@@ -228,13 +234,11 @@ pub(crate) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path,
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    let agent = if set("SSH_AUTH_SOCK") { None } else { CloneAgent::start(home).await };
     if !own_ssh {
-        command.env("GIT_SSH_COMMAND", clone_ssh(home));
+        command.env("GIT_SSH_COMMAND", clone_ssh(home, agent.is_some()));
     }
-    #[cfg(unix)]
-    let _agent = if set("SSH_AUTH_SOCK") { None } else { CloneAgent::start(home).await };
-    #[cfg(unix)]
-    if let Some(agent) = &_agent {
+    if let Some(agent) = &agent {
         command.env("SSH_AUTH_SOCK", &agent.socket);
     }
     let output = match run(command, 600).await {

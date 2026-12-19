@@ -185,11 +185,13 @@ items. `vault.ssh-key-check` (`POST kuvo/vault/ssh-key/check`) uses Add's parser
 vault and needs no unlocked vault; its type, bits and fingerprint fields come from the public key even
 on a computer without the private copy.
 
-`vault.ssh-agent` / `state.sshAgent`: a computer can serve SSH signatures to its agents. Native Windows
-can add and edit keys but reports `sshAgent:false` with a reason. Mac, Linux and WSL holders get a
-stable private socket in `SSH_AUTH_SOCK`, removed when the holder ends; if a path can't hold a Unix
-socket, `sshAgent` is false with the reason (Kuvo never writes outside its own folders). No private key
-file or plaintext reaches an agent.
+`vault.ssh-agent` / `state.sshAgent` indicates that a computer can sign SSH requests for its agents.
+Each holder gets a stable private endpoint in `SSH_AUTH_SOCK`, removed when the holder ends. On Mac,
+Linux and WSL this is a Unix socket. If the path is too long, `sshAgent` is false with the reason.
+On native Windows the holder and resident derive a local named pipe from the installation's IPC key,
+the user's SID and the registration name. The protected ACL grants only that SID access. Every pipe
+instance rejects remote clients. Git uses Windows' own SSH client unless configured otherwise.
+Both transports use the same checks and signing code. No private key file or plaintext reaches an agent.
 
 Attribution: Claude and Cursor have a dedicated holder per conversation (exact). Codex threads get
 separate socket paths in the native shell configuration. OpenCode's shared server has no per-session

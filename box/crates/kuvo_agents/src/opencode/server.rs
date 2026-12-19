@@ -100,10 +100,8 @@ impl Record {
     }
 }
 
-#[cfg(unix)]
 struct PendingSsh { home: PathBuf, id: String, keep: bool }
 
-#[cfg(unix)]
 impl Drop for PendingSsh {
     fn drop(&mut self) {
         if !self.keep {
@@ -112,7 +110,6 @@ impl Drop for PendingSsh {
     }
 }
 
-#[cfg(unix)]
 fn retire_ssh(home: &Path, record: &Record) {
     if let Some(id) = record.ssh_registration.as_ref().filter(|id|
         id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
@@ -978,7 +975,6 @@ impl Inner {
                 }
             }
             _ if record.identity().state() == ProcessState::Stale => {
-                #[cfg(unix)]
                 retire_ssh(&self.root, &record);
                 let _ = fs::remove_file(self.record_file());
             }
@@ -1083,7 +1079,6 @@ impl Inner {
             self.config(agents.as_ref(), &env).await?
         };
         env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string().into());
-        #[cfg(unix)]
         let mut ssh = if self.native_sign_ins.is_some() {
             None
         } else {
@@ -1094,7 +1089,7 @@ impl Inner {
             let registration = kuvo_store::vault_ssh::Registration::OpenCode { id: id.clone(), process: None };
             if let Ok(socket) = kuvo_store::vault_ssh::register(&self.root, &registration) {
                 kuvo_store::vault_ssh::ready(&self.root, &socket).await;
-                env.insert("SSH_AUTH_SOCK".into(), socket.into_os_string());
+                kuvo_store::vault_ssh::set_agent(&mut env, socket);
                 Some(PendingSsh { home: self.root.clone(), id, keep: false })
             } else { None }
         };
@@ -1120,7 +1115,6 @@ impl Inner {
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches("kuvo-"));
         let mut child = spawn.spawn_recoverable(&record_name)?;
         let identity = child.identity().clone();
-        #[cfg(unix)]
         if let Some(ssh) = &ssh {
             let _ = kuvo_store::vault_ssh::register(&self.root, &kuvo_store::vault_ssh::Registration::OpenCode {
                 id: ssh.id.clone(), process: Some(identity.clone())
@@ -1134,10 +1128,7 @@ impl Inner {
             version,
             start_identity: identity.start_identity,
             agents,
-            #[cfg(unix)]
             ssh_registration: ssh.as_ref().map(|ssh| ssh.id.clone()),
-            #[cfg(not(unix))]
-            ssh_registration: None,
             skills,
             native_executable: (live || self.native_sign_ins.is_some()).then(|| executable.clone()),
             database,
@@ -1170,7 +1161,6 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        #[cfg(unix)]
         if let Some(ssh) = &mut ssh { ssh.keep = true; }
         self.announce(&record);
         // Only conversation servers need the session feed. The sign-in service
@@ -1355,7 +1345,6 @@ impl Inner {
         let Some(mut running) = state.running.take() else {
             return;
         };
-        #[cfg(unix)]
         retire_ssh(&self.root, &running.record);
         if let Some(feed) = &running.feed { feed.abort(); }
         let stopped = tokio::task::spawn_blocking(move || running.process.stop()).await;
@@ -1422,7 +1411,6 @@ impl Inner {
     fn forget_exited(&self, state: &mut State) {
         let _ = fs::remove_file(self.record_file());
         if let Some(running) = state.running.take() {
-            #[cfg(unix)]
             retire_ssh(&self.root, &running.record);
             if let Some(feed) = &running.feed { feed.abort(); }
         }

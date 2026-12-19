@@ -30,7 +30,6 @@ const VAULT_AUTH: &str = "x-kuvo-vault-auth";
 
 pub struct Holder {
     task: Option<JoinHandle<()>>,
-    #[cfg(unix)]
     _agents: Option<super::ssh_agent::Agents>,
 }
 
@@ -42,7 +41,6 @@ impl Holder {
     ) -> io::Result<Self> {
         let run = home.join("run");
         let runtime = tokio::runtime::Handle::current();
-        #[cfg(unix)]
         let agents = match super::ssh_agent::Agents::start(resident.clone()).await {
             Ok(agents) => agents,
             Err(error) => {
@@ -50,9 +48,6 @@ impl Holder {
                 None
             }
         };
-        if kuvo_os::platform::ON_WINDOWS {
-            kuvo_store::files::create_private_dirs(&home.join("run/ssh-for"))?;
-        }
         let bound = tokio::task::spawn_blocking(move || {
             let abandoned = run.join("vault-run");
             if let Err(error) = fs::remove_dir_all(abandoned)
@@ -81,7 +76,6 @@ impl Holder {
                 eprintln!("The vault's local socket couldn't listen: {error}");
                 return Ok(Self {
                     task: None,
-                    #[cfg(unix)]
                     _agents: agents,
                 });
             }
@@ -105,7 +99,6 @@ impl Holder {
         });
         Ok(Self {
             task: Some(task),
-            #[cfg(unix)]
             _agents: agents,
         })
     }

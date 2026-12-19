@@ -4,9 +4,10 @@ use crate::files;
 use kuvo_os::process::ProcessIdentity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::{
     io,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -89,6 +90,7 @@ pub fn notes(home: &Path) -> PathBuf {
     home.join("run/ssh-for")
 }
 
+#[cfg(unix)]
 pub fn socket_folder(home: &Path) -> PathBuf {
     let own = home.join("run/ssh-agents");
     let fits = |path: &Path| {
@@ -107,16 +109,37 @@ pub fn socket_folder(home: &Path) -> PathBuf {
         .join(&digest(home.as_os_str().as_bytes())[..12])
 }
 
+#[cfg(unix)]
 pub fn path_supported(home: &Path) -> bool {
     socket_folder(home).as_os_str().as_bytes().len() + 22 <= kuvo_os::platform::SOCKET_PATH_LIMIT
 }
 
+#[cfg(unix)]
 pub fn socket_name(note: &str) -> String {
     format!("{}.sock", &digest(note.as_bytes())[..16])
 }
 
+#[cfg(unix)]
 pub fn socket(home: &Path, note: &str) -> PathBuf {
     socket_folder(home).join(socket_name(note))
+}
+
+// The resident and the holder independently derive the same pipe from
+// this installation's private IPC key, the account SID and the registration.
+#[cfg(windows)]
+pub fn pipe(home: &Path, name: &str) -> io::Result<kuvo_os::ipc::Endpoint> {
+    use kuvo_os::ipc::{Channel, Endpoint};
+    let text = std::fs::read_to_string(home.join("run/socket.key"))?;
+    let mut key = [0; 32];
+    hex::decode_to_slice(text.trim(), &mut key)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid local socket key"))?;
+    Endpoint::new(home, &key, Channel::VaultAgent(name.into()))
+}
+
+#[cfg(windows)]
+pub fn path_supported(_: &Path) -> bool {
+    // A pipe's name has a fixed length independent of the installation path.
+    true
 }
 
 /// Registers before the agent starts. The resident watches these private
@@ -124,6 +147,10 @@ pub fn socket(home: &Path, note: &str) -> PathBuf {
 pub fn register(home: &Path, registration: &Registration) -> io::Result<PathBuf> {
     if !path_supported(home) { return Err(io::Error::other("Kuvo's run folder is too long for an SSH socket.")); }
     let name = registration.name()?;
+    #[cfg(unix)]
+    let path = socket(home, &name);
+    #[cfg(windows)]
+    let path = pipe(home, &name)?.path().to_owned();
     let file = notes(home).join(&name);
     let bytes = serde_json::to_vec(registration)?;
     if !std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
@@ -131,7 +158,7 @@ pub fn register(home: &Path, registration: &Registration) -> io::Result<PathBuf>
     {
         files::write_secret(&file, &bytes)?;
     }
-    Ok(socket(home, &name))
+    Ok(path)
 }
 
 pub fn retire(home: &Path, name: &str) {
@@ -141,6 +168,7 @@ pub fn retire(home: &Path, name: &str) {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         let _ = files::remove_file_synced(&notes(home).join(name));
+        #[cfg(unix)]
         let _ = files::remove_file_synced(&socket(home, name));
     }
 }
@@ -172,15 +200,45 @@ pub async fn ready(home: &Path, socket: &Path) {
         return;
     }
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
         loop {
-            if std::fs::symlink_metadata(socket)
-                .is_ok_and(|m| m.file_type().is_socket() && m.permissions().mode() & 0o777 == 0o600)
-            {
+            if listening(socket) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await;
+}
+
+#[cfg(unix)]
+fn listening(socket: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    std::fs::symlink_metadata(socket)
+        .is_ok_and(|m| m.file_type().is_socket() && m.permissions().mode() & 0o777 == 0o600)
+}
+
+#[cfg(windows)]
+fn listening(socket: &Path) -> bool {
+    kuvo_os::windows::pipe_ready(socket)
+}
+
+/// Git for Windows otherwise defaults to its bundled Unix-socket client.
+/// Respect an explicit GIT_SSH (and Git's higher priority sshCommand).
+pub fn set_agent(env: &mut kuvo_os::platform::Environment, path: PathBuf) {
+    env.insert("SSH_AUTH_SOCK".into(), path.into_os_string());
+    #[cfg(windows)]
+    if !env.keys().any(|key| key.eq_ignore_ascii_case("GIT_SSH"))
+        && let Some(ssh) = native_ssh()
+    {
+        env.insert("GIT_SSH".into(), ssh.into_os_string());
+    }
+}
+
+#[cfg(windows)]
+pub fn native_ssh() -> Option<PathBuf> {
+    let ssh = kuvo_os::windows::system_directory()
+        .ok()?
+        .join("OpenSSH")
+        .join("ssh.exe");
+    ssh.is_file().then_some(ssh)
 }
