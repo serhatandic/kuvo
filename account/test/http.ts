@@ -4,6 +4,7 @@
 // website and Creem make them.
 
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -273,6 +274,14 @@ export function sign(body: string, secret = WEBHOOK_SECRET): string {
 export async function deliver(event: unknown, signature?: string): Promise<Answer> {
   const body = JSON.stringify(event);
   return call("POST", "/v1/webhooks/creem", { rawBody: body, headers: { "creem-signature": signature ?? sign(body) } });
+}
+
+/** A machine has registered and can wait for its setup past the claim deadline. */
+export async function registerMachine(sandboxId: string): Promise<void> {
+  const machine = [...boat().machines.values()].find(m => m.env.KUVO_RENTAL_ID === sandboxId);
+  const computerKey = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
+  const answer = await call("POST", `/v1/rentals/${sandboxId}/claim`, { body: { claim: machine.env.KUVO_RENTAL_CLAIM, computerKey } });
+  assert.equal(answer.status, 200, answer.text);
 }
 
 /** The Creem checkout id inside a checkout link. */

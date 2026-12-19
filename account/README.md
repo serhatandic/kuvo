@@ -195,13 +195,13 @@ Installed boxes read these answers and drop fields they don't know, so add field
   because it couldn't be asked for its limits is unpaused by itself once they read again. A
   provider's key that may not make a read the service uses (boat: `BOAT_ACCOUNT_KEY` unset, or
   without `account.read` for `/limits`) pauses nothing: it's the admin's `provider_scope` alert
-  (mail at most daily, and on the overview), naming what's missing. At start the service also
+  (mail at most daily per provider and cause, and on the overview), naming what's missing. At start the service also
   checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
   sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
   each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.
 - **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
   provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
-  never its body. A refusal trying again won't change (401, 403, or a 400 or 422 that isn't a
+  never its body. A refusal trying again won't change (two consecutive 401s, a 403, or a 400 or 422 that isn't a
   rate, limit or funds code) while making the machine stops it: the rental's phase is `failed`
   with its reason stored, its owner's app says it couldn't be made and that Kuvo has been told, the
   admin is mailed, the overview lists it under `failedRentals`, and its provider is paused
@@ -226,7 +226,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   refund its share in Creem's dashboard. A refusal trying again won't change on any other call (to
   stop, start, renew a lease, delete or read a machine) pauses its provider too, and every
   automatic provider pause mails the admin (`provider_paused`) what was refused, its status and its
-  code; one only the admin ends is mailed each time it opens.
+  code. One only the admin ends is mailed each time it opens. A self-ending pause is
+  mailed at most hourly per cause on opening, with a daily reminder while it lasts.
+  After a restart, an uncertain create is looked up by label until it appears or the
+  claim and its one-hour recovery window expire. The service never resends the old key
+  with changed settings. An unregistered machine whose claim expired or was superseded
+  counts as a failed start. A registered guest waiting for its owner keeps its disk.
   Passing refusals (rate limits, capacity, funds, outages, timeouts) keep their backoff. One
   getting ready for longer than its claim's 30 minutes is listed with `slow: true`, and its owner's
   app says it's taking longer than expected.

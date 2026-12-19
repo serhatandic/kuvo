@@ -5,7 +5,7 @@ import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac, create
 import { it, mock } from "node:test";
 import { FAILED_MAKES, SLOW_AFTER } from "../src/rentals.ts";
 import { openProviderPause } from "../src/pauses.ts";
-import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, db, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, db, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -245,6 +245,7 @@ it("renewal in the export window revives the same disk, not an erased one", asyn
   const path = `/v1/rentals/${sandboxId}`;
   await call("POST", `${path}/bind`, { token, body: { setupId: "setup-renew" } });
   await minuteJob();
+  await registerMachine(sandboxId);
   const machine = [...boat().machines.values()][0];
   await deliver(creem().setStatus(subscriptionId, "canceled"));
   await minuteJob();
@@ -305,6 +306,7 @@ it("demand arriving during a retention refresh prevents a second stop",async()=>
   const path=`/v1/rentals/${sandboxId}`;
   await call("POST",`${path}/bind`,{token,body:{setupId:"setup-refresh"}});
   await minuteJob();const machine=[...boat().machines.values()][0];
+  await registerMachine(sandboxId);
   machine.state="archived";await minuteJob();clock.advance(7*DAY);
   const gate=boat().pauseNextResume();const refresh=minuteJob();
   await gate.received;
@@ -388,7 +390,6 @@ it("a create refused for good stops, says why, pauses the provider, tells the ad
 it("each kind of create refusal: lasting ones stop, passing ones keep their backoff", async () => {
   await setCapacity(20);
   const lasting = [
-    { status: 401, code: "unauthorized" },
     { status: 403, code: "api_key_sandbox_forbidden" },
     { status: 403, code: "trial_machine_class_not_allowed" },
     { status: 400, code: "snapshot_not_found" }, // say, BOAT_TEMPLATE names nothing yet
@@ -432,6 +433,7 @@ it("each kind of create refusal: lasting ones stop, passing ones keep their back
     boat().refuseCreates = null;
     clock.advance(10 * MINUTE); await minuteJob();
     assert.equal(boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").length, before + 3);
+    await registerMachine(rental.sandboxId);
     await endPauses();
   }
   assert.equal(failedMails().length, lasting.length, "a passing refusal tells no one");
@@ -656,4 +658,134 @@ it("a guest woken for work may work while boat still reads it as resuming; a ref
   await minuteJob();
   assert.equal(machine.state, "resuming");
   assert.equal((await heartbeat(false)).mayWork, false, "retention-only boot must stay fenced");
+});
+
+it("a lasting refusal supersedes the imported limits pause even when limits recover that minute", async () => {
+  await setCapacity(2);
+  await bound("overlap@example.com");
+  openProviderPause(deps(), "boat", "refused", "Boat limits could not be checked", "limits_unreadable");
+  boat().refuseCreates = { status: 403, code: "api_key_action_forbidden" };
+  await minuteJob();
+  assert.deepEqual((await overview()).providerPauses.filter((p: any) => !p.endedAt).map((p: any) => p.kind), ["refused"]);
+  assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+});
+
+it("a different pause and a different scope each reach the owner inside the mail cooldown", async () => {
+  boat().limits.startWindowFull = true;
+  await minuteJob();
+  const count = () => mail.to(ADMIN_EMAIL).length;
+  assert.equal(count(), 1);
+  boat().limits.startWindowFull = false;
+  boat().failNext = { prefix: "/limits", status: 404, code: "not_found" };
+  await minuteJob();
+  assert.equal(count(), 2);
+  boat().forbidden.add("/limits");
+  await minuteJob();
+  assert.equal(count(), 3);
+  boat().forbidden.add("/me");
+  await checkAccess();
+  assert.equal(count(), 4);
+  await checkAccess();
+  await minuteJob();
+  assert.equal(count(), 4);
+});
+
+it("a restart never replays an uncertain create with a changed broker and recovers its machine", async () => {
+  await setCapacity(2);
+  const rental = await bound("restart@example.com");
+  boat().loseCreate = true;
+  boat().hideMachines = true;
+  await minuteJob();
+  const machine = [...boat().machines.values()][0];
+  deps().config.rentals!.brokerUrl = new URL("https://new-broker.test");
+  await restart();
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(creates(), 1);
+  boat().hideMachines = false;
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(db().get<{machine_id: string}>("SELECT machine_id FROM rentals WHERE sandbox_id=?", rental.sandboxId)?.machine_id, machine.id);
+});
+
+it("a machine made despite a refusal cannot strand a rental with the previous claim", async () => {
+  await setCapacity(2);
+  const rental = await bound("orphan@example.com");
+  boat().refuseAfterCreate = true;
+  await minuteJob();
+  const first = [...boat().machines.values()][0];
+  for (let i = 0; i < 4; i++) { clock.advance(MINUTE); await minuteJob(); }
+  assert.equal(boat().machines.size, 1);
+  const current = [...boat().machines.values()][0];
+  assert.notEqual(current.id, first.id);
+  const computerKey = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
+  const claimed = await call("POST", `/v1/rentals/${rental.sandboxId}/claim`, { body: { computerKey, claim: current.env.KUVO_RENTAL_CLAIM } });
+  assert.equal(claimed.status, 200);
+});
+
+it("one authentication outage does not cancel a paid order, a persistent refusal still does", async () => {
+  await setCapacity(2);
+  const rental = await bound("auth@example.com");
+  boat().refuseCreates = { status: 401, code: "unauthorized" };
+  await minuteJob();
+  assert.equal((await rental.sandbox()).state, "starting");
+  boat().refuseCreates = null;
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(boat().machines.size, 1);
+  assert.deepEqual(creem().refundsAsked(), []);
+  const second = await bound("auth2@example.com");
+  boat().refuseCreates = { status: 401, code: "unauthorized" };
+  await minuteJob();
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal((await second.sandbox()).refunded, true);
+});
+
+it("an unregistered machine cannot stay pending after its claim expires", async () => {
+  await setCapacity(2);
+  const rental = await bound("unregistered@example.com");
+  for (let n = 0; n < FAILED_MAKES; n++) {
+    await minuteJob();
+    assert.equal(boat().machines.size, 1);
+    clock.advance(SLOW_AFTER);
+    await minuteJob();
+    assert.equal(boat().machines.size, 0);
+  }
+  assert.equal((await rental.sandbox()).refunded, true);
+  assert.equal(creates(), FAILED_MAKES);
+});
+
+it("a cancellation during provisioning cannot become a new refund when the create is refused", async () => {
+  await setCapacity(2);
+  const rental = await bound("race@example.com");
+  const sub = (await call("GET", "/v1/subscriptions", { token: rental.token })).json.subscriptions[0];
+  const gate = boat().pauseNextCreate();
+  boat().refuseCreates = { status: 403, code: "api_key_action_forbidden" };
+  const tick = minuteJob();
+  await gate.received;
+  try {
+    await deliver(creem().setStatus(sub.id, "canceled"));
+  } finally {
+    gate.release();
+    await tick;
+  }
+  assert.deepEqual(creem().refundsAsked(), []);
+  assert.deepEqual((await overview()).failedRentals, []);
+});
+
+it("a limits check that remains unavailable retries a missed pause mail", async () => {
+  const failLimits = () => { boat().failNext = { prefix: "/limits", status: 400, code: "invalid_request" }; };
+  mail.failing = true;
+  failLimits();
+  await minuteJob();
+  mail.failing = false;
+  for (let i = 0; i < 2; i++) {
+    clock.advance(MINUTE);
+    failLimits();
+    await minuteJob();
+  }
+  assert.equal(mail.to(ADMIN_EMAIL).length, 1);
+  await minuteJob();
+  assert.equal((await overview()).providerPauses.filter((p: any) => p.endedAt === null).length, 0);
 });

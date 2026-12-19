@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { openProviderPause } from "../src/pauses.ts";
-import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, DAY, db, deps, deliver, mail, MINUTE, minuteJob, paid, pay, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, DAY, db, deps, deliver, mail, MINUTE, minuteJob, paid, pay, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -25,6 +25,7 @@ it("a grantee cancels, the plan ends at its period's end, and Resubscribe brings
   await minuteJob();
   assert.equal(boat().machines.size, 1);
   const machine = [...boat().machines.values()][0];
+  await registerMachine(sandboxId);
 
   // Cancel: it runs to the end of its period, then ends as a revoke would.
   const cancelled = await call("POST", `/v1/subscriptions/${subscription.id}/cancel`, { token });
@@ -73,6 +74,7 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   assert.equal((await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-paid" } })).status, 200);
   await minuteJob();
   const machine = [...boat().machines.values()][0];
+  await registerMachine(sandboxId);
   await deliver(creem().setStatus(subscriptionId, "canceled"));
   await minuteJob();
   clock.advance(DAY);

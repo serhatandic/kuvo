@@ -52,6 +52,13 @@ export function openPause(deps: Deps, kind: PauseKind, reason: string): boolean 
  * opened one. With a `cause`, it ends by itself once a check no longer raises it (checkProviderAlarms).
  */
 export function openProviderPause(deps: Deps, provider: string, kind: ProviderPauseKind, reason: string, cause: string | null = null): boolean {
+  // A persistent refusal takes precedence over a self-ending pause of
+  // the same kind. The next limits check must not clear the refusal.
+  if (kind !== "admin" && cause === null && deps.db.run(
+    `UPDATE provider_pauses SET cause = NULL, reason = ?, started_at = ?
+     WHERE provider = ? AND kind = ? AND ended_at IS NULL AND cause IS NOT NULL`,
+    reason, deps.clock.now(), provider, kind,
+  )) return true;
   const opened =
     deps.db.run(
       "INSERT OR IGNORE INTO provider_pauses (id, provider, kind, reason, started_at, cause) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -73,12 +80,17 @@ export function openProviderPause(deps: Deps, provider: string, kind: ProviderPa
  */
 export async function pauseProvider(deps: Deps, provider: string, kind: Exclude<ProviderPauseKind, "admin">, reason: string, cause: string | null = null): Promise<boolean> {
   const opened = openProviderPause(deps, provider, kind, reason, cause);
-  if (!opened) return false;
+  // A failed mail must not silence a persistent outage. Recheck the
+  // cooldown while this exact cause remains open.
+  if (!opened && (!cause || !deps.db.get(
+    "SELECT 1 FROM provider_pauses WHERE provider = ? AND kind = ? AND cause = ? AND ended_at IS NULL",
+    provider, kind, cause,
+  ))) return false;
   const text = [`New sandboxes are no longer sold at ${provider} (${kind}): ${reason}`.replace(/\.?$/, "."),
     cause ? "It ends by itself once its cause has passed." : `Only you end it: fix the cause, then end ${provider}'s pause on the overview.`,
     "Sandboxes already sold keep running."].join("\n\n");
-  await raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? HOUR : 0);
-  return true;
+  await raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? (opened ? HOUR : DAY) : 0, cause ? [`${provider}:${kind}:${cause}`] : []);
+  return opened;
 }
 
 /** Different accounts whose paid rental couldn't be made, within FAILURE_RUN_WINDOW, that pause every provider. */
@@ -196,7 +208,7 @@ async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[])
   const text = [...scope.map((alarm) => `${alarm.reason}.`.replace(/\.\.$/, ".")),
     "Fix it and restart the service. Nothing is paused for it: sales go on."].join("\n\n");
   const summary = scope.find((alarm) => alarm.summary)?.summary ?? `${provider}'s key lacks a scope the service uses`;
-  await raiseAlert(deps, "provider_scope", summary, text, DAY);
+  await raiseAlert(deps, "provider_scope", summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause ?? alarm.reason}`));
   return true;
 }
 
