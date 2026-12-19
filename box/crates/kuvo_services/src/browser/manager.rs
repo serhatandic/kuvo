@@ -130,7 +130,6 @@ struct Tabs {
     working: HashMap<String, bool>,
     sizes: HashMap<String, view::Size>,
     viewer_sizes: HashMap<String, view::ViewerSize>,
-    restores: HashMap<String, CancellationToken>,
     uploads: HashMap<String, Vec<tempfile::TempDir>>,
     frames: HashMap<String, String>,
     notes: HashMap<String, Vec<String>>,
@@ -1243,9 +1242,6 @@ impl Living {
                     tabs.choosers.remove(id);
                     tabs.sizes.remove(id);
                     tabs.viewer_sizes.retain(|_, viewer| viewer.target != id);
-                    if let Some(restore) = tabs.restores.remove(id) {
-                        restore.cancel();
-                    }
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
                     drop(tabs);

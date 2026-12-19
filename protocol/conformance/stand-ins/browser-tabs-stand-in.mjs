@@ -59,6 +59,8 @@ function answer({id,method,params,sessionId}){
     case "Fetch.failRequest":fetchOutcomes.push({requestId:params.requestId,blocked:true,reason:params.errorReason});break;
     case "Fetch.continueRequest":fetchOutcomes.push({requestId:params.requestId,blocked:false});break;
     case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
+    case "Emulation.setDeviceMetricsOverride":tab.metrics=params;break;
+    case "Emulation.setPageScaleFactor":tab.zoom=params.pageScaleFactor;break;
     case "Page.navigate":after=()=>load(tab,params.url);break;
     case "Page.getNavigationHistory":result={currentIndex:tab.at,entries:tab.entries};break;
     case "Page.navigateToHistoryEntry":after=()=>{tab.at=tab.entries.findIndex(entry=>entry.id===params.entryId);show(tab,tab.entries[tab.at].url);};break;
@@ -69,7 +71,15 @@ function answer({id,method,params,sessionId}){
     case "Runtime.evaluate": {
       const expression=params.expression;
       let value=expression==="document.readyState"?"complete":expression.includes("kuvoHandlers")?{url:tab.url,title:tab.title,text:"[1] button"}:[];
+      if(expression.includes("kuvoHandlers") && tab.metrics){
+        const {width,height,deviceScaleFactor}=tab.metrics;
+        value.text+=" "+width+"x"+height+" @"+deviceScaleFactor+" zoom "+tab.zoom;
+      }
       if(expression.includes("element.click();")){
+        if(tab.click==="hold"){
+          tab.release=()=>say({id,sessionId,result:{result:{value:"ok"}}});
+          return;
+        }
         value="ok";
         const click=tab.click;
         if(click)after=()=>click==="close"?close(tab):open(click,tab.id);
@@ -96,6 +106,8 @@ const steps={
   open:({url,opener})=>open(url,opener).id,
   follow:({id,url})=>load(tabs.get(id),url),
   click:({id,click})=>{tabs.get(id).click=click;},
+  clicking:({id})=>!!tabs.get(id).release,
+  releaseClick:({id})=>{const tab=tabs.get(id);tab.click=null;tab.release();delete tab.release;},
   // The page names itself anew: Chrome tells no one. It may draw something new with it.
   title:({id,title,draws})=>{const tab=tabs.get(id);tab.title=title;if(draws){tab.drawn++;picture(tab);}},
   closes:({id})=>close(tabs.get(id)),

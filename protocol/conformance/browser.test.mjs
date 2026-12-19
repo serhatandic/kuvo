@@ -561,9 +561,8 @@ test("relay browser pictures keep their size and frame limit alongside a local v
   }
   for (const width of [400,600,601,1200]) {
     await resize(width,240);
-    const scale = width <= 600 ? 1 : 2;
-    await settled(width*scale,240*scale);
-    assert.equal(calls().at(-1).params.quality,width <= 600 ? 50 : 75);
+    await settled(width*2,240*2);
+    assert.equal(calls().at(-1).params.quality,75);
   }
   const times = [performance.now()];
   for (let i = 0; i < 5; i++) { await frame(); times.push(performance.now()); }
@@ -572,7 +571,7 @@ test("relay browser pictures keep their size and frame limit alongside a local v
   view.send({id:2,method:"Kuvo.view",params:{targetId,width:600,height:240,scale:2}});
   assert.ok((await view.until(m => m.id === 2)).result);
   await resize(400,160);
-  await settled(400,160);
+  await settled(800,320);
   // The local viewer's first frame can still belong to the page surface from
   // before its own resize. Wait for its size once, then require stable frames.
   let first;
@@ -724,8 +723,10 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     assert.ok((await view.until(m=>m.id===9)).result);
     assert.ok((await view.until(m=>m.id===8)).result);
     await until(async()=>said(await mcp.call("browser_snapshot")).includes("viewer.txt: viewer upload"),"The viewer's chosen bytes did not reach the page",15000);
-    assert.equal((await view.until(m=>m.method==="Kuvo.viewport"&&m.params.targetId===target&&m.params.by==="agent")).params.width,1280);
-    assert.equal((await view.until(m=>m.method==="Kuvo.viewport"&&m.params.targetId===target&&m.params.by==="viewer"&&m.params.width===480)).params.height,320);
+    const watched=await mcp.call("browser_screenshot");
+    const png=Buffer.from(watched.content.find(c=>c.type==="image").data,"base64");
+    assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[480,320]);
+    assert.ok(!view.has(m=>m.method==="Kuvo.viewport"&&m.params.targetId===target&&m.params.by==="agent"));
     const history=await ask("GET","kuvo/browser/history");assert.equal(history.status,200);assert.ok(history.json.sites.some(s=>s.host===new URL(url).host));
     await view.close();view=null;
     write(path.join(box.home,"box/kuvo-settings-v1.json"),"{}");
@@ -1149,6 +1150,54 @@ async function watchTabs(record) {
   return {view,ask,next,told,page,close:()=>view.close()};
 }
 const site="http://tabs.test";
+
+test("an agent sees the most recently used local pane on a shared page",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t);
+  const mcp=await browserMcp(box);
+  const first=await watchTabs(record),second=await watchTabs(record);
+  try{
+    said(await mcp.call("browser_navigate",{url:site+"/article"}));
+    const [{targetId}]=await chrome.step("tabs");
+    const read=async()=>said(await mcp.call("browser_snapshot"));
+    await first.ask("Kuvo.view",{targetId,width:400,height:700,scale:2});
+    await second.ask("Kuvo.view",{targetId,width:900,height:600,scale:1});
+    assert.match(await read(),/900x600 @1 zoom 1/);
+    await first.ask("Kuvo.input",{targetId,kind:"mouse",type:"mouseMoved",x:100,y:50});
+    assert.match(await read(),/400x700 @2 zoom 1/);
+    await first.ask("Kuvo.view",{});
+    assert.match(await read(),/900x600 @1 zoom 1/);
+  }finally{await first.close();await second.close();await mcp.close();}
+});
+
+test("a watched tab keeps its viewport through a click and resizes before the next read",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t),{until}=await import("./adapter.mjs");
+  const mcp=await browserMcp(box);
+  const tabs=await watchTabs(record);
+  try{
+    said(await mcp.call("browser_navigate",{url:site+"/shop"}));
+    const [{targetId:id}]=await chrome.step("tabs");
+    const view=(width,height,scale,zoom)=>tabs.ask("Kuvo.view",{targetId:id,width,height,scale,zoom});
+    await view(420,720,2,1.25);
+    await tabs.view.until(m=>m.binary);
+    const cast=(await chrome.step("log")).find(c=>c.method==="Page.startScreencast").params;
+    assert.deepEqual([cast.maxWidth,cast.maxHeight],[840,1440]);
+    await chrome.step("click",{id,click:"hold"});
+    const click=mcp.call("browser_click",{index:1});
+    await until(()=>chrome.step("clicking",{id}),"The agent did not reach the click");
+    await view(500,700,2,1);
+    await view(640,760,1.5,1);
+    const widths=async()=>(await chrome.step("log")).filter(c=>c.method==="Emulation.setDeviceMetricsOverride").map(c=>c.params.width);
+    const during=await widths();
+    await chrome.step("releaseClick",{id});
+    const result=said(await click);
+    assert.deepEqual(during,[1280,420]);
+    assert.match(result,/420x720 @2 zoom 1\.25/);
+    assert.deepEqual(await widths(),[1280,420,640]);
+    assert.match(said(await mcp.call("browser_snapshot")),/640x760 @1\.5 zoom 1/);
+    await tabs.ask("Kuvo.view",{});
+    assert.match(said(await mcp.call("browser_snapshot")),/1280x800 @2 zoom 1/);
+  }finally{await tabs.close();await mcp.close();}
+});
 
 test("a link followed in a page offers Back, and the page loads until its last frame stops",tabCases,async t=>{
   const {record,chrome}=await tabsBench(t);
