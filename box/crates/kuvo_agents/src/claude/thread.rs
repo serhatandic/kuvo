@@ -1612,8 +1612,8 @@ impl Actor {
             ));
         }
         let state_before = self.state.clone();
-        // Discover the account's models when its first real turn needs them, including context
-        // limits for the compaction decision. The picker alone never starts this probe.
+        // A first turn needs the account's context limits for compaction. It shares
+        // discovery with sign-in and the picker when they haven't finished yet.
         tokio::select! {
             biased;
             () = start_cancelled(&input.start_cancel, &mut stop) => return Err(stopped()),

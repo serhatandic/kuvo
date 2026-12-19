@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
@@ -50,7 +50,10 @@ struct Cache {
     initialized: bool,
     loading: Option<Discovery>,
     models: Option<Models>,
-    /// Claude Code updated: keep the last known list and ask again on the next turn.
+    /// An account can gain models without an update or a new sign-in. Check
+    /// on demand, never on a timer or in the way of a turn.
+    listed_at: Option<SystemTime>,
+    /// Claude Code updated: ask again on the next picker refresh or turn.
     stale: bool,
     /// Why the last probe didn't list Claude's models, while no list is known.
     failure: Option<ModelsState>,
@@ -156,7 +159,7 @@ impl Catalog {
     }
 
     /// Claude Code updated: keep the last known list for this account, and ask Claude Code again
-    /// on the next turn. A pending probe from the previous version is stopped first.
+    /// on the next picker refresh or turn. Stop any probe from the previous version first.
     pub async fn invalidate(&self) {
         let _lifecycle = self.lifecycle.lock().await;
         let mut cache = self.cache.lock().await;
@@ -224,6 +227,10 @@ impl Catalog {
             && saved.identity == identity
         {
             cache.models = Some(self.stamp(saved.models, cache.generation));
+            cache.listed_at = tokio::fs::metadata(&self.path)
+                .await
+                .ok()
+                .and_then(|meta| meta.modified().ok());
             cache.heard = saved.heard;
         }
         drop(cache);
@@ -232,10 +239,14 @@ impl Catalog {
         }
     }
 
-    pub async fn read(&self, program: Program, _refresh: bool) -> io::Result<Models> {
+    pub async fn read(&self, program: Program, refresh: bool) -> io::Result<Models> {
         let _lifecycle = self.lifecycle.lock().await;
         self.prepare(&program).await;
-        let cache = self.cache.lock().await;
+        let mut cache = self.cache.lock().await;
+        if refresh {
+            // Start or join the probe, then report its current state immediately.
+            self.start_discovery(&mut cache, program);
+        }
         if let Some(listed) = cache.loading.as_ref().and_then(|loading| loading.listed.clone()) {
             return Ok(listed);
         }
@@ -253,12 +264,32 @@ impl Catalog {
     /// Start catalog discovery under the current sign-in generation, without waiting for Claude's
     /// model/window probe. Signing in must release its credential gate once credentials settle.
     pub async fn discover(&self, program: Program) {
-        let _ = self.loading(program).await;
+        let _lifecycle = self.lifecycle.lock().await;
+        self.prepare(&program).await;
+        let mut cache = self.cache.lock().await;
+        self.start_discovery(&mut cache, program);
+    }
+
+    fn start_discovery(&self, cache: &mut Cache, program: Program) {
+        let recent = cache.listed_at
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(60 * 60));
+        if cache.models.is_none() || cache.stale || !recent {
+            self.probe(cache, program);
+        }
     }
 
     /// A turn needs the context windows too, so it waits for the entire probe.
     pub async fn refresh(&self, program: Program) -> io::Result<Models> {
-        let (generation, loading) = self.loading(program).await;
+        let (generation, loading) = {
+            let _lifecycle = self.lifecycle.lock().await;
+            self.prepare(&program).await;
+            let mut cache = self.cache.lock().await;
+            if let Some(models) = &cache.models && !cache.stale {
+                return Ok(models.clone());
+            }
+            (cache.generation, self.probe(&mut cache, program).result.clone())
+        };
         let answer = loading.await;
         if self.cache.lock().await.generation == generation {
             return answer.map_err(|error| io::Error::new(error.kind(), error));
@@ -285,17 +316,9 @@ impl Catalog {
         Ok(())
     }
 
-    async fn loading(&self, program: Program) -> (u64, Loading) {
-        let _lifecycle = self.lifecycle.lock().await;
-        self.prepare(&program).await;
-        let mut cache = self.cache.lock().await;
+    fn probe<'a>(&self, cache: &'a mut Cache, program: Program) -> &'a Discovery {
         let generation = cache.generation;
-        if let Some(models) = &cache.models
-            && !cache.stale
-        {
-            return (generation, futures_util::future::ready(Ok(models.clone())).boxed().shared());
-        }
-        let loading = cache.loading.get_or_insert_with(|| {
+        cache.loading.get_or_insert_with(|| {
             let cancel = CancellationToken::new();
             let guard = cancel.clone();
             let catalog = self.clone();
@@ -308,6 +331,7 @@ impl Catalog {
                     match &result {
                         Ok((models, heard)) => {
                             cache.stale = false;
+                            cache.listed_at = Some(SystemTime::now());
                             cache.models = Some(catalog.stamp(models.clone(), generation));
                             cache.heard.extend(heard.iter().map(|(k, v)| (k.clone(), *v)));
                             catalog.save(&cache).await;
@@ -334,8 +358,7 @@ impl Catalog {
             }.boxed().shared();
             tokio::spawn(task.clone());
             Discovery { listed: None, cancel, result: task }
-        }).result.clone();
-        (generation, loading)
+        })
     }
 }
 
@@ -680,13 +703,25 @@ impl Info {
         }
     }
 
-    fn default_name(&self) -> String {
-        if let Some(name) = self.described_name() {
-            return name.into();
+    /// Keep the agent's display text, including variant labels. Some versions give
+    /// only a family name there and put the version in resolvedModel.
+    fn listed_name(&self) -> String {
+        if self.value == "default" && self.described_name().is_none() {
+            return self.resolved_name().unwrap_or_else(|| "Claude Code's recommended model".into());
         }
-        let Some(native) = self.resolved_model.as_deref() else {
-            return "Claude Code's recommended model".into();
-        };
+        let name = self.name();
+        if let Some(resolved) = self.resolved_name()
+            && let Some((family, version)) = resolved.split_once(' ')
+            && name.eq_ignore_ascii_case(family)
+            && version.starts_with(|c: char| c.is_ascii_digit())
+        {
+            return resolved;
+        }
+        name.to_owned()
+    }
+
+    fn resolved_name(&self) -> Option<String> {
+        let native = self.resolved_model.as_deref()?;
         let mut parts = native
             .strip_prefix("claude-")
             .unwrap_or(native)
@@ -696,16 +731,14 @@ impl Info {
                     && (part.bytes().all(|b| b.is_ascii_alphabetic())
                         || part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()))
             });
-        let Some(maker) = parts.next() else {
-            return "Claude Code's recommended model".into();
-        };
+        let maker = parts.next()?;
         let family = maker[..1].to_ascii_uppercase() + &maker[1..];
         let version = parts.collect::<Vec<_>>().join(".");
-        if version.is_empty() {
+        Some(if version.is_empty() {
             family
         } else {
             format!("{family} {version}")
-        }
+        })
     }
 }
 
@@ -724,14 +757,13 @@ fn named_models(list: &[Info], windows: Option<&HashMap<String, u64>>) -> Models
                 if equivalent.is_some() {
                     return None;
                 }
-                let name = info.default_name();
                 let concrete = info.resolved_model.is_some();
                 let context = windows.map(|windows| info.window(windows));
                 return Some((
                     index,
                     model(
                         info.resolved_model.as_ref().unwrap_or(&info.value).clone(),
-                        name,
+                        info.listed_name(),
                         info.supported_effort_levels.clone(),
                         concrete,
                         false,
@@ -742,7 +774,7 @@ fn named_models(list: &[Info], windows: Option<&HashMap<String, u64>>) -> Models
             let place = default
                 .filter(|_| Some(index) == equivalent)
                 .unwrap_or(index);
-            let name = info.name().to_owned();
+            let name = info.listed_name();
             let context = windows.map(|windows| info.window(windows));
             Some((
                 place,
