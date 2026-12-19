@@ -39,6 +39,20 @@ export interface NewCheckout {
   metadata: Record<string, string>;
 }
 
+/** A payment (Creem's transaction), as the refunds read it. Amounts in the currency's minor units. */
+export interface CreemPayment {
+  id: string;
+  /** `paid`, `refunded`, `partialRefund`, `pending`, `chargedBack`, `declined`, `void`, … */
+  status: string;
+  subscriptionId: string | null;
+  amountPaid: number;
+  periodStart: number | null;
+  periodEnd: number | null;
+}
+
+/** What Creem says of a refund it was asked for: `succeeded`, or `pending`/`requiresAction` on its way, or `failed`/`canceled`. */
+export type CreemRefundStatus = "pending" | "requiresAction" | "succeeded" | "failed" | "canceled";
+
 /** Upgrades charge the prorated difference now; downgrades and period switches charge nothing until renewal. */
 export type ChangeBehavior = "proration-charge-immediately" | "proration-none";
 
@@ -51,6 +65,13 @@ export interface Creem {
   cancel(subscriptionId: string, mode: "scheduled" | "immediate"): Promise<CreemSubscription>;
   /** A link to Creem's portal: card, invoices, cancel and renew. */
   portalLink(customerId: string): Promise<string>;
+  /** The customer's payments (Creem lists them by customer, not by subscription). */
+  payments(customerId: string): Promise<CreemPayment[]>;
+  /**
+   * Refunds a payment in full (Creem's API refunds only whole payments, what's left of one). It
+   * takes no idempotency key: ask once per payment, and read the payment back before asking again.
+   */
+  refund(transactionId: string): Promise<CreemRefundStatus>;
 }
 
 export class CreemError extends Error {
@@ -108,6 +129,24 @@ export function parseSubscription(value: unknown): CreemSubscription {
     periodStart: time(j.current_period_start_date),
     periodEnd: time(j.current_period_end_date),
     metadata: metadata(j.metadata),
+  };
+}
+
+const REFUND_STATUSES: readonly CreemRefundStatus[] = ["pending", "requiresAction", "succeeded", "failed", "canceled"];
+
+function millis(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : time(value);
+}
+
+export function parsePayment(value: unknown): CreemPayment {
+  const j = object(value, "a transaction");
+  return {
+    id: string(j.id, "transaction id"),
+    status: string(j.status, "transaction status"),
+    subscriptionId: idOf(j.subscription),
+    amountPaid: typeof j.amount_paid === "number" && Number.isFinite(j.amount_paid) ? j.amount_paid : 0,
+    periodStart: millis(j.period_start),
+    periodEnd: millis(j.period_end),
   };
 }
 
@@ -189,6 +228,26 @@ export class CreemClient implements Creem {
   async portalLink(customerId: string): Promise<string> {
     const answer = object(await this.#call("POST", "/v1/customers/billing", { customer_id: customerId }), "billing links");
     return string(answer.customer_portal_link, "customer_portal_link");
+  }
+
+  async payments(customerId: string): Promise<CreemPayment[]> {
+    const found: CreemPayment[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const query = new URLSearchParams({ customer_id: customerId, page_number: String(page), page_size: "50" });
+      const answer = object(await this.#call("GET", `/v1/transactions/search?${query}`), "transactions");
+      if (!Array.isArray(answer.items)) throw new Error("Creem sent transactions without items");
+      found.push(...answer.items.map(parsePayment));
+      const next = (answer.pagination as Json | undefined)?.next_page;
+      if (typeof next !== "number" || next <= page) return found;
+    }
+    throw new Error("Creem's transactions did not end");
+  }
+
+  async refund(transactionId: string): Promise<CreemRefundStatus> {
+    const answer = object(await this.#call("POST", "/v1/refunds", { transaction_id: transactionId }), "a refund");
+    const status = answer.status as CreemRefundStatus;
+    if (!REFUND_STATUSES.includes(status)) throw new Error("Creem sent an unknown refund status");
+    return status;
   }
 }
 

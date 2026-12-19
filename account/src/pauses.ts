@@ -4,7 +4,7 @@
 // when none is left. Only the admin ends either. Spikes from one place don't pause anything: they
 // flag that place (spikes.ts).
 
-import { DAY, iso, isoOrNull } from "./clock.ts";
+import { DAY, HOUR, iso, isoOrNull } from "./clock.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
@@ -64,6 +64,21 @@ export function openProviderPause(deps: Deps, provider: string, kind: ProviderPa
   return opened;
 }
 
+/**
+ * Pauses one provider automatically, and tells the admin when this opened the pause: what it says,
+ * and how it ends. One that ends by itself (a `cause`) is mailed at most hourly, as it may come and
+ * go; one only the admin ends, every time it opens.
+ */
+export async function pauseProvider(deps: Deps, provider: string, kind: Exclude<ProviderPauseKind, "admin">, reason: string, cause: string | null = null): Promise<boolean> {
+  const opened = openProviderPause(deps, provider, kind, reason, cause);
+  if (!opened) return false;
+  const text = [`New sandboxes are no longer sold at ${provider} (${kind}): ${reason}`.replace(/\.?$/, "."),
+    cause ? "It ends by itself once its cause has passed." : `Only you end it: fix the cause, then end ${provider}'s pause on the overview.`,
+    "Sandboxes already sold keep running."].join("\n\n");
+  await raiseAlert(deps, "provider_paused", `${provider} is paused (${kind})`, text, cause ? HOUR : 0);
+  return true;
+}
+
 /** Ends a sales pause or a provider's pause, by its id. */
 export async function endPause(deps: Deps, pauseId: string): Promise<void> {
   const now = deps.clock.now();
@@ -111,7 +126,7 @@ export async function checkProviderAlarms(deps: Deps): Promise<void> {
     catch { alarms = [{ kind: "unreachable", reason: "Its limits could not be checked" }]; asked = false; }
     await alertScope(deps, provider.id, alarms);
     const pausing = alarms.flatMap((alarm) => alarm.kind === "scope" ? [] : [{ ...alarm, kind: alarm.kind }]);
-    for (const alarm of pausing) openProviderPause(deps, provider.id, alarm.kind, alarm.reason, alarm.cause ?? null);
+    for (const alarm of pausing) await pauseProvider(deps, provider.id, alarm.kind, alarm.reason, alarm.cause ?? null);
     if (asked) await endPassed(deps, provider.id, new Set(pausing.flatMap((alarm) => alarm.cause ? [alarm.cause] : [])));
   }
 }

@@ -83,6 +83,13 @@ function actionIn(body: any): string | null {
   return typeof named === "string" && ACTION.test(named) ? named : null;
 }
 
+/** boat's error code (`api_key_action_forbidden`), and nothing else: never free text from a body. */
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+function codeIn(body: any): string | null {
+  const code = typeof body?.code === "string" ? body.code : body?.error?.code;
+  return typeof code === "string" && CODE.test(code) ? code : null;
+}
+
 /** The scope boat's docs name for `GET /me` and `GET /limits`, when its answer doesn't name one. */
 const ACCOUNT_READ = "account.read";
 /** Why a pause opened when boat's limits couldn't be read: it ends once they can be. */
@@ -127,8 +134,7 @@ export class BoatClient {
     }
     const value = await response.json().catch(() => null) as any;
     if (!response.ok || value?.ok !== true) {
-      const code = typeof value?.code === "string" ? value.code : typeof value?.error?.code === "string" ? value.error.code : null;
-      throw new BoatError(response.status, retryAfter(response.headers.get("retry-after"), value), code, actionIn(value));
+      throw new BoatError(response.status, retryAfter(response.headers.get("retry-after"), value), codeIn(value), actionIn(value));
     }
     return value;
   }
@@ -360,7 +366,7 @@ function lasting(status: number, code: string | null): boolean {
   return status === 400 || status === 401 || status === 403 || status === 422;
 }
 
-function providerError(error: unknown, create = false): unknown {
+function providerError(error: unknown, call: string, create = false): unknown {
   if (!(error instanceof BoatError)) return error;
   const { status, code } = error;
   const kind: ProviderErrorCode =
@@ -371,11 +377,12 @@ function providerError(error: unknown, create = false): unknown {
     : status === 404 ? "not_found"
     : status === 409 ? "conflict"
     : "refused";
-  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status), { lasting: lasting(status, code), detail: error.detail });
+  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status), { lasting: lasting(status, code), detail: error.detail, call });
 }
 
-async function mapped<T>(work: Promise<T>, create = false): Promise<T> {
-  try { return await work; } catch (error) { throw providerError(error, create); }
+/** `call`: what was asked, in plain words, for the log and the admin. */
+async function mapped<T>(call: string, work: Promise<T>, create = false): Promise<T> {
+  try { return await work; } catch (error) { throw providerError(error, call, create); }
 }
 
 /** boat behind the seam: machines that sleep and wake, a lease, and a disk to refresh weekly. */
@@ -386,11 +393,11 @@ export class BoatProvider implements SandboxProvider {
   constructor(client: BoatClient) { this.client = client; }
   available(): boolean { return true; }
   async findByRental(rentalId: string): Promise<ProviderMachine | null> {
-    const machine = await mapped(this.client.find(rentalId));
+    const machine = await mapped("find a rental's machine", this.client.find(rentalId));
     return machine ? { id: machine.id, state: machineState(machine.state) } : null;
   }
   async provision(request: ProvisionRequest): Promise<ProviderMachine> {
-    const machine = await mapped(this.client.create(request.rentalId, BOAT_SIZE[request.plan], request.ttlSeconds,
+    const machine = await mapped("make a machine", this.client.create(request.rentalId, BOAT_SIZE[request.plan], request.ttlSeconds,
       request.claim, request.brokerUrl, request.idempotencyKey), true);
     return { id: machine.id, state: machineState(machine.state) };
   }
@@ -402,14 +409,14 @@ export class BoatProvider implements SandboxProvider {
     }
     catch (error) {
       if (error instanceof BoatError && error.status === 404) return { id: machineId, state: "gone" };
-      throw providerError(error);
+      throw providerError(error, "read a machine's state");
     }
   }
-  sleep(machineId: string): Promise<void> { return mapped(this.client.stop(machineId)); }
-  wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped(this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
-  renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped(this.client.lease(machineId, ttlSeconds)); }
-  exportManifest(machineId: string): Promise<ExportManifest> { return mapped(this.client.exportManifest(machineId)); }
-  release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped(this.client.delete(machineId)); }
+  sleep(machineId: string): Promise<void> { return mapped("stop a machine", this.client.stop(machineId)); }
+  wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped("start a machine", this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
+  renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped("renew a machine's lease", this.client.lease(machineId, ttlSeconds)); }
+  exportManifest(machineId: string): Promise<ExportManifest> { return mapped("read a machine's snapshot", this.client.exportManifest(machineId)); }
+  release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped("delete a machine", this.client.delete(machineId)); }
   alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
   checkAccess(): Promise<ProviderAlarm[]> { return this.client.checkAccess(); }
 }

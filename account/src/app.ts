@@ -16,6 +16,7 @@ import {
 } from "./billing.ts";
 import { SANDBOX_PAID_PATH } from "./config.ts";
 import { mainComputerSeen, Rentals } from "./rentals.ts";
+import { refundFailedRentals } from "./refunds.ts";
 import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -589,6 +590,7 @@ export function createService(deps: Deps): Service {
       await renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
+      if (rentals) await refundFailedRentals(deps);
       await checkProviderAlarms(deps);
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);

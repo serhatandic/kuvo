@@ -4,7 +4,7 @@ import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportReminderMail } from "./mail.ts";
-import { openProviderPause } from "./pauses.ts";
+import { pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
 import { EXPORT_FORMAT, checkExportManifest, releasedBoxManifest } from "./export-manifest.ts";
@@ -64,6 +64,7 @@ type Row = {
   is_main: number; erase_held_at: number | null; erase_hold_mailed: number;
   handover_until: number | null; handover_asked_at: number | null;
   failure: string | null; failure_detail: string | null; failed_at: number | null; making_since: number | null;
+  refund: string | null;
 };
 /** Why a rental couldn't be made (the `failure` column). */
 type Failure = "refused" | "machine_failed";
@@ -123,9 +124,10 @@ export class Rentals {
       Buffer.from(hmacHex(deps.config.rentals!.brokerSecret, "rental-broker-v1"), "hex")]), format: "der", type: "pkcs8" });
     this.brokerKey = createPublicKey(this.privateKey).export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
     // A restart (as after the provider's key or the settings are fixed) tries every rental that
-    // couldn't be made again, from scratch, as it does a rental whose machines kept failing.
+    // couldn't be made again, from scratch, as it does a rental whose machines kept failing: all but
+    // those being refunded or refunded (their plan has ended; fixed, the person buys again).
     const retried = deps.db.run(`UPDATE rentals SET phase='getting_ready', failure=NULL, failure_detail=NULL, failed_at=NULL,
-      retry_at=0, making_since=? WHERE phase='failed' AND deleted_at IS NULL`, deps.clock.now());
+      retry_at=0, making_since=? WHERE phase='failed' AND deleted_at IS NULL AND (refund IS NULL OR refund='manual')`, deps.clock.now());
     if (retried) console.error(`${retried} rental${retried === 1 ? "" : "s"} that couldn't be made will be tried again`);
   }
   /** The provider the rental's machine is at. One no longer set up stops its rentals' lifecycle, never moves them. */
@@ -350,16 +352,16 @@ export class Rentals {
   private reconcile(id: string): Promise<void> {
     const existing = this.inFlight.get(id);
     if (existing) return existing;
-    const job = this.step(id).catch(error => {
+    const job = this.step(id).catch(async error => {
       const provided = error instanceof ProviderError ? error : null;
       const retry = provided?.lasting ? LASTING_RETRY : provided ? provided.retrySeconds : 30;
       this.update(id, "retry_at=?", this.deps.clock.now() + Math.min(600, Math.max(5, retry)) * 1000);
       // Never log provider response bodies, which may contain credentials or bootstrap material:
       // only the provider's status and error code.
-      console.error(`Rental ${id} lifecycle reconciliation failed (${provided ? `${provided.code}${provided.detail ? `: ${provided.detail}` : ""}` : "transport or state"})`);
+      console.error(`Rental ${id} lifecycle reconciliation failed (${provided ? `${provided.call ? `${provided.call}: ` : ""}${provided.code}${provided.detail ? `: ${provided.detail}` : ""}` : "transport or state"})`);
       if (provided?.lasting) {
         const provider = this.deps.db.get<{ provider: string }>("SELECT provider FROM rentals WHERE sandbox_id=?", id)?.provider;
-        if (provider) this.pauseFor(provider, provided.detail ?? provided.code);
+        if (provider) await this.pauseFor(provider, provided);
       }
     }).finally(() => this.inFlight.delete(id));
     this.inFlight.set(id, job);
@@ -368,31 +370,49 @@ export class Rentals {
   /**
    * It can't be made: it stops trying, its owner sees that it couldn't be made, its provider is
    * paused for a refusal (no more are sold there until the admin ends the pause), and the admin is
-   * mailed. A restart tries it again.
+   * mailed. A paid one is refunded (refunds.ts: its subscription ends first, so it never renews);
+   * a restart tries the rest again.
    */
-  private async fail(row: Row, provider: SandboxProvider, failure: Failure, detail: string) {
-    this.update(row.id, "phase='failed', failure=?, failure_detail=?, failed_at=?, retry_at=0", failure, detail, this.deps.clock.now());
+  private async fail(row: Row, provider: SandboxProvider, failure: Failure, detail: string, refusal: ProviderError | null = null) {
+    const refund = this.refundOwed(row.id);
+    this.update(row.id, "phase='failed', failure=?, failure_detail=?, failed_at=?, retry_at=0, refund=?", failure, detail, this.deps.clock.now(), refund);
     const why = failure === "refused"
       ? `${provider.id} refused to make its machine (${detail}), and trying again won't change that`
       : `${detail}`;
-    console.error(`Rental ${row.id} couldn't be made: ${why}; no more tries until the service restarts`);
-    if (failure === "refused") this.pauseFor(provider.id, detail);
+    console.error(`Rental ${row.id} couldn't be made: ${why}; ${refund === "due" ? "its plan ends and it's refunded" : "no more tries until the service restarts"}`);
+    if (refusal) await this.pauseFor(provider.id, refusal);
     const to = this.deps.config.adminEmail;
     if (!to) return;
     const text = [
       `Sandbox ${row.id} (account ${row.account_id}, ${row.plan}, at ${provider.id}) couldn't be made: ${why}.`,
-      "Its owner sees that it couldn't be made and that Kuvo has been told. Nothing more is tried for it until the service restarts.",
+      "Its owner sees that it couldn't be made and that Kuvo has been told.",
+      refund === "due"
+        ? "Its plan ends now and its payment is refunded through Creem, by itself; its owner is told once Creem confirms it, and you're alerted if it fails. It isn't made again: once it's fixed, they can buy again."
+        : refund === "manual"
+          ? "Its subscription bills other sandboxes too, and Creem's API refunds only whole payments, so it isn't refunded by itself: refund its share in Creem's dashboard if it can't be made soon (it's still billed meanwhile)."
+          : "It's a grant: nothing to refund. Nothing more is tried for it until the service restarts.",
       failure === "refused"
-        ? `Fix the cause (usually the ${provider.id} key's scopes or a ${provider.id} setting), restart the service, and it's made then. Then end ${provider.id}'s pause on the overview so it sells again.`
-        : "Find out why its machines fail before they join, fix it, and restart the service: it's made again then.",
-      "Its plan is still billed: if it can't be made soon, refund it at Creem (a full refund ends it).",
+        ? `Fix the cause (usually the ${provider.id} key's scopes or a ${provider.id} setting), restart the service${refund === "due" ? "" : " (it's made then)"}, then end ${provider.id}'s pause on the overview so it sells again.`
+        : `Find out why its machines fail before they join and fix it${refund === "due" ? "" : ", then restart the service: it's made again then"}.`,
     ].join("\n\n");
     try { await this.deps.mailer.send(adminAlertMail(to, "A sandbox couldn't be made", text)); }
     catch { console.error(`Rental ${row.id}: the admin couldn't be mailed that it couldn't be made`); }
   }
-  /** A refusal a retry won't change pauses its provider, so that nothing more is sold there meanwhile. */
-  private pauseFor(provider: string, detail: string) {
-    openProviderPause(this.deps, provider, "refused", `It refused a call in a way trying again won't change (${detail}). Fix it, restart the service, then end this pause.`);
+  /**
+   * A refusal a retry won't change, whatever the call, pauses its provider, so that nothing more is
+   * sold there meanwhile; the admin is mailed what was refused (pauseProvider).
+   */
+  private async pauseFor(provider: string, refusal: ProviderError) {
+    const what = `${refusal.call ? `to ${refusal.call}` : "a call"}: ${refusal.detail ?? refusal.code}`;
+    await pauseProvider(this.deps, provider, "refused", `It refused ${what}, in a way trying again won't change. Fix it, restart the service, then end this pause`);
+  }
+  /** What a failed rental owes: a refund, one the admin makes by hand (its subscription bills others too), or none (a grant). */
+  private refundOwed(id: string): "due" | "manual" | null {
+    const sub = this.deps.db.get<{ subscription_id: string | null; grant_id: string | null }>(
+      "SELECT s.subscription_id, sub.grant_id FROM sandboxes s LEFT JOIN subscriptions sub ON sub.id = s.subscription_id WHERE s.id = ?", id);
+    if (!sub?.subscription_id || sub.grant_id !== null) return null;
+    const billed = this.deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes WHERE subscription_id = ?", sub.subscription_id)!.n;
+    return billed > 1 ? "manual" : "due";
   }
   /** Makes the rental's machine: a claim, then a create (or finds the one a lost reply made). */
   private async make(id: string, row: Row, provider: SandboxProvider, now: number) {
@@ -454,7 +474,9 @@ export class Rentals {
       // erase never waits.
       const held = row.ended_reason !== "chargeback" && row.erase_requested === 0 && row.is_main === 1 &&
         now >= ended + EXPORT && now < ended + EXPORT + MAIN_HOLD;
-      const erase = row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
+      // One that couldn't be made has nothing to export: it ends at once, without the export mails.
+      const neverMade = row.failure !== null && row.machine_id === null && row.create_body === null;
+      const erase = neverMade || row.ended_reason === "chargeback" || row.erase_requested === 1 || (now >= ended + EXPORT && !held);
       if (held) {
         if (row.erase_held_at === null) this.update(id, "erase_held_at=?", now);
         if (row.erase_hold_mailed === 0) {
@@ -535,7 +557,7 @@ export class Rentals {
         // Refused in a way a retry won't change (a key without a scope, a setting the provider
         // won't take): no create every minute forever. Its owner and the admin are told.
         if (!(error instanceof ProviderError && error.lasting)) throw error;
-        await this.fail(this.row(id), provider, "refused", error.detail ?? error.code);
+        await this.fail(this.row(id), provider, "refused", error.detail ?? error.code, error);
       }
       return;
     }

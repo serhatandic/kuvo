@@ -66,10 +66,12 @@ export class ProviderError extends Error {
    * (`403 api_key_action_forbidden action=network.write`), never its body or a secret.
    */
   readonly detail: string | null;
-  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { lasting?: boolean; detail?: string | null } = {}) {
+  /** The call it answered, in plain words (`stop a machine`), when the provider says. */
+  readonly call: string | null;
+  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { lasting?: boolean; detail?: string | null; call?: string } = {}) {
     super(`Provider error: ${code}`);
     this.code = code; this.retrySeconds = retrySeconds; this.createUncommitted = createUncommitted;
-    this.lasting = more.lasting ?? false; this.detail = more.detail ?? null;
+    this.lasting = more.lasting ?? false; this.detail = more.detail ?? null; this.call = more.call ?? null;
   }
 }
 

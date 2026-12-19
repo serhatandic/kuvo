@@ -317,7 +317,7 @@ async function bound(email: string) {
   return { token, sandboxId, sandbox, phase };
 }
 
-it("a create refused for good stops, says why, pauses the provider and tells the admin; a restart makes it", async () => {
+it("a create refused for good stops, says why, pauses the provider, tells the admin, and ends the plan with a refund", async () => {
   await setCapacity(2);
   const rental = await bound("no-scope@example.com");
   const secretWords = "This API key cannot change a network policy: that needs network.write.";
@@ -336,28 +336,28 @@ it("a create refused for good stops, says why, pauses the provider and tells the
   assert.equal(failedMails().length, 1);
   assert.match(failedMails()[0]!.text, new RegExp(`${rental.sandboxId}.*403 api_key_action_forbidden action=network\\.write`));
   assert.match(failedMails()[0]!.text, /restart the service/);
+  assert.match(failedMails()[0]!.text, /refunded through Creem, by itself/);
   const seen = await overview();
   assert.deepEqual(seen.providerPauses.filter((p: any) => p.endedAt === null).map((p: any) => [p.provider, p.kind]), [["boat", "refused"]]);
   assert.match(seen.providerPauses[0].reason, /403 api_key_action_forbidden/);
   assert.deepEqual(seen.failedRentals.map((r: any) => [r.sandboxId, r.failure, r.detail]),
     [[rental.sandboxId, "refused", "403 api_key_action_forbidden action=network.write"]]);
+  // Paid: its plan ended at once and its payment went back (refunds.test.ts has the rest).
+  assert.deepEqual(await rental.sandbox().then((s: any) => [s.state, s.refunded]), ["failed", true]);
   assert.equal((await call("GET", "/v1/availability")).json.plans.every((p: any) => p.available === false), true, "with boat paused, no sandbox is sold");
   // No create every minute: none for an hour, and the admin isn't mailed again.
   for (let i = 0; i < 60; i++) { clock.advance(MINUTE); await minuteJob(); }
   assert.equal(creates(), 1);
   assert.equal(failedMails().length, 1);
   assert.equal((await rental.sandbox()).state, "failed");
-  // The key is fixed and the service restarted: it's made, from a fresh claim.
+  // The key is fixed and the service restarted: a refunded one isn't made (fixed, its owner buys
+  // again); a granted one is (refunds.test.ts).
   boat().refuseCreates = null;
   await restart();
-  assert.equal((await rental.sandbox()).state, "starting");
   await minuteJob();
-  assert.equal(creates(), 2);
-  assert.equal(boat().machines.size, 1, "made once the key is fixed");
-  const keys = boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").map(c => c.headers["idempotency-key"]);
-  assert.notEqual(keys[0], keys[1], "a fresh claim is a new create, not a changed body under the old key");
-  assert.equal(await rental.phase(), "getting_ready");
-  assert.deepEqual((await overview()).failedRentals, []);
+  assert.equal(creates(), 1);
+  assert.equal((await rental.sandbox()).state, "failed");
+  assert.deepEqual((await overview()).failedRentals, [], "refunded and ended: nothing left to do");
   // The pause stays until the admin ends it, as every provider pause does.
   await endPauses();
   assert.equal((await call("GET", "/v1/availability")).json.plans.some((p: any) => p.available === true), true);
@@ -413,7 +413,8 @@ it("each kind of create refusal: lasting ones stop, passing ones keep their back
     await endPauses();
   }
   assert.equal(failedMails().length, lasting.length, "a passing refusal tells no one");
-  assert.deepEqual((await overview()).failedRentals.map((r: any) => r.detail), lasting.map(r => `${r.status} ${r.code}`));
+  assert.deepEqual(deps().db.all<{ failure_detail: string }>("SELECT failure_detail FROM rentals WHERE failure IS NOT NULL ORDER BY failed_at").map(r => r.failure_detail),
+    lasting.map(r => `${r.status} ${r.code}`));
 });
 
 it("boat's limits the account key can't read alert the admin, naming the scope, and never stop sales; a pause they opened ends by itself", async () => {
@@ -475,16 +476,14 @@ it("a rental getting ready for longer than it ever should says so, until it's re
   clock.advance(2 * MINUTE); await minuteJob();
   const sandbox = await rental.sandbox();
   assert.deepEqual([sandbox.state, sandbox.slow], ["starting", true]);
-  // A restart's retry of one that couldn't be made counts from the retry, not the sale.
+  // One that couldn't be made isn't slow: it's failed (and, paid, refunded). A restart's retry of a
+  // granted one counts from the retry, not the sale (refunds.test.ts).
   boat().refuseCreates = { status: 403, code: "api_key_action_forbidden" };
   const second = await bound("slow-then-failed@example.com");
   await minuteJob();
   assert.equal((await second.sandbox()).state, "failed");
   clock.advance(HOUR);
   assert.equal((await second.sandbox()).slow, undefined, "one that couldn't be made isn't slow: it's failed");
-  boat().refuseCreates = null;
-  await restart();
-  assert.deepEqual([(await second.sandbox()).state, (await second.sandbox()).slow], ["starting", undefined]);
 });
 
 it("a machine that fails before joining is made again; a joined one is never replaced", async () => {
@@ -531,7 +530,7 @@ it("a machine whose setup failed before it claimed is made again, a few times in
   // Its owner sees it couldn't be made, the admin is told, and boat isn't paused: it didn't refuse.
   assert.equal((await call("GET","/v1/subscriptions",{token})).json.subscriptions[0].sandbox.state,"failed");
   assert.equal(failedMails().length,1);
-  assert.deepEqual((await overview()).failedRentals.map((r:any)=>r.failure),["machine_failed"]);
+  assert.deepEqual(deps().db.all<{failure:string;refund:string}>("SELECT failure, refund FROM rentals WHERE failure IS NOT NULL").map(r=>[r.failure,r.refund]),[["machine_failed","done"]]);
   assert.deepEqual((await overview()).providerPauses,[]);
 
   // A setup still running, or done, is left alone.
@@ -543,11 +542,11 @@ it("a machine whose setup failed before it claimed is made again, a few times in
   running.state="ready";running.setupStatus="running";
   await minuteJob();clock.advance(MINUTE);await minuteJob();
   assert.equal(boat().machines.has(running.id),true);
-  // A restart tries the one that couldn't be made again.
+  // Paid, it was refunded and its plan ended: a restart doesn't make it again.
   const madeFor=()=>[...boat().machines.values()].filter(m=>m.labels["kuvo-rental"]===sandboxId).length;
   assert.equal(madeFor(),0);
   await restart();await minuteJob();
-  assert.equal(madeFor(),1,"made again after a restart");
+  assert.equal(madeFor(),0,"refunded: not made again");
 });
 
 it("a rental whose machine boat already deleted ends as deleted, in the export window too", async () => {

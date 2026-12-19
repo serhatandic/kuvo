@@ -121,7 +121,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
-| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
+| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made, and failed ones still owed a refund: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`, `refund`: `due`, `done`, `nothing`, `manual` or null for a grant), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
 | `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
@@ -167,7 +167,8 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
-  there, and so the sandbox; a partial (goodwill) one leaves both running.
+  there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes one
+  refund itself: a paid sandbox that can't be made (below, `src/refunds.ts`).
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
   3 accounts checking out from one IP in a day flag that IP and those accounts for a day (their
   holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
@@ -191,9 +192,21 @@ Installed boxes read these answers and drop fields they don't know, so add field
   with its reason stored, its owner's app says it couldn't be made and that Kuvo has been told, the
   admin is mailed, the overview lists it under `failedRentals`, and its provider is paused
   (`refused`) so nothing more is sold there. Machines failing three times in a row before they
-  join end the same way, without a pause. A restart of the service tries every failed rental again
-  from a fresh claim: fix the cause (usually the key's scopes, or a setting), restart, then end the
-  provider's pause. Its plan stays billed meanwhile: refund it at Creem if it can't be made soon.
+  join end the same way, without a pause. A paid one is refunded by itself (`src/refunds.ts`): its
+  subscription is cancelled at once at Creem (so it never renews), then each payment for a period
+  it never ran in is refunded (`POST /v1/refunds`, whole payments only), chosen once and kept on the
+  rental, read back before each ask and never asked twice while Creem has it on its way. Its owner's
+  app says the payment was refunded only once Creem confirms it. A refund Creem won't make is tried
+  again (10 minutes, doubling, at most 6 hours) and alerts the admin (`refund_failed`); fix it in
+  Creem's dashboard and the next try sees it. A refunded rental is never made again: fixed, its owner
+  buys again. A grant isn't refunded, and a restart of the service tries it (and any other failed
+  rental not refunded) again from a fresh claim: fix the cause (usually the key's scopes, or a
+  setting), restart, then end the provider's pause. One whose subscription bills other sandboxes
+  too isn't refunded by itself (Creem's API refunds only whole payments): the admin's mail says to
+  refund its share in Creem's dashboard. A refusal trying again won't change on any other call (to
+  stop, start, renew a lease, delete or read a machine) pauses its provider too, and every
+  automatic provider pause mails the admin (`provider_paused`) what was refused, its status and its
+  code; one only the admin ends is mailed each time it opens.
   Passing refusals (rate limits, capacity, funds, outages, timeouts) keep their backoff. One
   getting ready for longer than its claim's 30 minutes is listed with `slow: true`, and its owner's
   app says it's taking longer than expected.
@@ -621,7 +634,8 @@ not on one a builder has already installed once. To go back: build the template,
 5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
    for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
    `setupError`), and the account log names each machine made again; after three in a row the
-   rental shows "Couldn’t be made" until the cause is fixed and the service restarts.
+   rental shows "Couldn’t be made", and it's refunded (a grant waits for the cause to be fixed and
+   the service to restart).
 
 ### The broker host and the relay's wake
 

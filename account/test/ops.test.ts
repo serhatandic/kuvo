@@ -257,7 +257,7 @@ describe("migrations", () => {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals ORDER BY sandbox_id");
         // Columns added by later migrations are left out.
-        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
+        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
         assert.deepEqual(after.map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ provider: string }>("SELECT provider FROM holds ORDER BY id").map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_admin"]);
@@ -350,7 +350,7 @@ describe("migrations", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals").map((r) => ({ ...r }));
-        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r })));
         assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at }) => ({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at })),
           [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0, handover_until: null, handover_asked_at: null }], "never started to hand main over");
       } finally {
@@ -442,7 +442,7 @@ describe("migration order", () => {
     assert.deepEqual(numbers, numbers.map((_, i) => String(i + 1).padStart(4, "0")), "numbered 0001 on with no gaps");
   });
 
-  it("the live database, at 15 with session_holder applied, takes main_handover_wake, the licence migrations, feedback and rental_failure", () => {
+  it("the live database, at 15 with session_holder applied, takes main_handover_wake, the licence migrations, feedback, rental_failure and rental_refund", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {
       const path = built(scratch, [...files().slice(0, 14), "0015_session_holder.sql"]);
@@ -450,7 +450,7 @@ describe("migration order", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         assert.ok(columns(db, "rentals").includes("handover_until"));
-        for (const column of ["failure", "failure_detail", "failed_at", "making_since"]) assert.ok(columns(db, "rentals").includes(column), column);
+        for (const column of ["failure", "failure_detail", "failed_at", "making_since", "refund", "refund_payments", "refund_retry_at", "refund_tries", "refunded_at"]) assert.ok(columns(db, "rentals").includes(column), column);
         assert.ok(columns(db, "rentals").includes("handover_asked_at"));
         assert.ok(columns(db, "sessions").includes("setup_id"));
         assert.ok(columns(db, "subscriptions").includes("licence_reactivated"));
@@ -484,6 +484,7 @@ describe("migration order", () => {
         ], "only the automatic one still open for unreadable limits ends by itself");
         assert.deepEqual(db.all<object>("SELECT kind, summary, seen_at, mailed_at FROM alerts").map((r) => ({ ...r })), [{ kind: "disputes", summary: "3 disputes", seen_at: 5, mailed_at: 6 }]);
         db.run("INSERT INTO alerts (kind, summary, seen_at) VALUES ('provider_scope', 'boat', 7)");
+        db.run("INSERT INTO alerts (kind, summary, seen_at) VALUES ('refund_failed', 'sbx', 8)");
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
       } finally {
         db.close();

@@ -13,8 +13,12 @@ import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
 import { openPause } from "./pauses.ts";
 
-/** `provider_scope`: a provider's key may not make a call the service uses (pauses.ts). */
-export type AlertKind = "volume_spike" | "disputes" | "provider_scope";
+/**
+ * `provider_scope`: a provider's key may not make a call the service uses; `provider_paused`: a
+ * provider was paused automatically (both pauses.ts); `refund_failed`: a refund for a rental that
+ * couldn't be made failed or is slow (refunds.ts).
+ */
+export type AlertKind = "volume_spike" | "disputes" | "provider_scope" | "provider_paused" | "refund_failed";
 
 export interface FlagView {
   id: string;

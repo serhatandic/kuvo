@@ -64,8 +64,10 @@ boat's alarms (wallet, refused creates, start windows and spend) pause new renta
 boat early; with another provider set up (`account/src/providers.ts`), new rentals go
 there, and sales pause only when every provider is paused. A create refused in a way trying again
 won't change (the key's scopes, a setting) stops: the rental is failed with its reason, boat is
-paused, the admin is mailed, and the app says it couldn't be made and that Kuvo has been told; a
-restart of the account service tries it again. Two boat keys: the sandbox key makes and
+paused, the admin is mailed, and the app says it couldn't be made and that Kuvo has been told. A
+paid one's plan ends at once and its payment is refunded through Creem by itself (the app says so
+once Creem confirms it); a granted one is tried again when the account service restarts. Any other
+call boat refuses for good pauses boat too, and the admin is mailed what was refused. Two boat keys: the sandbox key makes and
 manages machines and never reads the account; the account key (the Vault item
 `BOAT_SUPER_KEY` on the server) reads boat's limits and never touches a sandbox. Without it, or
 when it can't read them, the admin is alerted and nothing is paused. If boat is down or full, queue work and show retry status. If renewal fails or

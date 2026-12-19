@@ -282,6 +282,9 @@ describe("boat client", () => {
       // Free text in the details is never taken for an action.
       [403, "api_key_action_forbidden", { action: "needs network.write; key boat_xyz" }, true, "403 api_key_action_forbidden"],
       [401, "unauthorized", {}, true, "401 unauthorized"],
+      // Nor for a code: only a plain code is taken.
+      [403, "Forbidden: key boat_xyz lacks it", {}, true, "403 no code"],
+      [403, `a${"b".repeat(80)}`, {}, true, "403 no code"],
       [400, "invalid_request", {}, true, "400 invalid_request"],
       [422, "validation_failed", {}, true, "422 validation_failed"],
       [400, "limit_reached", {}, false, "400 limit_reached"],
