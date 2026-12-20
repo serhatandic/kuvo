@@ -19,6 +19,20 @@ mod released {
 
     const MAX_BYTES: usize = 512 * 1024;
 
+    // beta.64 discarded everything outside this set before decoding entries.
+    pub(super) fn shared(mut values: Value) -> Result<Shared, Error> {
+        values.as_object_mut().ok_or(Error::Invalid("shared values"))?.retain(|name, _| {
+            matches!(name.as_str(),
+                "setupNames" | "membershipAndAccess" | "setupDeparture"
+                | "setupSecurityAndReleaseChoice" | "queueNumberAllocation" | "queueLabels"
+                | "ownershipAssignments" | "ownershipRecovery" | "marketplaceInstallations"
+                | "vaultCatalog" | "setupPersonalities" | "setupTimeZone" | "setupStarredModels"
+                | "setupUsageDisplay" | "setupAnalytics" | "setupInstructions" | "setupQueueUse"
+                | "setupSubagents" | "setupWhatsNewSeen")
+        });
+        serde_json::from_value(values).map_err(|_| Error::Invalid("shared values"))
+    }
+
     fn verify(envelope: Envelope) -> Result<Document, Error> {
         if envelope.d.len() > (MAX_BYTES * 4).div_ceil(3) {
             return Err(documents::Error::Size.into());
@@ -39,7 +53,7 @@ mod released {
         };
         let (tip, manifest) = (find(Kind::Leadership)?, find(Kind::SetupCheckpoint)?);
         let cert = checkpoint::certificate(tip)?;
-        let shared = checkpoint::manifest(manifest)?.shared;
+        let shared = shared(json!(checkpoint::manifest(manifest)?.shared))?;
         let sign = encode(&tip.origin);
         membership(&shared, &cert.setup, &sign)?;
         let mut next = link.clone();
@@ -54,7 +68,7 @@ mod released {
         struct Replica {
             id: String,
             epoch: u64,
-            replica: Shared,
+            replica: Value,
         }
         let doc = verify(envelope)?;
         let setup = link.setup()?;
@@ -69,10 +83,11 @@ mod released {
         if given.id != setup.position.id || given.epoch != setup.position.epoch {
             return Ok(link.clone());
         }
-        validate_shared(&given.replica)?;
-        membership(&given.replica, &setup.position, &setup.sign)?;
+        let replica = shared(given.replica)?;
+        validate_shared(&replica)?;
+        membership(&replica, &setup.position, &setup.sign)?;
         // One older or disagreeing value set the whole copy aside.
-        if given.replica.iter().any(|(kind, entry)| {
+        if replica.iter().any(|(kind, entry)| {
             link.shared.get(kind).is_some_and(|old| {
                 old.sequence > entry.sequence
                     || (old.sequence == entry.sequence && old.value != entry.value)
@@ -81,7 +96,7 @@ mod released {
             return Ok(link.clone());
         }
         let mut next = link.clone();
-        next.shared.extend(given.replica);
+        next.shared.extend(replica);
         Ok(next)
     }
 
@@ -150,7 +165,7 @@ fn new_lead(main: &crate::PreparedSetup) -> Vec<documents::Envelope> {
 
 fn older(member: &crate::PreparedSetup, main: &crate::PreparedSetup) -> Link {
     let mut link = member.link.clone();
-    link.shared = main.link.shared.clone();
+    link.shared = released::shared(json!(main.link.shared)).unwrap();
     link
 }
 
@@ -434,16 +449,26 @@ async fn an_enrolling_computer_keeps_unfamiliar_setup_history_and_the_latest_val
         "kind": "setupMergeDenials", "epoch": 1, "sequence": 1, "baseRevision": 0,
         "proposal": "original", "status": "committed", "later": [true, null, {"id": 3}]
     });
+    let pending_id = "p".repeat(22);
+    let pending = json!({
+        "kind": "membershipAndAccess", "epoch": 1, "sequence": 1, "baseRevision": 0,
+        "proposal": "new", "status": "pendingReview", "review": {"due": null}
+    });
+    let opaque_id = "o".repeat(22);
+    let opaque = json!({"kind": "setupLater", "result": ["unversioned"]});
     let page = signed(
         Kind::SetupCheckpoint,
         1,
         json!({
-            "archive": true, "id": position.id, "outcomes": {(operation.clone()): outcome}
+            "archive": true, "id": position.id, "outcomes": {
+                (operation.clone()): outcome, (pending_id.clone()): pending, (opaque_id.clone()): opaque
+            }
         }),
     );
     let mut shared = json!(main.link.shared);
     shared["setupMergeDenials"] = json!({"sequence": 1, "value": "old"});
     shared["setupMergeAuthorities"] = json!({"sequence": 1, "value": 42, "added": null});
+    shared["setupLater"] = json!({"data": "no sequence or value"});
     let manifest = signed(
         Kind::SetupCheckpoint,
         2,
@@ -520,16 +545,16 @@ async fn an_enrolling_computer_keeps_unfamiliar_setup_history_and_the_latest_val
         shared["setupMergeAuthorities"]
     );
     assert_eq!(json!(outcomes)[&operation], outcome);
+    assert_eq!(json!(values)["setupLater"], shared["setupLater"]);
+    assert_eq!(json!(outcomes)[&pending_id], pending);
+    assert_eq!(json!(outcomes)[&opaque_id], opaque);
+    assert!(outcomes[&pending_id].known().is_none());
     let mut promoted = reopened.link;
     promoted.setup = Some(new_setup(position, own.sign.clone(), Role::Primary));
-    assert!(matches!(
-        promoted.put(
-            own,
-            SharedKind::SetupTimeZone,
-            json!("UTC"),
-            None,
-            Some(operation)
-        ),
-        Err(Error::Conflict)
-    ));
+    for id in [operation, pending_id, opaque_id] {
+        assert!(matches!(
+            promoted.put(own, SharedKind::SetupTimeZone, json!("UTC"), None, Some(id)),
+            Err(Error::Conflict)
+        ));
+    }
 }

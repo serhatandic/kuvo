@@ -142,7 +142,9 @@ test("an unfamiliar setup operation survives catching up, restarting and becomin
   const result = { kind: "setupFuture", epoch: 1, sequence: 1, baseRevision: 0, proposal: "p",
     status: "committed", extra: [false, 4], offlineEdit: null };
   future.shared.setupFuture = entry;
-  const page = { archive: true, id, outcomes: { [operation]: result } };
+  const pending = "C".repeat(22);
+  const futureStatus = { ...result, kind: "membershipAndAccess", status: "pendingReview" };
+  const page = { archive: true, id, outcomes: { [operation]: result, [pending]: futureStatus } };
   const archive = signHere("setup-checkpoint", page);
   const reference = createHash("sha256").update("outcomes\0").update(JSON.stringify(page)).digest("base64url");
   const manifest = signHere("setup-checkpoint", { id, shared: future.shared, archives: [reference] }, 2);
@@ -154,7 +156,7 @@ test("an unfamiliar setup operation survives catching up, restarting and becomin
   // A second kind added after the checkpoint can arrive only by ordinary replication.
   const newer = { ...result, kind: "setupLater", epoch: 2 };
   future.shared.setupLater = entry;
-  future.sharedOutcomes = { [operation]: result, [later]: newer };
+  future.sharedOutcomes = { ...page.outcomes, [later]: newer };
   save("run/link.json", future);
   const lease = leases.seed(future.setup, { [main.key]: main.sign, [member.key]: member.sign }, 500);
   lease.term = 2;
@@ -203,6 +205,7 @@ test("an unfamiliar setup operation survives catching up, restarting and becomin
   assert.deepEqual(next.shared.setupLater, entry);
   const outcomes = Object.assign({}, ...next.archives.map(hash => accepted(hash).outcomes));
   assert.deepEqual(outcomes[operation], result);
+  assert.deepEqual(outcomes[pending], futureStatus);
   assert.deepEqual(outcomes[later], newer);
 
   // An unplanned takeover must advance from the same epoch on both sides.
@@ -231,7 +234,7 @@ test("a member forwards an unfamiliar setup value with Chief and notices while t
   Object.assign(cached.shared, {
     setupPrimaryBotReports: { sequence: 1, value: { [main.key]: { welcomed: false } } },
     setupUsageNotices: { sequence: 1, value: { units: {} } },
-    setupFuture: { sequence: 1, value: { text: "Kept" }, data: [null, 1] },
+    setupFuture: { value: { text: "Kept" }, data: [null, 1] },
     setupInstructions: { sequence: 1, value: { text: "From Studio" } },
   });
   cached.setupReplica = signHere("setup-shared", { id: cached.setup.id, epoch: 1, replica: cached.shared });

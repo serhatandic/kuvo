@@ -74,17 +74,7 @@ pub(crate) struct Shared {
     #[serde(flatten)]
     pub known: BTreeMap<SharedKind, Entry>,
     #[serde(flatten)]
-    pub unknown: BTreeMap<String, UnknownEntry>,
-}
-
-/// Only the common envelope is interpreted. Keep every field alongside it,
-/// including an explicit null in an optional field.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct UnknownEntry {
-    pub sequence: u64,
-    value: Value,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub unknown: BTreeMap<String, Value>,
 }
 
 impl TryFrom<BTreeMap<String, Value>> for Shared {
@@ -98,7 +88,7 @@ impl TryFrom<BTreeMap<String, Value>> for Shared {
                     shared.known.insert(kind, serde_json::from_value(entry)?);
                 }
                 Err(_) => {
-                    shared.unknown.insert(name, serde_json::from_value(entry)?);
+                    shared.unknown.insert(name, entry);
                 }
             }
         }
@@ -120,13 +110,20 @@ impl Shared {
         self.unknown.clear();
     }
 
-    pub fn merge_unknown(&mut self, entries: BTreeMap<String, UnknownEntry>) -> bool {
+    pub fn merge_unknown(&mut self, entries: BTreeMap<String, Value>) -> bool {
+        // Without a comparable revision keep the first copy. A late replica
+        // must never replace a numbered value with an unnumbered one.
+        let revision = |entry: &Value| {
+            entry["sequence"]
+                .as_u64()
+                .filter(|n| (1..=MAX_SEQUENCE).contains(n))
+        };
         let mut changed = false;
         for (name, entry) in entries {
             if self
                 .unknown
                 .get(&name)
-                .is_none_or(|old| old.sequence < entry.sequence)
+                .is_none_or(|old| revision(old) < revision(&entry))
             {
                 self.unknown.insert(name, entry);
                 changed = true;
@@ -181,8 +178,8 @@ pub(crate) enum Status {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Outcome<K = SharedKind> {
-    pub kind: K,
+pub(crate) struct Outcome {
+    pub kind: SharedKind,
     pub epoch: u64,
     pub sequence: u64,
     pub base_revision: u64,
@@ -194,32 +191,25 @@ pub(crate) struct Outcome<K = SharedKind> {
     pub mutation_digest: Option<String>,
 }
 
-/// All operations reserve their ID. Only understood ones can authorize a
-/// retry. Decode common fields once, but sign the original unfamiliar record.
+/// Every operation reserves its ID. Only a fully understood receipt can
+/// authorize a retry. A future status changes the meaning even for a known kind.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged, try_from = "Value")]
 pub(crate) enum StoredOutcome {
     Known(Outcome),
-    Unknown {
-        #[serde(skip)]
-        fields: Outcome<String>,
-        #[serde(flatten)]
-        raw: Map<String, Value>,
-    },
+    Unknown(Value),
 }
 
 impl TryFrom<Value> for StoredOutcome {
     type Error = serde_json::Error;
 
     fn try_from(raw: Value) -> Result<Self, Self::Error> {
-        if SharedKind::deserialize(&raw["kind"]).is_ok() {
-            return serde_json::from_value(raw).map(Self::Known);
+        if SharedKind::deserialize(&raw["kind"]).is_err()
+            || (raw["status"].is_string() && Status::deserialize(&raw["status"]).is_err())
+        {
+            return Ok(Self::Unknown(raw));
         }
-        let fields = Outcome::<String>::deserialize(&raw)?;
-        Ok(Self::Unknown {
-            fields,
-            raw: serde_json::from_value(raw)?,
-        })
+        serde_json::from_value(raw).map(Self::Known)
     }
 }
 
@@ -227,38 +217,38 @@ impl StoredOutcome {
     pub fn known(&self) -> Option<&Outcome> {
         match self {
             Self::Known(outcome) => Some(outcome),
-            Self::Unknown { .. } => None,
+            Self::Unknown(_) => None,
         }
     }
 
     pub fn known_mut(&mut self) -> Option<&mut Outcome> {
         match self {
             Self::Known(outcome) => Some(outcome),
-            Self::Unknown { .. } => None,
+            Self::Unknown(_) => None,
         }
     }
 
-    pub fn position(&self) -> (u64, u64) {
+    // Sorting is the only use of an opaque record's epoch, sequence and kind.
+    // A record without an ordering key still belongs in the full archive.
+    pub fn position(&self) -> Option<(u64, u64)> {
         match self {
-            Self::Known(o) => (o.epoch, o.sequence),
-            Self::Unknown { fields, .. } => (fields.epoch, fields.sequence),
+            Self::Known(o) => Some((o.epoch, o.sequence)),
+            Self::Unknown(raw) => Some((raw["epoch"].as_u64()?, raw["sequence"].as_u64()?)),
         }
     }
 
     pub fn kind(&self) -> Value {
         match self {
             Self::Known(o) => json!(o.kind),
-            Self::Unknown { fields, .. } => json!(fields.kind),
+            Self::Unknown(raw) => json!(raw["kind"].as_str()),
         }
     }
 
     pub fn valid_through(&self, epoch: u64) -> bool {
-        let (at, sequence) = self.position();
-        let base = match self {
-            Self::Known(o) => o.base_revision,
-            Self::Unknown { fields, .. } => fields.base_revision,
-        };
-        (1..=epoch).contains(&at) && (1..=MAX_SEQUENCE).contains(&sequence) && base == sequence - 1
+        let Self::Known(o) = self else { return true };
+        (1..=epoch).contains(&o.epoch)
+            && (1..=MAX_SEQUENCE).contains(&o.sequence)
+            && o.base_revision == o.sequence - 1
     }
 }
 
@@ -500,9 +490,7 @@ pub(crate) fn validate_shared(values: &Shared) -> Result<(), Error> {
     if values
         .known
         .values()
-        .map(|entry| entry.sequence)
-        .chain(values.unknown.values().map(|entry| entry.sequence))
-        .any(|sequence| !(1..=MAX_SEQUENCE).contains(&sequence))
+        .any(|entry| !(1..=MAX_SEQUENCE).contains(&entry.sequence))
     {
         return Err(Error::Invalid("shared revision"));
     }

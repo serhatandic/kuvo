@@ -668,11 +668,18 @@ impl Owner {
             self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
-            // A reader can carry a kind before it implements the feature.
-            // Forward the main's exact signature. cached() still excludes
-            // Marketplace copies that older computers could misinterpret.
+            // A member cannot filter a signed body. Withhold a copy the main
+            // would filter for this peer, or the two hashes keep alternating.
+            let cached = document::cached(&self.link, Kind::SetupShared).filter(|doc| {
+                doc.body.get("replica").and_then(Value::as_object).is_some_and(|entries| {
+                    entries.keys().all(|name| {
+                        SharedKind::deserialize(Value::String(name.clone()))
+                            .map_or(true, |kind| self.sends_kind_to(&peer, kind))
+                    })
+                })
+            });
             for doc in document::stored(&self.link)
-                .chain(document::cached(&self.link, Kind::SetupShared))
+                .chain(cached)
                 .filter(|doc| document::missing(given, doc))
             {
                 self.send_doc(&peer, doc.envelope).await;
@@ -969,6 +976,22 @@ impl Owner {
         self.replica_with(peer, copy)
     }
 
+    fn sends_kind_to(&self, peer: &Host, kind: SharedKind) -> bool {
+        use kuvo_peers::setup_lists::{SETUP_PRIMARY_BOT, SETUP_USAGE_NOTICES};
+        let feature = match kind {
+            SharedKind::VaultCatalog => "vault.copies",
+            SharedKind::SetupAnalytics => crate::ANALYTICS_FEATURE,
+            SharedKind::SetupInstructions => super::instructions::FEATURE,
+            SharedKind::SetupQueueUse => super::queue_use::FEATURE,
+            SharedKind::SetupUsageNotices => SETUP_USAGE_NOTICES,
+            SharedKind::SetupSubagents => super::subagents::FEATURE,
+            SharedKind::SetupWhatsNewSeen => crate::WHATS_NEW_FEATURE,
+            SharedKind::SetupPrimaryBot | SharedKind::SetupPrimaryBotReports => SETUP_PRIMARY_BOT,
+            _ => return kind.published(),
+        };
+        self.knows_feature(&peer.key, feature)
+    }
+
     fn replica_with(&self, peer: &Host, copy: Option<crate::model::Entry>) -> Result<documents::Envelope, Error> {
         let setup = self.link.setup()?;
         // Don't resend megabytes on each lease renewal. An updated member reports its revision
@@ -981,16 +1004,7 @@ impl Owner {
             .shared
             .known
             .iter()
-            .filter(|(kind, _)| kind.published() && **kind != SharedKind::MarketplaceInstallations)
-            .filter(|(kind, _)| **kind != SharedKind::VaultCatalog || self.knows_feature(&peer.key, "vault.copies"))
-            .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
-            .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
-            .filter(|(kind, _)| **kind != SharedKind::SetupQueueUse || self.knows_feature(&peer.key, super::queue_use::FEATURE))
-            .filter(|(kind, _)| **kind != SharedKind::SetupUsageNotices || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_USAGE_NOTICES))
-            .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
-            .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
-            .filter(|(kind, _)| !matches!(kind, SharedKind::SetupPrimaryBot | SharedKind::SetupPrimaryBotReports)
-                || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
+            .filter(|(kind, _)| **kind != SharedKind::MarketplaceInstallations && self.sends_kind_to(peer, **kind))
             .map(|(kind, value)| (*kind, value.clone()))
             .chain(library)
             .collect();

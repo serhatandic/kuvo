@@ -362,13 +362,17 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   the old main can't make setup-wide writes. A computer that's alone in its setup can save offline.
 - **Leadership checkpoints.** The signed `leadership` certificate binds a signed
   `setup-checkpoint` manifest to the main, setup and epoch. The manifest carries `shared`
-  and references the pages of earlier operation outcomes. A new shared kind uses the same
-  entry and outcome fields. Readers validate revisions, operation IDs and epochs even for
-  unfamiliar kinds. They keep the entire JSON record without applying it or reusing its ID.
-  This also applies to ordinary `setup-shared` replicas. A member forwards the original signed
-  bytes, even when the recipient hasn't advertised the feature. On takeover it includes those
-  values and outcomes in the new signed checkpoint. A feature flag controls use of a kind,
-  and does not determine whether a computer can keep it.
+  and references the pages of earlier operation outcomes. New kinds must keep a positive,
+  increasing `sequence` and a `value` on each entry. Outcomes keep their unique operation ID,
+  `kind`, `epoch`, `sequence`, `baseRevision` (sequence minus one), `proposal` and `status`.
+- **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
+  full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
+  shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
+  remains reserved and it never proves a commit or grants authority. Known records still
+  require valid fields. In a replica an unfamiliar value with no usable revision can fill
+  a gap. Only a higher valid revision can replace a numbered value. A new main carries all
+  these records into its signed checkpoint. Members forward original signed bytes and
+  withhold a cached replica if the main would filter a known kind for the recipient.
 - **Handover** (`setup.handover`). Any member forwards it to the main. The main asks the target, by
   peer mail, to confirm the same setup and epoch. If the target can't confirm, the old main stays.
   To unlink the main while members remain, hand over first.
