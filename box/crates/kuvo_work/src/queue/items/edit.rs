@@ -2,6 +2,11 @@ use super::*;
 use crate::queue::{github::Seen, mentions::Index};
 use kuvo_protocol::routes::patch_kuvo_work_queue_items_item as patch;
 
+pub(super) fn can_prepare(fields: &Value, staged: &Staged) -> bool {
+    staged.is_empty() && ["before", "after", "remove", "assignee", "labels", "_kuvoLifecycle"]
+        .iter().all(|key| fields.get(*key).is_none())
+}
+
 impl Writer {
     pub(super) fn register_edits(&self, registry: &mut Registry) {
         let writer = self.clone();
@@ -63,25 +68,38 @@ impl Writer {
                 .map_err(internal)??
             };
         let people = self.assignees().await?;
-        let guard = self.lock().await?;
+        let prepare = fields.get("itemRelation").is_some() || can_prepare(&fields, &staged);
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, changes| {
             let now = kuvo_store::now_ms();
             let reference = writer
                 .refs
                 .parse(&reference)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no such item."))?;
-            let (all, compaction) = writer.changes(now)?;
             let item = writer
                 .refs
-                .find(&all, &reference)
+                .find(all, &reference)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
             let answer = if RouteWrite::replay(write.as_ref(), &writer.store, item)? {
                 view::mutation(item, &people)
             } else if let Some(relation) = fields.get("itemRelation") {
-                writer.relate(&all, item, relation, now, &people, &json!({"user":true}))?
+                let other = relation["item"].as_str()
+                    .ok_or_else(|| bad("Choose two items that are still in the Work Queue."))?;
+                let kind = match relation.get("kind") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(name)) => Some(tools::relation_kind(name)
+                        .ok_or_else(|| bad("Choose a kind of link and try again."))?),
+                    _ => return Err(bad("Choose a kind of link and try again.")),
+                };
+                let changes = changes.expect("links are prepared");
+                Relations::new(all, item).set(changes, other, kind, now, &json!({"user":true}))?;
+                if let Some(write) = &write {
+                    write.record(changes.row(item))?;
+                }
+                let mut answer = view::mutation(item, &people);
+                answer["itemRelationApplied"] = true.into();
+                answer
             } else {
                 if item.removed.is_some() {
                     return Err(bad("It's deleted: bring it back first."));
@@ -90,18 +108,20 @@ impl Writer {
                 if fields.get("ifUpdated").is_some_and(|seen| seen.as_f64() != Some(item.updated.at)) {
                     return Err(Refusal::json(StatusCode::CONFLICT, json!({"message":"It was changed meanwhile.","reason":"changed-meanwhile"})));
                 }
-                writer.edit_fields(
+                writer.edit_row(
                     item,
                     &fields,
                     &staged,
                     ChangeContext {
-                        all: &all,
+                        all,
                         people: &people,
                         now,
                         who: &json!({"user":true}),
                     },
+                    Value::Object((*item.saved).clone()),
+                    changes,
                     |row| {
-                        if let Some(write) = write {
+                        if let Some(write) = &write {
                             write.record(row)?;
                         }
                         writer.observe_known(row, &item.id);
@@ -109,98 +129,10 @@ impl Writer {
                     },
                 )?
             };
-            compaction.finish(&writer, now)?;
             Ok(answer)
-        })
+        }))
         .await
         .map_err(internal)?
-    }
-
-    /// Links `item` to the item `directive` names, as `kind` (none: no longer linked), by `who`.
-    pub(super) fn relate(
-        &self,
-        all: &[Item],
-        item: &Item,
-        directive: &Value,
-        now: i64,
-        people: &Assignees,
-        who: &Value,
-    ) -> Result<Value, Refusal> {
-        let other = directive["item"]
-            .as_str()
-            .filter(|_| item.removed.is_none())
-            .ok_or_else(|| bad("Choose two items that are still in the Work Queue."))?;
-        let other = all
-            .iter()
-            .find(|other_item| other_item.id == other && other_item.removed.is_none())
-            .ok_or_else(|| bad("Choose an item kept on the same computer and try again."))?;
-        self.admit(&other.owner)?;
-        if other.id == item.id {
-            return Err(bad("Choose a different item."));
-        }
-        let kind = directive
-            .get("kind")
-            .and_then(|kind| {
-                if kind.is_null() {
-                    return Some(None);
-                }
-                kind.as_str()
-                    .filter(|kind| {
-                        matches!(*kind, "related" | "blocks" | "blocked-by" | "duplicate-of" | "sub-of" | "parent-of")
-                    })
-                    .map(Some)
-            })
-            .ok_or_else(|| bad("Choose a kind of link and try again."))?;
-        if let Some(kind @ ("sub-of" | "parent-of")) = kind {
-            refuse_sub_item(all, item, other, kind == "sub-of")?;
-        }
-        let (holder, counterpart) = if item.id < other.id {
-            (item, other)
-        } else {
-            (other, item)
-        };
-        let mut document = self.read_owner(&holder.owner, now)?;
-        let saved = document
-            .items
-            .find_mut(|candidate| candidate["id"] == holder.id)
-            .ok_or_else(|| bad("Choose an item kept on the same computer and try again."))?;
-        let mut links: Vec<_> = store::array(saved.get("relations"))
-            .iter()
-            .filter(|link| link["item"] != counterpart.id)
-            .cloned()
-            .collect();
-        if let Some(kind) = kind {
-            let kind = if holder.id == item.id {
-                kind
-            } else {
-                super::super::refs::inverse(kind).expect("validated relation kind")
-            };
-            links.push(json!({"item":counterpart.id,"kind":kind}));
-        }
-        if links.is_empty() {
-            saved
-                .as_object_mut()
-                .expect("queue item")
-                .remove("relations");
-        } else {
-            saved["relations"] = links.into();
-        }
-        let event = match kind {
-            Some(kind) => json!({"at":now,"by":who,"kind":"related","item":other.id,"relation":kind}),
-            None => json!({"at":now,"by":who,"kind":"unrelated","item":other.id}),
-        };
-        let mut elsewhere = (item.owner != holder.owner).then(|| self.read_owner(&item.owner, now)).transpose()?;
-        let kept = elsewhere.as_mut().unwrap_or(&mut document);
-        if let Some(row) = kept.items.find_mut(|candidate| candidate["id"] == item.id) {
-            append_event(row, event);
-        }
-        document.save(&self.store).map_err(storage_refusal)?;
-        if let Some(elsewhere) = elsewhere {
-            elsewhere.save(&self.store).map_err(storage_refusal)?;
-        }
-        let mut answer = view::mutation(item, people);
-        answer["itemRelationApplied"] = true.into();
-        Ok(answer)
     }
 
     pub(super) fn edit_fields(
@@ -217,6 +149,7 @@ impl Writer {
             staged,
             context,
             Value::Object((*item.saved).clone()),
+            None,
             revise,
         )
     }
@@ -228,6 +161,7 @@ impl Writer {
         staged: &Staged,
         context: ChangeContext<'_>,
         mut row: Value,
+        changes: Option<&mut replace::Changes>,
         revise: impl FnOnce(&mut Value) -> Result<(), Refusal>,
     ) -> Result<Value, Refusal> {
         let ChangeContext {
@@ -538,6 +472,11 @@ impl Writer {
         if fields.get("removeInlineImages").is_some() {
             answer["inlineImagesApplied"] = true.into();
         }
+        if let Some(changes) = changes {
+            assert!(destination == item.owner && documents.is_empty() && removed.is_empty() && staged.is_empty());
+            changes.replace(item, row);
+            return Ok(answer);
+        }
         if destination == item.owner && documents.is_empty() {
             published.commit();
             self.replace_item(item, parsed, now)?;
@@ -622,7 +561,7 @@ fn take_files(row: &mut Value, given: Option<&Value>) -> Vec<String> {
     removed
 }
 
-fn item_name(item: &Item) -> String {
+pub(super) fn item_name(item: &Item) -> String {
     if let Some(source) = item.source() {
         format!(
             "{} \"{}\"",
@@ -711,26 +650,108 @@ pub(super) fn pictures_to_remove<'a>(
     Ok(urls)
 }
 
-/// A sub-item has one parent, and no item is its own ancestor.
-fn refuse_sub_item(all: &[Item], item: &Item, other: &Item, item_is_sub: bool) -> Result<(), Refusal> {
-    let (child, parent) = if item_is_sub { (item, other) } else { (other, item) };
-    if let Some(current) = super::super::refs::parent(&child.id, all).filter(|current| current.id != parent.id) {
-        return Err(bad(format!(
-            "{} is a sub-item of {} already: take it off there first.",
-            item_name(child),
-            item_name(current)
-        )));
-    }
-    let mut above = Some(parent);
-    let mut steps = 0;
-    while let Some(ancestor) = above {
-        if ancestor.id == child.id || steps > all.len() {
-            return Err(bad("That would make an item a sub-item of itself."));
+/// One graph for a whole request. Each following directive sees the edges
+/// already planned, including links stored on the other end.
+pub(super) struct Relations<'a> {
+    item: &'a Item,
+    live: std::collections::HashMap<&'a str, &'a Item>,
+    parents: std::collections::HashMap<&'a str, &'a str>,
+    kinds: std::collections::HashMap<&'a str, &'a str>,
+}
+
+impl<'a> Relations<'a> {
+    pub(super) fn new(all: &'a [Item], item: &'a Item) -> Self {
+        use crate::queue::refs::{direct, inverse, parents};
+        let live = all.iter().filter(|row| row.removed.is_none())
+            .map(|row| (row.id.as_str(), row)).collect::<std::collections::HashMap<_, _>>();
+        let mut kinds = direct(item).filter(|(id, _)| live.contains_key(id)).collect::<std::collections::HashMap<_, _>>();
+        for other in live.values() {
+            for (target, kind) in direct(other) {
+                if target == item.id && let Some(reverse) = inverse(kind) {
+                    kinds.entry(other.id.as_str()).or_insert(reverse);
+                }
+            }
         }
-        above = super::super::refs::parent(&ancestor.id, all);
-        steps += 1;
+        Self { item, live, parents: parents(all), kinds }
     }
-    Ok(())
+
+    pub(super) fn parent(&self) -> Option<&'a str> {
+        self.parents.get(self.item.id.as_str()).copied()
+    }
+
+    pub(super) fn kind(&self, id: &str) -> Option<&str> {
+        self.kinds.get(id).copied()
+    }
+
+    pub(super) fn set(
+        &mut self,
+        changes: &mut replace::Changes,
+        other: &str,
+        kind: Option<&'static str>,
+        now: i64,
+        who: &Value,
+    ) -> Result<&'a Item, Refusal> {
+        let item = self.item;
+        if item.removed.is_some() {
+            return Err(bad("Choose two items that are still in the Work Queue."));
+        }
+        let other = *self.live.get(other)
+            .ok_or_else(|| bad("Choose an item kept on the same computer and try again."))?;
+        if other.id == item.id {
+            return Err(bad("Choose a different item."));
+        }
+        if let Some(relation @ ("sub-of" | "parent-of")) = kind {
+            let (child, parent) = if relation == "sub-of" { (item, other) } else { (other, item) };
+            if let Some(&current) = self.parents.get(child.id.as_str()).filter(|id| **id != parent.id) {
+                return Err(bad(format!(
+                    "{} is a sub-item of {} already: take it off there first.",
+                    item_name(child), item_name(self.live[current])
+                )));
+            }
+            let mut above = Some(parent.id.as_str());
+            let mut steps = 0;
+            while let Some(id) = above {
+                if id == child.id || steps > self.parents.len() {
+                    return Err(bad("That would make an item a sub-item of itself."));
+                }
+                above = self.parents.get(id).copied();
+                steps += 1;
+            }
+        }
+        match self.kinds.remove(other.id.as_str()) {
+            Some("sub-of") => { self.parents.remove(item.id.as_str()); }
+            Some("parent-of") => { self.parents.remove(other.id.as_str()); }
+            _ => {}
+        }
+        let (holder, counterpart) = if item.id < other.id { (item, other) } else { (other, item) };
+        let saved = changes.row(holder);
+        let mut links = saved.get_mut("relations").and_then(Value::as_array_mut)
+            .map(std::mem::take).unwrap_or_default();
+        links.retain(|link| link["item"] != counterpart.id);
+        if let Some(kind) = kind {
+            self.kinds.insert(&other.id, kind);
+            match kind {
+                "sub-of" => { self.parents.insert(&item.id, &other.id); }
+                "parent-of" => { self.parents.insert(&other.id, &item.id); }
+                _ => {}
+            }
+            let kept = if holder.id == item.id { kind } else {
+                crate::queue::refs::inverse(kind).expect("validated relation kind")
+            };
+            links.push(json!({"item":counterpart.id,"kind":kept}));
+        }
+        if links.is_empty() {
+            saved.as_object_mut().expect("queue item").remove("relations");
+        } else {
+            saved["relations"] = links.into();
+        }
+        let event = match kind {
+            Some(kind) => json!({"at":now,"by":who,"kind":"related","item":other.id,"relation":kind}),
+            None => json!({"at":now,"by":who,"kind":"unrelated","item":other.id}),
+        };
+        append_event(changes.row(item), event);
+        Ok(other)
+    }
 }
 
 /// A comment as sent (`{text, replyTo?}`): its words, and the note it answers, by when that was

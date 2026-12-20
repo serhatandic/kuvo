@@ -346,7 +346,9 @@ impl Store {
     /// be unwound on a refused local write and must never be mailed.
     pub(super) fn committed_items(&self) -> Result<Arc<Vec<Item>>, Error> {
         self.check_ready()?;
-        self.migrate_for_read()?;
+        // Readers can show the original rows after a failed migration.
+        // Writers must report that failure before planning or admitting an edit.
+        migration::migrate(&self.root)?;
         self.stable_read(|pending| {
             if pending.is_some() {
                 return Err(Error::Transition);
@@ -644,6 +646,15 @@ impl Store {
         let parsed = kept.as_ref()?;
         let version = super::memory::version(&self.root.join("queues")).ok()?;
         (parsed.version == version).then(|| read(parsed))
+    }
+
+    /// An immutable view can be committed with only a directory check
+    /// while locked. A duplicated item or missing header needs repair first.
+    pub(super) fn edit_version(&self, items: &Arc<Vec<Item>>) -> Option<u64> {
+        let kept = self.parsed.lock().expect("Work Queue items");
+        let parsed = kept.as_ref()?;
+        (parsed.unique && parsed.headers_complete && Arc::ptr_eq(&parsed.all, items))
+            .then_some(parsed.version)
     }
 
     pub(crate) fn own_ids_unique(&self) -> Option<bool> {

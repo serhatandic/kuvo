@@ -35,8 +35,7 @@ impl Writer {
     ) -> Result<Value, Refusal> {
         self.tool_owner(&caller, false)?;
         let reference = self.tool_item_reference(&args["item"])?;
-        let answer = self.reads.item_for_tool(reference).await?;
-        let target = &answer["item"];
+        let target = &self.reads.tool_target(reference).await?;
         if target.get("computer").is_some() {
             return Err(not_yet_on_main(target));
         }
@@ -51,18 +50,13 @@ impl Writer {
         caller: ActiveTool,
         operation: Option<String>,
     ) -> Result<Value, Refusal> {
-        let existing = self.store.clone();
-        let item = id.clone();
-        let target = blocking(move || {
-            Ok(existing
-                .shared_items()?
-                .iter()
-                .find(|row| row.id == item)
-                .map(|row| Value::Object((*row.saved).clone())))
-        })
-        .await?
-        .ok_or_else(|| bad("There's no item like that."))?;
         let linked = if let Some(given) = args.get("issue") {
+            let existing = self.store.clone();
+            let item = id.clone();
+            let target = blocking(move || {
+                Ok(existing.shared_items()?.iter().find(|row| row.id == item)
+                    .map(|row| Value::Object((*row.saved).clone())))
+            }).await?.ok_or_else(|| bad("There's no item like that."))?;
             if let Some(source) = target.get("source") {
                 let display = read::item_name(&target);
                 let reference = source["ref"].as_str().unwrap_or_default();
@@ -97,20 +91,17 @@ impl Writer {
         .await
         .map_err(internal)??;
         let people = self.assignees().await?;
-        let guard = self.lock().await?;
+        let prepare = edit::can_prepare(&args, &staged) && linked.is_none();
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, changes| {
             let now = kuvo_store::now_ms();
-            let (all, compaction) = writer.changes(now)?;
-            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
-                compaction.finish(&writer, now)?;
+            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, all, operation)).transpose()?.flatten() {
                 return Ok(answer);
             }
             let item = all.iter().find(|item| item.id == id).ok_or_else(|| bad("There's no item like that."))?;
             // The main may have a newer status or link than the running computer.
             // Never overwrite an agent's or user's intervening change.
-            let mut args = args;
+            let mut args = args.clone();
             let activity = Activity::from_args(&args);
             if args["_kuvoLifecycle"].is_string() {
                 let expected = activity.filter(|_| args.get("_kuvoTurnComputer").is_none()
@@ -121,7 +112,6 @@ impl Writer {
                 if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
                     || expected.is_none()
                 {
-                    compaction.finish(&writer, now)?;
                     return Ok(said("The item's status or link has already changed."));
                 }
                 let expected = expected.expect("checked");
@@ -137,11 +127,11 @@ impl Writer {
             }
             let actor = actor(&caller);
             let initial = if let Some(issue) = &linked {
-                writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &item.owner, Some(&id))?;
+                writer.refuse_issue(all, &issue.source_key, issue.source["id"].as_str(), &item.owner, Some(&id))?;
                 writer.attach_issue(item, issue, &actor, now)?
             } else { Value::Object((*item.saved).clone()) };
             let mut result = None;
-            writer.edit_row(item, &args, &staged, ChangeContext { all: &all, people: &people, now, who: &actor }, initial, |row| {
+            writer.edit_row(item, &args, &staged, ChangeContext { all, people: &people, now, who: &actor }, initial, changes, |row| {
                 fields(row, &args, now, &actor)?;
                 match activity {
                     Some(Activity::Started | Activity::LegacyStarted) => {
@@ -182,7 +172,7 @@ impl Writer {
                         }
                         if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting") {
                             row["status"] = "in-progress".into();
-                            row["order"] = json!(place(&all, Some(&id), "in-progress", false));
+                            row["order"] = json!(place(all, Some(&id), "in-progress", false));
                             append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":status,"to":"in-progress"}));
                             if args.get("_kuvoTurnComputer").is_some() {
                                 remember_start(row, &status, &actor["session"], now);
@@ -203,7 +193,7 @@ impl Writer {
                 {
                     put_down(row, &caller.root);
                 }
-                unlink_sessions(&item.owner, row, &args, &actor, now, &all, |remaining| {
+                unlink_sessions(&item.owner, row, &args, &actor, now, all, |remaining| {
                     writer.other_work(remaining, None)
                 });
                 // COMPAT(2027-03-11): Legacy rows can omit the empty lists and default values that
@@ -258,13 +248,12 @@ impl Writer {
                         _ => format!("Changed {display} ({}{linked_sessions}).", status_name(where_)),
                     })
                 };
-                keep_reply(row, operation, &answer);
+                keep_reply(row, operation.clone(), &answer);
                 result = Some(answer);
                 Ok(())
             })?;
-            compaction.finish(&writer, now)?;
             Ok(result.expect("saved tool answer"))
-        }).await.map_err(internal)?
+        })).await.map_err(internal)?
     }
     /// The other computer a conversation is on, where it isn't on this one.
     fn session_elsewhere(&self, session: &str) -> Option<kuvo_peers::directory::ComputerKey> {
@@ -471,7 +460,7 @@ impl Writer {
         let top = args["top"].as_bool() == Some(true);
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            let all = writer.before_add()?;
+            let all = writer.before_write()?;
             if let Some(kept) = operation
                 .as_deref()
                 .map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten()

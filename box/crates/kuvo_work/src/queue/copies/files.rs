@@ -157,6 +157,11 @@ pub fn write_counted(
     };
     let fields = serde_json::from_value(json!(cache)).map_err(io::Error::other)?;
     let bytes = serde_json::to_vec(&STATE.encode(fields)).map_err(io::Error::other)?;
+    let mark_write = if expected != Some(mark) {
+        let fields = serde_json::from_value(json!(mark)).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(&STATE.encode(fields)).map_err(io::Error::other)?;
+        Some(disk::PreparedBatch::new(&store.root, &store.root, vec![(store.root.join("main.json"), bytes)])?)
+    } else { None };
     let mut guard = None;
     disk::write_atomic_checked(&counted_path(store), &bytes, || {
         guard = Some(store::QueueLock::take(&store.root, std::time::Duration::from_secs(3))?);
@@ -169,8 +174,9 @@ pub fn write_counted(
         migration::current(&store.root).map_err(io::Error::other)?;
         Ok(())
     })?;
-    if expected != Some(mark) {
-        write_main(store, mark)?;
+    if let Some(draft) = mark_write {
+        // The counted file just sealed this folder's entire ancestry.
+        draft.publish(|_| {})?;
     }
     Ok(())
 }
@@ -852,6 +858,152 @@ pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
         .collect()
 }
 
+/// Existing items only. Prepare both the item files and the usual crash
+/// journal from the same snapshot. Before publishing, the writer checks
+/// that this is still the current snapshot.
+pub(in crate::queue) struct Replacements {
+    pub(in crate::queue) patches: Patches,
+    writes: Option<disk::PreparedBatch>,
+    undo: Vec<(PathBuf, Vec<u8>)>,
+    journal: Option<disk::PreparedBatch>,
+}
+
+impl Replacements {
+    pub(in crate::queue) fn prepare(
+        store: &Store,
+        all: &[store::Item],
+        mut changed: BTreeMap<String, Value>,
+    ) -> Result<Self, Error> {
+        let folder = own_queues(store);
+        let mut patches = Patches::new();
+        let mut writes = Vec::new();
+        let mut undo = Vec::new();
+        for item in all {
+            if changed.is_empty() { break; }
+            let Some(row) = changed.remove(&item.id) else { continue };
+            if row["id"] != item.id || !store::owner_id(&item.owner) {
+                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+            }
+            let row = store::Item::read(&item.owner, &row)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?.normalized();
+            let old = Value::Object((*item.saved).clone());
+            if row == old { continue; }
+            undo.push(storage::encoded_item(&folder, &item.owner, &old)?);
+            writes.push(storage::encoded_item(&folder, &item.owner, &row)?);
+            patches.entry(item.owner.clone()).or_default().put.push(row);
+        }
+        if !changed.is_empty() {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        // Draft in the parent so the queues directory stamp still
+        // identifies our snapshot. No item bytes are written under lock.
+        let journal = if writes.len() > 1 {
+            let transition = Transition::OwnItems { patches };
+            let bytes = serde_json::to_vec(&transition).map_err(io::Error::other)?;
+            let Transition::OwnItems { patches: rows } = transition else { unreachable!() };
+            patches = rows;
+            Some(disk::PreparedBatch::new(&store.root, &store.root, vec![(transition_path(store), bytes)])?)
+        } else { None };
+        let writes = if writes.is_empty() { None } else {
+            disk::sync_parent(&folder)?;
+            Some(disk::PreparedBatch::new(&store.root, &folder, writes)?)
+        };
+        Ok(Self { patches, writes, undo, journal })
+    }
+
+    // Shared with recovery through the OwnItems journal. One file is
+    // already atomic. A refused write restores only the affected files.
+    pub(in crate::queue) fn commit(mut self, store: &Store) -> Result<(), Error> {
+        let Some(writes) = self.writes.take() else { return Ok(()) };
+        let folder = own_queues(store);
+        for owner in self.patches.keys() {
+            if !storage::split_owner(&folder, owner)? {
+                return self.commit_legacy(store);
+            }
+        }
+        let path = transition_path(store);
+        let _transition = store.transition_guard();
+        let journaled = self.journal.is_some();
+        let publish = || -> Result<(), Error> {
+            if let Some(journal) = self.journal.take() {
+                {
+                    let _turn = store::journal_turn();
+                    journal.publish(|_| {})?;
+                }
+                storage::kill::reached(&store.root, "journal");
+            }
+            store::writing();
+            let written = writes.publish(|_| storage::kill::reached(&folder, "replaced"));
+            store::wrote_files(self.undo.iter().map(|(path, _)| path.as_path()));
+            written?;
+            storage::kill::reached(&folder, "flushed");
+            if journaled {
+                let _turn = store::journal_turn();
+                disk::write_atomic_batch(&store.root, &[], std::slice::from_ref(&path), |_| {})?;
+                store::wrote_state(&store.root);
+            }
+            Ok(())
+        };
+        publish().inspect_err(|_| {
+            let _turn = store::journal_turn();
+            // A read-only folder may already contain all the old rows.
+            // Rewriting them would fail too and leave a refused journal.
+            let changed = self.undo.iter().filter(|(path, bytes)| {
+                !disk::read(path).is_ok_and(|old| old.is_some_and(|old| {
+                    old == *bytes || serde_json::from_slice::<Value>(&old).ok()
+                        == serde_json::from_slice::<Value>(bytes).ok()
+                }))
+            }).cloned().collect::<Vec<_>>();
+            let undo = storage::write_encoded(&folder, &changed, &[]).and_then(|()| {
+                if journaled {
+                    disk::remove_file_synced(&path)?;
+                    store::wrote_state(&store.root);
+                }
+                Ok(())
+            });
+            if let Err(error) = undo {
+                eprintln!("Work Queue: couldn't roll back a refused edit ({error}).");
+            }
+        })?;
+        Ok(())
+    }
+
+    // During a keeper trial a queue can still use whole owner documents.
+    // A link and its history may be in different documents. Keep both in
+    // the existing owner journal until the whole change is durable.
+    fn commit_legacy(&self, store: &Store) -> Result<(), Error> {
+        let folder = own_queues(store);
+        let mut before = Changes::new();
+        let mut changes = Changes::new();
+        for (owner, patch) in &self.patches {
+            let fields = storage::read_owner(&folder.join(format!("{owner}.json")), owner)?
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            let mut rows = store::array(fields.get("items")).to_vec();
+            before.insert(owner.clone(), rows.clone());
+            for row in &patch.put {
+                let kept = rows.iter_mut().find(|old| old["id"] == row["id"])
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+                *kept = row.clone();
+            }
+            changes.insert(owner.clone(), rows);
+        }
+        if changes.len() == 1 {
+            return save_changes(&folder, changes);
+        }
+        begin_transition(store, Transition::OwnChanges { changes }).inspect_err(|_| {
+            let _turn = store::journal_turn();
+            let undo = save_changes(&folder, before).and_then(|()| {
+                disk::remove_file_synced(&transition_path(store))?;
+                store::wrote_state(&store.root);
+                Ok(())
+            });
+            if let Err(error) = undo {
+                eprintln!("Work Queue: couldn't restore the earlier queues ({error}).");
+            }
+        })
+    }
+}
+
 /// Local multi-item edits keep their atomic recovery fence, without journaling
 /// the other items in the owner's queue.
 pub(in crate::queue) fn save_local_owner<'a>(
@@ -1137,6 +1289,40 @@ mod tests {
         fs::remove_dir_all(&obstacle).unwrap();
         recover_transition(&Store::new(home.path())).unwrap();
         assert_eq!(saved(), json!([edited, added]));
+    }
+
+    #[test]
+    fn an_interrupted_link_and_its_history_recover_together_across_owners() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, lock) = per_item_store(home.path());
+        let mut child = row("ses_worker", "a", 1, "Child");
+        let mut parent = row("usr_you", "b", 1, "Parent");
+        replace_own(&store, vec![child.clone(), parent.clone()]).unwrap();
+        let before = store.committed_items().unwrap();
+        let original = own_rows(&store).unwrap();
+        child.item["relations"] = json!([{"item":parent.id(), "kind":"sub-of"}]);
+        parent.item["events"] = json!([{"item":child.id(), "kind":"related", "relation":"parent-of", "at":2, "by":{"user":true}}]);
+        let changes = [&child, &parent].map(|row| (row.id().unwrap().to_owned(), row.item.clone()));
+        let batch = Replacements::prepare(&store, &before, changes.into()).unwrap();
+        assert!(!transition_pending(&store).unwrap());
+        assert_eq!(own_rows(&store).unwrap(), original);
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        storage::kill::at(&store.root, move |point| {
+            if point == "replaced" && !stopped.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                panic!("interrupted after one rename");
+            }
+        });
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| batch.commit(&store)));
+        assert!(cut.is_err());
+        drop(lock);
+        let restarted = Store::new(home.path());
+        assert!(transition_pending(&restarted).unwrap());
+        recover_transition(&restarted).unwrap();
+        let rows = own_rows(&restarted).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.iter().find(|r| r.id() == child.id()).unwrap().item["relations"], child.item["relations"]);
+        assert_eq!(rows.iter().find(|r| r.id() == parent.id()).unwrap().item["events"], parent.item["events"]);
+        assert!(!transition_pending(&restarted).unwrap());
     }
 
     #[test]

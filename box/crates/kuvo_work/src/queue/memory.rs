@@ -168,6 +168,21 @@ pub(super) fn unnamed(root: &Path) {
     }
 }
 
+/// Check the pre-lock scan without starting a new scan or waiting for
+/// one under the writer lock. A failed check leaves the snapshot unused.
+pub(super) fn confirm(path: &Path, version: u64, preparing: u64) -> Result<bool, Error> {
+    let kept = folder(path);
+    let Ok(mut folder) = kept.try_lock() else { return Ok(false) };
+    let Some((stamp, scanned)) = &folder.prepared else { return Ok(false) };
+    if folder.version != version || *scanned <= preparing || !folder.written.is_empty()
+        || directory_stamp(path)?.as_ref() != Some(stamp)
+    {
+        return Ok(false);
+    }
+    folder.checked = Some(preparing);
+    Ok(true)
+}
+
 pub(super) fn version(path: &Path) -> Result<u64, Error> {
     let kept = folder(path);
     let mut kept = lock(&kept);

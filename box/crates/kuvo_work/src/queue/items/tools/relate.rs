@@ -47,7 +47,6 @@ impl Kind {
             .find(|kind| kind.id() == given.replace([' ', '_'], "-"))
             .ok_or_else(|| bad(format!("A link's kind is one of {}.", kinds())))
     }
-
 }
 
 /// The kinds, as the tools' schemas name them.
@@ -132,37 +131,35 @@ pub(super) enum Resolved {
 }
 
 impl Writer {
-    /// Finds every item the links name, on this computer, before anything changes.
+    /// Resolve a batch against one view. Looking up IDs needs neither a
+    /// detail view nor a fresh scan of the whole queue for each target.
     pub(super) async fn resolve_links(&self, links: Links) -> Result<Vec<Resolved>, Refusal> {
-        let mut resolved = Vec::with_capacity(links.0.len());
-        for wanted in links.0 {
-            let item = |given: &Value| {
-                let given = given.clone();
-                async move {
-                    let reference = self.tool_item_reference(&given)?;
-                    let answer = self.reads.item_for_tool(reference).await?;
-                    let target = &answer["item"];
-                    let name = read::item_name(target);
-                    if let Some(computer) = target["computer"]["name"].as_str() {
-                        let (here, _) = self.computer_words();
-                        return Err(bad(format!(
-                            "{name} is kept on {computer}: items are linked only to items kept on the same computer, {here} here."
-                        )));
-                    }
-                    Ok::<_, Refusal>(target["id"].as_str().unwrap_or_default().to_owned())
-                }
-            };
-            resolved.push(match wanted {
-                Wanted::Link(given, kind) => Resolved::Link(item(&given).await?, kind),
-                Wanted::Unlink(given) => Resolved::Unlink(item(&given).await?),
-                Wanted::NoParent => Resolved::NoParent,
-            });
-        }
-        Ok(resolved)
+        if links.is_empty() { return Ok(Vec::new()); }
+        let names = links.0.iter().filter_map(|wanted| match wanted {
+            Wanted::Link(given, _) | Wanted::Unlink(given) => Some(self.tool_item_reference(given)),
+            Wanted::NoParent => None,
+        }).collect::<Result<Vec<_>, _>>()?;
+        let mut targets = self.reads.tool_targets(names).await?.into_iter();
+        let mut item = || {
+            let target = targets.next().expect("one target per name");
+            if let Some(computer) = target["computer"]["name"].as_str() {
+                let (here, _) = self.computer_words();
+                let name = read::item_name(&target);
+                return Err(bad(format!(
+                    "{name} is kept on {computer}: items are linked only to items kept on the same computer, {here} here."
+                )));
+            }
+            Ok(target["id"].as_str().expect("queue item").to_owned())
+        };
+        links.0.into_iter().map(|wanted| Ok(match wanted {
+            Wanted::Link(_, kind) => Resolved::Link(item()?, kind),
+            Wanted::Unlink(_) => Resolved::Unlink(item()?),
+            Wanted::NoParent => Resolved::NoParent,
+        })).collect()
     }
 
-    /// Sets the links on `id` as the agent asked, each as the app sets it; one already so is left.
-    /// What changed, in words (empty: nothing).
+    /// Plan every change before publishing any. The canonical holder of
+    /// each edge and the item carrying the history are each saved once.
     pub(super) async fn apply_links(
         &self,
         id: String,
@@ -172,63 +169,38 @@ impl Writer {
         if links.is_empty() {
             return Ok(String::new());
         }
-        let people = self.assignees().await?;
-        let guard = self.lock().await?;
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        tokio::task::spawn_blocking(move || writer.edit_existing(true, |all, changes| {
+            let changes = changes.expect("links are prepared");
+            let item = all.iter().find(|item| item.id == id)
+                .ok_or_else(|| bad("There's no item like that."))?;
+            writer.admit(&item.owner)?;
+            let mut relations = edit::Relations::new(all, item);
             let mut said = Vec::new();
-            for link in links {
-                let now = kuvo_store::now_ms();
-                let (all, compaction) = writer.changes(now)?;
-                let item = all
-                    .iter()
-                    .find(|item| item.id == id)
-                    .ok_or_else(|| bad("There's no item like that."))?;
-                let current = |other: &str| {
-                    crate::queue::refs::relations(item, &all, &[])
-                        .into_iter()
-                        .find(|link| link["id"] == other && link["kind"] != "mentions" && link["kind"] != "mentioned-in")
-                        .and_then(|link| link["kind"].as_str().map(str::to_owned))
-                };
+            for link in &links {
                 let (other, kind) = match link {
                     Resolved::Link(other, kind) => {
-                        if current(&other).as_deref() == Some(kind.id()) {
-                            compaction.finish(&writer, now)?;
-                            continue;
-                        }
-                        (other, Some(kind))
+                        if relations.kind(other) == Some(kind.id()) { continue; }
+                        (other.as_str(), Some(*kind))
                     }
                     Resolved::Unlink(other) => {
-                        if current(&other).is_none() {
-                            compaction.finish(&writer, now)?;
-                            continue;
-                        }
-                        (other, None)
+                        if relations.kind(other).is_none() { continue; }
+                        (other.as_str(), None)
                     }
-                    Resolved::NoParent => match crate::queue::refs::parent(&id, &all) {
-                        Some(parent) => (parent.id.clone(), None),
-                        None => {
-                            compaction.finish(&writer, now)?;
-                            continue;
-                        }
+                    Resolved::NoParent => match relations.parent() {
+                        Some(parent) => (parent, None),
+                        None => continue,
                     },
                 };
-                let directive = json!({"item": other, "kind": kind.map(Kind::id)});
-                writer.relate(&all, item, &directive, now, &people, &who)?;
-                let name = all
-                    .iter()
-                    .find(|each| each.id == other)
-                    .map(|each| read::item_name(&Value::Object((*each.saved).clone())))
-                    .unwrap_or(other);
+                let target = relations.set(changes, other, kind.map(Kind::id), kuvo_store::now_ms(), &who)?;
+                let name = edit::item_name(target);
                 said.push(match kind {
                     Some(kind) => format!("{} {name}", kind.words()),
                     None => format!("no longer linked to {name}"),
                 });
-                compaction.finish(&writer, now)?;
             }
             Ok(said.join(", "))
-        })
+        }))
         .await
         .map_err(internal)?
     }
