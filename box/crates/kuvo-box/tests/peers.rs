@@ -5241,6 +5241,72 @@ async fn committed_copy_mark(member: &Path) -> Value {
     read(member, "run/work-queue/copy/state.json")
 }
 
+// The first local add creates an owner and an item under a journal. Deliver
+// a member's old queue during that edit, once, without a sender retry.
+#[tokio::test]
+async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
+    time::timeout(Duration::from_secs(45), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_leased(listener, Destinations::default());
+        fixture(main, &url, 1, Some(2));
+        let setup = format!("set_{}", encode(&[1; 16]));
+        let mut member = connecting_client(&url, 2, vec![host(1)]).await;
+        let (_process, app) = start(main).await;
+        while !matches!(member.events.recv().await.unwrap(), Event::Mail { .. }) {}
+        get_after_loading(&app, "kuvo/work-queue?owner=all", true, "The Work Queue is still starting.").await;
+        while !main.join("run/work-queue/main.json").exists() {
+            tokio::task::yield_now().await;
+        }
+        let lock = kuvo_store::locks::OwnedLock::acquire(
+            &main.join("run/work-queue/.lock"), Duration::from_secs(3)).unwrap();
+        let local = "wqi_aaaaaaaaaaaaaaaaaaaa";
+        let old = "wqi_bbbbbbbbbbbbbbbbbbbb";
+        let stamp = json!({"at":1,"by":{"user":true}});
+        let row = |id: &str| json!({"id":id,"owner":"usr_you","title":id,"order":1,
+            "status":"todo","created":stamp,"updated":stamp});
+        let mut first = row(local);
+        first["number"] = 1.into();
+        write(main, "run/work-queue/copy-transition.json",
+            json!({"kind":"OwnChanges","changes":{"usr_you":[first]}}));
+        let move_id = "wqv_01234567890123456789";
+        // The exchange answers copyState in order, even when recovering.
+        // Its answer proves it handled the preceding page while locked.
+        for message in [
+            json!({"copyMove":{"setup":setup,"move":move_id,"page":0,"of":1,
+                "rows":[{"owner":"usr_you","item":row(old)}],"files":[]}}),
+            json!({"copyState":{"setup":setup,"term":73}}),
+        ] {
+            for frame in kuvo_peers::work_queue_mails(message, system_clock()).unwrap() {
+                member.sender.mail(host(1), frame).await.unwrap();
+            }
+        }
+        loop {
+            if let Event::Mail { envelope, .. } = member.events.recv().await.unwrap()
+                && let Some(queue) = envelope.0.get("workQueue")
+            {
+                assert!(queue.get("copyMoved").is_none());
+                if queue["copyHas"]["term"] == 73 { break; }
+            }
+        }
+        drop(lock);
+        loop {
+            if let Event::Mail { envelope, .. } = member.events.recv().await.unwrap()
+                && envelope.0.get("workQueue").is_some_and(|q| q["copyMoved"]["move"] == move_id)
+            {
+                break;
+            }
+        }
+        for id in [old, local] {
+            let (code, reply) = request(&app, "GET", &format!("kuvo/work-queue/items/{id}"), None, true).await;
+            assert_eq!(code, 200, "{reply}");
+            assert_eq!(reply["item"]["id"], id);
+        }
+    }).await.expect("the main kept both the local write and the member's move");
+}
+
 // A real main and member, with a loopback relay. Hold the queue writer lock
 // across a restart to model a durable copy commit whose recovery is still busy.
 #[tokio::test]
