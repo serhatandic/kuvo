@@ -373,20 +373,75 @@ pub struct ProcessInfo {
 /// Whether `row` is a child of `parent`, not just a process naming its PID as its parent. On
 /// Windows a process keeps its parent's PID after the parent ends, and the PID is soon reused, so
 /// a child must also have started no earlier than its parent, and one whose start isn't known
-/// isn't taken for one. Elsewhere an orphan is handed to another parent, so the PID says.
+/// isn't taken for one. Use the same check on Unix across separate reads of the two rows.
 pub fn started_under(row: &ProcessInfo, parent: &ProcessInfo) -> bool {
     if row.ppid != parent.pid || row.pid == parent.pid {
         return false;
     }
+    // Windows identities are decimal FILETIMEs. Milliseconds can hide
+    // the order of an orphan's birth and its parent's PID being reused.
     match (row.started_ms, parent.started_ms) {
-        (Some(child), Some(parent)) => child >= parent,
-        _ => !cfg!(windows),
+        (Some(child), Some(start)) if child == start => {
+            match (row.identity.start_identity.parse::<u64>(), parent.identity.start_identity.parse::<u64>()) {
+                (Ok(child), Ok(parent)) => child >= parent,
+                _ => true, // Unix start identities include the boot id or a separator.
+            }
+        }
+        (Some(child), Some(parent)) => child > parent,
+        _ => false,
     }
 }
 
 /// Every live process of this account, as one snapshot. One that exits mid-read is skipped.
 pub fn process_table() -> io::Result<Vec<ProcessInfo>> {
     sys::table()
+}
+
+/// Include new descendants only through parents that still have the
+/// recorded identity. Keep the originals even when already reparented.
+fn command_tree(known: &[ProcessIdentity], table: &[ProcessInfo]) -> Vec<ProcessIdentity> {
+    use std::collections::{HashMap, HashSet};
+
+    let by_pid: HashMap<_, _> = table.iter().map(|row| (row.pid, row)).collect();
+    let mut children = HashMap::<u32, Vec<&ProcessInfo>>::new();
+    for row in table {
+        if by_pid.get(&row.ppid).is_some_and(|parent| started_under(row, parent)) {
+            children.entry(row.ppid).or_default().push(row);
+        }
+    }
+    let mut all = known.to_vec();
+    let mut live: HashSet<_> = known.iter()
+        .filter(|known| by_pid.get(&known.pid).is_some_and(|row| row.identity == **known))
+        .map(|known| known.pid)
+        .collect();
+    let mut pending: Vec<_> = live.iter().copied().collect();
+    while let Some(pid) = pending.pop() {
+        for child in children.remove(&pid).unwrap_or_default() {
+            if live.insert(child.pid) {
+                all.push(child.identity.clone());
+                pending.push(child.pid);
+            }
+        }
+    }
+    all
+}
+
+/// Issue every forced stop before waiting on any one process. Even a
+/// failed request or timeout must not spare the rest of the command.
+fn terminate_batch<T>(
+    processes: &[T],
+    terminate: impl Fn(&T) -> io::Result<()>,
+    wait: impl Fn(&T, Duration) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut result = Ok(());
+    for process in processes {
+        result = result.and(terminate(process));
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    for process in processes {
+        result = result.and(wait(process, deadline.saturating_duration_since(std::time::Instant::now())));
+    }
+    result
 }
 
 /// Stop these exact processes and their descendants: SIGTERM, then SIGKILL after `grace`, or
@@ -400,94 +455,58 @@ pub fn stop_processes(identities: &[ProcessIdentity], grace: Duration) -> io::Re
             "no process identity was given to stop",
         ));
     }
-    let mut all = identities.to_vec();
-    if let Ok(table) = process_table() {
-        let by_pid: std::collections::HashMap<u32, &ProcessInfo> =
-            table.iter().map(|row| (row.pid, row)).collect();
-        let mut roots: std::collections::HashSet<u32> = identities
-            .iter()
-            .filter(|known| by_pid.get(&known.pid).is_some_and(|row| row.identity == **known))
-            .map(|known| known.pid)
-            .collect();
-        loop {
-            let mut added = false;
-            for row in &table {
-                if roots.contains(&row.pid) {
-                    continue;
-                }
-                if roots.contains(&row.ppid)
-                    && by_pid.get(&row.ppid).is_some_and(|parent| started_under(row, parent))
-                    && !all.contains(&row.identity)
-                {
-                    roots.insert(row.pid);
-                    all.push(row.identity.clone());
-                    added = true;
-                }
-            }
-            if !added {
-                break;
-            }
+    // The caller already sampled these identities. A second snapshot
+    // only adds descendants born in the meantime.
+    let all = match process_table() {
+        Ok(table) => command_tree(identities, &table),
+        Err(_) => identities.to_vec(),
+    };
+    let mut opened = Vec::new();
+    let mut unavailable = Vec::new();
+    for identity in all {
+        // A setuid child can be signalable even when /proc/PID/exe is
+        // private. Only the recorded birth identity matters here.
+        match AdoptedProcess::open_identity(&identity) {
+            Ok(Some(process)) => opened.push(process),
+            Ok(None) => {}
+            Err(error) => unavailable.push(format!("{} ({error})", identity.pid)),
         }
     }
-    // (Only exact live identities, never a recycled PID.)
-    let mut opened: Vec<(ProcessIdentity, AdoptedProcess)> = Vec::new();
-    for identity in &all {
-        if let Ok(Some(process)) =
-            AdoptedProcess::open(identity.pid, Some(&identity.start_identity), |_| true, None)
-        {
-            opened.push((identity.clone(), process));
-        }
-    }
+    let result = if unavailable.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Kuvo couldn’t stop {}",
+            unavailable.join(", ")
+        )))
+    };
     if opened.is_empty() {
-        return Err(io::Error::new(
+        return result.and(Err(io::Error::new(
             io::ErrorKind::NotFound,
             "none of the command's processes was open or running",
-        ));
+        )));
     }
     #[cfg(unix)]
     {
-        let mut signalled = false;
-        let mut last_error = None;
-        for (_, process) in &opened {
-            match process.terminate() {
-                Ok(()) => signalled = true,
-                Err(error) => last_error = Some(error),
-            }
-        }
-        if !signalled {
-            return Err(last_error.unwrap_or_else(|| {
-                io::Error::other("none of the command's processes could be signalled")
-            }));
+        for process in &opened {
+            // Even if the request fails, try the forced stop below.
+            let _ = process.terminate();
         }
         let until = std::time::Instant::now() + grace;
         while std::time::Instant::now() < until
-            && opened.iter().any(|(identity, _)| identity.state() == ProcessState::Live)
+            && opened.iter().any(|process| process.identity().state() == ProcessState::Live)
         {
             std::thread::sleep(Duration::from_millis(25));
         }
-        for (identity, mut process) in opened {
-            if identity.state() == ProcessState::Live {
-                let _ = process.stop(Duration::ZERO);
-            }
-        }
     }
-    #[cfg(not(unix))]
-    {
-        let mut last_error = None;
-        let mut stopped = false;
-        for (_, mut process) in opened {
-            match process.stop(grace) {
-                Ok(()) => stopped = true,
-                Err(error) => last_error = Some(error),
-            }
-        }
-        if !stopped {
-            return Err(last_error.unwrap_or_else(|| {
-                io::Error::other("none of the command's processes could be stopped")
-            }));
-        }
-    }
-    Ok(())
+    #[cfg(windows)]
+    let _ = grace; // Windows termination has no graceful phase.
+    let stopped = terminate_batch(
+        &opened,
+        |process| process.0.force_stop(),
+        |process, left| process.0.wait_for_exit(left),
+    );
+    result.and(stopped)
 }
 
 #[derive(Default, Debug)]
@@ -709,8 +728,8 @@ pub(crate) fn invalid_path(path: &Path) -> io::Error {
     )
 }
 
-/// A worker started by an earlier resident. Its executable is checked before
-/// opening it and its start identity guards against recycled process IDs.
+/// A live process opened by its birth identity. Recovery of a specific
+/// program also checks its executable.
 pub struct AdoptedProcess(sys::Adopted);
 
 /// Whether process `pid` is another account's: a number noted before the computer lost its power may be
@@ -725,6 +744,23 @@ pub fn of_another_account(pid: u32) -> bool {
 }
 
 impl AdoptedProcess {
+    /// Open a known process by PID and birth alone. The platform rechecks
+    /// the identity after acquiring its handle. Only a confirmed exit or
+    /// PID reuse counts as gone.
+    pub fn open_identity(identity: &ProcessIdentity) -> io::Result<Option<Self>> {
+        match identity.state() {
+            ProcessState::Stale => return Ok(None),
+            ProcessState::Unknown => return Err(unknown_process()),
+            ProcessState::Live => {}
+        }
+        match sys::Adopted::open(identity.clone(), None) {
+            Ok(Some(process)) => Ok(Some(Self(process))),
+            _ if identity.state() == ProcessState::Stale => Ok(None),
+            Ok(None) => Err(unknown_process()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn open(
         pid: u32,
         expected_start: Option<&str>,
@@ -749,6 +785,10 @@ impl AdoptedProcess {
         let Some(identity) = ProcessIdentity::read(pid)? else {
             return Ok(None);
         };
+        #[cfg(all(test, unix))]
+        if stop_tests::HIDDEN_EXECUTABLE.get() == Some(pid) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let executable = match sys::executable(pid) {
             Ok(path) => path,
             Err(_) if identity.state() == ProcessState::Stale => return Ok(None),
@@ -853,4 +893,123 @@ fn own_memory() -> Option<u64> {
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn own_memory() -> Option<u64> {
     None
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_stops_a_large_tree_before_waiting_for_any_exit() {
+        use std::cell::Cell;
+
+        // The parent cannot finish until the last worker receives termination.
+        let rows: Vec<_> = (1..=512u32)
+            .map(|pid| ProcessInfo {
+                pid,
+                ppid: pid / 2,
+                started_ms: Some(u64::from(pid)),
+                cpu_ms: None,
+                identity: ProcessIdentity { pid, start_identity: pid.to_string() },
+            })
+            .collect();
+        let tree = command_tree(&[rows[0].identity.clone()], &rows);
+        assert_eq!(tree.len(), rows.len());
+        let live = Cell::new(tree.len());
+        let result = terminate_batch(
+            &tree,
+            |_| { live.set(live.get() - 1); Ok(()) },
+            |_, _| if live.get() == 0 { Ok(()) } else { Err(io::ErrorKind::TimedOut.into()) },
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn windows_does_not_adopt_an_older_orphan_in_the_same_millisecond() {
+        let row = |pid, ppid, birth: u64| ProcessInfo {
+            pid, ppid, started_ms: Some(birth / 10_000), cpu_ms: None,
+            identity: ProcessIdentity { pid, start_identity: birth.to_string() },
+        };
+        let parent = row(4, 1, 50100);
+        assert!(!started_under(&row(5, 4, 50099), &parent));
+        let child = row(6, 4, 50101);
+        let orphan = row(5, 4, 50099);
+        let old = row(4, 1, 50098).identity;
+        let rows = [parent.clone(), orphan, child.clone()];
+        assert_eq!(command_tree(&[old.clone()], &rows), [old]);
+        assert_eq!(command_tree(&[parent.identity.clone()], &rows), [parent.identity, child.identity]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod stop_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+
+    thread_local! {
+        // Model /proc/<pid>/exe on a setuid child without giving the test privileges.
+        pub(super) static HIDDEN_EXECUTABLE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn a_failed_forced_stop_does_not_spare_later_processes() {
+        let live = std::cell::RefCell::new(vec![1, 2, 3]);
+        let result = terminate_batch(
+            &[1, 2, 3],
+            |pid| {
+                if *pid != 1 {
+                    live.borrow_mut().retain(|other| other != pid);
+                }
+                Ok(())
+            },
+            |pid, _| {
+                if live.borrow().contains(pid) {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(live.into_inner(), vec![1]);
+    }
+
+    #[test]
+    fn an_unreadable_executable_does_not_prevent_stopping_the_tree() {
+        let mut spec = Spawn::new("/bin/sh", Environment::new());
+        spec.args = [
+            "-c".into(),
+            r#"trap '' TERM; /bin/sleep 30 & echo "$!"; wait"#.into(),
+        ].into();
+        spec.stdout = Stdio::Pipe;
+        let mut shell = spec.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let worker = ProcessIdentity::read(line.trim().parse().unwrap()).unwrap().unwrap();
+        HIDDEN_EXECUTABLE.set(Some(worker.pid));
+        assert_eq!(
+            AdoptedProcess::identify(worker.pid, |_| true).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let result = stop_processes(std::slice::from_ref(shell.identity()), Duration::ZERO);
+        HIDDEN_EXECUTABLE.set(None);
+        assert_eq!(worker.state(), ProcessState::Stale);
+        assert_eq!(shell.identity().state(), ProcessState::Stale);
+        result.unwrap();
+        shell.wait().unwrap();
+    }
+
+    #[test]
+    fn an_unverifiable_process_is_reported_but_the_rest_are_stopped() {
+        let mut spec = Spawn::new("/bin/sleep", Environment::new());
+        spec.args.push("30".into());
+        let protected = spec.spawn().unwrap();
+        let mut other = spec.spawn().unwrap();
+        let mut unknown = protected.identity().clone();
+        unknown.start_identity.clear();
+        let result = stop_processes(&[unknown, other.identity().clone()], Duration::ZERO);
+        assert!(result.is_err());
+        assert_eq!(protected.identity().state(), ProcessState::Live);
+        assert_eq!(other.identity().state(), ProcessState::Stale);
+        other.wait().unwrap();
+    }
 }

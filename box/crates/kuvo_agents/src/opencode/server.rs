@@ -1645,10 +1645,22 @@ mod tests {
             }
             asked
         });
-        let directory = Path::new("/work/my app");
-        let found = shell_process(home.path(), directory, "sh_1").await;
-        assert_eq!(found, Some((4242, Some(1_700_000_000_123))));
-        assert_eq!(shell_process(home.path(), directory, "sh_1").await, None, "an ended shell has no process");
+        use crate::{background::Background, foreground::Foreground, session::{ToolState, TurnEvent}};
+        let background = Background::default();
+        let mut foreground = Foreground::new(
+            "ses_shell", "/work/my app", background.clone(),
+            Arc::new(|| Box::pin(async {})), home.path().to_owned(),
+        );
+        foreground.heard(&TurnEvent::Tool {
+            id: "call".into(),
+            name: "shell".into(),
+            state: ToolState::Running { input: serde_json::json!({"command":"make"}) },
+            metadata: serde_json::Map::from_iter([("shellID".into(), Value::from("sh_1"))]),
+        });
+        let id = &background.commands()[0].id;
+        let found = background.process(id).await.unwrap();
+        assert_eq!((found.pid, found.started), (Some(4242), Some(1_700_000_000_123)));
+        assert_eq!(background.process(id).await.unwrap().pid, None);
         let asked = answers.await.unwrap();
         assert!(asked[0].starts_with("get /api/shell/sh_1 "), "{}", asked[0]);
         assert!(

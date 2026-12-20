@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If part of a command needs higher permissions, Kuvo still stops the processes it can and reports any it couldn’t stop.
+- Kuvo checks that a stuck command still owns the same processes before stopping it. Long tool calls stay visible to the stall check even if it missed an update.
+- On Windows, stopping a command with many child processes takes less time.
 - A side chat stays in its original tab if you switch conversations while it starts.
 - If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
 - Vault closes a visible integration token when a refresh finds that the token was replaced, even if it’s still saved under the same name.

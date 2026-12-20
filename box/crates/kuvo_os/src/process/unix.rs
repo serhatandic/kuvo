@@ -811,15 +811,25 @@ impl Adopted {
         self.signal(Signal::TERM)
     }
 
-    pub(super) fn stop(&mut self, grace: Duration) -> io::Result<()> {
-        self.signal(Signal::TERM)?;
-        if !self.wait(grace) {
-            self.signal(Signal::KILL)?;
-            if !self.wait(Duration::from_secs(5)) {
-                return Err(io::Error::other("the adopted worker did not exit"));
-            }
+    pub(super) fn force_stop(&self) -> io::Result<()> {
+        self.signal(Signal::KILL)
+    }
+
+    pub(super) fn wait_for_exit(&self, remaining: Duration) -> io::Result<()> {
+        if self.wait(remaining) {
+            Ok(())
+        } else {
+            Err(io::Error::other("the adopted worker did not exit"))
         }
-        Ok(())
+    }
+
+    pub(super) fn stop(&mut self, grace: Duration) -> io::Result<()> {
+        self.terminate()?;
+        if self.wait(grace) {
+            return Ok(());
+        }
+        self.force_stop()?;
+        self.wait_for_exit(Duration::from_secs(5))
     }
 
     /// As `stop`, for a process that leads its own group: the whole group (it and the processes
@@ -1035,14 +1045,18 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
         if pid == 0 {
             continue;
         }
-        let Ok(Some(bsd)) = bsd_info(pid) else {
-            continue;
+        // Get parent, birth and CPU together. A second PID lookup
+        // could supply a replacement process's CPU for the old row.
+        let (bsd, cpu_ms) = match task_info(raw, timebase) {
+            Ok((bsd, cpu)) => (bsd, Some(cpu)),
+            Err(_) => {
+                let Ok(Some(bsd)) = bsd_info(pid) else { continue };
+                (bsd, None)
+            }
         };
         if bsd.pbi_status == libc::SZOMB || bsd.pbi_uid != own {
             continue;
         }
-        // (Unknown, not none, when the system won't say.)
-        let cpu_ms = task_cpu_ms(pid, timebase).ok();
         rows.push(super::ProcessInfo {
             pid,
             ppid: bsd.pbi_ppid,
@@ -1077,15 +1091,14 @@ fn mach_timebase() -> (u64, u64) {
 
 /// Its processor time so far, from Darwin's task info converted to milliseconds.
 #[cfg(target_os = "macos")]
-fn task_cpu_ms(pid: u32, timebase: (u64, u64)) -> io::Result<u64> {
-    let pid = i32::try_from(pid).map_err(io::Error::other)?;
-    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-    // SAFETY: the buffer has the advertised length and type for PROC_PIDTASKINFO.
+fn task_info(pid: i32, timebase: (u64, u64)) -> io::Result<(libc::proc_bsdinfo, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskallinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_taskallinfo>() as i32;
+    // SAFETY: the buffer has the advertised length and type for PROC_PIDTASKALLINFO.
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
-            libc::PROC_PIDTASKINFO,
+            libc::PROC_PIDTASKALLINFO,
             0,
             info.as_mut_ptr().cast(),
             size,
@@ -1096,12 +1109,9 @@ fn task_cpu_ms(pid: u32, timebase: (u64, u64)) -> io::Result<u64> {
     }
     // SAFETY: proc_pidinfo filled the whole structure when it returned its size.
     let info = unsafe { info.assume_init() };
-    let ticks = info.pti_total_user.saturating_add(info.pti_total_system);
+    let ticks = info.ptinfo.pti_total_user.saturating_add(info.ptinfo.pti_total_system);
     let (numer, denom) = timebase;
-    Ok(ticks
-        .saturating_mul(numer)
-        .saturating_div(denom)
-        / 1_000_000)
+    Ok((info.pbsd, ticks.saturating_mul(numer).saturating_div(denom) / 1_000_000))
 }
 
 pub(super) fn awake_millis() -> io::Result<i64> {

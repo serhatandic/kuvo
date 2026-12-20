@@ -23,7 +23,7 @@ use windows_sys::Win32::{
             TH32CS_SNAPPROCESS,
         },
         JobObjects::*,
-        SystemInformation::GetSystemDirectoryW,
+        SystemInformation::{GetSystemDirectoryW, GetSystemTimeAsFileTime},
         SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE},
         Threading::*,
     },
@@ -205,7 +205,7 @@ fn start_time(process: HANDLE) -> io::Result<String> {
     let [created, exited, kernel, user] = &mut times;
     // SAFETY: process remains open and each output points to a separate FILETIME.
     ok(unsafe { GetProcessTimes(process, created, exited, kernel, user) })?;
-    Ok(((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string())
+    Ok(ticks(created).to_string())
 }
 
 pub(super) fn read_start(pid: u32) -> io::Result<Option<String>> {
@@ -773,6 +773,11 @@ impl Adopted {
     }
 
     pub(super) fn stop(&mut self, _grace: Duration) -> io::Result<()> {
+        self.force_stop()?;
+        self.wait_for_exit(Duration::from_secs(5))
+    }
+
+    pub(super) fn force_stop(&self) -> io::Result<()> {
         let process = self.process.as_raw_handle();
         // SAFETY: the handle pins the adopted process and has synchronization access.
         match unsafe { WaitForSingleObject(process, 0) } {
@@ -787,8 +792,13 @@ impl Adopted {
             // SAFETY: the pinned handle has termination rights and names the verified process.
             ok(unsafe { TerminateProcess(process, 1) })?;
         }
+        Ok(())
+    }
+
+    pub(super) fn wait_for_exit(&self, remaining: Duration) -> io::Result<()> {
+        let millis = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
         // SAFETY: the process remains pinned and the wait is bounded.
-        match unsafe { WaitForSingleObject(process, 5000) } {
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), millis) } {
             WAIT_OBJECT_0 => Ok(()),
             WAIT_TIMEOUT => Err(io::Error::other("the adopted worker did not exit")),
             _ => Err(io::Error::last_os_error()),
@@ -798,44 +808,26 @@ impl Adopted {
 
 /// Windows's process table for this account, from a Toolhelp snapshot and each process's times.
 pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
+    let own_sid = crate::windows::user_sid()?;
+    // A Toolhelp row names only PIDs. A process born after this point may
+    // have replaced the child whose parent the snapshot reports. Use
+    // the same coarse clock as creation times and reject ties too.
+    let mut before = FILETIME::default();
+    // SAFETY: before is writable.
+    unsafe { GetSystemTimeAsFileTime(&mut before) };
+    let before = ticks(&before);
+    // SAFETY: a process snapshot takes no buffers.
     let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let own_sid = crate::windows::user_sid().ok();
     let mut rows = Vec::new();
+    // SAFETY: the snapshot is open and the entry states its own size.
     let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
     while more {
-        let pid = entry.th32ProcessID;
-        let ppid = entry.th32ParentProcessID;
-        if pid != 0 && own_sid.as_ref().is_none_or(|sid| crate::windows::user_sid_of(pid).ok().as_ref() == Some(sid)) {
-            if let Ok(Some(identity)) = ProcessIdentity::read(pid) {
-                let handle = unsafe {
-                    OpenProcess(
-                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                        0,
-                        pid,
-                    )
-                };
-                if !handle.is_null() {
-                    let process = unsafe { OwnedHandle::from_raw_handle(handle) };
-                    let handle = process.as_raw_handle();
-                    let started_ms = start_time(handle)
-                        .ok()
-                        .and_then(|value| value.parse::<u64>().ok())
-                        .map(|filetime| (filetime / 10_000).saturating_sub(11_644_473_600_000));
-                    // (Unknown, not none, when the system won't say.)
-                    let cpu_ms = process_cpu_ms(handle).ok();
-                    rows.push(super::ProcessInfo {
-                        pid,
-                        ppid,
-                        cpu_ms,
-                        started_ms,
-                        identity,
-                    });
-                }
-            }
+        if let Ok(row) = table_row(&entry, &own_sid, before) {
+            rows.push(row);
         }
         // SAFETY: the snapshot is open and the entry states its own size.
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
@@ -843,15 +835,40 @@ pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
     Ok(rows)
 }
 
-fn process_cpu_ms(process: HANDLE) -> io::Result<u64> {
+fn ticks(time: &FILETIME) -> u64 {
+    (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+}
+
+fn table_row(entry: &PROCESSENTRY32W, sid: &str, before: u64) -> io::Result<ProcessInfo> {
+    let pid = entry.th32ProcessID;
+    // SAFETY: OpenProcess validates the PID. Keep the same handle for
+    // account, creation time, CPU and liveness.
+    let handle = owned(unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid)
+    })?;
+    let process = handle.as_raw_handle();
+    // SAFETY: handle owns a live handle with query access.
+    if unsafe { crate::windows::process_user_sid(process) }? != sid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
     // SAFETY: process remains open and each output points to a separate FILETIME.
     ok(unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) })?;
-    let ticks = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-    Ok((ticks(&kernel) + ticks(&user)) / 10_000)
+    let birth = ticks(&created);
+    // SAFETY: the handle has synchronization access.
+    if birth >= before || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(ProcessInfo {
+        pid,
+        ppid: entry.th32ParentProcessID,
+        cpu_ms: Some((ticks(&kernel) + ticks(&user)) / 10_000),
+        started_ms: Some((birth / 10_000).saturating_sub(11_644_473_600_000)),
+        identity: ProcessIdentity { pid, start_identity: birth.to_string() },
+    })
 }
 
 pub(super) fn parents() -> io::Result<std::collections::HashMap<u32, u32>> {

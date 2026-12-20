@@ -113,8 +113,8 @@ impl ProcessProbe for OsProcesses {
 /// Which processes are a command's, as far as its agent's own record says.
 #[derive(Clone, Debug, PartialEq)]
 enum Origin {
-    /// These processes, and what they start, are the command's and no other conversation's.
-    Sure(Vec<u32>),
+    /// The command’s root process and its descendants belong to this conversation.
+    Sure(ProcessIdentity),
     /// Its processes can't be told apart for sure; why, in words that follow "because".
     Unsure(&'static str),
 }
@@ -123,6 +123,7 @@ enum Origin {
 struct Holder {
     /// The conversation it runs, when it runs exactly one.
     alone_for: Option<String>,
+    process: ProcessIdentity,
     agent: u32,
     started: Option<u64>,
 }
@@ -205,7 +206,14 @@ fn holders(home: &Path) -> Vec<Holder> {
         let Some(agent) = record["child"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
             continue;
         };
+        let Ok(process) = serde_json::from_value::<ProcessIdentity>(record["process"].clone()) else {
+            continue;
+        };
+        if record["pid"].as_u64() != Some(u64::from(process.pid)) {
+            continue;
+        }
         found.push(Holder {
+            process,
             alone_for: alone_for(&record["meta"]),
             agent,
             started: record["started"].as_u64(),
@@ -219,6 +227,13 @@ fn holders(home: &Path) -> Vec<Holder> {
 /// record names several (or none), and its processes can't be told apart by conversation.
 fn alone_for(meta: &Value) -> Option<String> {
     let session = meta["session"].as_str().filter(|id| !id.is_empty())?;
+    // Child checkpoints name conversations, not PIDs. No child of
+    // the agent can be assigned to the parent while they share it.
+    match &meta["claudeChildren"] {
+        Value::Null => {}
+        Value::Array(children) if children.is_empty() => {}
+        _ => return None,
+    }
     for key in ["turns", "sessions"] {
         match &meta[key] {
             Value::Null => {}
@@ -233,7 +248,7 @@ fn alone_for(meta: &Value) -> Option<String> {
     match &meta["backgroundSessions"] {
         Value::Null => {}
         Value::Object(sessions) => {
-            if sessions.keys().any(|key| key != session) {
+            if !sessions.is_empty() {
                 return None;
             }
         }
@@ -259,15 +274,14 @@ fn attribute(
         let Some(started) = row.started_ms else {
             return Origin::Unsure("the system doesn't say when its process started");
         };
-        let same = match said.started {
-            Some(at) => started.abs_diff(at) <= SAID_START_SLACK_MS,
-            None => started >= earliest,
-        };
-        return if same {
-            Origin::Sure(vec![pid])
+        return if said.started.is_some_and(|at| started.abs_diff(at) <= SAID_START_SLACK_MS) {
+            Origin::Sure(row.identity.clone())
         } else {
             Origin::Unsure("the process its agent named has been replaced")
         };
+    }
+    if said.follows_output {
+        return Origin::Unsure("its agent can’t confirm the shell is still running");
     }
     // Otherwise only an agent process running this conversation alone, whose one new child is it.
     let own: Vec<&Holder> = holders
@@ -290,7 +304,9 @@ fn attribute(
         .started_ms
         .zip(holder.started)
         .is_some_and(|(started, held)| started.abs_diff(held) <= STARTED_SLACK_MS);
-    if !same_agent {
+    if !same_agent || !table.get(holder.process.pid).is_some_and(|parent| {
+        parent.identity == holder.process && process::started_under(agent, parent)
+    }) {
         return Origin::Unsure("its agent's process can't be told from another on the same number");
     }
     if others.iter().any(|other| {
@@ -315,7 +331,12 @@ fn attribute(
         })
         .collect();
     match candidates.as_slice() {
-        [one] => Origin::Sure(vec![*one]),
+        [one] => match table.get(*one) {
+            Some(row) if row.started_ms.is_some_and(|at| at.abs_diff(command.started) <= STARTED_SLACK_MS) => {
+                Origin::Sure(row.identity.clone())
+            }
+            _ => Origin::Unsure("its agent started a different process later"),
+        },
         [] => Origin::Unsure("its process isn't running"),
         _ => Origin::Unsure("its agent started more than one process since"),
     }
@@ -336,6 +357,8 @@ struct CommandState {
     /// Whether any output was seen for it, so its agent tells what it prints.
     seen_output: bool,
     follows_output: bool,
+    // Keep the first birth identity across gaps and changes in the tree.
+    root: Option<ProcessIdentity>,
     origin: Origin,
     cpu_ms: Option<u64>,
     cpu_percent: Option<f64>,
@@ -362,6 +385,7 @@ impl CommandState {
             last_output_total: total,
             seen_output: seen,
             follows_output: false,
+            root: None,
             origin: Origin::Unsure("it hasn't been looked at yet"),
             cpu_ms: None,
             cpu_percent: None,
@@ -391,8 +415,13 @@ impl CommandState {
     }
 
     fn sample(&mut self, table: &Table, now: u64) {
+        if let Origin::Sure(root) = &self.origin
+            && self.root.get_or_insert_with(|| root.clone()) != root
+        {
+            self.origin = Origin::Unsure("the command’s process has changed");
+        }
         let tree = match &self.origin {
-            Origin::Sure(roots) => table.tree(roots),
+            Origin::Sure(root) => table.tree(&[root.pid]),
             Origin::Unsure(_) => Vec::new(),
         };
         self.last_sample_at = Some(now);
@@ -491,11 +520,46 @@ struct SessionActivity {
     at: u64,
     open_tools: HashSet<String>,
     anonymous_tools: usize,
+    needs_read: bool,
 }
 
 impl SessionActivity {
     fn has_open_tool(&self) -> bool {
-        !self.open_tools.is_empty() || self.anonymous_tools > 0
+        self.needs_read || !self.open_tools.is_empty() || self.anonymous_tools > 0
+    }
+
+    /// Parallel calls can span many assistant messages. The idle row
+    /// ends the previous turn, including any tools it left unfinished.
+    async fn from_turn(source: &dyn kuvo_engine::AgentSessionSource, session: &str, at: u64) -> Option<Self> {
+        const PAGE: u32 = 64;
+        let mut activity = Self { at, ..Self::default() };
+        let mut rows = source.recent(session, PAGE).await.ok()?;
+        loop {
+            for row in &rows {
+                if row["type"] == "idle" {
+                    return Some(activity);
+                }
+                for block in row["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool" && matches!(
+                        block["state"]["status"].as_str(), Some("running" | "pending" | "streaming")
+                    ) {
+                        activity.called(block);
+                    }
+                }
+            }
+            if rows.len() < PAGE as usize {
+                return Some(activity);
+            }
+            let before = rows.last()?["id"].as_str()?;
+            rows = source.before(session, before, PAGE).await.ok()??;
+        }
+    }
+
+    fn called(&mut self, data: &Value) {
+        match tool_call_id(data) {
+            Some(id) => { self.open_tools.insert(id); }
+            None => self.anonymous_tools = self.anonymous_tools.saturating_add(1),
+        }
     }
 }
 
@@ -665,6 +729,7 @@ impl Stalls {
                 .and_then(|source| source.running_changes());
             let mut background = stalls.background().map(|background| background.changes());
             let mut events = stalls.inner.engine.agent_events();
+            stalls.note_missed(now_ms_u64());
             let mut next_sample: Option<tokio::time::Instant> = None;
             let check = |stalls: Stalls| async move {
                 stalls.check(now_ms_u64(), process::awake_millis().ok()).await;
@@ -704,7 +769,7 @@ impl Stalls {
                             Ok(event) => stalls.note_agent_event(
                                 &event.session, event.kind, &event.data, now_ms_u64(),
                             ),
-                            Err(kuvo_engine::NotHeard::Missed) => stalls.clear_activity(now_ms_u64()),
+                            Err(kuvo_engine::NotHeard::Missed) => stalls.note_missed(now_ms_u64()),
                             Err(kuvo_engine::NotHeard::Closed) => events = None,
                         }
                         false
@@ -758,6 +823,7 @@ impl Stalls {
             {
                 activity.open_tools.clear();
                 activity.anonymous_tools = 0;
+                activity.needs_read = false;
             }
             return;
         }
@@ -766,12 +832,7 @@ impl Stalls {
             .entry(session.to_owned())
             .or_insert_with(|| SessionActivity { at: now, ..Default::default() });
         match kind {
-            "session.tool.called" => match tool_call_id(data) {
-                Some(id) => {
-                    activity.open_tools.insert(id);
-                }
-                None => activity.anonymous_tools = activity.anonymous_tools.saturating_add(1),
-            },
+            "session.tool.called" => activity.called(data),
             "session.tool.success" | "session.tool.failed" => match tool_call_id(data) {
                 Some(id) => {
                     activity.open_tools.remove(&id);
@@ -808,12 +869,16 @@ impl Stalls {
         }
     }
 
-    fn clear_activity(&self, now: u64) {
+    /// A gap can hide either side of a tool call. Until the turn
+    /// can be read again, its quiet is not evidence of a stall.
+    pub fn note_missed(&self, now: u64) {
+        let running = self.inner.engine.running_sessions();
         let mut tracker = self.tracker();
-        for activity in tracker.activity.values_mut() {
-            activity.at = now;
-            activity.open_tools.clear();
-            activity.anonymous_tools = 0;
+        tracker.activity.clear();
+        for session in running.iter() {
+            tracker.activity.insert(session.clone(), SessionActivity {
+                at: now, needs_read: true, ..Default::default()
+            });
         }
         for state in tracker.sessions.values_mut() {
             state.last_activity = now;
@@ -867,7 +932,7 @@ impl Stalls {
             }
         }
         let table = if sampling {
-            Some(self.table().await)
+            Some(self.table().await.unwrap_or_else(|_| Table::new(Vec::new())))
         } else {
             None
         };
@@ -877,11 +942,22 @@ impl Stalls {
         let mut asking = HashSet::new();
         let work = engine.work_engine();
         for session in running.iter() {
+            let needs_read = self.tracker().activity.get(session).is_some_and(|a| a.needs_read);
+            if needs_read && let Some(source) = engine.agent_source()
+                && let Some(activity) = SessionActivity::from_turn(source.as_ref(), session, now).await
+            {
+                self.tracker().activity.insert(session.clone(), activity);
+            }
             if let Some((permissions, questions)) = work.asks(session).await
                 && (!permissions.is_empty() || !questions.is_empty())
             {
                 asking.insert(session.clone());
             }
+        }
+        // The table could belong to the next command. Discard this
+        // sample before changing any timers or publishing a notice.
+        if sampling && background.commands() != listed {
+            return;
         }
         let busy_work = background.work(false);
         let parents = background.child_parents();
@@ -923,7 +999,11 @@ impl Stalls {
                 if let Some(table) = &table
                     && to_sample.contains(&command.id)
                 {
-                    state.origin = attribute(command, &said, &listed, &holders, table);
+                    state.origin = if said.pid.is_none() && parents.contains(&command.session) {
+                        Origin::Unsure("a subagent shares its agent process")
+                    } else {
+                        attribute(command, &said, &listed, &holders, table)
+                    };
                     state.sample(table, now);
                 }
                 let condition = command_stall(state, now);
@@ -1043,12 +1123,11 @@ impl Stalls {
         }
     }
 
-    async fn table(&self) -> Table {
+    async fn table(&self) -> io::Result<Table> {
         let probe = self.inner.probe.clone();
-        let rows = tokio::task::spawn_blocking(move || probe.table().unwrap_or_default())
+        tokio::task::spawn_blocking(move || probe.table().map(Table::new))
             .await
-            .unwrap_or_default();
-        Table::new(rows)
+            .map_err(io::Error::other)?
     }
 
     /// A live child's parent is known even if its saved header is incomplete.
@@ -1169,13 +1248,11 @@ impl Stalls {
         let Some(background) = self.background() else {
             return Err("Kuvo can’t see this session’s commands now.".into());
         };
-        let listed = background.commands();
+        let listed = background.running(session, true);
         let command = {
             let tracker = self.tracker();
-            let mut choices: Vec<&Command> = listed
-                .iter()
-                .filter(|command| command.running && command.foreground && command.session == session)
-                .collect();
+            let mut choices: Vec<&Command> =
+                listed.iter().filter(|command| command.foreground).collect();
             let selector = selector.map(str::trim).filter(|text| !text.is_empty());
             if let Some(selector) = selector {
                 choices.retain(|command| command.id == selector || command.command.trim() == selector);
@@ -1202,26 +1279,34 @@ impl Stalls {
                 }
             }
         };
+        let table = self.table().await.map_err(|error| {
+            format!("Kuvo couldn’t check the command in “{title}”: {error}")
+        })?;
         let said = background.process(&command.id).await.unwrap_or_default();
-        let table = self.table().await;
         let holders = holders(&self.inner.home);
-        let roots = match attribute(&command, &said, &listed, &holders, &table) {
-            Origin::Sure(roots) => roots,
+        let origin = attribute(&command, &said, &listed, &holders, &table);
+        let root = match origin {
+            Origin::Sure(root) => root,
             Origin::Unsure(why) => {
                 return Err(format!(
                     "Kuvo can’t stop just this command in “{title}”, because {why}, so it can’t be sure which processes are this session’s. Nothing was stopped. stop_session ends the whole session."
                 ));
             }
         };
-        let tree = table.tree(&roots);
-        let root_identities: Vec<ProcessIdentity> = roots
-            .iter()
-            .filter_map(|pid| table.get(*pid).map(|row| row.identity.clone()))
-            .collect();
-        if tree.is_empty() {
-            return Err(format!(
-                "Couldn’t find the command’s process in “{title}”. It may have ended already."
-            ));
+        let tree = table.tree(&[root.pid]);
+        let pinned = self.tracker().commands.get(&command.id).and_then(|state| state.root.clone());
+        // A start-time tolerance can help locate the shell, but cannot
+        // authorize a stop. Require a matching birth identity, or an exact
+        // agent start time when the first sample hasn't run yet.
+        let same = match pinned {
+            Some(known) => known == root,
+            None => said.pid == Some(root.pid) && said.started == table.get(root.pid).and_then(|row| row.started_ms),
+        };
+        if !same
+            || (said.pid.is_none() && background.child_parents().contains(session))
+            || background.running(session, true) != listed
+        {
+            return Err(format!("Kuvo couldn’t verify the same command is still running in “{title}”. Nothing was stopped."));
         }
         let probe = self.inner.probe.clone();
         let stopping = tree.clone();
@@ -1235,8 +1320,10 @@ impl Stalls {
         // (Said stopped only once its processes are gone.)
         let deadline = tokio::time::Instant::now() + STOP_CONFIRM;
         loop {
-            let table = self.table().await;
-            if !root_identities.iter().any(|identity| table.has(identity)) {
+            let table = self.table().await.map_err(|error| {
+                format!("Kuvo couldn’t check whether the command in “{title}” stopped: {error}")
+            })?;
+            if !tree.iter().any(|identity| table.has(identity)) {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -1464,7 +1551,7 @@ mod tests {
 
     /// A holder that started its agent `agent` at `started`.
     fn holder(meta: Value, agent: u32, started: u64) -> Holder {
-        Holder { alone_for: alone_for(&meta), agent, started: Some(started) }
+        Holder { process: row(1, 0, 1, None).identity, alone_for: alone_for(&meta), agent, started: Some(started) }
     }
 
     const T0: u64 = 1_700_000_000_000;
@@ -1474,7 +1561,7 @@ mod tests {
         let table = Table::new(vec![row(500, 1, T0 - 60_000, Some(9)), row(600, 500, T0 + 100, Some(0))]);
         let ours = command("c1", "ses_a", T0);
         let said = CommandProcess { pid: Some(600), started: Some(T0 + 90), follows_output: true };
-        assert_eq!(attribute(&ours, &said, &[], &[], &table), Origin::Sure(vec![600]));
+        assert_eq!(attribute(&ours, &said, &[], &[], &table), Origin::Sure(table.get(600).unwrap().identity.clone()));
         let replaced = CommandProcess { pid: Some(600), started: Some(T0 - 30_000), follows_output: true };
         assert!(matches!(attribute(&ours, &replaced, &[], &[], &table), Origin::Unsure(_)));
         let gone = CommandProcess { pid: Some(601), started: None, follows_output: true };
@@ -1483,11 +1570,13 @@ mod tests {
         let old = Table::new(vec![row(600, 500, T0 - 60_000, Some(0))]);
         let unsaid = CommandProcess { pid: Some(600), ..Default::default() };
         assert!(matches!(attribute(&ours, &unsaid, &[], &[], &old), Origin::Unsure(_)));
+        assert!(matches!(attribute(&ours, &unsaid, &[], &[], &table), Origin::Unsure(_)));
     }
 
     #[test]
     fn an_agent_process_of_its_own_gives_its_one_new_child() {
         let table = Table::new(vec![
+            row(1, 0, 1, None),
             row(900, 1, T0 - 60_000, Some(0)),
             row(901, 900, T0 - 50_000, Some(0)), // a tool server it started long before
             row(902, 900, T0 + 300, Some(0)),
@@ -1497,7 +1586,7 @@ mod tests {
         let ours = command("c1", "ses_a", T0);
         assert_eq!(
             attribute(&ours, &CommandProcess::default(), &[], &holders, &table),
-            Origin::Sure(vec![902])
+            Origin::Sure(row(902, 900, T0 + 300, None).identity)
         );
         assert_eq!(table.tree(&[902]).iter().map(|id| id.pid).collect::<Vec<_>>(), vec![902, 903]);
         // Another command of the same session started alongside: not sure which is which.
@@ -1508,6 +1597,7 @@ mod tests {
         ));
         // Two new children: not sure either.
         let two = Table::new(vec![
+            row(1, 0, 1, None),
             row(900, 1, T0 - 60_000, Some(0)),
             row(902, 900, T0 + 300, Some(0)),
             row(904, 900, T0 + 400, Some(0)),
@@ -1526,6 +1616,7 @@ mod tests {
         let meta = json!({"session": "ses_a", "turns": {"main": {"session": "ses_a"}}});
         let ours = command("c1", "ses_a", T0);
         let reused = Table::new(vec![
+            row(1, 0, 1, None),
             row(900, 1, T0 - 600_000, Some(0)),
             row(902, 900, T0 + 300, Some(0)),
         ]);
@@ -1545,7 +1636,7 @@ mod tests {
         // The agent it started is still on it: its new child is the command.
         assert_eq!(
             attribute(&ours, &CommandProcess::default(), &[], &held, &reused),
-            Origin::Sure(vec![902])
+            Origin::Sure(row(902, 900, T0 + 300, None).identity)
         );
     }
 

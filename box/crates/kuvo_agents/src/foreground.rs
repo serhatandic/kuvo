@@ -38,8 +38,6 @@ pub(crate) struct Foreground {
 #[derive(Clone, Default)]
 struct Origin {
     shell: Option<String>,
-    /// The shell's process as its server said it, kept once known.
-    process: Option<(u32, Option<u64>)>,
 }
 
 impl Foreground {
@@ -125,11 +123,7 @@ impl Foreground {
         else {
             return;
         };
-        let mut origin = lock(origin);
-        if origin.shell.as_deref() != Some(shell) {
-            origin.shell = Some(shell.to_owned());
-            origin.process = None;
-        }
+        lock(origin).shell = Some(shell.to_owned());
     }
 
     /// What it has printed now, whole or its end (an agent keeps the last of it): how much is new
@@ -209,21 +203,12 @@ impl CommandSource for Waited {
             };
             // (OpenCode follows what its shells print: no new output means none.)
             let mut process = CommandProcess { follows_output: true, ..Default::default() };
-            let found = match origin.process {
-                Some(found) => Some(found),
-                None => {
-                    let found =
-                        crate::opencode::server::shell_process(&self.home, &self.directory, &shell)
-                            .await;
-                    if let Some(found) = found {
-                        let mut kept = lock(&self.origin);
-                        if kept.shell.as_deref() == Some(shell.as_str()) {
-                            kept.process = Some(found);
-                        }
-                    }
-                    found
-                }
-            };
+            // The shell can end before the tool call does. A cached
+            // PID would keep naming it even after that PID was reused.
+            let found = crate::opencode::server::shell_process(&self.home, &self.directory, &shell).await;
+            if lock(&self.origin).shell.as_ref() != Some(&shell) {
+                return process;
+            }
             if let Some((pid, started)) = found {
                 process.pid = Some(pid);
                 process.started = started;
