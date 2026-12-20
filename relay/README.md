@@ -34,6 +34,18 @@ Settings come from the environment:
 | `TRUST_PROXY` | `1` behind a proxy on the same host, so limits per address use `X-Forwarded-For` |
 | `LEASE_RELAY_HOST_IPS` | Comma-separated addresses boxes on this host connect from |
 
+## Measure forwarding locally
+
+Run `node measure-forwarding.mjs` from this folder on Node 24. Two loopback clients send
+and verify 3,600 binary messages totalling 137 MB over a minute. Only the relay process's
+user and system CPU time counts. MB refers to the incoming bytes, which go out again.
+The proxy, TLS and the clients' encryption are outside this measurement.
+
+On Node 24, `ws` can use the optional `bufferutil` native module for WebSocket unmasking.
+Run again with `--js` to disable it in the relay. Platforms without a matching binary
+can still forward using JavaScript. Add `--single-view` to either run for 900 messages
+at the same average size, the 15 fps limit of one remote browser view.
+
 ## Logs
 
 It logs counts only, never an address or anything sent: once an hour, how many devices are

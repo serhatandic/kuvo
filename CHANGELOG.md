@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - In Bot Settings, collapsed memory files show “Draft” beside the name when they have unsaved edits.
 - Find text throughout a conversation with ⌘F or Ctrl+F. Enter goes to the next match and Shift+Enter goes back. Select text to copy it as Markdown, including links, lists and code blocks. Shift+Arrow extends a selection, and you can select error messages too.
+- Watching a browser on another computer uses less bandwidth when the picture stays the same.
 
 - A background subagent can still ask for permission to use Kuvo tools after its parent finishes a turn.
 

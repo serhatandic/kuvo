@@ -19,5 +19,8 @@
     "@types/node": "^22.20.5",
     "@types/ws": "^8.18.2",
     "typescript": "^5.9.3"
+  },
+  "optionalDependencies": {
+    "bufferutil": "4.2.0"
   }
 }
