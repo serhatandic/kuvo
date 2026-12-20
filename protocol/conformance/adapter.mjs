@@ -311,6 +311,10 @@ export async function queueReady(call, route = "kuvo/work-queue?owner=all&glance
   return until(async () => {
     answer = await call("GET", route);
     if (queueOpening(answer, message)) return false;
+    // Released members use the longer opening message. Wait for their
+    // first successful read too, before exercising a mixed setup.
+    if (message === queueOpeningMessage && answer.json?.retryToolCall === true &&
+        queueOpening(answer, "The Work Queue is still starting. Try again in a moment.")) return false;
     assert.equal(answer.status, 200, answer.text);
     return answer;
   }, () => `The read never left its opening state: ${answer?.text}`, 20000);
