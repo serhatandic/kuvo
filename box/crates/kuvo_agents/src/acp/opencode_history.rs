@@ -1,7 +1,7 @@
 //! OpenCode conversations from before it was a coding agent here (the engine's), in OpenCode's own
 //! database: listed from it, read-only, without starting OpenCode; taken into the agents' store
-//! the first time one is opened, from `opencode session export` (whose rows are the ones
-//! OpenCode's server answered, so the app draws them as before). Each keeps its `ses_…` ID, which
+//! the first time one is opened, from the staged Mac database for its known schema or from
+//! `opencode session export` for other versions. Each keeps its `ses_…` ID, which
 //! is also its ACP session, so its next turn resumes it. Nothing in OpenCode's database is copied
 //! over or rewritten here. An explicit deletion is sent to OpenCode's own API.
 
@@ -36,8 +36,9 @@ struct Inner {
     server: Option<crate::opencode::Server>,
     program: Option<OpenCodeProgram>,
     store: SessionStore,
-    /// One conversation taken at a time.
-    taking: Mutex<()>,
+    /// Two opens of the same conversation must share the entire import, including
+    /// the interval between publishing its header and writing its messages.
+    taking: std::sync::Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Every conversation in its database as last read (`all`), and the database's files' stamps
     /// then: read again only once they change.
     all: std::sync::Mutex<Option<(Stamps, Arc<Vec<Arc<Map<String, Value>>>>)>>,
@@ -48,6 +49,22 @@ struct Inner {
 
 /// The stamps (which file, its size, when it was written) of the database and its write-ahead log.
 type Stamps = [Option<(u64, u128, u64, i128)>; 6];
+
+/// The private source belongs to Kuvo except for retired conversations.
+/// The shared database belongs to the terminal except for known Kuvo IDs.
+enum Scope {
+    Private { retired: BTreeSet<String> },
+    Native { owned: BTreeSet<String> },
+}
+
+impl Scope {
+    fn includes(&self, id: &str) -> bool {
+        match self {
+            Self::Private { retired } => !retired.contains(id),
+            Self::Native { owned } => owned.contains(id),
+        }
+    }
+}
 
 impl OpenCodeHistory {
     /// The resident agent roster is unavailable, but the saved native identity can still
@@ -66,7 +83,7 @@ impl OpenCodeHistory {
             server: None,
             program,
             store,
-            taking: Mutex::new(()),
+            taking: Default::default(),
             all: std::sync::Mutex::default(),
             holders: std::sync::Mutex::default(),
         }))
@@ -79,23 +96,27 @@ impl OpenCodeHistory {
 
     /// Take path and ownership from the same journal read. A committed migration
     /// between two separate reads must never expose unowned terminal rows.
-    fn legacy_view(&self) -> io::Result<(PathBuf, Option<BTreeSet<String>>)> {
-        match kuvo_store::home::read_native_opencode(&self.0.home)? {
-            Some(native) => Ok((native.database, Some(native.sessions))),
-            None => Ok((kuvo_store::home::legacy_opencode_database(&self.0.home), None)),
-        }
-    }
-
-    async fn view(&self) -> io::Result<(PathBuf, Option<BTreeSet<String>>)> {
-        let Some(native) = kuvo_store::home::read_native_opencode(&self.0.home)? else {
-            return Ok((kuvo_store::home::legacy_opencode_database(&self.0.home), None));
+    /// Lists show original imports only. Retention also follows current
+    /// agent slots, including conversations that returned after a move.
+    async fn view(&self, include_slots: bool) -> io::Result<(PathBuf, Scope)> {
+        let home = &self.0.home;
+        let Some(native) = kuvo_store::home::read_native_opencode(home)? else {
+            let mut retired = kuvo_store::home::moved_opencode_sessions(home)?;
+            if include_slots && !retired.is_empty() {
+                let held = self.0.store.opencode_natives().await?;
+                retired.retain(|id| !held.contains_key(id));
+            }
+            retired.extend(kuvo_store::home::removed_opencode_sessions(home)?);
+            return Ok((kuvo_store::home::legacy_opencode_database(home), Scope::Private { retired }));
         };
-        let mut ids = native.sessions;
-        let held = self.0.store.opencode_natives().await?;
-        ids.extend(held.keys().cloned());
-        *self.0.holders.lock().expect("OpenCode's holders") = held;
-        ids.retain(|id| !native.removed.contains(id));
-        Ok((native.database, Some(ids)))
+        let mut owned = native.sessions;
+        if include_slots {
+            let held = self.0.store.opencode_natives().await?;
+            owned.extend(held.keys().cloned());
+            *self.0.holders.lock().expect("OpenCode's holders") = held;
+            owned.retain(|id| !native.removed.contains(id));
+        }
+        Ok((native.database, Scope::Native { owned }))
     }
 
     /// The database `id` may be read from, as `view` decides it: none where it isn't ours. The
@@ -103,7 +124,13 @@ impl OpenCodeHistory {
     /// database has (a sweep asks for every conversation, most of them another agent's).
     async fn database_of(&self, id: &str) -> io::Result<Option<PathBuf>> {
         let Some(native) = kuvo_store::home::read_native_opencode(&self.0.home)? else {
-            return Ok(Some(kuvo_store::home::legacy_opencode_database(&self.0.home)));
+            let home = &self.0.home;
+            if kuvo_store::home::removed_opencode_sessions(home)?.contains(id)
+                || (kuvo_store::home::moved_opencode_sessions(home)?.contains(id) && !self.held(id).await?)
+            {
+                return Ok(None);
+            }
+            return Ok(Some(kuvo_store::home::legacy_opencode_database(home)));
         };
         if let Some(ours) = settled(&native, id) {
             return Ok(ours.then_some(native.database));
@@ -131,7 +158,10 @@ impl OpenCodeHistory {
 
     /// Native ids verified by the journal and the box's own agent slots.
     pub async fn native_ids(&self) -> io::Result<BTreeSet<String>> {
-        Ok(self.view().await?.1.unwrap_or_default())
+        match self.view(true).await?.1 {
+            Scope::Private { .. } => Ok(BTreeSet::new()),
+            Scope::Native { owned } => Ok(owned),
+        }
     }
 
     /// Whether `id` is among `native_ids`, without reading every conversation's slot where the
@@ -150,7 +180,7 @@ impl OpenCodeHistory {
     /// the same ones for as long as the database isn't written (#5263). Those the store has
     /// are among them.
     pub async fn all(&self) -> io::Result<Arc<Vec<Arc<Map<String, Value>>>>> {
-        let view = self.legacy_view()?;
+        let view = self.view(false).await?;
         let database = &view.0;
         let stamp = |path: &Path| {
             kuvo_store::files::file_stamp(path)
@@ -176,10 +206,10 @@ impl OpenCodeHistory {
     /// Its conversations the store doesn't have (`kept`), each as its header: the fields OpenCode's
     /// server gave it, marked as OpenCode's.
     pub async fn listed(&self, kept: BTreeSet<String>) -> io::Result<Vec<Map<String, Value>>> {
-        Self::listed_view(self.legacy_view()?, kept).await
+        Self::listed_view(self.view(false).await?, kept).await
     }
 
-    async fn listed_view((database, owned): (PathBuf, Option<BTreeSet<String>>), kept: BTreeSet<String>) -> io::Result<Vec<Map<String, Value>>> {
+    async fn listed_view((database, scope): (PathBuf, Scope), kept: BTreeSet<String>) -> io::Result<Vec<Map<String, Value>>> {
         tokio::task::spawn_blocking(move || {
             let Some(db) = open(&database)? else {
                 return Ok(Vec::new());
@@ -194,7 +224,7 @@ impl OpenCodeHistory {
                 .query_map([], header)
                 .map_err(io::Error::other)?
                 .filter_map(Result::ok)
-                .filter(|header| header["id"].as_str().is_some_and(|id| !kept.contains(id) && owned.as_ref().is_none_or(|ids| ids.contains(id))))
+                .filter(|header| header["id"].as_str().is_some_and(|id| !kept.contains(id) && scope.includes(id)))
                 .collect();
             Ok(rows)
         })
@@ -204,7 +234,7 @@ impl OpenCodeHistory {
     /// An exhaustive read for retention: unreadable rows or metadata cannot look like
     /// deleted conversations. Do not start OpenCode to inspect the old database.
     pub async fn retention_headers(&self) -> io::Result<Vec<Map<String, Value>>> {
-        let (database, owned) = self.view().await?;
+        let (database, scope) = self.view(true).await?;
         tokio::task::spawn_blocking(move || {
             let Some(db) = open_for_retention(&database)? else {
                 return Ok(Vec::new());
@@ -215,7 +245,7 @@ impl OpenCodeHistory {
             let mut headers = Vec::new();
             while let Some(row) = rows.next().map_err(io::Error::other)? {
                 let id: String = row.get(0).map_err(io::Error::other)?;
-                if owned.as_ref().is_some_and(|ids| !ids.contains(&id)) { continue; }
+                if !scope.includes(&id) { continue; }
                 let parent: Option<String> = row.get(1).map_err(io::Error::other)?;
                 let metadata: Option<String> = row.get(2).map_err(io::Error::other)?;
                 let mut header = Map::new();
@@ -401,19 +431,35 @@ impl OpenCodeHistory {
     /// Takes `id` into the store, if it's one of OpenCode's and isn't there yet. False when
     /// OpenCode has no such conversation.
     pub async fn take(&self, id: &str) -> io::Result<bool> {
-        let _one = self.0.taking.lock().await;
+        let gate = {
+            let mut gates = self.0.taking.lock().expect("conversation imports");
+            gates.retain(|_, gate| gate.strong_count() != 0);
+            if let Some(gate) = gates.get(id).and_then(std::sync::Weak::upgrade) {
+                gate
+            } else {
+                let gate = Arc::new(Mutex::new(()));
+                gates.insert(id.to_owned(), Arc::downgrade(&gate));
+                gate
+            }
+        };
+        let _one = gate.lock().await;
         if self.0.store.read(id).await?.is_some() {
             return Ok(true);
         }
         let Some(database) = self.database_of(id).await? else { return Ok(false); };
         let session = id.to_owned();
-        let Some(count) = tokio::task::spawn_blocking(move || count(&database, &session)).await??
+        let private = database == kuvo_store::home::legacy_opencode_database(&self.0.home);
+        let Some(Inventory { count, staged }) =
+            tokio::task::spawn_blocking(move || inventory(&database, &session)).await??
         else {
             return Ok(false);
         };
-        // Resolve from the shared server at read time, not from the program path
-        // captured when the resident started. A standalone export guards its start gate.
-        let exported = if let Some(program) = self.0.program.clone() {
+        // Opening one staged Mac conversation must not start the live server's
+        // compatibility checks and transfer every conversation to the native store.
+        // The same reader works whether or not an executable is installed.
+        let exported = if private && staged.is_some() {
+            None
+        } else if let Some(program) = self.0.program.clone() {
             if let Some(server) = &self.0.server {
                 server.with_export_program(|program| async move {
                     export(&program, id).await
@@ -424,28 +470,20 @@ impl OpenCodeHistory {
                 Some(export(&program, id).await?)
             } else { None }
         } else { None };
-        let mut export = if let Some(exported) = exported {
-            exported
+        let (mut info, messages) = if let Some(mut export) = exported {
+            let Some(Value::Object(info)) = export.get_mut("info").map(Value::take) else {
+                return Err(unreadable());
+            };
+            let Some(Value::Array(messages)) = export.get_mut("messages").map(Value::take) else {
+                return Err(unreadable());
+            };
+            (info, messages)
         } else {
-            // A Mac import of the known historical schema was deliberately made without an
-            // executable. Its original messages and headers are already readable as data.
-            let (database, _) = self.legacy_view()?;
-            let historical = tokio::task::spawn_blocking(move || -> io::Result<bool> {
-                let Some(db) = open(&database)? else { return Ok(false); };
-                Ok(db.query_row("SELECT count(*), max(id) FROM migration", [], |row| {
-                    Ok(row.get::<_, u64>(0)? == 59 && row.get::<_, String>(1)? == "20261030054400_job")
-                }).unwrap_or(false))
-            }).await??;
-            if !historical {
+            let Some(info) = staged else {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "OpenCode isn’t on this computer."));
-            }
-            let info = self.header(id).await?.ok_or_else(unreadable)?;
+            };
             let messages = self.transcript(id).await?.ok_or_else(unreadable)?;
-            json!({"info": info, "messages": messages})
-        };
-        let messages = match export.get_mut("messages").map(Value::take) {
-            Some(Value::Array(messages)) => messages,
-            _ => return Err(unreadable()),
+            (info, messages)
         };
         // (One whose rows don't all come is read again next time, never kept short.)
         if messages.len() != count {
@@ -454,9 +492,6 @@ impl OpenCodeHistory {
                 messages.len()
             )));
         }
-        let Some(Value::Object(mut info)) = export.get_mut("info").map(Value::take) else {
-            return Err(unreadable());
-        };
         if info.get("id").and_then(Value::as_str) != Some(id) {
             return Err(unreadable());
         }
@@ -546,8 +581,13 @@ fn open_for_retention(database: &Path) -> io::Result<Option<Connection>> {
     }
 }
 
-/// How many messages OpenCode has for `id`; none when it has no such conversation.
-fn count(database: &Path, id: &str) -> io::Result<Option<usize>> {
+/// The message count and, for the staged Mac schema, its full export header.
+struct Inventory {
+    count: usize,
+    staged: Option<Map<String, Value>>,
+}
+
+fn inventory(database: &Path, id: &str) -> io::Result<Option<Inventory>> {
     let Some(db) = open(database)? else {
         return Ok(None);
     };
@@ -565,7 +605,30 @@ fn count(database: &Path, id: &str) -> io::Result<Option<usize>> {
             |row| row.get(0),
         )
         .map_err(io::Error::other)?;
-    Ok(Some(usize::try_from(count).unwrap_or_default()))
+    let historical = db.query_row("SELECT count(*), max(id) FROM migration", [], |row| {
+        Ok(row.get::<_, u64>(0)? == 59 && row.get::<_, String>(1)? == "20261030054400_job")
+    }).unwrap_or(false);
+    let staged = if historical {
+        // The list projection omits a pending Undo and the fork boundary.
+        // Both must survive the first open just as they do in a live export.
+        let (mut info, revert, parent, boundary) = db.query_row(
+            &format!("SELECT {COLUMNS}, revert, fork_session_id, fork_boundary FROM session_v2 WHERE id = ?1"),
+            [id],
+            |row| Ok((header(row)?, row.get::<_, Option<String>>("revert")?,
+                row.get::<_, Option<String>>("fork_session_id")?, row.get::<_, Option<String>>("fork_boundary")?)),
+        ).map_err(io::Error::other)?;
+        if let Some(revert) = revert {
+            info.insert("revert".into(), serde_json::from_str(&revert)?);
+        }
+        if let (Some(parent), Some(boundary)) = (parent, boundary) {
+            let boundary: Value = serde_json::from_str(&boundary)?;
+            info.insert("fork".into(), json!({"sessionID":parent, "boundary":boundary}));
+        }
+        Some(info)
+    } else {
+        None
+    };
+    Ok(Some(Inventory { count: usize::try_from(count).map_err(io::Error::other)?, staged }))
 }
 
 /// A conversation's row as OpenCode's server gave it (`Session.Info`): its fields where set.

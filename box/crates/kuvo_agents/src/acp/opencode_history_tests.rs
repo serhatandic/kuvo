@@ -405,3 +405,99 @@ async fn one_had_before_is_looked_up_fresh_and_kept_while_another_conversation_l
         assert_eq!(history.retention_transcript("ses_old").await.unwrap().is_some(), stays, "{id}");
     }
 }
+
+/// Both released Mac versions used the 50-migration database. Opening its
+/// staged copy should not depend on starting an installed coding agent.
+#[tokio::test]
+async fn a_migrated_conversation_opens_even_if_the_installed_program_cannot_start() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("data/opencode");
+    std::fs::create_dir_all(&path).unwrap();
+    let db = Connection::open(path.join("opencode.db")).unwrap();
+    db.execute_batch(include_str!("../../../../test/fixtures/rehome/engine-2.0.32.sql")).unwrap();
+    db.execute_batch(include_str!("../../../kuvo_move/src/mac/engine_50_to_59.sql")).unwrap();
+    let id: String = db.query_row("SELECT id FROM session_v2 WHERE title = 'git edit'", [], |row| row.get(0)).unwrap();
+    let revert = json!({"messageID":"msg_demo", "files":[]});
+    db.execute("UPDATE session_v2 SET revert = ?1 WHERE id = ?2", [&revert.to_string(), &id]).unwrap();
+    let fork: String = db.query_row("SELECT id FROM session_v2 WHERE fork_session_id IS NOT NULL", [], |row| row.get(0)).unwrap();
+    drop(db);
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = history_with_unavailable_program(home.path(), store.clone());
+    let before = history.transcript(&id).await.unwrap().unwrap();
+    assert!(!before.is_empty());
+    let (one, two) = tokio::join!(history.take(&id), history.take(&id));
+    assert!(one.unwrap() && two.unwrap());
+    let page = store.conversation_page(&id, None, 100, crate::session_store::MessageOrder::OldestFirst).await.unwrap().unwrap();
+    assert_eq!(page.messages, before);
+    assert_eq!(store.read(&id).await.unwrap().unwrap().shared_fields()["revert"], revert);
+    assert!(history.take(&fork).await.unwrap());
+    assert_eq!(store.read(&fork).await.unwrap().unwrap().shared_fields()["fork"], json!({
+        "sessionID":"ses_e1f2902d8ffecmgtpdgKfSv9dT",
+        "boundary":{"type":"before","messageID":"msg_00000000000000000000000002"}
+    }));
+}
+
+#[tokio::test]
+async fn moved_and_deleted_imports_stay_retired_across_native_migration() {
+    let home = tempfile::tempdir().unwrap();
+    let path = kuvo_store::home::legacy_opencode_database(home.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../../../test/fixtures/rehome/engine-2.0.32.sql")).unwrap();
+    db.execute_batch(include_str!("../../../kuvo_move/src/mac/engine_50_to_59.sql")).unwrap();
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    let all = history.all().await.unwrap();
+    let moved = all[0]["id"].as_str().unwrap();
+    let deleted = all[1]["id"].as_str().unwrap();
+    for id in [moved, deleted] {
+        assert!(history.take(id).await.unwrap());
+    }
+    assert!(store.retire_moved(moved).await.unwrap());
+    assert!(store.delete(deleted).await.unwrap());
+    for complete in [false, true] {
+        if complete {
+            std::fs::write(home.path().join("data/opencode-native-migration.json"), json!({
+                "version":1, "complete":true, "database":path, "sessions":[moved, deleted]
+            }).to_string()).unwrap();
+        }
+        for id in [moved, deleted] {
+            assert!(history.header(id).await.unwrap().is_none());
+            assert!(history.all().await.unwrap().iter().all(|row| row["id"] != id));
+            assert!(history.retention_headers().await.unwrap().iter().all(|row| row["id"] != id));
+        }
+    }
+    assert_eq!(db.query_row("SELECT count(*) FROM session_v2", [], |row| row.get::<_,i64>(0)).unwrap(), 5);
+}
+
+/// An export waiting for the coding agent must not hold up Chief or a
+/// project conversation already kept here.
+#[tokio::test]
+async fn a_saved_conversation_opens_while_another_waits_for_export() {
+    let home = home_with_two();
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    store.create(json!({"id":"ses_chief"}).as_object().unwrap().clone()).await.unwrap();
+    let history = history_with_unavailable_program(home.path(), store);
+    let server = history.0.server.as_ref().unwrap();
+
+    // Hold the export program for the duration of the read. Poll the
+    // old conversation first so its import is in flight before Chief.
+    server.with_export_program(|_| async {
+        tokio::select! {
+            biased;
+            result = history.take("ses_old") => panic!("export should still be waiting: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), history.take("ses_chief")) => {
+                assert!(result.unwrap().unwrap());
+            }
+        }
+        Ok(())
+    }).await.unwrap().unwrap();
+}
+
+fn history_with_unavailable_program(home: &Path, store: SessionStore) -> OpenCodeHistory {
+    let executable = home.join("unavailable");
+    std::fs::write(&executable, b"").unwrap();
+    let program = OpenCodeProgram { executable, env: Default::default() };
+    let server = crate::opencode::Server::legacy_private(home, program.clone());
+    OpenCodeHistory::new(home, Some(program), store).with_server(Some(server))
+}

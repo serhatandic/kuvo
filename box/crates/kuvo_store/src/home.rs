@@ -129,10 +129,20 @@ pub fn read_native_opencode(root: &Path) -> io::Result<Option<NativeOpenCode>> {
     if !state.complete { return Ok(None); }
     let mut state = state;
     state.sessions.extend(opencode_id_files(&root.join("data/opencode-raw-sessions"))?);
-    state.removed = opencode_id_files(&root.join("data/opencode-removed-sessions"))?;
-    state.moved = opencode_id_files(&root.join("data/opencode-moved-sessions"))?;
+    state.removed = removed_opencode_sessions(root)?;
+    state.moved = moved_opencode_sessions(root)?;
     state.sessions.retain(|id| !state.removed.contains(id) && !state.moved.contains(id));
     Ok(Some(state))
+}
+
+/// Imports can be deleted or moved before the first live turn switches databases.
+/// The same receipts apply to the retained source and to the native journal.
+pub fn removed_opencode_sessions(root: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    opencode_id_files(&root.join("data/opencode-removed-sessions"))
+}
+
+pub fn moved_opencode_sessions(root: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    opencode_id_files(&root.join("data/opencode-moved-sessions"))
 }
 
 fn opencode_id_files(folder: &Path) -> io::Result<std::collections::BTreeSet<String>> {

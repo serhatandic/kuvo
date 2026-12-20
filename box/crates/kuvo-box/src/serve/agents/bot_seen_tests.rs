@@ -166,3 +166,89 @@ async fn seeing_a_bot_reads_the_answer_even_before_the_list_hears_it_ended() {
     .await
     .unwrap();
 }
+
+/// 0.7.2 and beta.1 kept the bot-to-session link in bots.json. Exercise
+/// the Mac import and the real session list, including a beta.100 restart.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn migrated_bots_stay_out_of_chats_on_first_start_and_restart() {
+    use kuvo_store::home::Home;
+    use std::fs;
+
+    for restart in [false, true] {
+        let scratch = tempfile::tempdir().unwrap();
+        let account = scratch.path().canonicalize().unwrap();
+        let source = account.join("Library/Application Support/run.kuvo.code.stage-test");
+        let bundle = account.join("Kuvo Code.app");
+        let release = account.join("release");
+        let engine_dir = account.join("engine");
+        let destination = account.join(".kuvo-code");
+        for folder in [bundle.join("Contents"), release.join("bin"), engine_dir.clone(),
+            source.join("box"), destination.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(bundle.join("Contents/Info.plist"), br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.stage-test</string></dict></plist>"#).unwrap();
+        let mut bots = Vec::new();
+        let mut saved = json!({});
+        for (id, bot) in [("ses_one", "bot_scout"), ("ses_two", "bot_two"), ("ses_chat", "")] {
+            let mut metadata = json!({"kuvoAgent":"codex"});
+            let directory = if bot.is_empty() {
+                source.join("Chats/c1")
+            } else {
+                let folder = source.join("bots").join(bot);
+                bots.push(json!({"id":bot, "name":bot, "folder":folder, "sessionID":id, "agents":true}));
+                // Setting the session metadata in the old app was best effort.
+                if id == "ses_one" {
+                    metadata["kuvo"] = json!({"bot":bot});
+                }
+                folder.join("workspace")
+            };
+            fs::create_dir_all(&directory).unwrap();
+            let session = source.join("agents/sessions").join(id);
+            fs::create_dir_all(&session).unwrap();
+            fs::write(session.join("session.json"), json!({
+                "id":id, "title":bot, "location":{"directory":directory}, "metadata":metadata,
+                "time":{"created":1,"updated":2}
+            }).to_string()).unwrap();
+            saved[id] = json!({"seq":1,"place":"bridge","facts":{
+                "kind":"chat","directory":directory,"created":1,"updated":2
+            }});
+        }
+        fs::write(source.join("bots.json"), json!(bots).to_string()).unwrap();
+        let staged = kuvo_move::mac::stage(&Home::new(destination).unwrap(), &account,
+            &bundle, &release, &engine_dir, |_| {}).unwrap();
+        let home = staged.path;
+        if restart {
+            let lists = home.join("run/lists");
+            fs::create_dir_all(&lists).unwrap();
+            fs::write(lists.join("sessions.json"), json!({
+                "seq":100,"floor":0,"epoch":"old","gone":{},"projects":{},"sessions":saved
+            }).to_string()).unwrap();
+        }
+        let engine = Engine::new(home.clone(), Default::default()).unwrap().with_agent_sessions(Arc::new(Inventory {
+            store: SessionStore::new(home.join("agents/sessions")),
+            home, running: None, agents: None, opencode: None, events: Default::default(),
+        }));
+        let mut list = engine.register(&mut Registry::new());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(list.changed().await);
+                let catalog = list.catalog();
+                let chats: Vec<_> = catalog.rows().filter(|(_, row)| row.kind() == "chat").map(|(id, _)| id).collect();
+                assert_eq!(chats, ["ses_chat"]);
+                if catalog.pending().is_empty() {
+                    for (id, bot) in [("ses_one","bot_scout"), ("ses_two","bot_two")] {
+                        let row = catalog.row(id).unwrap();
+                        assert_eq!(row.kind(), "bot");
+                        assert_eq!(row.text("bot"), Some(bot));
+                        if restart {
+                            assert!(row.seq() > 100, "the cached row was reclassified");
+                        }
+                    }
+                    break;
+                }
+            }
+        }).await.unwrap();
+    }
+}

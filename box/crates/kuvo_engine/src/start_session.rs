@@ -1470,7 +1470,10 @@ pub(crate) async fn project_folders(engine: &Engine, directory: &str) -> Result<
 /// do not depend on the asynchronous session list having caught up.
 pub(crate) async fn standalone_chat(engine: &Engine, session: &Session) -> Result<bool, Refusal> {
     let directory = Path::new(session.directory());
-    if directory.starts_with(engine.home.join("bots")) {
+    let bots = engine.home.join("bots");
+    if directory.starts_with(&bots)
+        || session.own_bot(&crate::session_list::saved_bot_sessions(&bots).await).is_some()
+    {
         return Ok(false);
     }
     if session.notes().and_then(|notes| notes.get("chat")).and_then(Value::as_str) == Some(session.directory())

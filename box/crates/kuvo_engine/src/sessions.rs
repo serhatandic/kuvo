@@ -66,6 +66,12 @@ impl Session {
         self.metadata.get("kuvo")?.as_object()
     }
 
+    /// A bot's own conversation. A delegated session only has `by.bot`.
+    pub(crate) fn own_bot<'a>(&'a self, links: &'a BTreeMap<String, String>) -> Option<&'a str> {
+        links.get(&self.id).map(String::as_str)
+            .or_else(|| self.notes()?.get("bot")?.as_str().filter(|id| !id.is_empty()))
+    }
+
     /// When it was last used, as the session list says: `updated` is also when it was archived,
     /// named or pinned.
     pub(crate) fn used(&self) -> Option<u64> {
