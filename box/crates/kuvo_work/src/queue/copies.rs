@@ -1079,13 +1079,17 @@ impl Copies {
             }
         } else if let Some(merge) = field("copyMerge") {
             // (A computer that held the queue under an earlier main gives what it changed later.)
+            // A local edit may own the journal. Let the merge take
+            // its turn behind that edit and check readiness under lock.
             if let Role::Main { term, .. } = role
-                && self.ready(&setup, term)
+                && self.main_in(&setup, term)
             {
                 let rows = rows_of(&merge["rows"])?;
                 let retired = if !rows.is_empty() {
                     let _guard = self.lock().await?;
-                    if self.role() != (Role::Main { setup: setup.clone(), term }) { return Ok(true); }
+                    if self.role() != (Role::Main { setup: setup.clone(), term }) || !self.ready(&setup, term) {
+                        return Ok(true);
+                    }
                     self.blocking(move |store| files::merge_own(store, rows)).await?
                 } else { Vec::new() };
                 self.publish(&setup, term).await?;

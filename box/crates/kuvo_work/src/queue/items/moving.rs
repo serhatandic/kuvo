@@ -67,6 +67,7 @@ struct Answered {
 
 #[derive(Default)]
 struct Arrival {
+    setup: String,
     heard: Option<Instant>,
     of: usize,
     pages: BTreeMap<usize, Vec<Row>>,
@@ -193,10 +194,22 @@ impl Writer {
         read_moved(&self.store).is_some_and(|moved| moved.stamp == queue_contents(&self.store, &self.moving.contents))
     }
 
-    /// One round of the move, on a computer that isn't the main: sends its own items when the main
-    /// takes them, and sets them aside once the main's copy holds them. When to come back.
+    /// The main commits complete arrivals. Members send their own items
+    /// and set them aside once their copy confirms the main has them.
     pub(super) async fn move_round(&self, relay: &RelayHandle) -> Result<Option<i64>, Error> {
-        let Role::Member { setup, main } = self.copies.role() else {
+        let role = self.copies.role();
+        let Role::Member { setup, main } = role else {
+            if let Role::Main { setup, .. } = &role {
+                // Upkeep has recovered any interrupted local write and run
+                // takeover. A completed move can now take its own writer turn.
+                let ready: Vec<_> = self.moving.arriving.lock().expect("move").iter()
+                    .filter(|(_, arrival)| arrival.setup == *setup && arrival.done())
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for (from, id) in ready {
+                    self.finish_move(relay, &role, from, id).await?;
+                }
+            }
             return Ok(None);
         };
         let sender = kuvo_wire::keys::encode(&main);
@@ -376,8 +389,12 @@ impl Writer {
         if file.is_none() && page.is_none() {
             return Ok(queue.get("copyMoveFile").is_some() || queue.get("copyMove").is_some() || queue.get("copyMoved").is_some());
         }
-        // (Only the main takes a move, once it's caught up; one that isn't yet is sent it again.)
-        if !matches!(self.copies.role(), Role::Main { .. }) || self.copies.refusal().is_some() || !self.peers.view().roster.member(&from).is_some() {
+        // A local writer's journal temporarily blocks commits. It must
+        // not discard a page or attachment sent during that write.
+        let Some(setup) = setup else { return Ok(true) };
+        if !matches!(self.copies.role(), Role::Main { setup: current, .. } if current == setup)
+            || self.peers.view().roster.member(&from).is_none()
+        {
             return Ok(true);
         }
         let sender = kuvo_wire::keys::encode(&from);
@@ -398,7 +415,7 @@ impl Writer {
             }
             return Ok(true);
         }
-        let (done, stale) = {
+        let stale = {
             let mut arriving = self.moving.arriving.lock().expect("move");
             let stale: Vec<_> = arriving
                 .iter()
@@ -408,7 +425,10 @@ impl Writer {
             for key in &stale {
                 arriving.remove(key);
             }
-            let arrival = arriving.entry((from, id.clone())).or_default();
+            let arrival = arriving.entry((from, id.clone())).or_insert_with(|| Arrival {
+                setup: setup.clone(), ..Arrival::default()
+            });
+            if arrival.setup != setup { return Ok(true); }
             arrival.heard = Some(Instant::now());
             if let Some(page) = page {
                 let (at, of) = (page["page"].as_u64().unwrap_or(0) as usize, page["of"].as_u64().unwrap_or(0) as usize);
@@ -428,7 +448,7 @@ impl Writer {
                     }
                 }
             }
-            (arrival.done(), stale)
+            stale
         };
         for (sender, move_id) in stale {
             let _ = fs::remove_dir_all(arriving_folder(&self.store, &sender, &move_id));
@@ -436,27 +456,30 @@ impl Writer {
         if let Some(file) = file {
             self.take_chunk(from, &id, file).await?;
         }
-        let done = done || self.moving.arriving.lock().expect("move").get(&(from, id.clone())).is_some_and(Arrival::done);
-        if !done {
-            return Ok(true);
+        Ok(true)
+    }
+
+    /// Leave the pages in the inbox until the main is ready, including
+    /// when another writer wins the lock or takeover is still in progress.
+    async fn finish_move(&self, relay: &RelayHandle, role: &Role, from: ComputerKey, id: String) -> Result<(), Error> {
+        let guard = self.round_lock().await?;
+        if &self.copies.role() != role || self.copies.refusal().is_some() {
+            return Ok(());
+        }
+        let sender = kuvo_wire::keys::encode(&from);
+        let Some(setup) = self.setup.queue_setup() else { return Ok(()) };
+        if setup.joining_work.contains(&sender) {
+            return Ok(());
         }
         let Some(mut arrival) = self.moving.arriving.lock().expect("move").remove(&(from, id.clone())) else {
-            return Ok(true);
+            return Ok(());
         };
-        let guard = match self.round_lock().await {
-            Ok(guard) => guard,
-            Err(error) => {
-                // (Kept whole for the next try, as its pages won't come again.)
-                self.moving.arriving.lock().expect("move").insert((from, id), arrival);
-                return Err(error);
-            }
-        };
+        if setup.id != arrival.setup || self.peers.view().roster.member(&from).is_none() {
+            return Ok(());
+        }
         let mut rows: Vec<Row> = arrival.pages.values().flatten().cloned().collect();
         let count = rows.len();
-        let sender = kuvo_wire::keys::encode(&from);
-        if let Some(setup) = self.setup.queue_setup()
-            && let Some(joined) = setup.joined_work.get(&sender)
-        {
+        if let Some(joined) = setup.joined_work.get(&sender) {
             let store = self.store.clone();
             let kept = tokio::task::spawn_blocking(move || store.kept()).await.map_err(io::Error::other)??;
             let mut existing: HashMap<_, _> = kept.iter().filter_map(|item| Some((item.id.clone(), item.number? as u64))).collect();
@@ -472,9 +495,9 @@ impl Writer {
             }
             if arrival.allocated.len() < need {
                 // A large move can need another number reservation. Keep the received pages and
-                // allocated numbers until the sending computer retries; nothing is published yet.
+                // allocated numbers until the next round; nothing is published yet.
                 self.moving.arriving.lock().expect("move").insert((from, id.clone()), arrival);
-                return Ok(true);
+                return Ok(());
             }
             let mut allocated = arrival.allocated.iter().copied();
             for row in &rows {
@@ -544,14 +567,14 @@ impl Writer {
         if let Err(error) = placed {
             // (Not answered: it's sent again.)
             eprintln!("Work Queue: a computer's items couldn't be taken, and will be sent again: {error}");
-            return Ok(true);
+            return Ok(());
         }
         let name = self.peers.view().roster.member(&from).map(|member| member.name.clone()).unwrap_or_default();
         eprintln!("Work Queue: {name}'s {count} items are on this computer now.");
         self.copies.confirm().await;
         self.waiting_changed.notify_one();
         self.answer_move(relay, from, &id).await;
-        Ok(true)
+        Ok(())
     }
 
     /// Tells a computer the main's copy holds its items, and where: it sets its own aside once its
