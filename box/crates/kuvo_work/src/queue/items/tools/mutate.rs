@@ -1,8 +1,8 @@
 //! Create ordinary queue items and apply the fields that agents can submit.
 use super::*;
 use crate::queue::items::session_links::{
-    Activity, activity_status, automatic_asks, last_word, mark_first_turn, mark_on_it, put_down,
-    record_new_work, record_turn, remember_start, unlink_session,
+    Activity, activity_status, automatic_asks, last_word, mark_first_turn, mark_on_it, named_sessions, put_down,
+    record_new_work, record_turn, remember_start, unlink_sessions,
 };
 
 impl Writer {
@@ -116,7 +116,7 @@ impl Writer {
                 let expected = activity.filter(|_| args.get("_kuvoTurnComputer").is_none()
                     || writer.turn_from_owner(&caller.root, &args["_kuvoTurnComputer"]))
                     .and_then(|activity| activity_status(item, &caller.root, activity,
-                        &args, writer.other_work(item, &caller.root)));
+                        &args, writer.other_work(item, Some(&caller.root))));
                 let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
                 if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
                     || expected.is_none()
@@ -193,12 +193,9 @@ impl Writer {
                         }
                     }
                     // (Linked, not on it: a busy session moves nothing it's only linked to, #5568.)
-                    for session in named(&args["sessions"]) {
+                    for session in named_sessions(&args["sessions"]) {
                         writer.link_session(row, session, now);
                     }
-                }
-                if args["working"] == false {
-                    unlink_session(row, &caller.root, &actor, now, &all);
                 }
                 // (Sent for review or to wait, it's put down: linked, no longer at work, #812.)
                 if activity.is_none() && args["working"] != true && args.get("status").is_some()
@@ -206,9 +203,9 @@ impl Writer {
                 {
                     put_down(row, &caller.root);
                 }
-                for session in named(&args["unlink"]) {
-                    unlink_session(row, session, &actor, now, &all);
-                }
+                unlink_sessions(&item.owner, row, &args, &actor, now, &all, |remaining| {
+                    writer.other_work(remaining, None)
+                });
                 // COMPAT(2027-03-11): Legacy rows can omit the empty lists and default values that
                 // a write fills in. Those are not changes made by this agent.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -686,16 +683,6 @@ pub(super) fn fields(
     }
     row["links"] = links.into();
     Ok(())
-}
-
-fn named(value: &Value) -> Vec<&str> {
-    value
-        .as_array()
-        .map_or(std::slice::from_ref(value), Vec::as_slice)
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|name| name.starts_with("ses_") && owner_id(name))
-        .collect()
 }
 
 pub(in crate::queue::items) fn deleted(item: &Item) -> Refusal {

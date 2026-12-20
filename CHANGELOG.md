@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Unlinking the last session working on a Work Queue item restores its earlier status if Kuvo moved it to In progress. Open questions and statuses you chose by hand still take precedence.
+
 - A background subagent can still ask for permission to use Kuvo tools after its parent finishes a turn.
 
 - Claude Code can keep working through a second connection drop while Kuvo checks which permissions still need an answer.

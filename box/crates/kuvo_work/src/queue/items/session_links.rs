@@ -69,51 +69,84 @@ pub(in crate::queue::items) fn last_word<'a>(row: &'a Value, session: &str) -> O
     None
 }
 
-// True when a prior start requires a stop event. A simple link can be removed quietly.
-pub(in crate::queue::items) fn unlink_session(
+pub(super) fn named_sessions(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| store::session_id(name))
+}
+
+/// Decide the status once, after removing every requested link and its questions.
+/// Only an explicit unlink can undo an automatic move to In progress.
+pub(super) fn unlink_sessions(
+    owner: &str,
     row: &mut Value,
-    session: &str,
+    args: &Value,
     who: &Value,
     now: i64,
     all: &[Item],
-) -> bool {
-    let mut links = store::array(row.get("sessions")).to_vec();
-    let before = links.len();
-    links.retain(|entry| entry["session"] != session);
-    if links.len() == before {
-        return false;
+    live_work: impl FnOnce(&Item) -> bool,
+) {
+    if args["working"] != false && args.get("unlink").is_none() {
+        return;
     }
-    row["sessions"] = links.into();
     let mut asking = store::array(row.get("needsYouAutomatically")).to_vec();
-    let before = asking.len();
-    asking.retain(|id| id != session);
-    if asking.len() != before {
-        if asking.is_empty() {
-            row.as_object_mut().expect("queue item").remove("needsYouAutomatically");
-            if row["status"] == "needs-you" {
-                row["status"] = "in-progress".into();
-                row["order"] = json!(place(all, row["id"].as_str(), "in-progress", false));
-                append_event(row, json!({"at":now,"by":who,"kind":"moved","from":"needs-you","to":"in-progress"}));
-                // Still automatic: the last other session to stop restores the earlier status.
-                if row.get("automaticProgress").is_some() {
-                    row["automaticProgress"]["lastMove"] = json!({
-                        "at":now,"session":who["session"],"from":"needs-you","to":"in-progress"
-                    });
-                }
+    let questions_before = asking.len();
+    let mut remove = |session: &str| {
+        let Some(links) = row.get_mut("sessions").and_then(Value::as_array_mut) else { return false };
+        let count = links.len();
+        links.retain(|link| link["session"] != session);
+        if links.len() == count {
+            return false;
+        }
+        asking.retain(|id| id != session);
+        if last_word(row, session) == Some("started") {
+            let mut stop = json!({"at":now,"by":who,"kind":"stopped"});
+            if who["session"] != session {
+                stop["session"] = session.into();
             }
-        } else {
+            append_event(row, stop);
+        }
+        true
+    };
+    if args["working"] == false && let Some(session) = who["session"].as_str() {
+        remove(session);
+    }
+    let mut unlinked = false;
+    for session in named_sessions(&args["unlink"]) {
+        unlinked |= remove(session);
+    }
+    if !asking.is_empty() {
+        if asking.len() != questions_before {
             row["needsYouAutomatically"] = asking.into();
         }
+        return;
     }
-    if last_word(row, session) != Some("started") {
-        return false;
+    if questions_before != 0 {
+        row.as_object_mut().expect("queue item").remove("needsYouAutomatically");
     }
-    let mut stop = json!({"at":now,"by":who,"kind":"stopped"});
-    if who["session"] != session {
-        stop["session"] = session.into();
+    let released = questions_before != 0 && row["status"] == "needs-you";
+    if !released && !(unlinked && row["status"] == "in-progress") {
+        return;
     }
-    append_event(row, stop);
-    true
+
+    let item = Item::read(owner, row).expect("unlinked item");
+    let previous = previous_status(&item);
+    let target = match previous {
+        Some(status) if unlinked && !recorded_work(&item, None) && !live_work(&item) => status,
+        _ if released => "in-progress",
+        _ => return,
+    };
+    row["status"] = target.into();
+    row["order"] = json!(place(all, Some(&item.id), target, false));
+    append_event(row, json!({"at":now,"by":who,"kind":"moved","from":item.status,"to":target}));
+    if previous.is_some() {
+        row["automaticProgress"]["lastMove"] = json!({
+            "at":now,"session":who["session"],"from":item.status,"to":target
+        });
+    }
 }
 
 /// The item a session started with a tool is for, linked before the session sees its task: the one
@@ -278,6 +311,13 @@ fn is_turn(recorded: &Value, args: &Value) -> bool {
         && (recorded["turn"].is_null() || args["_kuvoTurn"].is_null() || recorded["turn"] == args["_kuvoTurn"])
 }
 
+fn recorded_work(item: &Item, except: Option<&str>) -> bool {
+    item.sessions.iter().any(|link| {
+        link["session"].as_str() != except && link["activeTurn"]["running"] == true
+            && crate::queue::view::on_it(item, link)
+    })
+}
+
 /// `args`: the lifecycle write's own, naming its computer and turn.
 pub(super) fn activity_status<'a>(
     item: &'a Item,
@@ -303,10 +343,7 @@ pub(super) fn activity_status<'a>(
             && event["by"]["session"] == session
             && event["at"].as_f64().unwrap_or_default() >= link["since"].as_f64().unwrap_or_default()
     });
-    let other_active = other_work || item.sessions.iter().any(|other| {
-        other["session"] != session && other["activeTurn"]["running"] == true
-            && crate::queue::view::on_it(item, other)
-    });
+    let other_active = other_work || recorded_work(item, Some(session));
     match (activity, item.status.as_str()) {
         (Activity::Started, "todo" | "backlog" | "waiting") if !this_turn => Some("in-progress"),
         (Activity::LegacyStarted, "todo" | "backlog" | "waiting") => Some("in-progress"),
@@ -332,12 +369,12 @@ pub(super) fn activity_status<'a>(
 impl Writer {
     /// Do not put an item down while another linked session is live here, even
     /// if that session's start event is still in the line.
-    pub(super) fn other_work(&self, item: &Item, session: &str) -> bool {
+    pub(super) fn other_work(&self, item: &Item, except: Option<&str>) -> bool {
         let running = self.engine.running_sessions();
         let peers = self.peers.view();
         item.sessions.iter().any(|link| {
             let Some(id) = link["session"].as_str() else { return false; };
-            if id == session || !crate::queue::view::on_it(item, link) { return false; }
+            if Some(id) == except || !crate::queue::view::on_it(item, link) { return false; }
             if running.contains(id) { return true; }
             // A computer before turn-idle may still have started work on a
             // linked item. A known turn record wins over its lagging list.
@@ -568,6 +605,78 @@ pub(super) fn record_new_work(row: &mut Value, args: &Value, who: &Value, auto_s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn working_item() -> Value {
+        let mut row = json!({
+            "id": format!("wqi_{}", "u".repeat(20)),
+            "title": "Shared work", "status": "in-progress", "order": 5,
+            "sessions": [{"session":"ses_one","since":1,"onIt":true,"activeTurn":{"running":true}}],
+            "events": [{"at":1,"by":{"session":"ses_one","name":"One"},"kind":"moved",
+                "from":"waiting","to":"in-progress"}]
+        });
+        remember_start(&mut row, "waiting", &json!("ses_one"), 1);
+        row
+    }
+
+    fn update(row: &mut Value, args: Value) -> Item {
+        let who = json!({"session":"ses_one","name":"One"});
+        unlink_sessions("usr_you", row, &args, &who, 3, &[], |_| false);
+        Item::read("usr_you", row).unwrap()
+    }
+
+    #[test]
+    fn unlinking_the_last_worker_restores_waiting() {
+        let item = update(&mut working_item(), json!({"unlink":["ses_one"]}));
+        assert!(item.sessions.is_empty());
+        assert_eq!(item.status, "waiting");
+        assert_eq!(item.order, 0.0);
+        let moved = item.events.last().unwrap();
+        assert_eq!(moved["from"], "in-progress");
+        assert_eq!(moved["to"], "waiting");
+    }
+
+    #[test]
+    fn unlinking_leaves_another_turn_in_progress_until_it_too_is_unlinked() {
+        let mut row = working_item();
+        row["sessions"].as_array_mut().unwrap().push(json!({"session":"ses_two","onIt":true,"activeTurn":{"running":true}}));
+        let item = update(&mut row, json!({"unlink":["ses_one"]}));
+        assert_eq!(item.status, "in-progress");
+        assert_eq!(item.sessions[0]["session"], "ses_two");
+        assert_eq!(update(&mut row, json!({"unlink":["ses_two"]})).status, "waiting");
+    }
+
+    #[test]
+    fn unlinking_leaves_needs_you_until_the_last_question_is_unlinked() {
+        let mut row = working_item();
+        row["sessions"].as_array_mut().unwrap().push(json!({"session":"ses_two","onIt":true,"activeTurn":{"running":false}}));
+        row["status"] = "needs-you".into();
+        row["needsYouAutomatically"] = json!(["ses_one","ses_two"]);
+        row["automaticProgress"]["lastMove"] =
+            json!({"at":2,"session":"ses_two","from":"in-progress","to":"needs-you"});
+        append_event(&mut row, json!({"kind":"moved","at":2,"by":{"session":"ses_two","name":"Two"},
+            "from":"in-progress","to":"needs-you"}));
+        assert_eq!(update(&mut row, json!({"unlink":["ses_one"]})).status, "needs-you");
+        let item = update(&mut row, json!({"unlink":["ses_two"]}));
+        assert_eq!(item.status, "waiting");
+        assert_eq!(item.events.last().unwrap()["from"], "needs-you");
+    }
+
+    #[test]
+    fn unlinking_respects_a_later_manual_move_even_with_an_old_receipt() {
+        let mut row = working_item();
+        append_event(&mut row, json!({"kind":"moved","at":2,"by":{"user":true},
+            "from":"in-progress","to":"in-review"}));
+        append_event(&mut row, json!({"kind":"moved","at":3,"by":{"user":true},
+            "from":"in-review","to":"in-progress"}));
+        assert_eq!(update(&mut row, json!({"unlink":["ses_one"]})).status, "in-progress");
+    }
+
+    #[test]
+    fn working_false_keeps_the_status_when_the_last_worker_stops() {
+        let item = update(&mut working_item(), json!({"working":false}));
+        assert!(item.sessions.is_empty());
+        assert_eq!(item.status, "in-progress");
+    }
 
     /// A question posted durably can outlive its turn (the turn's Idle moves the item back to
     /// Todo first); when the question's Asked arrives, the linked item still moves to Needs you.
