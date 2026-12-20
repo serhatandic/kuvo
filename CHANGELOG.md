@@ -33,6 +33,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo remembers delivered notices when two messages include the same notice and one is edited or removed.
 
 - Kuvo remembers stopped work and pending notices even if you disconnect while it saves them.
+- After a restart, updated computers check whether usage history has changed before sending it again.
+
+- When the main computer changes, Kuvo skips duplicate Work Queue downloads and keeps the copies it received if it needs to retry saving them.
 
 - A side chat stays in its original tab if you switch conversations while it starts.
 - If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
