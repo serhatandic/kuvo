@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Claude Code can keep working through a second connection drop while Kuvo checks which permissions still need an answer.
+
 - A subagent can resume after a gap in its output even when another process is writing to its conversation.
 
 - After an update, Claude Code can still follow up on a background task that started before it appeared in the list of running tasks.
