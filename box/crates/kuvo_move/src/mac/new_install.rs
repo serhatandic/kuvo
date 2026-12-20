@@ -25,7 +25,7 @@ const APP_BOX_NEEDED: &str =
 const RELEASE_NEEDED: &str = "Kuvo's own files to put in its new home weren't given.";
 const WAITS: &str = "Another move is under way: this one waits for it.";
 
-pub(crate) fn interrupted(home: &Home) -> Result<Option<PathBuf>, Error> {
+pub fn interrupted(home: &Home) -> Result<Option<PathBuf>, Error> {
     let disk = Disk(home.root().to_owned());
     let marker = disk.path(NEW)?;
     if metadata(&marker)?.is_none() {

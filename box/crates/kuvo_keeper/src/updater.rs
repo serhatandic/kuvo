@@ -1111,6 +1111,7 @@ impl Updater {
             home.run().join("stopped"),
             home.run().join("previous"),
             home.root().join(crate::SELECTOR),
+            home.root().join(kuvo_store::layout::FILE),
             home.bin(),
             home.root().join("backup/restoring"),
         ]);

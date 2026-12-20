@@ -98,6 +98,11 @@ impl Attempt {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn pending(home: &Home) -> io::Result<bool> {
+    Ok(Attempt::read(&home.updates().join("install").join(JOURNAL))?.is_some())
+}
+
 pub fn run(verb: InstallVerb, source: &OsStr, name: &OsStr) -> ExitCode {
     match apply(verb, Path::new(source), Path::new(name)) {
         Ok(status) => ExitCode::from(status),
@@ -152,7 +157,16 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         judgement.verdict
     };
     if verb == InstallVerb::Status {
-        staging::check_install_media(&home, source, &key)?;
+        let signed = staging::check_install_media(&home, source, &key)?;
+        // A resumable installation starts its own keeper, which updates through the frozen feed.
+        // Otherwise check before a server asks for a setup code or an app starts making a home.
+        let fresh = verdict == Verdict::Fresh && !pending;
+        let kept = fresh && kuvo_setup::leaving::resumes(home.root());
+        if fresh && !kept && let Some(refusal) = installer_refusal(&home, &signed, &key)?
+        {
+            println!("{refusal}");
+            return Ok(1);
+        }
         let suggested = if pending || resumes {
             Some(install::Verb::New)
         } else {
@@ -160,7 +174,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         };
         let mut reply = json!({"verdict":verdict, "verb":suggested, "status":judgement.status});
         // (What the Kuvo that's kept here is to your other computers.)
-        if !pending && verdict == Verdict::Fresh && kuvo_setup::leaving::resumes(home.root()) {
+        if kept {
             reply["kept"] = json!(kuvo_setup::leaving::kept(home.root()));
         }
         super::install_wipe_offer(&mut reply, wipe.receipt());
@@ -228,8 +242,9 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     // A release past 0.8.0 never starts on what an earlier Kuvo left here (data kept when it was
     // removed, from before 0.8.0): that goes through 0.8.0 first. An install of its own, cut short,
     // goes on as it was.
-    if !pending {
-        kuvo_keeper::stone::admit(&home, &signed, &key)?;
+    if !pending && let Some(refusal) = installer_refusal(&home, &signed, &key)? {
+        println!("{refusal}");
+        return Ok(1);
     }
     let selected = signed
         .reference(signed.pack_for(local_target()?)?)
@@ -329,6 +344,20 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     note_cron(&mut value);
     println!("{value}");
     Ok(0)
+}
+
+fn installer_refusal(home: &Home, signed: &SignedRelease, keys: &[String]) -> io::Result<Option<serde_json::Value>> {
+    let Some(behind) = kuvo_keeper::stone::required_first(home, signed, keys) else {
+        return Ok(None);
+    };
+    let target = local_target()?;
+    let url = behind.installer_download_url(target);
+    let version = &behind.requires;
+    Ok(Some(json!({
+        "result": "refused",
+        "message": format!("{behind} Download Kuvo {version} from {url}"),
+        "download": {"label":format!("Download Kuvo {version}"), "url":behind.installer_url(target)}
+    })))
 }
 
 /// Starts the Kuvo that Remove Kuvo, Keep Data left here for a reinstall, or one whose removal was

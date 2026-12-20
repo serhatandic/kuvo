@@ -437,6 +437,7 @@ async function served(address, version, folder) {
     const record = files.get("boxes-release.json") ?? await fetched(own("boxes-release.json"));
     if (record) checkManifest(signed(record, keys, own("boxes-release.json")), version, address, keys, own("boxes-release.json"));
   }
+  const appcast = await fetched(channel(live.appcast));
   // What every computer before 0.8.0 reads, where it reads it: 0.8.0's own, pinned, and nothing newer.
   await frozen(channel, lanes, live, version, keys);
   if (lanes.stable) {
@@ -445,6 +446,8 @@ async function served(address, version, folder) {
     const record = await fetched(latest(live.boxes));
     if (record) checkManifest(signed(record, keys, latest(live.boxes)), version, address, keys, latest(live.boxes));
     if (record && feed && !sameBytes(record, feed)) fault(`${latest(live.boxes)} isn't ${channel(live.boxes)}.`);
+    const mac = await fetched(latest(live.appcast));
+    if (mac && appcast && !sameBytes(mac, appcast)) fault(`${latest(live.appcast)} isn't ${channel(live.appcast)}.`);
     await frozen(latest, lanes, live, version, keys);
   }
   const script = await fetched(channel("install.sh"));
@@ -458,7 +461,6 @@ async function served(address, version, folder) {
       if (data && (values[processor]?.[0] !== sha256(data) || Number(values[processor]?.[1]) !== data.length)) fault(`${channel("install.sh")} doesn't name ${name} as it's served.`);
     }
   }
-  const appcast = await fetched(channel(live.appcast));
   if (appcast) publicOnly(appcast, meta?.test ? address : GITHUB, channel(live.appcast));
   if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel(live.appcast));
   for (const name of ["KuvoCode.dmg", ...Object.keys(SETUPS)]) {
@@ -486,17 +488,15 @@ async function frozen(at, lanes, live, version, keys) {
   }
 }
 
-// A retry can reuse a copy only if the staged release's signer actually signed
-// that schedule. The staged file has already passed the pinned-key check.
-function scheduled(candidate, staged) {
-  const envelope = JSON.parse(fs.readFileSync(staged, "utf8"));
-  const prior = signed(fs.readFileSync(candidate), [envelope.key], candidate);
-  if (!prior || !(Date.parse(prior.switchAt) >= Date.parse(prior.released))) return false;
-  const { released, switchAt, ...body } = prior;
-  const original = JSON.parse(Buffer.from(envelope.manifest, "base64"));
-  delete original.released;
-  delete original.switchAt;
-  return JSON.stringify(body) === JSON.stringify(original);
+/** Only reuse an authenticated, scheduled copy of the already checked release. */
+function scheduled(candidate, staged, folder) {
+  const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
+  const keys = [meta.test ? meta.testKeys.release : realKeys().release];
+  const live = signed(fs.readFileSync(candidate), keys, candidate);
+  const original = signed(fs.readFileSync(staged), keys, staged);
+  if (!live || !original || !(Date.parse(live.switchAt) >= Date.parse(live.released))) return false;
+  const body = ({ released, switchAt, ...release }) => JSON.stringify(release);
+  return body(live) === body(original);
 }
 
 function publishable(folder) {
@@ -532,7 +532,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
 async function main() {
 const [what, ...rest] = process.argv.slice(2);
 try {
-  if (what === "scheduled" && rest.length === 2) {
+  if (what === "scheduled" && rest.length === 3) {
     try { process.exit(scheduled(...rest) ? 0 : 1); } catch { process.exit(1); }
   }
   if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
@@ -540,7 +540,7 @@ try {
   else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
   else if (what === "publishable" && rest.length === 1) publishable(path.resolve(rest[0]));
   else if (what === "listed" && rest.length === 1) listed(path.resolve(rest[0]));
-  else { console.error("Usage: node scripts/release-check.mjs staged|list|publishable <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
+  else { console.error("Usage: node scripts/release-check.mjs staged|list|publishable <release folder> | scheduled <candidate> <staged> <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
 } catch (error) {
   fault(error.stack ?? String(error));
 }

@@ -20,8 +20,8 @@ use kuvo_installed_app::{
     linux::{Command, Entries, Failure, Installed, RELEASE, put},
 };
 use kuvo_keeper::{
-    manifest::{SignedRelease, claimed_version, update_keys},
-    staging::{self, MAX_ENVELOPE},
+    manifest::{claimed_version, local_target, update_keys},
+    staging, stone,
 };
 use kuvo_os::platform::{Account, Platform, effective_user_id};
 use kuvo_store::home::Home;
@@ -112,10 +112,16 @@ fn checked(release: &Path, account: &Account, home: &Path) -> Result<String, Sto
     let scratch = home != account.home.canonicalize()?;
     let key = scratch.then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok()).flatten();
     let keys = update_keys(key.as_deref());
-    let damaged = |_| stopped(DAMAGED);
-    staging::check_install_media(&Home::new(home.join(".kuvo-code"))?, release, &keys).map_err(damaged)?;
-    let envelope = staging::read_release(&release.join("boxes.json"), MAX_ENVELOPE).map_err(damaged)?;
-    Ok(SignedRelease::verify(&envelope, &keys).map_err(damaged)?.version().to_owned())
+    let home = Home::new(home.join(".kuvo-code"))?;
+    let signed = staging::check_install_media(&home, release, &keys).map_err(|_| stopped(DAMAGED))?;
+    if let Some(behind) = stone::required_first(&home, &signed, &keys)
+        && !kuvo_setup::leaving::resumes(home.root())
+        && !super::install_fresh::pending(&home)?
+    {
+        let url = behind.installer_download_url(local_target()?);
+        return Err(stopped(format!("{behind} Run curl -fsSL {url} | sh -s -- --older")));
+    }
+    Ok(signed.version().to_owned())
 }
 
 /// Sets `stop` where the person stops this (Ctrl-C, or its terminal closed), so what it had done is

@@ -88,6 +88,11 @@ impl Candidate {
     pub fn requires(&self) -> Option<&str> {
         self.signed.requires()
     }
+
+    pub(crate) fn launches_rust(&self) -> bool {
+        self.signed.launches_rust()
+    }
+
     /// Private releases publish packs next to their channel manifest. Public
     /// GitHub release packs are versioned, so use the installed public channel.
     /// The manifest's name there is as for a public channel, by whether this computer is `past` 0.8.0.
@@ -398,7 +403,8 @@ impl Candidate {
                     staging::MAX_PACK,
                     Duration::from_secs(300),
                 )
-                .await?
+                .await
+                .map_err(|error| io::Error::other(format!("Couldn't download {name}. {error}")))?
             }
         };
         let envelope = self.envelope.clone();

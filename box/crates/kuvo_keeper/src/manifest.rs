@@ -213,15 +213,15 @@ impl SignedRelease {
         if !integer("layout", 0.0) || !integer("clientProtocol", 1.0) {
             return Err(invalid());
         }
+        // Even null is a requirement field. Only box/2 can carry one.
+        let requires = value.get("requires").is_some();
         let manifest: Manifest = serde_json::from_value(value).map_err(|_| invalid())?;
         if !formats.contains(&manifest.kuvo.as_str())
             // box/2 names the version it requires, and only it does; it's only ever a Rust release.
-            || (manifest.kuvo == BOX2)
-                != manifest
-                    .requires
-                    .as_deref()
-                    .is_some_and(|version| crate::prepare_command::version_order(version).is_some())
-            || (manifest.kuvo == BOX2 && manifest.launch.as_ref().and_then(Value::as_str) != Some("rust"))
+            || (manifest.kuvo == BOX1 && requires)
+            || (manifest.kuvo == BOX2
+                && (manifest.requires.as_deref() != Some(crate::stone::STONE)
+                    || manifest.launch.as_ref().and_then(Value::as_str) != Some("rust")))
             || (manifest.launch.as_ref().and_then(Value::as_str) != Some("rust")
                 && !valid_engine(&manifest.engine))
             || (!manifest.engine.is_empty() && !valid_engine(&manifest.engine))

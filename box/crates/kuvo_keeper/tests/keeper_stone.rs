@@ -249,6 +249,15 @@ fn a_private_beta_moves_to_the_public_channel_only_on_confirmation() {
 /// newer there as its offer. (Here the confirmed release's keeper is the one already running.)
 #[test]
 fn once_0_8_0_is_confirmed_the_keeper_looks_at_the_live_feed_at_once() {
+    live_after(true);
+}
+
+#[test]
+fn finishing_the_folder_move_also_switches_the_feed_at_once() {
+    live_after(false);
+}
+
+fn live_after(trial: bool) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("state");
     let digest = "ab";
@@ -258,10 +267,14 @@ fn once_0_8_0_is_confirmed_the_keeper_looks_at_the_live_feed_at_once() {
     fs::create_dir_all(home.join("run")).unwrap();
     fs::write(folder.join("boxes.json"), signed(&public("box/1", "0.8.0", digest))).unwrap();
     fs::write(home.join(kuvo_keeper::SELECTOR), &selected).unwrap();
-    fs::write(home.join("folder-version.json"), format!("{{\"version\":{}}}\n", kuvo_store::layout::VERSION)).unwrap();
-    // On trial: the release before it (a beta, so its channel's) is what's confirmed.
-    fs::write(home.join("run/previous"), format!("versions/0.8.0-beta.66-{}/bin", &"cd".repeat(32)[..12])).unwrap();
-    let frozen = "/releases/download/beta/boxes.json".to_owned();
+    let layout = || kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.clone()).unwrap()).unwrap();
+    let frozen = if trial {
+        layout();
+        fs::write(home.join("run/previous"), format!("versions/0.8.0-beta.66-{}/bin", &"cd".repeat(32)[..12])).unwrap();
+        "/releases/download/beta/boxes.json"
+    } else {
+        "/releases/latest/download/boxes.json"
+    }.to_owned();
     let live = "/releases/latest/download/boxes-current.json".to_owned();
     let (address, paths) = releases(HashMap::from([
         (frozen.clone(), signed(&public("box/1", "0.8.0", digest))),
@@ -280,9 +293,12 @@ fn once_0_8_0_is_confirmed_the_keeper_looks_at_the_live_feed_at_once() {
         Err(before)
     };
     let first = asked(&frozen, Duration::from_secs(60));
-    // (Confirmed: the trial's record goes, as the keeper's own confirmation does.)
     let confirmed = Instant::now();
-    fs::remove_file(home.join("run/previous")).unwrap();
+    if trial {
+        fs::remove_file(home.join("run/previous")).unwrap();
+    } else {
+        layout();
+    }
     let second = asked(&live, Duration::from_secs(90));
     let took = confirmed.elapsed();
     let offer = (|| {

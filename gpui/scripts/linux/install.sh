@@ -206,6 +206,10 @@ kuvo_server() {
     download kuvo/box-release
     installer=$work/kuvo/box-release/kuvo-install
     answer=$(sh "$installer" status </dev/null | tail -n 1) || :
+    if [ "$(kuvo_said result)" = refused ] && [ -n "$(kuvo_said url)" ]; then
+        stop "$(kuvo_said message)
+Run the downloaded script with sh install.sh --server."
+    fi
     kept=$(kuvo_said kept)
     case "$(kuvo_said verdict)-$kept" in
         # (Or it was being removed, and that stopped before it left your other computers.)

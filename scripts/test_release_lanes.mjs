@@ -196,6 +196,7 @@ test("a retry refuses an unsigned copy of the scheduled manifest", t => {
     fs.mkdirSync(path.join(stage, folder), { recursive: true });
     fs.writeFileSync(path.join(stage, folder, "boxes.json"), envelope);
   }
+  fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys: { release: "test" } }));
   const list = names(plan(version, []).channel).filter(name => name !== "boxes.json");
   for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name);
   fs.writeFileSync(path.join(stage, "release/files.txt"), list.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
@@ -216,4 +217,54 @@ test("the publication plan refuses a list cut short at a line boundary", t => {
   assert.equal(planFor(names).status, 0);
   assert.notEqual(planFor(names.slice(0, 1)).status, 0);
   assert.notEqual(planFor([names[0], names[0]]).status, 0);
+});
+
+test("only a verified copy of the staged release can be reused for publication", t => {
+  const root = folder(t);
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const key = publicKey.export({ format: "jwk" }).x;
+  fs.writeFileSync(path.join(root, "meta.json"), JSON.stringify({ test: true, testKeys: { release: key } }));
+  const envelope = (version, released, switchAt = released) => {
+    const bytes = Buffer.from(JSON.stringify({ version, released, switchAt }));
+    const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), privateKey);
+    return { key, manifest: bytes.toString("base64"), signature: signature.toString("base64") };
+  };
+  const staged = envelope("0.8.0", "2026-12-19T00:00:00Z");
+  const live = envelope("0.8.0", "2026-12-20T00:00:00Z");
+  const candidate = path.join(root, "live");
+  const original = path.join(root, "staged");
+  fs.writeFileSync(original, JSON.stringify(staged));
+  const reusable = value => {
+    fs.writeFileSync(candidate, JSON.stringify(value));
+    return spawnSync(process.execPath, ["scripts/release-check.mjs", "scheduled", candidate, original, root], { cwd: repo }).status;
+  };
+  assert.equal(reusable(live), 0);
+  assert.equal(reusable({ ...live, signature: staged.signature }), 1);
+  assert.equal(reusable(envelope("0.8.1", "2026-12-20T00:00:00Z")), 1);
+  assert.equal(reusable(envelope("0.8.0", "2026-12-20T00:00:00Z", "2026-12-19T00:00:00Z")), 1);
+  fs.writeFileSync(original, JSON.stringify({ ...staged, signature: live.signature }));
+  assert.equal(reusable(live), 1);
+});
+
+test("a stable release checks the live Mac feed at Latest against the channel", async t => {
+  const { createServer } = await import("node:http");
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const latest = "/latest/download/appcast-current.xml";
+  const requests = new Set();
+  const server = createServer((request, response) => {
+    requests.add(request.url);
+    response.end(request.url === latest ? "another feed" : "");
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port;
+  const check = spawn(process.execPath, ["scripts/release-check.mjs", "served", base, "0.8.1"], { cwd: repo });
+  let errors = "";
+  check.stderr.on("data", bytes => { errors += bytes; });
+  const [code] = await once(check, "exit");
+  assert.equal(code, 1);
+  assert.ok(requests.has(latest));
+  assert.ok(errors.includes(base + latest));
 });

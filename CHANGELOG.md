@@ -18,6 +18,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When you hold a queue, waiting messages stay put as the current turn ends. A saved draft you choose to send next goes first.
 
+- Kuvo checks for the next update as soon as 0.8.0 finishes moving your files.
+
+- If you reinstall Kuvo after keeping data from an older version, Kuvo still checks whether you need 0.8.0 first. On Windows it links to the installer. On Linux it opens the release page with the install command.
+
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.
 
 - Resubscribe no longer gives you a blank computer if payment arrives after your data is gone. Kuvo cancels a renewed plan that no longer covers any computers and alerts the owner to review the charge.
