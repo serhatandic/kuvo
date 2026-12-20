@@ -623,22 +623,23 @@ impl Living {
     // A load handler can replace the navigation entry before even the first
     // getNavigationHistory reply. Capture the title in the loading document,
     // in an isolated world where the site can't call the binding itself.
-    async fn watch_visit_titles(&self, session: &str) -> io::Result<()> {
-        self.pipe
-            .call("Runtime.enable", json!({}), Some(session))
-            .await?;
+    async fn bind_visit_title(&self, session: &str) -> io::Result<()> {
         self.pipe
             .call(
                 "Runtime.addBinding",
                 json!({"name":"kuvoVisitTitle","executionContextName":"kuvo-history"}),
                 Some(session),
             )
-            .await?;
+            .await
+            .map(drop)
+    }
+    async fn watch_visit_titles(&self, session: &str) -> io::Result<()> {
+        self.bind_visit_title(session).await?;
         let source = r#"
             if (window === top && /^https?:$/.test(location.protocol)) {
                 addEventListener("load", event => {
                     if (event.isTrusted && document.title)
-                        kuvoVisitTitle(JSON.stringify([location.href, document.title.slice(0, 1024)]));
+                        globalThis.kuvoVisitTitle?.(JSON.stringify([location.href, document.title.slice(0, 1024)]));
                 }, {capture: true, once: true});
             }
         "#;
@@ -1035,12 +1036,12 @@ impl Living {
         self.checkpoint.notify_one();
     }
     async fn navigation_state(&self, p: &Page) {
-        self.learn_history(p).await;
+        self.learn_history(p, None).await;
         let _ = self.refresh_targets().await;
         self.publish().await;
     }
     /// Whether the page has somewhere to go back and forward to now.
-    async fn learn_history(&self, p: &Page) {
+    async fn learn_history(&self, p: &Page, committed: Option<&str>) {
         if let Ok(history) = self
             .pipe
             .call_for(
@@ -1061,10 +1062,12 @@ impl Living {
             // A page can leave again in its load handler. Keep the title
             // Chrome reported at commit for that visit, even after a redirect.
             if let Some(title) = current["title"].as_str().filter(|title| !title.is_empty())
-                && let Some(target) = tabs.targets.iter_mut().find(|tab| {
-                    tab.target_id == p.target && current["url"].as_str() == Some(tab.url.as_str())
-                })
+                && let Some(url) = current["url"].as_str()
+                && let Some(target) = tabs.targets.iter_mut().find(|tab| tab.target_id == p.target)
+                && (target.url == url || committed == Some(url))
             {
+                // frameNavigated can precede the target's address change.
+                target.url = url.to_owned();
                 target.title = title.to_owned();
             }
             tabs.history
@@ -1393,7 +1396,25 @@ impl Living {
                 if (target.is_some() || frame_page.is_some())
                     && let Some(session) = event.session_id.as_deref()
                 {
-                    let _ = self.bind_passkeys(session).await;
+                    // Rebind the new renderer without delaying title reads. Chrome
+                    // can defer the binding replies until after the next commit.
+                    let page = target.is_some()
+                        && event.params["frame"]["parentId"].is_null()
+                        && event.params["frame"]["url"].as_str().is_some_and(|url| {
+                            url.starts_with("https://") || url.starts_with("http://")
+                        });
+                    let live = self.clone();
+                    let session = session.to_owned();
+                    tokio::spawn(async move {
+                        if page {
+                            let _ = tokio::join!(
+                                live.bind_visit_title(&session),
+                                live.bind_passkeys(&session)
+                            );
+                        } else {
+                            let _ = live.bind_passkeys(&session).await;
+                        }
+                    });
                 }
                 if let Some(target) = target
                     && let Some(frame) = event.params["frame"]["id"].as_str()
@@ -1412,10 +1433,13 @@ impl Living {
                     drop(tabs);
                     // A link followed in the page moves its history as an address typed does.
                     if whole && let Some(session) = event.session_id {
-                        self.learn_history(&Page {
-                            target: target.clone(),
-                            session,
-                        })
+                        self.learn_history(
+                            &Page {
+                                target: target.clone(),
+                                session,
+                            },
+                            event.params["frame"]["url"].as_str(),
+                        )
                         .await;
                         self.publish().await;
                     }
@@ -1426,7 +1450,7 @@ impl Living {
                 if let Some(target) = target
                     && let Some(session) = event.session_id
                 {
-                    self.learn_history(&Page { target, session }).await;
+                    self.learn_history(&Page { target, session }, None).await;
                     self.publish().await;
                 }
             }

@@ -109,15 +109,15 @@ const steps={
   tabs:()=>[...tabs.values()].map(tab=>info(tab)),
   open:({url,opener})=>open(url,opener).id,
   follow:({id,url})=>load(tabs.get(id),url),
-  // A load handler replaces the first page. The events are in order, but
-  // even the first query for navigation history already sees the second page.
-  redirect:({id,url,title,next})=>{
+  // Target info is already on the second site. The title can come from
+  // the first navigation entry, or its document when that entry is gone.
+  redirect:({id,url,title,next,replaced})=>{
     const tab=tabs.get(id);
-    tab.entries.push({id:2,url:next,title:titled(next)});tab.at++;
+    tab.entries.push(replaced?{id:2,url:next,title:titled(next)}:{id:2,url,title});tab.at++;
     tell("Page.frameNavigated",{frame:{id,url}},tab);
     tell("Target.targetInfoChanged",{targetInfo:{...info(tab),url,title:new URL(url).host}});
     tell("Page.domContentEventFired",{},tab);
-    if(tab.titleBinding)tell("Runtime.bindingCalled",{name:tab.titleBinding,payload:JSON.stringify([url,title])},tab);
+    if(replaced&&tab.titleBinding)tell("Runtime.bindingCalled",{name:tab.titleBinding,payload:JSON.stringify([url,title])},tab);
     tell("Page.loadEventFired",{},tab);
     show(tab,next);
   },
