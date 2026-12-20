@@ -1234,6 +1234,28 @@ async fn a_working_subagent_is_never_flagged_as_producing_nothing() {
     assert!(fixture.work.notices.read().is_empty());
 }
 
+/// A build submitted through run_in_background can spend a long time waiting
+/// for a compiler slot without printing or using CPU.
+#[tokio::test]
+async fn a_queued_background_build_does_not_wake_the_overseer() {
+    let t0 = 1_701_930_000_000u64;
+    let fixture = fixture(Some(FakeProcesses::new(command_tree(900, t0)))).await;
+    led(&fixture, "ses_build", "Build");
+    let (source, _) = TestCommand::named("Waiting", 901, Some(t0 + 10));
+    let id = fixture.background.add(
+        "ses_build", "/work", "cargo build", source, t0, WorkOrder::next(), false,
+    );
+    let stalls = fixture.work.stalls();
+    stalls.check_at(t0).await;
+    let done = t0 + 90 * MIN;
+    stalls.check_at(done).await;
+    assert_eq!(stalls_file(fixture._home.path()).get("ses_build"), None);
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    fixture.background.end(&id, Some(0));
+    stalls.check_at(done + ms(SILENT_TURN)).await;
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+}
+
 /// Long thinking or a large write streams pieces of text, which come as no event: activity all
 /// the same, and only once they stop does the quiet count.
 #[tokio::test]
