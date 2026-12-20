@@ -20,7 +20,8 @@
 #       in your own Terminal (gh signed in, the release key): the GitHub release v<version> (a prerelease for
 #       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by downloading
 #       them again, and only once it's whole published; then on the `beta` tag the installers, the feeds and
-#       install.sh, last. Which feeds, under which names, is scripts/release-lanes.mjs's: after 0.8.0,
+#       install.sh. Until 0.8.0 it also refreshes v0.7.2's shared Sparkle feed on Latest.
+#       Which feeds, under which names, is scripts/release-lanes.mjs's: after 0.8.0,
 #       appcast.xml and boxes.json are 0.8.0's for good (pinned in scripts/release-gateway.json), put on each
 #       release again, and its own are appcast-current.xml and boxes-current.json (signed as published now).
 #       --dry-run says what it would do, and does nothing. It asks for the version, typed. Run again after a
@@ -631,6 +632,9 @@ site() {
     PLAN="$R/tmp/plan.json"
     lanes plan "$VERSION" "$R/release/files.txt" > "$PLAN" || die "no plan for $VERSION (above)."
     FROM="file://$site"
+    local latest="$site/latest/download/appcast.xml"
+    # Test sites can start empty, or with the shared feed that shipped on v0.7.2.
+    if [[ "$LANE" == before && -f "$latest" ]]; then merge_legacy "$latest"; fi
     prepare_files
     while read -r name _ _; do put "$R/out/own/$name" "$site/download/v$VERSION/$name"; done < <(lanes entries "$PLAN" own)
     if [[ "$(json "$PLAN" latest)" == true ]]; then
@@ -641,6 +645,7 @@ site() {
         mv "$site/latest.new" "$site/latest"
     fi
     while read -r name _ _; do put "$R/out/channel/$name" "$site/download/beta/$name"; done < <(lanes entries "$PLAN" channel)
+    if [[ "$LANE" == before && -f "$latest" ]]; then put "$R/tmp/legacy.xml" "$latest"; fi
     [[ "$LANE" != stone ]] || { lanes pins "$R/out/own/appcast.xml" "$R/out/own/boxes.json" > "$TEST/release-gateway.json"; say "0.8.0's feeds pinned in $TEST/release-gateway.json."; }
     say "$VERSION laid out in $site as $ADDRESS serves it."
 }
@@ -770,6 +775,38 @@ public_is() {
     return 1
 }
 
+# 0.7.x and beta.1 always read Latest. Only the shared feed on v0.7.2 was published
+# as a moving file. Never change a versioned installer or any later release's files.
+merge_legacy() {
+    python3 scripts/merge-appcast.py "$R/release/appcast.xml" "$1" --legacy "$VERSION" > "$R/tmp/legacy.xml"
+}
+
+prepare_legacy() {
+    local name=appcast.xml folder="$R/tmp/legacy"
+    check_latest_appcast
+    read_release v0.7.2
+    # A publish interrupted between delete and rename left the checked feed beside its place.
+    if [[ -z "$(asset "$name")" ]]; then name=appcast.xml.next; fi
+    rm -rf "$folder"
+    mkdir -p "$folder"
+    "$GH" release download v0.7.2 --repo "$REPO" --pattern "$name" --dir "$folder" ||
+        die "Can't read v0.7.2's shared Sparkle feed. Nothing was published."
+    merge_legacy "$folder/$name"
+    LEGACY_SOURCE=$(asset "$name")
+    [[ -n "$LEGACY_SOURCE" ]] || die "Missing v0.7.2 feed. Nothing was published."
+    if [[ "$name" == appcast.xml.next ]] && ! cmp -s "$folder/$name" "$R/tmp/legacy.xml"; then
+        die "Finish the interrupted publish of v0.7.2's waiting feed first."
+    fi
+}
+
+publish_legacy() {
+    # The plan and its confirmation can precede this replacement by several uploads.
+    check_latest_appcast
+    replace_asset v0.7.2 appcast.xml "$R/tmp/legacy.xml"
+    local url="$GITHUB/latest/download/appcast.xml"
+    public_is "$url" "$R/tmp/legacy.xml" || die "The Macs reading $url aren't getting the merged feed. Run publish again."
+}
+
 # After all GitHub changes, a failed verification only needs to read the links again.
 verify_publication() {
     phase check
@@ -799,13 +836,16 @@ if (!previous.test || previous.address !== address || previous.testKeys?.release
     previous.testKeys?.sparkle !== current.sparkle) process.exit(1);
 EOF
     fi
-    if [[ -s "$R/done/publish" ]]; then
-        say "$VERSION was published and verified. Nothing to do."
-        return
-    fi
-    if [[ -s "$R/done/upload" ]]; then
-        verify_publication
-        return
+    # Earlier publishers marked a beta uploaded after refreshing only the beta tag.
+    if [[ "$LANE" != before || -s "$R/done/latest-appcast" ]]; then
+        if [[ -s "$R/done/publish" ]]; then
+            say "$VERSION was published and verified. Nothing to do."
+            return
+        fi
+        if [[ -s "$R/done/upload" ]]; then
+            verify_publication
+            return
+        fi
     fi
     preflight
     phase build
@@ -967,6 +1007,11 @@ EOF
             *) plan+=("put $name on beta (uploaded beside it, checked, then renamed in place of the one there)") ;;
         esac
     done < <(lanes entries "$PLAN" channel)
+    local LEGACY_SOURCE=""
+    if [[ "$LANE" == before ]]; then
+        prepare_legacy
+        plan+=("refresh appcast.xml on v0.7.2 (Latest) with $VERSION on beta and the original 0.7.2 stable item")
+    fi
     plan+=("check the beta tag holds every file it should, and the release from its links, as a computer sees it")
     say ""
     say "Publishing Kuvo $VERSION (built from $COMMIT, tag at $target) on github.com/$REPO:"
@@ -1033,49 +1078,56 @@ EOF
         "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$target" --title "Kuvo beta" \
             --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null
     fi
-    while read -r name _ _; do replace_on_beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
+    while read -r name _ _; do replace_asset beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
     read_release beta
     summed beta "$RELEASE_ASSETS" | lanes whole "$PLAN" channel "$R/out/channel" || die "the beta tag isn't whole (above): run publish again."
-    say ""
     mkdir -p "$R/done"
+    if [[ "$LANE" == before ]]; then step latest-appcast publish_legacy; fi
+    say ""
     date -u +%FT%TZ > "$R/done/upload"
     verify_publication
 }
 
-# Puts a file on the beta tag: uploaded beside the one there under another name, checked, then renamed in
+# Puts a file on a channel: uploaded beside the one there under another name, checked, then renamed in
 # its place, so its address never gives half a file or another release's. (GitHub takes no file under a name
 # that's in use, so the old one is deleted first: for that one request its address gives nothing. Nothing
 # comes between the two: Ctrl-C and a closed Terminal wait, and the rename is tried again before it gives up.
 # Cut short there all the same, the file is missing until publish is run again.)
-replace_on_beta() {
-    local name=$1 file=$2 line id
+replace_asset() {
+    local tag=$1 name=$2 file=$3 line id
     local next="$name.next"
-    read_release beta
+    read_release "$tag"
     line=$(asset "$name")
-    if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" == "$(sha_of "$file")" ]]; then say "✓ $name on beta is the one"; return; fi
+    if [[ "$tag" != beta ]]; then
+        [[ "$tag" == v0.7.2 && "$name" == appcast.xml && "$LANE" == before &&
+           "${line:-$(asset "$next")}" == "$LEGACY_SOURCE" ]] || die "The shared feed changed. Run publish again."
+    fi
+    if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" == "$(sha_of "$file")" ]]; then say "✓ $name on $tag is the one"; return; fi
     # (Cut short between the delete and the rename before: the one waiting beside it, checked, goes in place now.)
-    if [[ -z "$line" && -n "$(asset "$next")" ]] && downloaded_is beta "$next" "$file"; then
-        rename_on_beta "$(asset "$next" | awk '{print $4}')" "$name" "$file"
+    if [[ -z "$line" && -n "$(asset "$next")" ]] && downloaded_is "$tag" "$next" "$file"; then
+        rename_asset "$tag" "$(asset "$next" | awk '{print $4}')" "$name" "$file"
         return
     fi
-    [[ -z "$(asset "$next")" ]] || "$GH" release delete-asset beta "$next" --repo "$REPO" --yes >/dev/null
+    [[ "$tag" == beta || -n "$line" ]] || die "Couldn't verify the waiting feed on $tag. Run publish again."
+    [[ -z "$(asset "$next")" ]] || "$GH" release delete-asset "$tag" "$next" --repo "$REPO" --yes >/dev/null
     mkdir -p "$R/tmp/next"
     copy "$file" "$R/tmp/next/$next"
-    "$GH" release upload beta "$R/tmp/next/$next" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded to beta: run publish again."
-    downloaded_is beta "$next" "$file" || die "$name, downloaded again from beta, isn't the file: run publish again."
-    read_release beta
+    "$GH" release upload "$tag" "$R/tmp/next/$next" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded to $tag: run publish again."
+    downloaded_is "$tag" "$next" "$file" || die "$name, downloaded again from $tag, isn't the file: run publish again."
+    read_release "$tag"
     id=$(asset "$next" | awk '{print $4}')
-    [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on beta yet: run publish again (the one there is as it was)."
+    [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on $tag yet: run publish again (the one there is as it was)."
+    [[ "$tag" == beta || "$(asset "$name")" == "$line" ]] || die "The shared feed changed. Run publish again."
     trap '' INT TERM HUP
-    if [[ -n "$line" ]] && ! "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null; then
+    if [[ -n "$line" ]] && ! "$GH" release delete-asset "$tag" "$name" --repo "$REPO" --yes >/dev/null; then
         trap 'exit 130' INT TERM HUP
         die "the $name there couldn't be deleted to make way: run publish again (it's as it was)."
     fi
-    rename_on_beta "$id" "$name" "$file"
+    rename_asset "$tag" "$id" "$name" "$file"
 }
 # The file waiting as asset <id> renamed <name>, tried again before it gives up; then checked at its address.
-rename_on_beta() {
-    local id=$1 name=$2 file=$3 try renamed=0
+rename_asset() {
+    local tag=$1 id=$2 name=$3 file=$4 try renamed=0
     trap '' INT TERM HUP
     for try in 1 2 3 4 5 6; do
         if "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null; then renamed=1; break; fi
@@ -1083,8 +1135,8 @@ rename_on_beta() {
     done
     trap 'exit 130' INT TERM HUP
     ((renamed)) || die "$name.next couldn't be put in place of $name: run publish again."
-    public_is "$GITHUB/download/beta/$name" "$file" || die "$GITHUB/download/beta/$name isn't the file: run publish again."
-    say "✓ $name on beta"
+    public_is "$GITHUB/download/$tag/$name" "$file" || die "$GITHUB/download/$tag/$name isn't the file: run publish again."
+    say "✓ $name on $tag"
 }
 
 # --- Checking and status ------------------------------------------------------------------------
@@ -1101,7 +1153,8 @@ status_of() {
     [[ -f "$R/meta.json" ]] || { say "  nothing built yet"; return; }
     say "  from $(json "$R/meta.json" commit), at $(json "$R/meta.json" address)${TEST:+ (a test release)}"
     local name
-    for name in rust mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble upload publish; do
+    for name in rust mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
+        [[ "$name" != latest-appcast || "$LANE" == before ]] || continue
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
     [[ ! -d "$R/release" ]] || say "  staged: $R/release ($(du -sh "$R/release" | cut -f1))"

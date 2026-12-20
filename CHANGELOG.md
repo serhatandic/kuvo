@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Macs on 0.7 or 0.8.0-beta.1 with beta updates turned on can find the latest 0.8.0 beta.
+
 - Idle computers use less relay traffic when both run the latest Kuvo.
 
 - In narrow conversations, the usage limit reset time moves below the account so both stay clear of the arrow.

@@ -38,6 +38,11 @@ if group == "api" and verb != "-X":
             sha="" if failure == "release-target" else git("HEAD^{tree}"))))))
     elif "/matching-refs/" in verb:
         print("[]")
+    elif verb.endswith("/releases/latest"):
+        if failure == "latest-access":
+            sys.exit(1)
+        latest = releases[(home/"site/latest/download").resolve().name]
+        print(json.dumps(dict(latest, immutable=failure == "immutable")))
     elif "/releases?" in verb:
         if failure == "publish-plan":
             sys.exit(1)
@@ -49,9 +54,10 @@ if group == "api" and verb != "-X":
 if group == "api":
     assert value("-X") == "PATCH"
     ident = int(value("PATCH").split("/")[-1])
-    asset = next(a for a in releases["beta"]["assets"] if a["id"] == ident)
+    tag, asset = next((tag, a) for tag, release in releases.items() for a in release["assets"] if a["id"] == ident)
     name = value("-f").split("=")[1]
-    (downloads/"beta"/asset["name"]).rename(downloads/"beta"/name)
+    assert not (downloads/tag/name).exists()
+    (downloads/tag/asset["name"]).rename(downloads/tag/name)
     asset["name"] = name
 else:
     assert group == "release"
@@ -65,7 +71,8 @@ else:
         assert "--draft=false" in args
         releases[tag]["draft"] = False
         if "--latest" in args:
-            (home/"site/latest").mkdir()
+            (home/"site/latest").mkdir(exist_ok=True)
+            (home/"site/latest/download").unlink(missing_ok=True)
             (home/"site/latest/download").symlink_to(folder)
     elif verb == "upload":
         file = Path(args[3])
@@ -74,8 +81,16 @@ else:
             sys.exit(1)
         assert not (folder/file.name).exists()
         shutil.copyfile(file, folder/file.name)
-        assets.append(dict(name=file.name, id=len(assets)+1, size=file.stat().st_size,
+        ident = max((a["id"] for r in releases.values() for a in r["assets"]), default=0) + 1
+        assets.append(dict(name=file.name, id=ident, size=file.stat().st_size,
                            digest="sha256:"+hashlib.sha256(file.read_bytes()).hexdigest(), state="uploaded"))
+    elif verb == "delete-asset":
+        name = args[3]
+        (folder/name).unlink()
+        releases[tag]["assets"] = [a for a in releases[tag]["assets"] if a["name"] != name]
+        if failure == "interrupted" and tag == "v0.7.2" and name == "appcast.xml":
+            metadata.write_text(json.dumps(releases))
+            sys.exit(1)
     elif verb == "download":
         file = folder/value("--pattern")
         if not file.exists():
