@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A side chat stays in its original tab if you switch conversations while it starts.
+
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.

@@ -846,6 +846,35 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
     assert_eq!(put_away(&stand_in), Some(false));
 }
 
+#[gpui::test]
+fn a_side_chat_starting_during_a_switch_keeps_its_original_tab(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    click(cx, "tile-side-chat");
+    let tab = tab_of(&workspace, cx, &Kind::SideChat(None));
+    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
+    let composer = view.read_with(cx, |view, cx| view.composer(cx));
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("Check the signup flow");
+
+    // Switch before GPUI dispatches the start event from the first send.
+    workspace.update_in(cx, |workspace, window, cx| {
+        composer.update(cx, |composer, cx| composer.send(cx));
+        workspace.open_read_at_once("ses_limits", window, cx);
+    });
+    cx.run_until_parked();
+    let sides = stand_in.side_chats_of("ses_signup");
+    assert_eq!(sides.len(), 1);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    let started = Kind::SideChat(Some(sides[0].clone()));
+    assert_eq!(showing(&workspace, cx), Some(started.clone()));
+    assert_eq!(tab_of(&workspace, cx, &started), tab);
+}
+
 /// Its tabs come back: going to another conversation and back keeps them, and a conversation
 /// opened afresh (the app started again) shows its side chats' tabs as its box lists them.
 #[gpui::test]
