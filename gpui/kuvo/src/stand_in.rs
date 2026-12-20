@@ -1702,6 +1702,10 @@ impl StandIn {
         self.state().settings.set_account_said(account, said);
     }
 
+    pub fn fail_next_agent_install(&self, message: &str) {
+        self.state().settings.install_failure = Some(message.to_owned());
+    }
+
     pub fn set_agent_metadata(&self, id: &str, metadata: Value) {
         self.state().settings.set_agent_metadata(id, metadata);
     }

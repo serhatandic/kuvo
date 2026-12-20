@@ -566,6 +566,21 @@ fn with_no_agent_installed_the_card_asks_for_one_with_every_agent_open(cx: &mut 
 }
 
 #[gpui::test]
+fn welcome_shows_the_install_failure_once_and_allows_retry(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+    let reason = "Couldn’t install OpenCode. Check the connection and try again.";
+    stand_in.fail_next_agent_install(reason);
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "agent-rows-install-fold");
+    click(cx, "agent-row-opencode-agent-act");
+    let first_run = run(&workspace, cx);
+    first_run.read_with(cx, |run, _| assert_eq!(run.agent_problem("opencode-agent"), Some(reason)));
+    assert!(!shown(cx, "agent-row-opencode-agent-busy"));
+    click(cx, "agent-row-opencode-agent-act");
+    first_run.read_with(cx, |run, _| assert_eq!(run.agent_problem("opencode-agent"), None));
+}
+
+#[gpui::test]
 fn install_and_sign_in_change_a_row_in_place(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
     let (workspace, cx) = open(cx, stand_in.clone());

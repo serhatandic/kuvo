@@ -831,3 +831,37 @@ fn a_program_under_a_projects_node_modules_or_mise_is_told_by_its_folders() {
     assert!(!someone_elses(Path::new("/opt/premise/bin/codex")));
     assert!(!someone_elses(Path::new("/home/me/.codex/bin/codex")));
 }
+
+// Windows and sandbox installs share this downloader. Serve real registry
+// metadata and the start of an archive, then stop sending bytes.
+#[tokio::test]
+async fn a_stalled_native_download_finishes_before_the_client_disconnects() {
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+    let home = tempfile::tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let registry = format!("http://{}", server.local_addr().unwrap());
+    let root = home.path().to_owned();
+    let install = tokio::spawn(async move {
+        releases::download_from(&root, "@opencode/cli-windows-x64", "2.4.6", Some(&registry)).await
+    });
+    let mut buffer = [0; 2048];
+    let (mut metadata, _) = server.accept().await.unwrap();
+    let _ = metadata.read(&mut buffer).await.unwrap();
+    let body = serde_json::json!({
+        "version": "2.4.6",
+        "dist": {
+            "tarball": format!("http://{}/archive", server.local_addr().unwrap()),
+            "integrity": format!("sha512-{}==", "A".repeat(86))
+        }
+    }).to_string();
+    metadata.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    let (mut socket, _) = server.accept().await.unwrap();
+    let n = socket.read(&mut buffer).await.unwrap();
+    assert!(buffer[..n].starts_with(b"GET /archive "));
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nx").await.unwrap();
+    tokio::time::pause();
+    let result = tokio::time::timeout(Duration::from_secs(80), install).await
+        .expect("the client disconnects after 90 seconds").unwrap();
+    assert!(result.unwrap_err().get_ref().unwrap().downcast_ref::<reqwest::Error>().unwrap().is_timeout());
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}

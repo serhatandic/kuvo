@@ -36,8 +36,6 @@ use super::{
     wire::{Capabilities, Setup},
 };
 
-const INSTALL: &str = "curl -fsSL https://x.ai/cli/install.sh | bash";
-
 /// A Grok account's sign-in, read without starting Grok.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GrokSecret {
@@ -216,7 +214,7 @@ impl Grok {
         let executable = self.executable(&env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Install Grok's CLI first: {INSTALL}"),
+                "Install Grok in Settings › Accounts first.",
             )
         })?;
         let mut spawn = Spawn::new(executable.path(), env);
@@ -479,7 +477,7 @@ impl Flavour for Grok {
         let executable = self.executable(&env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Install Grok's CLI first: {INSTALL}"),
+                "Install Grok in Settings › Accounts first.",
             )
         })?;
         if let Some(percent) = self.threshold(model, mode) {

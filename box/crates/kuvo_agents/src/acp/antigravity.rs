@@ -39,7 +39,6 @@ use super::{
     wire::{Capabilities, Setup, initialize},
 };
 
-const INSTALL: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
 /// What it says on stdout when it wants you to sign in (not ACP).
 const SIGN_IN_LINE: &str = "Open the following link to authenticate the ACP server:";
 
@@ -151,7 +150,13 @@ impl Antigravity {
     }
 
     fn executable(&self, env: &Environment) -> Option<kuvo_os::platform::Executable> {
-        local::program("agy", &[".local/bin"], env)
+        local::program("agy", &[".local/bin"], env).or_else(|| {
+            let platform = kuvo_os::platform::Platform::current();
+            if platform != kuvo_os::platform::Platform::Windows { return None; }
+            let app_data = kuvo_os::platform::env_value(platform, env, "LOCALAPPDATA")?;
+            let path = PathBuf::from(app_data).join("agy/bin/agy.exe");
+            kuvo_os::platform::which(path.as_os_str(), env, &[])
+        })
     }
 
     fn agy_sign_in(&self) -> Option<String> {
@@ -642,9 +647,7 @@ fn model_efforts(setup: &Setup, models: &[(String, String)]) -> HashMap<String, 
 fn not_installed() -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
-        format!(
-            "Antigravity needs Google's agy CLI on this computer. Install it in Settings › Accounts ({INSTALL}), then sign in."
-        ),
+        "Install Antigravity in Settings › Accounts, then sign in.",
     )
 }
 

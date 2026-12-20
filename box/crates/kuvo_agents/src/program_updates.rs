@@ -16,7 +16,9 @@ mod versions;
 mod releases;
 pub(crate) mod rental;
 mod opencode;
-pub use opencode::{OPENCODE_INSTALL, install_computer_opencode};
+mod installer;
+pub use installer::Installer;
+pub use opencode::install_computer_opencode;
 
 use std::{
     collections::HashMap,
@@ -606,17 +608,6 @@ async fn run_in(
     .flatten()
 }
 
-/// The last lines of what an installer printed, as words.
-fn last_lines(ran: &Ran) -> String {
-    let text = format!("{}\n{}", ran.stderr, ran.stdout);
-    let plain = versions::plain(&text);
-    let lines: Vec<&str> = plain.trim().lines().collect();
-    lines[lines.len().saturating_sub(6)..]
-        .join("\n")
-        .trim()
-        .to_owned()
-}
-
 /// Retry only a reported download stall. A timeout of the entire installer
 /// could be in the middle of a switch, and is never a reason to run it again.
 fn download_stalled(ran: &Ran) -> bool {
@@ -761,7 +752,7 @@ pub struct InstallResult {
     pub installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// What went wrong, in the installer's words (its last lines).
+    /// What went wrong and how to install by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Its maker's installer ran and put the program there (it wasn't there before).
@@ -769,16 +760,23 @@ pub struct InstallResult {
     pub ran_installer: bool,
 }
 
-/// Installs an agent's program with its maker's own installer (`curl … | sh`), run as you'd run
+/// Installs an agent's program with its maker's own installer, run as you'd run
 /// it in Terminal: it goes where that installer puts it. Once at a time per program, and not while
 /// it updates; then whether `found` finds it. One that's there already isn't installed again.
 pub async fn install(
-    name: &str,
-    command: &str,
+    kind: crate::accounts::AgentKind,
+    installer: Installer,
     temporary: &Path,
     home: &Path,
     found: impl Fn() -> Option<PathBuf>,
 ) -> InstallResult {
+    let name = kind.display_name();
+    let Some((program, args)) = installer.invocation() else {
+        #[cfg(windows)]
+        return opencode::install_windows(home).await;
+        #[cfg(not(windows))]
+        return InstallResult { message: Some(installer.failure(name)), ..InstallResult::default() };
+    };
     let one = one_at_a_time(name);
     let _one = one.lock().await;
     crate::login_path::refresh(home).await;
@@ -798,9 +796,12 @@ pub async fn install(
     {
         environment.insert("SHELL".into(), shell.into_os_string());
     }
+    if cfg!(windows) && kind == crate::accounts::AgentKind::Codex {
+        environment.insert("CODEX_NON_INTERACTIVE".into(), "1".into());
+    }
     let ran = run_in(
-        Path::new("/bin/sh"),
-        &["-c".into(), command.into()],
+        Path::new(program),
+        &args.into_iter().map(OsString::from).collect::<Vec<_>>(),
         environment,
         Some(temporary),
         INSTALL_TIMEOUT,
@@ -815,20 +816,9 @@ pub async fn install(
             ran_installer: ran.is_some(),
         };
     }
-    let output = ran.as_ref().map(last_lines).unwrap_or_default();
-    let mut message = if ran.is_none() {
-        format!("{name} couldn't be installed automatically here. Run “{command}” in a terminal.")
-    } else {
-        format!("{name} isn't installed after “{command}”.")
-    };
-    if !output.is_empty() {
-        message.push_str(&format!("\n\n{output}"));
-    }
     InstallResult {
-        installed: false,
-        version: None,
-        message: Some(message),
-        ran_installer: false,
+        message: Some(installer.failure(name)),
+        ..InstallResult::default()
     }
 }
 

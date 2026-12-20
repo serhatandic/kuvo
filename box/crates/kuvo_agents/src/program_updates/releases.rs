@@ -47,6 +47,14 @@ struct Distribution {
 }
 
 pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<PathBuf> {
+    let registry = std::env::var("KUVO_TEST_NPM_REGISTRY").ok();
+    download_from(root, package, version, registry.as_deref()).await
+}
+
+pub(super) async fn download_from(
+    root: &Path, package: &str, version: &str, test_registry: Option<&str>,
+) -> io::Result<PathBuf> {
+    let registry = test_registry.unwrap_or("https://registry.npmjs.org");
     let components = version.split('.').collect::<Vec<_>>();
     if components.len() != 3 || components.iter().any(|part| part.parse::<u64>().is_err()) {
         return Err(io::Error::other("Invalid release version."));
@@ -70,9 +78,11 @@ pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<P
             "An incomplete agent release already exists.",
         ));
     }
-    let registry = std::env::var("KUVO_TEST_NPM_REGISTRY")
-        .unwrap_or_else(|_| "https://registry.npmjs.org".into());
+    // A native release can take minutes to transfer. A connection that stops
+    // sending bytes must release the install lock before the client gives up.
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(900))
         .build()
         .map_err(io::Error::other)?;
@@ -96,7 +106,7 @@ pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<P
     }
     let address = reqwest::Url::parse(&metadata.dist.tarball).map_err(io::Error::other)?;
     if address.scheme() != "https"
-        && !(std::env::var_os("KUVO_TEST_NPM_REGISTRY").is_some()
+        && !(test_registry.is_some()
             && address.scheme() == "http"
             && matches!(address.host_str(), Some("127.0.0.1" | "localhost")))
     {

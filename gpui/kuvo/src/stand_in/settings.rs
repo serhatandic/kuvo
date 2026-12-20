@@ -47,6 +47,7 @@ pub struct Settings {
     pub providers_reading: Option<Value>,
     /// Whether Try Again (`kuvo/agents/start`) gets the bridge running.
     pub agents_start: bool,
+    pub install_failure: Option<String>,
     /// Sign-ins finish by themselves after a few asks (the app's `--stand-in`).
     pub finishes: bool,
     pub defer_pasted_codes: bool,
@@ -323,6 +324,7 @@ impl Default for Settings {
             agents_away: None,
             providers_reading: None,
             agents_start: true,
+            install_failure: None,
             finishes: false,
             return_port: None,
             refuse_returns: false,
@@ -1071,6 +1073,9 @@ impl Settings {
                 (200, done())
             }
             ("POST", ["integration", _, "install"]) if agents && known(self) => {
+                if let Some(message) = self.install_failure.take() {
+                    return Some((200, json!({ "data": { "installed": false, "message": message } })));
+                }
                 if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {
                     found["metadata"]["installed"] = json!(true);
                     found["metadata"]["version"] = json!("1.2.0");

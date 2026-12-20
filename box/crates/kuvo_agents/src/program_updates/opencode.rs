@@ -4,11 +4,6 @@ use super::*;
 
 pub const MINIMUM: &str = "2.2.6";
 pub(super) const PACKAGE: &str = "@opencode/cli";
-pub const OPENCODE_INSTALL: &str = if cfg!(windows) {
-    "Install OpenCode"
-} else {
-    "curl -fsSL https://opencode.ai/v2/install | bash"
-};
 
 pub(super) fn definition(home: &Path) -> Option<Definition> {
     let managed = rental::executable(home);
@@ -235,17 +230,14 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
             ran_installer: result.updated,
         };
     }
-    #[cfg(unix)]
     let mut result = install(
-        "OpenCode",
-        OPENCODE_INSTALL,
+        crate::accounts::AgentKind::OpenCode,
+        Installer::here(crate::accounts::AgentKind::OpenCode).expect("OpenCode has an installer"),
         &home.join("tmp"),
         home,
         || definition(home).map(|found| found.executable),
     )
     .await;
-    #[cfg(windows)]
-    let mut result = install_windows(home).await;
     if !result.installed {
         return result;
     }
@@ -289,7 +281,7 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
 /// The maker publishes the standalone Windows executable in its native npm release.
 /// Install it in the user's program directory, with a user-only PATH entry.
 #[cfg(windows)]
-async fn install_windows(home: &Path) -> InstallResult {
+pub(super) async fn install_windows(home: &Path) -> InstallResult {
     let one = one_at_a_time("OpenCode");
     let _one = one.lock().await;
     let result = async {
@@ -331,16 +323,16 @@ async fn install_windows(home: &Path) -> InstallResult {
         definition(home).map(|found| found.executable).ok_or_else(|| io::Error::other("OpenCode isn't on PATH after installation."))
     }.await;
     match result {
-        Ok(executable) => InstallResult {
-            installed: true,
-            version: installed_version(&executable).await,
-            message: None,
-            ran_installer: false,
-        },
+        // The caller reads the version as part of the compatibility check.
+        Ok(_) => InstallResult { installed: true, ..InstallResult::default() },
         Err(error) => InstallResult {
             installed: false,
             version: None,
-            message: Some(error.to_string()),
+            message: Some(match error.get_ref().and_then(|e| e.downcast_ref::<reqwest::Error>()) {
+                Some(e) if e.is_timeout() => "The OpenCode download stalled. Check your connection and try again.".into(),
+                Some(_) => Installer::WindowsOpenCode.failure("OpenCode"),
+                None => error.to_string(),
+            }),
             ran_installer: false,
         },
     }
