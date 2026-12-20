@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A side chat stays in its original tab if you switch conversations while it starts.
+- If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
 
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
 - Shared .env files now refresh with your project. Clean projects still clone and update from their Git remote, with only the shared files sent from your other computer. Kuvo keeps local edits and tells you when it skips an update. Only the computer the project comes from offers to share those files.

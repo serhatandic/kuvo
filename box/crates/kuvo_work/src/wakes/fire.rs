@@ -5,6 +5,7 @@
 //! `kuvo-wake` and Cancel use.
 
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::Path,
     time::{Duration, SystemTime},
@@ -289,6 +290,26 @@ pub(crate) struct Round<'a, R: Reach> {
 }
 
 impl<R: Reach> Round<'_, R> {
+    /// A delete cannot commit while its bot is unreadable. Keep that bot's work
+    /// pending too, including older schedules in its conversation's own folder.
+    /// Check again each pass so a repaired bot can resume without a restart.
+    fn held_schedules(&self) -> BTreeSet<String> {
+        use crate::bots::here::{BotHere, bot_id};
+
+        let bots = &self.roots.bots;
+        let mut held = self.roots.held.clone();
+        for id in names(bots) {
+            if bot_id(&id) && BotHere::read(bots, &id).is_none() {
+                let session = text(&bots.join(&id).join("session"));
+                if !session.trim().is_empty() {
+                    held.insert(session.trim().to_owned());
+                }
+                held.insert(id);
+            }
+        }
+        held
+    }
+
     /// Each due wake-up sent, root by root; then each root's watches, apart, so a slow check
     /// never holds a wake-up up.
     pub async fn wakes(&self) {
@@ -303,6 +324,7 @@ impl<R: Reach> Round<'_, R> {
             return;
         }
         expire_trash(&self.roots.trash);
+        let held = self.held_schedules();
         for (root, kind) in [
             (&self.roots.bots, Kind::Bot),
             (&self.roots.sessions, Kind::Session),
@@ -316,7 +338,7 @@ impl<R: Reach> Round<'_, R> {
             };
             let deleting = crate::bots::deleting_sessions(&self.roots.run);
             for name in names(root) {
-                if self.roots.held.contains(&name) || deleting.contains(&name) {
+                if held.contains(&name) || deleting.contains(&name) {
                     continue;
                 }
                 let folder = root.join(name);
@@ -640,6 +662,7 @@ impl<R: Reach> Round<'_, R> {
     /// Each root's watches that are due, one round of them at a time: what changed wakes its
     /// conversation with what its check prints now; one that can't go is told at the next check.
     pub async fn watches(&self, fence: &Fence, env: &kuvo_os::platform::Environment) {
+        let held = self.held_schedules();
         for (root, kind) in [
             (&self.roots.bots, Kind::Bot),
             (&self.roots.sessions, Kind::Session),
@@ -653,7 +676,7 @@ impl<R: Reach> Round<'_, R> {
             };
             let deleting = crate::bots::deleting_sessions(&self.roots.run);
             for name in names(root) {
-                if self.roots.held.contains(&name) || deleting.contains(&name) {
+                if held.contains(&name) || deleting.contains(&name) {
                     continue;
                 }
                 let folder = root.join(name);

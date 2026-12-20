@@ -80,6 +80,7 @@ fn bot_folder(roots: &Roots, id: &str, session: &str) -> PathBuf {
     let folder = roots.bots.join(id);
     fs::create_dir_all(folder.join("wakes")).unwrap();
     fs::write(folder.join("session"), session).unwrap();
+    fs::write(folder.join("bot.json"), json!({"kuvo": 1, "id": id, "name": id}).to_string()).unwrap();
     folder
 }
 
@@ -100,6 +101,44 @@ fn lateness_keeps_milliseconds_after_the_due_second() {
     assert_eq!(late_ms(NOW as f64, NOW as i64 * 1000 + 250), Some(250));
     assert_eq!(late_ms(1_700_000_000.5, 1_700_000_001_250), Some(750));
     assert_eq!(late_ms(NOW as f64, (NOW - 1) as i64 * 1000), Some(0));
+}
+
+#[tokio::test]
+async fn an_unreadable_bot_waits_while_its_sibling_runs() {
+    let home = home();
+    let roots = &home.roots;
+    let bot = bot_folder(roots, "bot_ada", "ses_ada");
+    let separate = session_folder(roots, "ses_ada");
+    let live = bot_folder(roots, "bot_ben", "ses_ben");
+    let description = bot.join("bot.json");
+    let original = fs::read(&description).unwrap();
+    fs::write(&description, "{").unwrap();
+    let due = format!("wakes/{}-Ab1", NOW - 5);
+    for folder in [&bot, &separate, &live] {
+        fs::write(folder.join(&due), "Due").unwrap();
+        let watch = folder.join("watches/Wt1");
+        fs::create_dir_all(&watch).unwrap();
+        fs::write(watch.join("every"), "5m").unwrap();
+        fs::write(watch.join("note"), "Tell me").unwrap();
+        fs::write(watch.join("check"), "echo 1").unwrap();
+    }
+    let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"}))]);
+    let round = Round { roots, reach: &engine, now: NOW };
+    round.wakes().await;
+    round.watches(&Fence::Off, &check::environment()).await;
+    assert!(live.join(".occurrences/Ab1").exists());
+    assert!(live.join("watches/Wt1/last").exists());
+    for folder in [&bot, &separate] {
+        assert!(folder.join(&due).exists());
+        assert!(!folder.join("watches/Wt1/last").exists());
+    }
+    assert!(engine.sent.lock().unwrap().iter().all(|row| row.0 == "ses_ben"));
+
+    // A failed read is temporary. Without a deletion, recovery releases the work.
+    fs::write(&description, original).unwrap();
+    round.wakes().await;
+    assert!(bot.join(".occurrences/Ab1").exists());
+    assert!(separate.join(".occurrences/Ab1").exists());
 }
 
 #[tokio::test]
