@@ -181,8 +181,44 @@ pub fn write_atomic_batch(
     folder: &Path,
     writes: &[(PathBuf, Vec<u8>)],
     gone: &[PathBuf],
-    mut done: impl FnMut(&Path),
+    done: impl FnMut(&Path),
 ) -> io::Result<()> {
+    let drafts = draft_batch(folder, folder, writes, gone)?;
+    publish_batch(folder, folder, drafts, writes, gone, done)
+}
+
+/// Flushed drafts for an optimistic edit. Dropping an uncommitted batch
+/// discards it. The caller owns validation and any multi-file journal.
+pub struct PreparedBatch {
+    staging: PathBuf,
+    folder: PathBuf,
+    drafts: Vec<tempfile::TempPath>,
+    writes: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl PreparedBatch {
+    /// Stage in the destination or its parent on the same filesystem. The
+    /// latter leaves the directory stamp used to validate a snapshot intact.
+    /// The caller seals the existing directory's ancestry before publication.
+    pub fn new(staging: &Path, folder: &Path, writes: Vec<(PathBuf, Vec<u8>)>) -> io::Result<Self> {
+        if staging != folder && parent(folder)? != staging {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let drafts = draft_batch(staging, folder, &writes, &[])?;
+        Ok(Self { staging: staging.into(), folder: folder.into(), drafts, writes })
+    }
+
+    pub fn publish(self, done: impl FnMut(&Path)) -> io::Result<()> {
+        publish_batch(&self.staging, &self.folder, self.drafts, &self.writes, &[], done)
+    }
+}
+
+fn draft_batch(
+    staging: &Path,
+    folder: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    gone: &[PathBuf],
+) -> io::Result<Vec<tempfile::TempPath>> {
     crate::fence::check()?;
     for path in writes.iter().map(|(path, _)| path).chain(gone) {
         if parent(path)? != folder {
@@ -194,16 +230,29 @@ pub fn write_atomic_batch(
     for (path, bytes) in writes {
         let mut temp = tempfile::Builder::new()
             .prefix(DRAFT_PREFIX)
-            .tempfile_in(folder)
+            .tempfile_in(staging)
             .map_err(|error| at("drafting", path, error))?;
         platform::private_file(temp.as_file()).map_err(|error| at("drafting", path, error))?;
         temp.write_all(bytes).map_err(|error| at("drafting", path, error))?;
-        drafts.push((temp.into_temp_path(), path));
+        drafts.push(temp.into_temp_path());
     }
-    let entries: Vec<(PathBuf, bool)> = drafts.iter().map(|(temp, _)| (temp.to_path_buf(), false)).collect();
-    sync_entries(&entries, folder)?;
+    let entries: Vec<(PathBuf, bool)> = drafts.iter().map(|temp| (temp.to_path_buf(), false)).collect();
+    if !entries.is_empty() {
+        sync_entries(&entries, staging)?;
+    }
+    Ok(drafts)
+}
+
+fn publish_batch(
+    staging: &Path,
+    folder: &Path,
+    drafts: Vec<tempfile::TempPath>,
+    writes: &[(PathBuf, Vec<u8>)],
+    gone: &[PathBuf],
+    mut done: impl FnMut(&Path),
+) -> io::Result<()> {
     let _change = writes.iter().find_map(|(path, bytes)| crate::attachment_changes::publishing(path, bytes));
-    for (temp, path) in drafts {
+    for (temp, (path, _)) in drafts.into_iter().zip(writes) {
         crate::fence::check()?;
         cut("rename", path)?;
         platform::replace(&temp, path).map_err(|error| at("replacing", path, error))?;
@@ -221,6 +270,10 @@ pub fn write_atomic_batch(
     }
     cut("directory", folder)?;
     platform::sync_dir(folder).map_err(|error| at("syncing", folder, error))?;
+    if staging != folder {
+        cut("directory", staging)?;
+        platform::sync_dir(staging).map_err(|error| at("syncing", staging, error))?;
+    }
     platform::settle_disk(folder).map_err(|error| at("syncing", folder, error))
 }
 
