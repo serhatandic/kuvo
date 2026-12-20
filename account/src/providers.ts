@@ -56,6 +56,8 @@ export class ProviderError extends Error {
   readonly retrySeconds: number;
   /** A create the provider certainly didn't make: the next try may use a fresh claim. */
   readonly createUncommitted: boolean;
+  /** The provider rejected this stop before starting a snapshot. */
+  readonly stopRefused: boolean;
   /**
    * A refusal a retry won't change (our key, or what we send, isn't allowed): only a change of
    * settings, and so a restart, can. A passing one (a rate limit, a full provider, an outage) isn't.
@@ -70,9 +72,10 @@ export class ProviderError extends Error {
   readonly detail: string | null;
   /** The call it answered, in plain words (`stop a machine`), when the provider says. */
   readonly call: string | null;
-  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { authentication?: boolean; lasting?: boolean; detail?: string | null; call?: string } = {}) {
+  constructor(code: ProviderErrorCode, retrySeconds = 30, createUncommitted = false, more: { stopRefused?: boolean; authentication?: boolean; lasting?: boolean; detail?: string | null; call?: string } = {}) {
     super(`Provider error: ${code}`);
     this.code = code; this.retrySeconds = retrySeconds; this.createUncommitted = createUncommitted;
+    this.stopRefused = more.stopRefused ?? false;
     this.lasting = more.lasting ?? false;
     this.authentication = more.authentication ?? false;
     this.detail = more.detail ?? null;

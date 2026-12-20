@@ -65,7 +65,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal((await subscription()).computerKey, computerKey);
   assert.equal("lifecycle" in await subscription(), false);
   assert.equal(machine.ttlSeconds, 7200);
+  const beforeSkew = demandRevision;
   await heartbeat(true, 0, null, clock.now() - 30_001);
+  assert.equal(demandRevision, beforeSkew + 1, "a refused drain reopens the guest");
   clock.advance(5_000);
   await heartbeat(true, 0, null, clock.now() - 30_001);
   demandRevision++;
@@ -128,6 +130,21 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
     refused("stale deadline revision"), refused("deadline due soon"), cleared,
   ]);
   log.mock.restore();
+  const beforeStop = demandRevision;
+  boat().failNext = { prefix: `/sandboxes/${machine.id}/stop`, status: 403, code: "api_key_action_forbidden" };
+  await minuteJob();
+  assert.equal(machine.state, "ready");
+  assert.equal((await read()).phase, "ready");
+  assert.equal((await heartbeat(true, 4, null)).mayWork, true);
+  assert.equal(demandRevision, beforeStop + 1);
+  await heartbeat(false, 4, null);
+  clock.advance(HOUR);
+  await heartbeat(true, 4, null);
+  boat().failNext = { prefix: `/sandboxes/${machine.id}/stop`, status: 503, code: "service_unavailable" };
+  await minuteJob();
+  assert.equal((await read()).phase, "stopping");
+  assert.equal((await heartbeat(true, 4, null)).mayWork, false, "an uncertain stop stays fenced");
+  clock.advance(MINUTE);
   await minuteJob();
   await minuteJob();
   assert.equal(machine.state, "archived");

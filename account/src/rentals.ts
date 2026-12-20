@@ -298,18 +298,23 @@ export class Rentals {
       : null;
     this.logDrainRefusal(id, body.drained ? refusal : null);
     const drained = body.drained && refusal === null;
-    this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?,
+    // A guest has already closed its work gate before asking to sleep. If we
+    // decline a current drain, reopen it through the ordinary wake fence. Never
+    // do this across an outstanding stop or for a retention-only boot.
+    const reopen = body.drained && !drained && joined && demandRevision === row.demand_revision;
+    const generation = row.demand_revision + Number(reopen);
+    this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?, demand_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
       phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main),
       handover_until=CASE WHEN ? = 0 THEN NULL ELSE handover_until END`,
-    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), Number(ackDemand), Number(ackDemand), Number(joined),
+    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), generation, Number(ackDemand), Number(ackDemand), Number(joined),
     isMain === undefined ? null : Number(isMain), isMain === undefined ? null : Number(isMain));
     const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
     // When a paid plan won't renew (a scheduled cancel), when it ends, so that a sandbox that's
     // its owner's main computer hands main back while it still runs (null otherwise).
     const endsAt = paid && row.sub_status === "scheduled_cancel" ? row.period_end : null;
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
-      demandRevision: row.demand_revision, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
+      demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   /**
    * The ended rental's export, checked whole: chunks-v1 (export-manifest.ts) for a box that asks for
@@ -686,7 +691,15 @@ export class Rentals {
       if (can.sleep && ((!row.demand && !deadlineDue && row.refreshed) ||
           (!row.demand && !deadlineDue && row.ready_to_stop && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE))) {
         this.update(id, "phase='stopping'");
-        await provider.sleep!(row.machine_id!);
+        try { await provider.sleep!(row.machine_id!); }
+        catch (error) {
+          // Only the first, definitively rejected stop can be withdrawn. A
+          // timeout or a retry may hide a snapshot already in progress.
+          if (!row.refreshed && error instanceof ProviderError && error.stopRefused) {
+            this.update(id, "phase='ready', ready_to_stop=0, demand_revision=demand_revision+1");
+          }
+          throw error;
+        }
         this.update(id, "ready_to_stop=0, stopped_at=NULL, refreshed=0,retry_at=0");
       } else if (can.leaseTtl && row.heart_at !== null && now - row.heart_at <= 2 * MINUTE) {
         await provider.renewLease!(row.machine_id!, this.ttl(row));
