@@ -25,6 +25,7 @@ use gpui::{
     Window, actions, div, point, px,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroize;
 
 /// How often a drag held past a field's edge scrolls it on: a frame at 60 a second.
 const EDGE_TICK: Duration = Duration::from_millis(16);
@@ -156,7 +157,7 @@ pub fn bind_keys(cx: &mut App) {
 pub enum TextFieldEvent {
     /// The text changed.
     Changed,
-    /// Return was pressed in a field that submits; carries the text.
+    /// Return was pressed in a field that submits. Carries the text except for history-free fields.
     Submit(String),
     /// Escape was pressed.
     Cancel,
@@ -391,6 +392,14 @@ pub fn written_in(cx: &App) -> Vec<Option<SharedString>> {
         (!field.counted_by_owner && !looks_for && !field.undo.is_empty() && !field.content.trim().is_empty()).then(|| field.within.clone())
     })
     .collect()
+}
+
+impl Drop for TextField {
+    fn drop(&mut self) {
+        if self.without_history {
+            self.content.zeroize();
+        }
+    }
 }
 
 impl TextField {
@@ -662,7 +671,7 @@ impl TextField {
 
     /// Include the field in the window’s Tab order.
     pub fn tab_stop(mut self) -> Self {
-        self.focus = self.focus.tab_stop(true);
+        self.focus = self.focus.clone().tab_stop(true);
         self
     }
 
@@ -718,7 +727,15 @@ impl TextField {
 
     /// Replaces the text and puts the caret at its end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.content = self.normalize(&text.into());
+        let mut input = text.into();
+        if self.without_history {
+            self.content.zeroize();
+            self.layout = None;
+        }
+        self.content = self.normalize(&input);
+        if self.without_history {
+            input.zeroize();
+        }
         if self.content.is_empty() && self.markdown.is_some() {
             // A cleared comment or new item starts ready to write again.
             self.markdown = Some(markdown::Editor::default());
@@ -813,7 +830,7 @@ impl TextField {
     fn refresh_layout(&mut self, window: &Window) {
         let marked = self.marked.clone();
         if self.layout.as_ref().is_some_and(|l| l.text != self.content) {
-            let shown = self.shown_text(&self.atoms());
+            let shown = if self.masked { String::new() } else { self.shown_text(&self.atoms()) };
             if let Some(layout) = self.layout.as_mut() {
                 layout.reshape(&self.content, &shown, marked.as_ref(), window);
             }
@@ -1113,7 +1130,7 @@ impl TextField {
                 removed.push(atom.key);
             }
         }
-        let text = self.normalize(text);
+        let mut text = self.normalize(text);
         let coalesce = kind == EditKind::Typing
             && self.last_edit == EditKind::Typing
             && range.is_empty()
@@ -1123,9 +1140,12 @@ impl TextField {
         }
         self.redo.clear();
         self.last_edit = if kind == EditKind::Commit { EditKind::Other } else { kind };
-        self.content.replace_range(range.clone(), &text);
+        self.replace_content(range.clone(), &text);
         moved_parts(&mut self.pasted, &range, text.len());
         let caret = range.start + text.len();
+        if self.without_history {
+            text.zeroize();
+        }
         self.selection = caret..caret;
         self.reversed = false;
         self.marked = None;
@@ -1140,6 +1160,20 @@ impl TextField {
             cx.emit(AtomsRemoved(removed));
         }
         cx.notify();
+    }
+
+    // Replacing or shortening a secret must also wipe the previous allocation.
+    fn replace_content(&mut self, range: Range<usize>, text: &str) {
+        if self.without_history {
+            let mut next = String::with_capacity(self.content.len() - range.len() + text.len());
+            next.push_str(&self.content[..range.start]);
+            next.push_str(text);
+            next.push_str(&self.content[range.end..]);
+            self.content.zeroize();
+            self.content = next;
+        } else {
+            self.content.replace_range(range, text);
+        }
     }
 
     /// Text as this field holds it, however it arrives (typed, pasted, set, or from an input
@@ -1220,14 +1254,17 @@ impl TextField {
             cx.emit(pasted);
             return;
         }
-        if let Some(text) = item.text() {
+        if let Some(mut text) = item.text() {
             self.paste_text(&text, cx);
+            if self.without_history {
+                text.zeroize();
+            }
         }
     }
 
     /// Writes pasted `text` in place of what's selected, marked where its owner marks it.
     fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let length = self.normalize(text).len();
+        let length = self.marks_pastes.as_ref().map_or(0, |_| self.normalize(text).len());
         self.edit(self.selection.clone(), text, EditKind::Other, cx);
         if self.marks_pastes.as_ref().is_some_and(|marks| marks(text)) && !self.disabled {
             let end = self.selection.end;
@@ -1275,7 +1312,9 @@ impl TextField {
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.submits || self.lines.is_none() {
-            cx.emit(TextFieldEvent::Submit(self.content.clone()));
+            // A short-lived secret stays with its owner, out of event copies.
+            let submitted = if self.without_history { String::new() } else { self.content.clone() };
+            cx.emit(TextFieldEvent::Submit(submitted));
         } else {
             self.new_line(&NewLine, window, cx);
         }
@@ -1530,14 +1569,14 @@ impl EntityInputHandler for TextField {
             .map(|r| self.range_from_utf16(&r))
             .or(self.marked.clone())
             .unwrap_or(self.selection.clone());
-        let normalized = self.normalize(text);
+        let mut normalized = self.normalize(text);
         let text = normalized.as_str();
         // Composition is one undo step: keep the state from before it started.
         if self.marked.is_none() {
             self.push_undo();
             self.redo.clear();
         }
-        self.content.replace_range(range.clone(), text);
+        self.replace_content(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
         let start_utf16 = self.offset_to_utf16(range.start);
         let len_utf16 = text.encode_utf16().count();
@@ -1546,6 +1585,9 @@ impl EntityInputHandler for TextField {
                 self.range_from_utf16(&(start_utf16 + s.start.min(len_utf16)..start_utf16 + s.end.min(len_utf16)))
             })
             .unwrap_or(range.start + text.len()..range.start + text.len());
+        if self.without_history {
+            normalized.zeroize();
+        }
         self.reversed = false;
         self.last_edit = EditKind::Other;
         self.reset_blink(cx);

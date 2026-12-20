@@ -178,6 +178,7 @@ struct AddSheet {
     key_name: Entity<TextField>,
     /// Shown only after both usual headers were refused.
     header: Entity<TextField>,
+    custom_header: bool,
     /// Why both headers were refused: shown in place beside Header name.
     header_problem: Option<String>,
     host: Option<String>,
@@ -208,10 +209,24 @@ struct AddSheet {
     /// Each check asked, so only the last one's answer shows.
     asked: usize,
     checking: Option<Task<()>>,
+    saving: Option<Task<()>>,
     _typed: gpui::Subscription,
 }
 
 impl AddSheet {
+    fn clear_headers(&mut self, cx: &mut Context<MarketplaceView>) {
+        self.header.update(cx, |field, cx| field.set_text("", cx));
+        self.custom_header = false;
+        self.header_problem = None;
+        self.pairs.clear();
+    }
+
+    fn clear_key(&mut self, cx: &mut Context<MarketplaceView>) {
+        self.chosen = None;
+        self.key_name.update(cx, |field, cx| field.set_text("", cx));
+        self.clear_headers(cx);
+    }
+
     fn missing_key(&self, cx: &App) -> bool {
         self.chosen.as_ref().is_some_and(|k| k.shared)
             || (self.needs_key && self.chosen.is_none() && self.key.read(cx).text().is_empty())
@@ -417,6 +432,8 @@ impl MarketplaceView {
         self.visible = visible;
         if visible {
             self.read_now(cx);
+        } else if matches!(self.sheet, Some(Sheet::Add(_))) {
+            self.close_sheet(cx);
         }
     }
 
@@ -812,8 +829,14 @@ impl MarketplaceView {
         self.sheet_problem = None;
         let client = self.client.clone();
         let task = cx.background_executor().spawn(async move { work(client) });
+        #[cfg(feature = "stand-in")]
+        let held = self.held_read.take();
         let reply = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
+            #[cfg(feature = "stand-in")]
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
             this.update_in(cx, |this, window, cx| {
                 this.working = false;
                 done(this, result, window, cx);
@@ -824,6 +847,7 @@ impl MarketplaceView {
         // Discard the callback with its form, even if the request has already gone out.
         match &mut self.sheet {
             Some(Sheet::Form(sheet)) => sheet.saving = Some(reply),
+            Some(Sheet::Add(sheet)) => sheet.saving = Some(reply),
             _ => reply.detach(),
         }
         cx.notify();
@@ -920,29 +944,38 @@ impl MarketplaceView {
         let key = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Paste your API key").masked().without_history().submits_on_enter(true));
         let key_name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let header = cx.new(|cx| TextField::new(cx).in_frame().placeholder("For example X-API-Key"));
-        cx.subscribe_in(&key, window, |this, _, event: &TextFieldEvent, window, cx| match event {
-            TextFieldEvent::Changed => {
-                if let Some(Sheet::Add(sheet)) = &mut this.sheet {
-                    if !sheet.key.read(cx).text().is_empty() && sheet.key_name.read(cx).text().is_empty() {
+        cx.subscribe_in(&key, window, |this, key, event: &TextFieldEvent, window, cx| {
+            let Some(Sheet::Add(sheet)) = &mut this.sheet else { return };
+            if key != &sheet.key || sheet.chosen.is_some() { return; }
+            match event {
+                TextFieldEvent::Changed => {
+                    sheet.saving = None;
+                    this.working = false;
+                    this.sheet_problem = None;
+                    sheet.header_problem = None;
+                    if key.read(cx).text().is_empty() {
+                        sheet.clear_key(cx);
+                    } else if sheet.key_name.read(cx).text().is_empty() {
                         let name = sheet.name.read(cx).text().to_owned();
-                        sheet.key_name.update(cx, |field,cx| field.set_text(name,cx));
+                        sheet.key_name.update(cx, |field, cx| field.set_text(name, cx));
                     }
-                    if !sheet.key.read(cx).text().is_empty() { this.sheet_problem = None; }
                     cx.notify();
                 }
+                TextFieldEvent::Submit(_) => this.add_integration(window, cx),
+                TextFieldEvent::Cancel => {}
             }
-            TextFieldEvent::Submit(_) => this.add_integration(window,cx),
-            TextFieldEvent::Cancel => {}
         }).detach();
         let typed = cx.subscribe_in(&input, window, |this, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
                     sheet.suggested_taken = None;
-                    sheet.key.update(cx, |field,cx| field.set_text(String::new(),cx));
-                    sheet.key_name.update(cx, |field,cx| field.set_text(String::new(),cx));
-                    sheet.header.update(cx, |field,cx| field.set_text(String::new(),cx));
-                    sheet.header_problem = None;
-                    sheet.chosen = None;
+                    // Neither a reply nor any header or variable belongs to a new destination.
+                    sheet.saving = None;
+                    this.working = false;
+                    sheet.clear_key(cx);
+                    if !sheet.key.read(cx).text().is_empty() {
+                        sheet.key.update(cx, |field, cx| field.set_text("", cx));
+                    }
                     sheet.suggestion = None;
                     sheet.host = None;
                     sheet.needs_key = false;
@@ -979,7 +1012,7 @@ impl MarketplaceView {
         .detach();
         let computer = self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key);
         self.sheet = Some(Sheet::Add(AddSheet {
-            key, key_name, header, header_problem: None, needs_key: false, host: None, suggestion: None, chosen: None,
+            key, key_name, header, custom_header: false, header_problem: None, saving: None, needs_key: false, host: None, suggestion: None, chosen: None,
             input: input.clone(),
             name,
             suggested: String::new(),
@@ -1106,6 +1139,9 @@ impl MarketplaceView {
             return;
         }
         sheet.computer = Some(key);
+        sheet.saving = None;
+        self.working = false;
+        sheet.pairs.clear();
         sheet.suggested_taken = None;
         sheet.asked += 1;
         let asked = sheet.asked;
@@ -1155,6 +1191,10 @@ impl MarketplaceView {
         if add.input.is_empty() {
             return;
         }
+        if let Some(Sheet::Add(sheet)) = &mut self.sheet {
+            // Keep the controls available to correct, but show only the latest refusal.
+            sheet.header_problem = None;
+        }
         self.run(
             move |client| client.add_integration(&add, false),
             |this, added, window, cx| match added {
@@ -1197,6 +1237,7 @@ impl MarketplaceView {
                 Err(error) => {
                     let header_needed = error.refusal().and_then(|refusal| refusal.reason.as_deref()) == Some("headerNeeded");
                     if header_needed && let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                        sheet.custom_header = true;
                         sheet.header_problem = Some(kuvo_box::accounts::said(&error));
                         this.sheet_problem = None;
                         window.focus(&sheet.header.read(cx).focus_handle(cx), cx);
@@ -2381,6 +2422,10 @@ impl MarketplaceView {
         let sheet = kuvo_ui::Modal::new(key)
             .bars()
             .track_focus(&self.sheet_focus)
+            .when(matches!(self.sheet, Some(Sheet::Add(_))), |sheet| sheet.capture_action(cx.listener(|this, _: &kuvo_ui::text_field::Cancel, _, cx| {
+                this.close_sheet(cx);
+                cx.stop_propagation();
+            })))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_sheet(cx);
@@ -2616,7 +2661,10 @@ impl MarketplaceView {
             if let Some(item) = &sheet.chosen {
                 field = field.child(Button::new("market-key-clear",format!("{} ×", item.name)).ghost().on_click(cx.listener(|this,_,window,cx| {
                     if let Some(Sheet::Add(sheet)) = &mut this.sheet {
-                        sheet.chosen = None;
+                        sheet.saving = None;
+                        this.working = false;
+                        this.sheet_problem = None;
+                        sheet.clear_key(cx);
                         window.focus(&sheet.key.read(cx).focus_handle(cx),cx);
                         cx.notify();
                     }
@@ -2625,7 +2673,10 @@ impl MarketplaceView {
                     field = field.child(note("Bots can read this key in commands.".into()))
                         .child(Button::new("market-key-fresh","Paste a fresh key").ghost().on_click(cx.listener(|this,_,window,cx| {
                             if let Some(Sheet::Add(sheet)) = &mut this.sheet {
-                                sheet.chosen = None;
+                                sheet.saving = None;
+                                this.working = false;
+                                this.sheet_problem = None;
+                                sheet.clear_key(cx);
                                 window.focus(&sheet.key.read(cx).focus_handle(cx),cx);
                                 cx.notify();
                             }
@@ -2639,6 +2690,9 @@ impl MarketplaceView {
                         field = field.child(Button::new("market-key-use",format!("Use “{}” from the Vault",item.name)).ghost().icon(IconName::Key).size(ButtonSize::Small)
                             .on_click(cx.listener(|this,_,_,cx| {
                                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                                    sheet.saving = None;
+                                    this.working = false;
+                                    this.sheet_problem = None;
                                     sheet.chosen = sheet.suggestion.clone();
                                     cx.notify();
                                 }
@@ -2653,7 +2707,7 @@ impl MarketplaceView {
                     .child(self.input("market-key-name".into(),&sheet.key_name,false,cx)).into_any_element());
             }
         }
-        if let Some(why) = &header_problem {
+        if sheet.custom_header {
             let rows = self.pair_rows(&pairs, cx);
             body.push(
                 div()
@@ -2661,7 +2715,7 @@ impl MarketplaceView {
                     .flex()
                     .flex_col()
                     .gap(space::S3)
-                    .child(div().debug_selector(|| "market-key-refused".into()).text_ui(TypeSize::Caption).text_color(c.danger).child(why.clone()))
+                    .children(header_problem.map(|why| div().debug_selector(|| "market-key-refused".into()).text_ui(TypeSize::Caption).text_color(c.danger).child(why)))
                     .child(
                         div()
                             .flex()
@@ -2702,7 +2756,7 @@ impl MarketplaceView {
             .child("Advanced")
             .child(kuvo_ui::Disclosure::new(advanced).vertical());
         let mut folded = div().flex().flex_col().gap(space::S3).child(toggle);
-        let keyed = sheet.host.is_some() && (pasted || sheet.chosen.is_some() || header_problem.is_some());
+        let keyed = sheet.custom_header || (sheet.host.is_some() && (pasted || sheet.chosen.is_some()) && pairs.is_empty());
         if advanced {
             let mut inner = div().flex().flex_col().gap(space::S4).pl(space::S4);
             if !keyed && let Some(kind) = kind.as_deref() {
