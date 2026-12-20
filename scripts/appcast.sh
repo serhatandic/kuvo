@@ -33,16 +33,21 @@ $(cat "$NOTES")
 ]]></description>"
 fi
 
-TOOL="$(./scripts/sparkle.sh)/bin/sign_update"
+SPARKLE=$(./scripts/sparkle.sh) || { echo "Could not prepare Sparkle sign_update." >&2; exit 1; }
+TOOL="$SPARKLE/bin/sign_update"
+failed() {
+    echo "Sparkle sign_update failed for $(basename "$FILE") (exit $1). Check the file and $2." >&2
+    exit 1
+}
 
 if [ -n "${SPARKLE_PRIVATE_KEY:-}" ]; then
-    SIGNATURE=$(printf '%s' "$SPARKLE_PRIVATE_KEY" | "$TOOL" --ed-key-file - "$FILE")
+    SIGNATURE=$(printf '%s' "$SPARKLE_PRIVATE_KEY" | "$TOOL" --ed-key-file - "$FILE") || failed "$?" "SPARKLE_PRIVATE_KEY"
 else
-    SIGNATURE=$("$TOOL" "$FILE")
+    SIGNATURE=$("$TOOL" "$FILE") || failed "$?" "login Keychain access to https://sparkle-project.org (ed25519)"
 fi
 case "$SIGNATURE" in
     *edSignature=*length=*) ;;
-    *) echo "Signing the update failed: $SIGNATURE" >&2; exit 1 ;;
+    *) echo "Sparkle sign_update returned no usable signature." >&2; exit 1 ;;
 esac
 
 cat <<XML

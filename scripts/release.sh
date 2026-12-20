@@ -2,6 +2,9 @@
 # One release of Kuvo for every system, from one commit: built here and on the Windows PC, signed in
 # your own Terminal, checked whole, and published on GitHub. docs/releases.md says the order.
 #
+#   scripts/release.sh ship <version> [--target <full public commit>]
+#       preflight, build, sign, package, check and publish. Type the version once to confirm.
+#       For a rehearsal use ship <version> --test <keys> --trial <local gh folder>.
 #   scripts/release.sh build <version>
 #       from this checkout's HEAD, with no changes: the box's six programs, the Mac app, the box's
 #       packs, then (once signed) KuvoSetup for x64 and ARM64 and the Linux files, built on the PC;
@@ -10,7 +13,7 @@
 #       (~/.kuvo-code-build/releases/sign-request names the command) and waits. Run again after an
 #       interruption, it goes on where it was. On any mismatch nothing is staged, and it says which.
 #   scripts/release.sh sign <version>
-#       in your own Terminal (the Developer ID, the notary profile kuvo-notary and the release key in the
+#       in your own Terminal (Developer ID, notarization credentials and the release key in the
 #       login Keychain): signs what the build waits for, and prints what it did.
 #   scripts/release.sh publish <version> [--target <public commit>] [--dry-run]
 #       --target takes a full public SHA with the build commit’s exact tree.
@@ -44,7 +47,7 @@
 #   SIGN_IDENTITY  the Developer ID's SHA-1 (default: the one "Developer ID Application" in the Keychain)
 set -euo pipefail
 export COPYFILE_DISABLE=1
-here=$(cd "$(dirname "$0")" && pwd -P)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/.." && pwd -P)
 cd "$root"
 PATH="/opt/homebrew/bin:$PATH"
@@ -88,6 +91,7 @@ release_of() {
     LANE=$(lanes lane "$VERSION") || exit 1
     [[ "$VERSION" == *-beta.* || "$LANE" != before ]] || die "only betas come before 0.8.0: $VERSION"
     if [[ -n "$TEST" ]]; then
+        unset KUVO_WIN_CERT_SHA1
         R="$BUILD_HOME/test-releases/$VERSION"
         ADDRESS=$(cat "$TEST/address")
         # (A test release's 0.8.0 is pinned in its own folder, once it's laid out or published.)
@@ -97,6 +101,8 @@ release_of() {
         ADDRESS=$GITHUB
     fi
 }
+
+source "$here/release-preflight.sh"
 
 # --- Keys ---------------------------------------------------------------------------------------
 
@@ -112,27 +118,31 @@ check_release_key() {
     want=$(sed -n 's/.*RELEASE_UPDATE_KEY: &str = "\(.*\)";/\1/p' box/crates/kuvo_keeper/src/manifest.rs)
     [[ -z "$TEST" ]] || want=$(json "$TEST/keys.json" release)
     [[ -n "$want" ]] || die "the pinned release key couldn't be read."
-    KUVO_BOX_SIGNING_KEY="$(release_key)" node -e '
+    release_key 2>/dev/null | node -e '
 const crypto = require("node:crypto");
-const key = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
-const raw = crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
-if (raw !== process.argv[1]) { console.error(`The release key here is ${raw}, not ${process.argv[1]}.`); process.exit(1); }' "$want" ||
-        die "the release key isn't the one it should be: nothing signed."
+const key = crypto.createPrivateKey(require("node:fs").readFileSync(0));
+const pub = crypto.createPublicKey(key);
+if (pub.asymmetricKeyType !== "ed25519" || !Buffer.from(pub.export({format:"jwk"}).x, "base64url").equals(Buffer.from(process.argv[1], "base64"))) process.exit(1);
+crypto.sign(null, Buffer.from("release preflight"), key);' "$want" 2>/dev/null ||
+        die "Can't use the pinned release key. Check ${TEST:-the login Keychain entry $BOX_KEY_SERVICE (kuvo-box)}."
 }
 identity() {
     if [[ -n "$TEST" ]]; then echo -; return; fi
-    if [[ -n "${SIGN_IDENTITY:-}" ]]; then echo "$SIGN_IDENTITY"; return; fi
     local found
-    found=$(security find-identity -v -p codesigning | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Developer ID Application: .*/\1/p')
+    found=$(security find-identity -v -p codesigning | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Developer ID Application: .*/\1/p') || die "Can't read Developer ID identities from the Keychain."
+    if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+        found=$(grep -ixF -- "$SIGN_IDENTITY" <<< "$found") || die "SIGN_IDENTITY isn't a valid Developer ID Application identity."
+    fi
     [[ $(printf '%s\n' "$found" | grep -c .) == 1 ]] || die "not one Developer ID Application in the Keychain (name it with SIGN_IDENTITY): $found"
     echo "$found"
 }
 notarize() {
     [[ -z "$TEST" ]] || { say "  (test: not notarized)"; return; }
     local file=$1 result
-    result=$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json) || die "notarytool couldn't submit $(basename "$file")."
+    notary_credentials
+    result=$(xcrun notarytool submit "$file" "${NOTARY_ARGS[@]}" --wait --output-format json </dev/null) || die "notarytool couldn't submit $(basename "$file")."
     node -e 'const r = JSON.parse(process.argv[1]); console.log(`  notarized ${process.argv[2]}: ${r.status} (${r.id})`); if (r.status !== "Accepted") process.exit(1)' "$result" "$(basename "$file")" ||
-        die "$(basename "$file") wasn't notarized: xcrun notarytool log <id> --keychain-profile $NOTARY_PROFILE says why."
+        die "$(basename "$file") wasn't notarized: xcrun notarytool log <id> with the same credentials says why."
 }
 
 # --- The build ----------------------------------------------------------------------------------
@@ -142,7 +152,7 @@ step() {
     local name=$1 began
     shift
     if [[ -e "$R/done/$name" ]]; then say "✓ $name (done before)"; return; fi
-    say "→ $name"
+    phase "$name"
     began=$(date +%s)
     "$@"
     printf '%s %s\n' "$(date -u +%FT%TZ)" "$(( $(date +%s) - began ))s" > "$R/done/$name"
@@ -212,7 +222,7 @@ build_mac() {
         # (As build-desktop-app.sh names the real one: from 0.8.0 on, the live feed.)
         local folder=download/beta appcast=appcast.xml
         [[ "$VERSION" == *-beta.* ]] || folder=latest/download
-        [[ "$LANE" == before ]] || appcast=appcast-current.xml
+        [[ "$LANE" == before ]] || appcast="appcast-current.xml"
         feed=(FEED_URL="$ADDRESS/$folder/$appcast" UPDATE_PUBLIC_KEY="$(json "$TEST/keys.json" sparkle)")
     else
         feed=(RELEASE=1)
@@ -228,22 +238,32 @@ build_mac() {
 
 # The packs of the four systems that need no Mac signature: Linux's and Windows's.
 build_packs() {
-    local target program
+    local target program dir
     same_checkout 'the packs'
     for target in $TARGETS; do
         case "$target" in *-apple-darwin) continue ;; *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
         rm -rf "$R/packs/$target"
-        ./scripts/box-release.sh --rust-pack "$target" "$(programs "$target")/$program" "$VERSION" "$R/packs/$target" >/dev/null
+        dir=$(programs "$target")
+        if [[ "$target" == *-windows-* && -n "${KUVO_WIN_CERT_SHA1:-}" ]]; then
+            local work="$R/tmp/$target"
+            mkdir -p "$work"
+            cp "$dir"/{kuvo-box.exe,kuvo-keeper.exe,kuvo-starter.exe,libunwind.dll} "$work/"
+            ./scripts/heavy.sh pc bash scripts/desktop-pc/sign-native.sh "$work"
+            dir=$work
+        fi
+        ./scripts/box-release.sh --rust-pack "$target" "$dir/$program" "$VERSION" "$R/packs/$target" >/dev/null
     done
     same_checkout 'the packs'
+    echo "${KUVO_WIN_CERT_SHA1:-unsigned}" > "$R/packs/windows-signing"
 }
 
 # What the build waits for: the signing step, run in your Terminal (or, for a test, here).
 wait_for_signature() {
     local stage=$1
     [[ ! -e "$R/done/sign-$stage" ]] || return 0
-    if [[ -n "$TEST" ]]; then
-        "$here/release.sh" sign "$VERSION" --test "$TEST"
+    phase "sign-$stage"
+    if [[ -n "$TEST" || "$SHIPPING" == 1 ]]; then
+        "$here/release.sh" sign "$VERSION" ${TEST:+--test "$TEST"}
     else
         local request="$BUILD_HOME/releases/sign-request"
         rm -f "$R/sign-failed"
@@ -285,6 +305,10 @@ build_pc() {
     local pack
     pack="$R/pc/app-$VERSION-$(pack_target "$target").tar.gz"
     [[ -s "$pack" && "$(cat "$pack.built-from")" == "$COMMIT" ]] || die "$target: no app pack from $COMMIT."
+}
+
+check_pc() {
+    step pc-checked ./scripts/heavy.sh pc bash scripts/desktop-pc/check-install.sh "$R/pc" "$VERSION" "$TEST"
 }
 
 build_install_sh() {
@@ -346,11 +370,16 @@ build() {
     release_of "$@"
     [[ ${#REST[@]} == 0 ]] || usage
     [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || die "a release is built on a Mac with Apple silicon."
-    if [[ -d "$R/release" ]]; then say "$VERSION is staged in $R/release already."; status_of; return; fi
+    windows_signing
+    if [[ -d "$R/release" ]]; then
+        say "$VERSION is staged in $R/release already."
+        if ((SHIPPING)); then check_pc; fi
+        status_of
+        return
+    fi
     mkdir -p "$R"
     /usr/bin/shlock -f "$R/build.lock" -p $$ || die "a build of $VERSION is running already."
-    trap 'rm -f "$R/build.lock"' EXIT
-    trap 'exit 130' INT TERM HUP
+    BUILD_LOCK="$R/build.lock"
     start
     say "Kuvo $VERSION from $COMMIT, in $R${TEST:+ (a test release, signed with the keys in $TEST)}."
     step rust build_rust
@@ -361,13 +390,14 @@ build() {
     local target
     for target in $PC_TARGETS; do step "pc-$target" build_pc "$target"; done
     step install-sh build_install_sh
+    if ((SHIPPING)); then check_pc; fi
     wait_for_signature apps
     step assemble assemble
     rm -rf "$R/tmp"
     say ""
     say "Staged: $R/release"
     cat "$R/times"
-    if [[ -z "$TEST" ]]; then
+    if [[ -z "$TEST" && "$SHIPPING" == 0 ]]; then
         say "Next, in your own Terminal: scripts/release.sh publish $VERSION --dry-run, then without --dry-run."
     fi
 }
@@ -416,7 +446,10 @@ sign() {
         die "signing ($stage) failed: $log says why. Nothing of it counts; run sign again."
     fi
     date -u +%FT%TZ > "$R/done/sign-$stage"
-    [[ -n "$TEST" ]] || rm -f "$BUILD_HOME/releases/sign-request"
+    if [[ -z "$TEST" && -f "$BUILD_HOME/releases/sign-request" ]] &&
+        grep -qxF "cd '$root' && scripts/release.sh sign $VERSION" "$BUILD_HOME/releases/sign-request"; then
+        rm -f "$BUILD_HOME/releases/sign-request"
+    fi
     say "Signed ($stage). What it did: $log"
 }
 
@@ -737,7 +770,51 @@ public_is() {
     return 1
 }
 
-publish() {
+# After all GitHub changes, a failed verification only needs to read the links again.
+verify_publication() {
+    phase check
+    "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
+    date -u +%FT%TZ > "$R/done/publish"
+    say "Kuvo $VERSION is published: $GITHUB/tag/v$VERSION"
+}
+
+ship() {
+    phase preflight
+    unset KUVO_BOX_SIGNING_KEY SPARKLE_PRIVATE_KEY
+    export GH_PROMPT_DISABLED=1
+    if [[ -z "$TEST" ]]; then
+        unset RELEASE_GATEWAY
+        export GH_HOST=github.com
+    fi
+    mkdir -p "$R/tmp"
+    /usr/bin/shlock -f "$R/ship.lock" -p $$ || die "Already shipping $VERSION."
+    SHIP_LOCK="$R/ship.lock"
+    if [[ -n "$TEST" && -f "$R/meta.json" ]]; then
+        node - "$R/meta.json" "$TEST/keys.json" "$ADDRESS" <<'EOF' || die "Resume this rehearsal with the original test keys and address, or use a separate BUILD_HOME."
+const fs = require("node:fs");
+const [meta, keys, address] = process.argv.slice(2);
+const previous = JSON.parse(fs.readFileSync(meta));
+const current = JSON.parse(fs.readFileSync(keys));
+if (!previous.test || previous.address !== address || previous.testKeys?.release !== current.release ||
+    previous.testKeys?.sparkle !== current.sparkle) process.exit(1);
+EOF
+    fi
+    if [[ -s "$R/done/publish" ]]; then
+        say "$VERSION was published and verified. Nothing to do."
+        return
+    fi
+    if [[ -s "$R/done/upload" ]]; then
+        verify_publication
+        return
+    fi
+    preflight
+    phase build
+    build "$VERSION" ${TEST:+--test "$TEST"} </dev/null
+    publish
+}
+
+# Validate the destination before starting either a build or a standalone publication.
+publication() {
     release_of "$@"
     local dry=0 trial="" i=0 target=""
     while ((i < ${#REST[@]})); do
@@ -755,33 +832,59 @@ publish() {
         [[ "$ADDRESS" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || die "a trial's releases are served on this computer (http://127.0.0.1:<port>), not at $ADDRESS."
         trial=$(cd "$trial" && pwd -P)
         [[ -x "$trial/gh" ]] || die "$trial has no stand-in gh."
+        [[ ! "$trial/gh" -ef "$(command -v gh || true)" ]] || die "The installed gh cannot serve as a trial. Use a local stand-in."
+        unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+        export GH_HOST=127.0.0.1 GH_CONFIG_DIR="$trial/gh-config" GH_PROMPT_DISABLED=1
         GH="$trial/gh"
         GITHUB=$ADDRESS
     else
         [[ -z "$TEST" ]] || die "a test release is never published."
     fi
+    if ((SHIPPING)); then
+        ((dry == 0)) || usage
+        ship
+    else
+        publish
+    fi
+}
+
+publish() {
     # (One publish at a time, of any version, its dry run too: two would mix their files on beta.)
     mkdir -p "$BUILD_HOME/releases"
     /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
-    trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
-    trap 'exit 130' INT TERM HUP
+    PUBLISH_LOCK="$BUILD_HOME/releases/publish.lock"
     [[ -d "$R/release" ]] || die "$VERSION isn't staged: scripts/release.sh build $VERSION."
     COMMIT=$(json "$R/meta.json" commit)
     APP_ID=$(json "$R/meta.json" appId)
     mkdir -p "$R/tmp"
     export TMPDIR="$R/tmp"
+    phase release-check
     say "Checking $VERSION as it's staged…"
     node scripts/release-check.mjs "$([[ -n "$trial" ]] && echo listed || echo publishable)" "$R" || die "it isn't publishable (above): nothing was done."
     check_dmg "$R/release/KuvoCode.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
-    target=${target:-$COMMIT}
-    if [[ -n "$trial" ]]; then
-        [[ "$target" == "$COMMIT" ]] || die "A trial takes only its build commit."
-        "$GH" api "repos/$REPO/commits/$COMMIT" >/dev/null
-    else
-        GH="$GH" node scripts/release-target.mjs "$REPO" "$VERSION" "$COMMIT" "$target" || die "Couldn’t verify the public commit. Nothing was published."
+    phase release-target
+    if [[ -s "$R/published/target" ]]; then
+        local approved
+        approved=$(cat "$R/published/target")
+        [[ "$approved" =~ ^[0-9a-f]{40}$ ]] || die "The recorded publication target is unreadable."
+        [[ -z "$target" || "$target" == "$approved" ]] || die "This upload started with a different target ($approved)."
+        target=$approved
     fi
+    if [[ -z "$trial$target" && "$SHIPPING" == 1 ]]; then
+        target=$(GH="$GH" node scripts/release-target.mjs "$REPO" "$VERSION" "$COMMIT" --auto) ||
+            die "Couldn't match public main or the build commit. Give --target with the exact public SHA."
+    else
+        target=${target:-$COMMIT}
+        [[ -z "$trial" || "$target" == "$COMMIT" ]] || die "A trial takes only its build commit."
+        if [[ -n "$trial" && "$SHIPPING" == 0 ]]; then
+            "$GH" api "repos/$REPO/commits/$COMMIT" >/dev/null
+        else
+            GH="$GH" node scripts/release-target.mjs "$REPO" "$VERSION" "$COMMIT" "$target" || die "Couldn’t verify the public commit. Nothing was published."
+        fi
+    fi
+    phase publish-plan
 
     local tag="v$VERSION" name kind source plan=() stable=0 what="a beta"
     [[ "$VERSION" == *-beta.* ]] || { stable=1; what="the latest release"; }
@@ -870,10 +973,15 @@ EOF
     local i=1
     for line in "${plan[@]}"; do say "  $i. $line"; i=$((i + 1)); done
     if ((dry)); then say "(A dry run: nothing was done.)"; return 0; fi
+    phase publish
     local typed
     printf '\nType the version (%s) to publish it: ' "$VERSION"
     if [[ -n "$trial" ]]; then read -r typed; else read -r typed < /dev/tty; fi
     [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
+
+    mkdir -p "$R/published"
+    echo "$target" > "$R/published/target.new"
+    mv "$R/published/target.new" "$R/published/target"
 
     # Every file as it goes up: the manifest signed as published now, 0.8.0's frozen feeds checked.
     prepare_files
@@ -929,8 +1037,9 @@ EOF
     read_release beta
     summed beta "$RELEASE_ASSETS" | lanes whole "$PLAN" channel "$R/out/channel" || die "the beta tag isn't whole (above): run publish again."
     say ""
-    "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
-    say "Kuvo $VERSION is published: $GITHUB/tag/$tag"
+    mkdir -p "$R/done"
+    date -u +%FT%TZ > "$R/done/upload"
+    verify_publication
 }
 
 # Puts a file on the beta tag: uploaded beside the one there under another name, checked, then renamed in
@@ -992,17 +1101,42 @@ status_of() {
     [[ -f "$R/meta.json" ]] || { say "  nothing built yet"; return; }
     say "  from $(json "$R/meta.json" commit), at $(json "$R/meta.json" address)${TEST:+ (a test release)}"
     local name
-    for name in rust mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh sign-apps assemble; do
+    for name in rust mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble upload publish; do
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
     [[ ! -d "$R/release" ]] || say "  staged: $R/release ($(du -sh "$R/release" | cut -f1))"
 }
 status() { release_of "$@"; status_of; }
 
+SHIPPING=0
+phase() {
+    PHASE=$1
+    say "→ $PHASE"
+}
+finish_release() {
+    local status=$?
+    [[ -z "${PUBLISH_LOCK:-}" ]] || rm -f "$PUBLISH_LOCK"
+    [[ -z "${BUILD_LOCK:-}" ]] || rm -f "$BUILD_LOCK"
+    [[ -z "${SHIP_LOCK:-}" ]] || rm -f "$SHIP_LOCK"
+    if ((SHIPPING && status)); then
+        printf 'Stopped at %s. Resume with %s\n' "$PHASE" "$RESUME" >&2
+    fi
+}
 case "${1:-}" in
+    ship|build|publish)
+        PHASE=arguments BUILD_LOCK="" SHIP_LOCK="" PUBLISH_LOCK=""
+        trap finish_release EXIT
+        trap 'exit 130' INT TERM HUP ;;
+esac
+case "${1:-}" in
+    ship) [[ $# -ge 2 ]] || usage
+        SHIPPING=1
+        printf -v RESUME '%q ' scripts/release.sh "$@"
+        shift
+        publication "$@" ;;
     build) shift; [[ $# -ge 1 ]] || usage; build "$@" ;;
     sign) shift; [[ $# -ge 1 ]] || usage; sign "$@" ;;
-    publish) shift; [[ $# -ge 1 ]] || usage; publish "$@" ;;
+    publish) shift; [[ $# -ge 1 ]] || usage; publication "$@" ;;
     check) shift; [[ $# -ge 1 ]] || usage; check "$@" ;;
     status) shift; [[ $# -ge 1 ]] || usage; status "$@" ;;
     test-keys) shift; test_keys "$@" ;;

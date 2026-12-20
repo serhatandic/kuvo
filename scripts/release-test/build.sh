@@ -1,0 +1,83 @@
+#!/bin/bash
+# Compiler substitutes for test_release_ship.py. Keep real signing, archives and checks.
+set -euo pipefail
+case "$(basename "$0")" in
+rust-release.sh)
+    [[ $1 != check* ]] || exit 0
+    commit=$(git rev-parse HEAD)
+    echo "const char *stamp = \"$commit $1\"; int main(void){return 0;}" | clang -x c - -o "$HOME/program"
+    for cpu in aarch64 x86_64; do
+        for platform in apple-darwin unknown-linux-musl pc-windows-gnullvm; do
+            dir="$OUT/$1/programs/rust-program-$cpu-$platform"
+            mkdir -p "$dir"
+            case "$platform" in
+                apple*) cp "$HOME/program" "$dir/kuvo-box"; cp "$HOME/program" "$dir/kuvo-keeper" ;;
+                unknown*)
+                    printf '\177ELF\002\001%012d' 0 > "$dir/kuvo-box"
+                    if [[ $cpu == aarch64 ]]; then printf '\267\0'; else printf '>\0'; fi >> "$dir/kuvo-box"
+                    echo "$commit $1" >> "$dir/kuvo-box"
+                    cp "$dir/kuvo-box" "$dir/kuvo-keeper" ;;
+                pc*)
+                    python3 - "$dir" "$cpu" "$commit $1" <<'PY'
+import pathlib, sys
+folder, cpu, stamp = sys.argv[1:]
+pe = b'MZ'+bytes(58)+b'@\0\0\0PE\0\0'+(b'\x64\x86' if cpu=='x86_64' else b'\x64\xaa')
+for name in ["kuvo-box.exe","kuvo-keeper.exe","kuvo-starter.exe","libunwind.dll"]:
+    (pathlib.Path(folder)/name).write_bytes(pe+stamp.encode())
+PY
+                    ;;
+            esac
+        done
+    done ;;
+build-desktop-app.sh)
+    app="$OUT/Kuvo.app/Contents"
+    media="$app/Resources/box-release"
+    helper="$OUT/bin/Kuvo Helper.app/Contents"
+    mkdir -p "$app/MacOS" "$app/Frameworks" "$media" "$helper/MacOS"
+    cp "$HOME/program" "$app/MacOS/kuvo"
+    cp "$HOME/program" "$app/MacOS/kuvo-keys"
+    cp "$HOME/program" "$helper/MacOS/Kuvo Helper"
+    echo icon > "$app/Resources/icon.icns"
+    for folder in "$app" "$helper"; do
+        exe=kuvo
+        [[ $folder == "$app" ]] || exe="Kuvo Helper"
+        info="$folder/Info.plist"
+        plutil -create xml1 "$info"
+        plutil -insert CFBundleExecutable -string "$exe" "$info"
+        plutil -insert CFBundleIdentifier -string "$APP_ID" "$info"
+        plutil -insert CFBundleShortVersionString -string "$VERSION" "$info"
+        plutil -insert CFBundleIconFile -string icon "$info"
+    done
+    plutil -insert SUPublicEDKey -string "$UPDATE_PUBLIC_KEY" "$app/Info.plist"
+    plutil -insert SUFeedURL -string "$FEED_URL" "$app/Info.plist"
+    plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$app/Info.plist"
+    tar -czf "$media/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$OUT" "./bin/Kuvo Helper.app"
+    frame="$app/Frameworks/Sparkle.framework"
+    ditto --arch arm64 "$SPARKLE/Sparkle.framework" "$frame"
+    rm -rf "$frame/XPCServices" "$frame/Versions/B/XPCServices" ;;
+build-desktop-pc.sh)
+    commit=$2 out=$4 release=$6
+    target=$(basename "$release")
+    version=$(basename "$release"/box-*.tar.gz)
+    version=${version#box-}
+    version=${version%-$target.tar.gz}
+    app="$TMPDIR/$target/kuvo"
+    mkdir -p "$app"
+    cp -R "$release" "$app/box-release"
+    if [[ $7 == windows-* ]]; then
+        cp "$release/kuvo-box.exe" "$app/kuvo.exe"
+        cp "$app/kuvo.exe" "$app/launcher.exe"
+        {
+            printf 'kuvo-app/1 %s 1\n' "$version"
+            tar --format ustar -cf - -C "$app" . | zstd -q
+        } > "$out/KuvoSetup-${7#windows-}.exe"
+    else
+        cp "$release/kuvo-install-bin" "$app/kuvo"
+        echo "$commit" > "$app/built-from"
+        for name in kuvo.png launcher install.sh; do echo test > "$app/$name"; done
+        tar --format ustar -czf "$out/Kuvo-linux-${target%%-*}.tar.gz" -C "$(dirname "$app")" kuvo
+    fi
+    node scripts/app-pack.mjs "$target" "$version" "$app" "$out" "$commit" ;;
+build-dmg.sh)
+    hdiutil create -quiet -fs HFS+ -srcfolder "$(dirname "$APP")" "$DMG" ;;
+esac

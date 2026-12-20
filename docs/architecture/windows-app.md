@@ -90,6 +90,6 @@ After Keep Data, installing again goes on with the kept sessions and settings.
 
 ## Building and testing
 
-`scripts/build-desktop-pc.sh --box-release <folder> windows-x64` (or `windows-arm64`) builds the app, the launcher and the setup on the Windows build host. Signing goes in one place, `scripts/desktop-pc/sign.ps1`, which is called on the app's programs before they're packed and on the setup once it's built. They're unsigned for now.
+`scripts/build-desktop-pc.sh --box-release <folder> windows-x64` (or `windows-arm64`) builds the app, the launcher and the setup on the Windows build host. Signing goes in one place, `scripts/desktop-pc/sign.ps1`, which is called on the app's programs before they're packed and on the setup once it's built. With `KUVO_WIN_CERT_SHA1` configured, the same script signs the native programs and runtime before their pack is hashed. See [release setup](../releases.md#one-time-setup).
 
 `scripts/desktop-pc/test-windows-setup.sh KuvoSetup-x64.exe [a newer KuvoSetup-x64.exe]` tests a built setup from start to finish in a Windows account of its own. Run it before each release.
