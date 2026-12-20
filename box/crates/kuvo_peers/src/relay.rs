@@ -293,9 +293,27 @@ impl Command {
 
 /// Commands can be shared by routing and peer workers. The `Relay` owns their lifetime.
 #[derive(Clone)]
-pub struct Sender(mpsc::Sender<Command>);
+pub struct Sender(mpsc::Sender<Command>, mpsc::Sender<Replacement>);
+
+type Replacement = (Config, oneshot::Sender<()>);
+
+/// Reserve the relay before committing a replacement standalone identity.
+/// Dropping the reservation leaves the socket and all keys alone.
+pub struct Rotation(mpsc::OwnedPermit<Replacement>);
+
+impl Rotation {
+    pub async fn install(self, config: Config) -> Result<(), Error> {
+        let (tx, rx) = oneshot::channel();
+        self.0.send((config, tx));
+        rx.await.map_err(|_| Error::Offline)
+    }
+}
 
 impl Sender {
+    pub fn reserve_rotation(&self) -> Result<Rotation, Error> {
+        self.1.clone().try_reserve_owned().map(Rotation).map_err(|_| Error::Offline)
+    }
+
     async fn request<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, Error> {
         let (reply, result) = oneshot::channel();
         self.0
@@ -446,7 +464,8 @@ impl Relay {
         let (commands, rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
         let (observations, _) = broadcast::channel(128);
-        let sender = Sender(commands);
+        let (replace, replacements) = mpsc::channel(1);
+        let sender = Sender(commands, replace);
         let peer_mail = Arc::new(std::sync::OnceLock::new());
         let (delivery_pending, pending) = watch::channel(false);
         let resumes = kuvo_os::power::watch_resumes();
@@ -476,7 +495,7 @@ impl Relay {
                 work_queue_parts: WorkQueueParts::default(),
                 quiet: Fences::default(),
             }
-            .run(resumes, pending),
+            .run(resumes, pending, replacements),
         );
         Self {
             sender,
@@ -599,7 +618,35 @@ struct Owner {
 }
 
 impl Owner {
-    async fn run(mut self, mut resumes: watch::Receiver<u64>, mut pending: watch::Receiver<bool>) {
+    async fn run(
+        mut self,
+        mut resumes: watch::Receiver<u64>,
+        mut pending: watch::Receiver<bool>,
+        mut replacements: mpsc::Receiver<Replacement>,
+    ) {
+        loop {
+            // Drop the old socket (even during connect or backoff) before
+            // acknowledging. Keep subscribers, never old peer/session state.
+            let (config, installed) = tokio::select! {
+                biased;
+                Some(next) = replacements.recv() => next,
+                () = self.connect_loop(&mut resumes, &mut pending) => return,
+            };
+            self.config = config;
+            self.mail_keys = MailKeys::new(&self.config);
+            self.work_queue_parts = WorkQueueParts::default();
+            self.quiet = Fences::default();
+            self.pending_events.clear();
+            let ended: Vec<_> = self.sessions.reset().collect();
+            let _ = installed.send(());
+            for event in ended {
+                if self.emit_wait(Event::Session(event)).await.is_err() { return; }
+            }
+            if self.emit_wait(Event::Disconnected(Error::Offline)).await.is_err() { return; }
+        }
+    }
+
+    async fn connect_loop(&mut self, resumes: &mut watch::Receiver<u64>, pending: &mut watch::Receiver<bool>) {
         let mut attempts = 0;
         loop {
             let url = self.config.url.clone();
@@ -667,7 +714,7 @@ impl Owner {
                 biased;
                 Ok(()) = resumes.changed() => attempts = 0,
                 // A new delivery while disconnected needn't wait out the idle backoff.
-                () = delivery_waiting(&mut pending), if !has_delivery => {},
+                () = delivery_waiting(pending), if !has_delivery => {},
                 waited = self.while_offline(timer_fires::sleep(Timer::RelayReconnect, wait)) => {
                     if waited.is_none() { return; }
                 }

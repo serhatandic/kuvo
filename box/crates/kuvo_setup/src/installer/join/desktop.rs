@@ -22,19 +22,15 @@ pub(crate) enum Action {
     Reset,
 }
 
+pub(crate) fn unmovable() -> Error {
+    refused(
+        "This computer has setup data that can’t move with a code. Its setup will stay as it is.",
+    )
+}
+
 fn eligible(link: &Link) -> Result<(), Error> {
     check_change(link)?;
     check_standalone(link)?;
-    // The live relay and custody client still own this identity. Replacing
-    // only the link would leave them using the retired keys. On a Mac the
-    // helper also owns the Keychain identity. Refuse before claiming a code.
-    if let Some(key) = link.extra.get("departedKey")
-        && key == &link.setup()?.position.primary
-    {
-        return Err(refused(
-            "This computer was removed from a setup. It needs a new identity before it can join again. Kuvo can’t make one in the app.",
-        ));
-    }
     let roster = link.member_list()?;
     if roster.devices().next().is_some()
         || !roster.left.is_empty()
@@ -63,9 +59,7 @@ fn eligible(link: &Link) -> Result<(), Error> {
             ),
         })
     {
-        return Err(refused(
-            "This computer has setup data that can’t move with a code. Its setup will stay as it is.",
-        ));
+        return Err(unmovable());
     }
     if link
         .installer_invites
@@ -77,6 +71,66 @@ fn eligible(link: &Link) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+// A released computer can retry after a denial or restart. Keep the
+// original work origin across rotation so session links and the former
+// primary bot still name the setup and computer that owned them.
+pub(crate) fn returning(link: &Link) -> bool {
+    let Some(previous) = link.extra.get("departedKey").and_then(Value::as_str) else {
+        return false;
+    };
+    !link.extra.contains_key("codeIdentity")
+        && link
+            .extra
+            .get("keyNow")
+            .and_then(Value::as_str)
+            .is_some_and(|key| key != previous)
+        && link
+            .extra
+            .get("joinWork")
+            .is_some_and(|work| work["previous"] == previous)
+}
+
+fn current_work(files: &Files, link: &Link) -> Result<carried::Work, Error> {
+    let mut work = carried::Work::read(files, link)?.ok_or(Error::Conflict)?;
+    if returning(link) {
+        let kept =
+            serde_json::from_value(link.extra["joinWork"].clone()).map_err(|_| Error::Conflict)?;
+        work.keep_origin(kept);
+    }
+    Ok(work)
+}
+
+pub(crate) async fn renewed(
+    files: &Files,
+    before: &Link,
+    kind: ComputerKind,
+    origin: &Position,
+) -> Result<(Link, Identity), Error> {
+    eligible(before)?;
+    let old = Identity::read(before)?;
+    if &before.setup()?.position != origin
+        || before.extra.get("departedKey") != Some(&json!(old.public))
+        || local_claim(before)?.is_some()
+        || before.extra.contains_key("joinWork")
+    {
+        return Err(Error::Conflict);
+    }
+    let mut next = before.clone();
+    next.extra
+        .insert("joinWork".into(), json!(current_work(files, before)?));
+    match kind {
+        ComputerKind::Machine => fresh_keys(&mut next, None)?,
+        ComputerKind::Mac => crate::mac_host::stage(files, &mut next, &old.public).await?,
+    }
+    let own = Identity::read(&next)?;
+    if own.public == old.public || own.sign == old.sign || own.secret == old.secret {
+        return Err(Error::Conflict);
+    }
+    renew_standalone(files, &mut next, kind, None)?;
+    eligible(&next)?;
+    Ok((next, own))
 }
 
 fn blocked(error: Error) -> Value {
@@ -116,7 +170,8 @@ impl Desktop {
         if let Err(error) = eligible(link) {
             return Ok(blocked(error));
         }
-        if local_claim(link)?.is_some() || link.extra.contains_key("joinWork") {
+        if local_claim(link)?.is_some() || (link.extra.contains_key("joinWork") && !returning(link))
+        {
             return Ok(blocked(refused(IN_USE)));
         }
         let identity = Identity::read(link)?;
@@ -128,10 +183,29 @@ impl Desktop {
             return Ok(json!({"state":"invalid","name":name}));
         };
         let scope = link.setup()?.position.clone();
+        let rejoining =
+            returning(link) || link.extra.get("departedKey") == Some(&json!(identity.public));
         let (tx, rx) = watch::channel(json!({"state":"requesting"}));
         self.current = Some(rx);
         let setup = setup.clone();
         tokio::spawn(async move {
+            let (scope, identity) = if rejoining {
+                let (reply, ready) = oneshot::channel();
+                if let Err(error) = setup
+                    .request_command(Command::RenewDesktop(scope, reply))
+                    .await
+                {
+                    tx.send_replace(blocked(error));
+                    return;
+                }
+                let Ok(current) = ready.await else {
+                    tx.send_replace(blocked(Error::Conflict));
+                    return;
+                };
+                current
+            } else {
+                (scope, identity)
+            };
             let result = tokio::select! {
                 _ = tx.closed() => return,
                 result = short::request(code,&name,identity.key,Some(&tx)) => result,
@@ -191,10 +265,10 @@ impl Change {
         }
         let claim = match self.step {
             Step::Reserve(reply) => {
-                if held.is_some() || link.extra.contains_key("joinWork") {
+                if held.is_some() || (link.extra.contains_key("joinWork") && !returning(link)) {
                     return Err(Error::Conflict);
                 }
-                let work = carried::Work::read(files, link)?.ok_or(Error::Conflict)?;
+                let work = current_work(files, link)?;
                 link.extra.insert("joinWork".into(), json!(work));
                 let claim = new_claim(code, &id, &own, true)?;
                 let commitment = hash(&claim.recovery.as_ref().ok_or(Error::Conflict)?.secret);
@@ -221,7 +295,9 @@ impl Change {
                         .push(json!(receipt));
                 }
                 link.extra.shift_remove("installerClaim");
-                link.extra.shift_remove("joinWork");
+                if !returning(link) {
+                    link.extra.shift_remove("joinWork");
+                }
                 return Ok(());
             }
             Step::Adopt(accepted) => {
@@ -230,7 +306,7 @@ impl Change {
                     .filter(|c| c.invite == id && !c.adopted)
                     .ok_or(Error::Conflict)?;
                 // Work may have changed while the main was deciding membership.
-                let work = carried::Work::read(files, link)?.ok_or(Error::Conflict)?;
+                let work = current_work(files, link)?;
                 if link.extra.get("joinWork") != Some(&json!(work)) || !accepted.activation {
                     return Err(Error::Conflict);
                 }
@@ -244,8 +320,9 @@ impl Change {
                     .ok_or(Error::Conflict)?;
                 if position.id != code.setup
                     || position.primary != code.primary
-                    || work.previous != own.public
-                    || work.setup != self.origin.id
+                    || !link.extra.get("joinWork").is_some_and(|saved| {
+                        saved["previous"] == work.previous && saved["setup"] == work.setup
+                    })
                 {
                     return Err(Error::Conflict);
                 }

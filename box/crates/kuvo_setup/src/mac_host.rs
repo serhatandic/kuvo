@@ -93,6 +93,19 @@ fn migrate_saved_relay(files: &Files) -> Result<(), Error> {
     Ok(())
 }
 
+/// The helper keeps both sets of keys until the link atomically selects
+/// the new public key. Older helpers require an `attempt` for
+/// immediate replacement, so they reject this form without writing.
+pub(crate) async fn stage(files: &Files, link: &mut Link, previous: &str) -> Result<(), Error> {
+    let host = Session::connect(files).await?.ok_or(Error::Conflict)?;
+    let attempt = kuvo_wire::keys::encode(&random::<32>()?);
+    let keys: Keys = host.ask("/link/rotate", json!({"stage":attempt,"previous":previous})).await?;
+    link.key = Some(keys.key);
+    link.sign = Some(keys.sign);
+    link.secret = Some(keys.secret);
+    Ok(())
+}
+
 pub(crate) async fn read(
     files: &Files,
     name: &str,

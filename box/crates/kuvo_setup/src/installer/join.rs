@@ -433,71 +433,12 @@ async fn join_at(
             if reuse {
                 link.extra.insert("codeIdentity".into(), json!(id));
             } else {
-                let previous_shared = link.shared.clone();
-                let standalone = link.setup.take();
-                link.key = Some(encode(&match joining_key {
-                    Some(JoiningKey::Rental(key) | JoiningKey::Approved(key)) => key,
-                    None => random::<32>()?,
-                }));
-                link.sign = Some(encode(&random::<32>()?));
-                link.secret = Some(encode(&random::<32>()?));
-                // The old bootstrap certificate belongs to the old signer.
-                link.leadership.clear();
-                link.shared_setup = None;
-                link.shared.clear();
-                link.shared_outcomes.clear();
-                if let Some(receipt) = claim.as_ref().and_then(LocalClaim::cancellation) {
-                    link.extra
-                        .entry("installerCancellations")
-                        .or_insert_with(|| json!([]))
-                        .as_array_mut()
-                        .ok_or(Error::Invalid("installer cancellation receipts"))?
-                        .push(json!(receipt));
-                }
-                for field in [
-                    "own",
-                    "docs",
-                    "setupReplica",
-                    "marketplaceKept",
-                    "installerClaim",
-                    "phones",
-                    "appPairing",
-                    "pairing",
-                ] {
-                    link.extra.shift_remove(field);
-                }
-                claim = None;
+                fresh_keys(&mut link, match joining_key {
+                    Some(JoiningKey::Rental(key) | JoiningKey::Approved(key)) => Some(key),
+                    None => None,
+                })?;
+                renew_standalone(&files, &mut link, KIND, claim.take())?;
                 link.extra.insert("codeIdentity".into(), json!(id));
-                if let Some(standalone) = standalone {
-                    let released = link.extra.get("releasedSetup").and_then(Value::as_str)
-                        == Some(&standalone.position.id);
-                    let own = Identity::read(&link)?;
-                    bootstrap(&files, &mut link, &own, KIND)?;
-                    // A released computer may have made new additions while alone. Its
-                    // candidate setup must retain these even if enrollment is interrupted.
-                    for (kind, entry) in previous_shared.known {
-                        if matches!(
-                            kind,
-                            SharedKind::QueueLabels
-                                | SharedKind::SetupPersonalities
-                                | SharedKind::MarketplaceInstallations
-                                | SharedKind::SetupTimeZone
-                                | SharedKind::SetupStarredModels
-                                | SharedKind::SetupUsageDisplay
-                                | SharedKind::SetupUsageNotices
-                                | SharedKind::SetupAnalytics
-                                | SharedKind::SetupInstructions
-                                | SharedKind::SetupQueueUse
-                                | SharedKind::SetupSubagents
-                        ) {
-                            link.put(&own, kind, entry.value, None, None)?;
-                        }
-                    }
-                    if released {
-                        let setup = link.setup()?.position.id.clone();
-                        link.extra.insert("releasedSetup".into(), json!(setup));
-                    }
-                }
             }
         }
         link.extra.entry("phones").or_insert_with(|| json!([]));
@@ -936,6 +877,84 @@ pub(super) fn adopt_membership(
 
 fn refused(message: &str) -> Error {
     Error::Installer(message.into())
+}
+
+fn fresh_keys(link: &mut Link, approved: Option<[u8; 32]>) -> Result<(), Error> {
+    link.key = Some(encode(&match approved {
+        Some(key) => key,
+        None => random::<32>()?,
+    }));
+    link.sign = Some(encode(&random::<32>()?));
+    link.secret = Some(encode(&random::<32>()?));
+    Ok(())
+}
+
+// Build the replacement in the caller's private copy. Its checkpoint must
+// be durable before the link can select the new signer and relay address.
+fn renew_standalone(
+    files: &Files,
+    link: &mut Link,
+    kind: ComputerKind,
+    claim: Option<LocalClaim>,
+) -> Result<(), Error> {
+    let previous_shared = link.shared.clone();
+    let standalone = link.setup.take();
+    // The old bootstrap certificate belongs to the old signer.
+    link.leadership.clear();
+    link.shared_setup = None;
+    link.shared.clear();
+    link.shared_outcomes.clear();
+    if let Some(receipt) = claim.as_ref().and_then(LocalClaim::cancellation) {
+        link.extra
+            .entry("installerCancellations")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or(Error::Invalid("installer cancellation receipts"))?
+            .push(json!(receipt));
+    }
+    for field in [
+        "own",
+        "docs",
+        "setupReplica",
+        "marketplaceKept",
+        "installerClaim",
+        "phones",
+        "appPairing",
+        "pairing",
+    ] {
+        link.extra.shift_remove(field);
+    }
+    if let Some(standalone) = standalone {
+        let released = link.extra.get("releasedSetup").and_then(Value::as_str)
+            == Some(&standalone.position.id);
+        let own = Identity::read(link)?;
+        bootstrap(files, link, &own, kind)?;
+        // A released computer may have made new additions while alone. Its
+        // candidate setup must retain these even if enrollment is interrupted.
+        for (kind, entry) in previous_shared.known {
+            if matches!(
+                kind,
+                SharedKind::QueueLabels
+                    | SharedKind::SetupPersonalities
+                    | SharedKind::MarketplaceInstallations
+                    | SharedKind::SetupTimeZone
+                    | SharedKind::SetupStarredModels
+                    | SharedKind::SetupUsageDisplay
+                    | SharedKind::SetupUsageNotices
+                    | SharedKind::SetupAnalytics
+                    | SharedKind::SetupInstructions
+                    | SharedKind::SetupQueueUse
+                    | SharedKind::SetupSubagents
+            ) {
+                link.put(&own, kind, entry.value, None, None)?;
+            }
+        }
+        if released {
+            let setup = link.setup()?.position.id.clone();
+            link.extra.insert("releasedSetup".into(), json!(setup));
+        }
+    }
+    Ok(())
 }
 
 fn check_change(link: &Link) -> Result<(), Error> {

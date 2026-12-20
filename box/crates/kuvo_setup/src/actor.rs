@@ -627,6 +627,7 @@ pub(crate) enum Command {
     Panic,
     MaySwitchFleet,
     JoinDesktop(installer::desktop::Action),
+    RenewDesktop(Position, oneshot::Sender<(Position, Identity)>),
     JoinChange(Box<installer::desktop::Change>),
     Welcome(bool),
     /// A peer's roster entry or the setup values it reads changed.
@@ -734,10 +735,17 @@ pub struct PreparedSetup {
     files: Files,
     link: Link,
     identity: Option<Identity>,
+    custody: Option<Arc<crate::custody::Current>>,
     kind: ComputerKind,
     name: String,
     lease: lease::Client,
     welcomed: bool,
+}
+
+struct Rotation {
+    own: Identity,
+    relay: relay::Rotation,
+    config: relay::Config,
 }
 
 struct Owner {
@@ -746,6 +754,7 @@ struct Owner {
     files: Files,
     link: Link,
     identity: Option<Identity>,
+    custody: Option<Arc<crate::custody::Current>>,
     kind: ComputerKind,
     name: String,
     lease: lease::Client,
@@ -829,7 +838,16 @@ impl Owner {
         writable(&self.link, self.own()?, &self.lease)
     }
 
-    async fn commit(&mut self, mut next: Link) -> Result<(), Error> {
+    async fn commit(&mut self, next: Link) -> Result<(), Error> {
+        self.commit_link(next, None).await
+    }
+
+    async fn commit_link(
+        &mut self,
+        mut next: Link,
+        rotation: Option<Box<Rotation>>,
+    ) -> Result<(), Error> {
+        let identity = rotation.as_ref().map(|next| &next.own).or(self.identity.as_ref());
         next.format_version = 1;
         let membership_changed = self
             .link
@@ -843,11 +861,11 @@ impl Owner {
         let position_changed = self.link.setup().ok().map(|setup| &setup.position)
             != next.setup().ok().map(|setup| &setup.position);
         if (membership_changed || position_changed)
-            && let (Ok(roster), Some(own)) = (next.member_list(), &self.identity)
+            && let (Ok(roster), Some(own)) = (next.member_list(), identity)
         {
             project_membership(&mut next, &roster, own)?;
         }
-        if let Some(own) = &self.identity {
+        if let Some(own) = identity {
             remember_link_key(&mut next, own, self.kind);
         }
         let names_changed = self
@@ -933,6 +951,22 @@ impl Owner {
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
         self.link = written;
+        // The atomic link write selected the complete identity. Finish
+        // publishing it even if the relay task itself has stopped. In
+        // that case the caller must not claim a code.
+        let installed = if let Some(rotation) = rotation {
+            let Rotation { own, relay, config } = *rotation;
+            self.identity = Some(own);
+            self.changed_setup();
+            relay.install(config).await.map_err(|_| Error::SetupUnavailable)
+        } else {
+            Ok(())
+        };
+        if position_changed
+            && let (Some(client), Some(own), Ok(setup)) = (&self.custody, &self.identity, self.link.setup())
+        {
+            client.select(&setup.position.id, own);
+        }
         self.subagents_dirty = subagents_dirty;
         if position_changed || relay_membership_changed || subagents_dirty {
             self.next = Some(Instant::now());
@@ -971,6 +1005,56 @@ impl Owner {
         self.refresh();
         if let Err(error) = self.write_card() {
             eprintln!("setup card: {error}");
+        }
+        installed
+    }
+
+    fn changed_setup(&mut self) {
+        self.lease.forget_setup();
+        *self.handle.lease_holder.lock().unwrap() = None;
+        *self.handle.main_lapsed_elsewhere.lock().unwrap() = None;
+        self.exports.clear();
+        self.parts = Parts::default();
+        self.manifests.clear();
+        self.pending_tips.clear();
+        self.inventories.clear();
+        self.member_documents.clear();
+        self.primary_report_base = None;
+    }
+
+    async fn renew_desktop(&mut self, origin: &Position) -> Result<(), Error> {
+        if installer::desktop::returning(&self.link) {
+            if &self.link.setup()?.position != origin {
+                return Err(Error::Conflict);
+            }
+        } else {
+            let network = self.network.as_ref().ok_or(Error::SetupUnavailable)?;
+            let rotation = network.sender.reserve_rotation().map_err(|_| Error::SetupUnavailable)?;
+            let (next, own) = installer::desktop::renewed(&self.files, &self.link, self.kind, origin).await?;
+            let url = next.relay.as_deref().ok_or(Error::Conflict)?;
+            let config = relay_config(&next, &own, url, self.kind)?;
+            let renewal = Rotation { own, relay: rotation, config };
+            // Held bot changes are sealed with the old relay secret.
+            // Keep them readable until they can move with the setup.
+            let _held = kuvo_store::locks::StaleLock::take(
+                &self.files.path("run/.bots-held.lock"), Duration::from_secs(10),
+            ).ok_or(Error::Conflict)?;
+            if self.files.names("run/bots-held")?.iter().any(|name| name.starts_with("bot_") && name.ends_with(".json")) {
+                return Err(installer::desktop::unmovable());
+            }
+            self.commit_link(next, Some(Box::new(renewal))).await?;
+        }
+        let path = self.files.path(LINK);
+        kuvo_store::files::seal_state(&path).map_err(|source| Error::File { action: "save", path, source })?;
+        if self.kind == ComputerKind::Mac {
+            // Compact the selected Keychain entry. A restart repeats
+            // this read if the helper went away after our commit.
+            let mut selected = self.link.clone();
+            mac_host::read(&self.files, &self.name, self.link.relay.clone()).await?
+                .ok_or(Error::Conflict)?.apply(&mut selected);
+            if selected.key != self.link.key || selected.sign != self.link.sign || selected.secret != self.link.secret {
+                return Err(Error::Conflict);
+            }
         }
         Ok(())
     }
@@ -1042,22 +1126,18 @@ impl Owner {
             Command::JoinDesktop(action) => {
                 self.joining.act(action, &self.handle, &self.link, &self.name).map(Response::ok)
             }
+            Command::RenewDesktop(origin, reply) => {
+                self.renew_desktop(&origin).await?;
+                let _ = reply.send((self.link.setup()?.position.clone(), Identity::read(&self.link)?));
+                Ok(Response::ok(json!({})))
+            }
             Command::JoinChange(change) => {
                 let mut next = self.link.clone();
                 change.apply(&self.files, &mut next, self.kind)?;
                 let moving = self.link.setup()?.position.id != next.setup()?.position.id;
                 self.commit(next).await?;
                 if moving {
-                    self.lease.forget_setup();
-                    *self.handle.lease_holder.lock().unwrap() = None;
-                    *self.handle.main_lapsed_elsewhere.lock().unwrap() = None;
-                    self.exports.clear();
-                    self.parts = Parts::default();
-                    self.manifests.clear();
-                    self.pending_tips.clear();
-                    self.inventories.clear();
-                    self.member_documents.clear();
-                    self.primary_report_base = None;
+                    self.changed_setup();
                     self.refresh();
                 }
                 Ok(Response::ok(json!({})))

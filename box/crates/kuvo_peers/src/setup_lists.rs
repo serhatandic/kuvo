@@ -979,7 +979,12 @@ impl Resident {
                 }
                 () = paired.reap() => continue,
                 event = relay_event(&mut relay) => match event {
-                    Some(relay::Event::Connected(_)) => {
+                    Some(relay::Event::Connected(address)) => {
+                        if let Some(endpoint) = &mut self.view.endpoint
+                            && endpoint.address != address
+                        {
+                            Arc::make_mut(endpoint).address = address;
+                        }
                         self.view.relay_connected = true;
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::All);

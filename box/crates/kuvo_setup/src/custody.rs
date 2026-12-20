@@ -14,6 +14,46 @@ use std::sync::Arc;
 
 const DOMAIN: &[u8] = b"kuvo-link custody v1\0";
 const LIMIT: usize = 24 * 1024;
+/// Handles outlive the standalone setup. Each request uses one complete
+/// snapshot for both sealing and signing, including after a re-enrollment.
+pub(crate) struct Current(tokio::sync::watch::Sender<Arc<Client>>);
+
+impl Current {
+    pub fn select(&self, setup: &str, identity: &crate::model::Identity) {
+        let current = self.0.borrow().clone();
+        self.0.send_replace(Arc::new(Client {
+            setup: setup.to_owned(),
+            computer: identity.public.clone(),
+            key: identity.key,
+            seed: identity.seed,
+            endpoint: current.endpoint.clone(),
+            http: current.http.clone(),
+        }));
+    }
+}
+
+impl ownership::Custody for Current {
+    fn wake(&self, peer: ComputerKey) -> ownership::CustodyFuture<'_, bool> {
+        let client = self.0.borrow().clone();
+        Box::pin(async move { client.wake(peer).await })
+    }
+
+    fn hold<'a>(&'a self, peer: ComputerKey, request: &'a Request) -> ownership::CustodyFuture<'a, CustodyStatus> {
+        let client = self.0.borrow().clone();
+        Box::pin(async move { client.hold(peer, request).await })
+    }
+
+    fn take(&self) -> ownership::CustodyFuture<'_, Option<(ComputerKey, Request)>> {
+        let client = self.0.borrow().clone();
+        Box::pin(async move { client.take().await })
+    }
+
+    fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> ownership::CustodyFuture<'a, ()> {
+        let client = self.0.borrow().clone();
+        Box::pin(async move { client.ack(peer, operation).await })
+    }
+}
+
 struct Client {
     setup: String,
     computer: String,
@@ -27,7 +67,7 @@ pub(crate) fn client(
     setup: String,
     relay: &str,
     identity: &crate::model::Identity,
-) -> Option<Arc<dyn ownership::Custody>> {
+) -> Option<Arc<Current>> {
     let url = reqwest::Url::parse(relay).ok()?;
     let mut endpoint = match url.scheme() {
         "ws" => reqwest::Url::parse(&format!("http{}", &url.as_str()[2..])),
@@ -39,14 +79,15 @@ pub(crate) fn client(
     endpoint.set_query(None);
     endpoint.set_fragment(None);
     let http = http()?;
-    Some(Arc::new(Client {
+    let client = Arc::new(Client {
         setup,
         computer: identity.public.clone(),
         key: identity.key,
         seed: identity.seed,
         endpoint,
         http,
-    }))
+    });
+    Some(Arc::new(Current(tokio::sync::watch::Sender::new(client))))
 }
 
 /// (The relay sits behind a proxy that may turn away requests naming no client.)

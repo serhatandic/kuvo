@@ -191,20 +191,93 @@ test("a desktop joins through approval without replacing another setup", { timeo
   const next = await issue();
   const count = requests;
   const again = await join("status");
-  assert.equal(again.state, "blocked", JSON.stringify(again));
-  assert.match(again.message, /removed/);
-  assert.equal((await join("request", next.code)).state, "blocked");
-  assert.equal(requests, count, "The new code must still be available");
+  assert.equal(again.state, "ready", JSON.stringify(again));
+  const retired = readJSON(link);
+  assert.equal((await join("request", "K7QF-2MXD-AB2H")).state, "invalid");
+  assert.equal((await setup(app)).you.key, key);
+
+  // An unsent bot change still needs the old secret to verify its seal.
+  const held = path.join(homes.Workshop, "run", "bots-held", "bot_far1.json");
+  write(held, "unreadable");
+  try {
+    await join("request", next.code);
+    await waitFor("blocked");
+    assert.equal((await setup(app)).you.key, key);
+    assert.equal(requests, count);
+  } finally {
+    fs.unlinkSync(held);
+  }
+
+  // Fail the new signer's checkpoint write after generating the replacement keys.
+  const checkpoints = path.join(homes.Workshop, "run", "setup-checkpoints");
+  fs.renameSync(checkpoints, checkpoints + ".saved");
+  try {
+    write(checkpoints, "unavailable");
+    await join("request", next.code);
+    await waitFor("blocked");
+    assert.equal((await setup(app)).you.key, key);
+    const unchanged = readJSON(link);
+    for (const field of ["key", "sign", "secret", "setup", "keyNow"]) {
+      assert.deepEqual(unchanged[field], retired[field], field);
+    }
+    assert.equal(requests, count, "The new code must still be available");
+  } finally {
+    fs.unlinkSync(checkpoints);
+    fs.renameSync(checkpoints + ".saved", checkpoints);
+  }
+  const { box, resident } = residents.Workshop;
+  await resident.stop();
+  const recovered = box.start();
+  app = box.connect(await recovered.ready());
+  assert.equal((await setup(app)).you.key, key);
+  await join("request", next.code);
+  const comparing = await waitFor("waiting");
+  const renewed = readJSON(link);
+  for (const field of ["key", "sign", "secret", "keyNow"]) {
+    assert.notEqual(renewed[field], retired[field], field);
+  }
+  assert.equal((await setup(main)).computers.length, 1);
+  const rejoin = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: next.ticket, action, request});
+  const applicant = await rejoin("poll");
+  assert.equal(applicant.number, comparing.number);
+  await rejoin("deny", applicant.request);
+  await waitFor("denied");
+  assert.equal((await setup(main)).computers.length, 1);
+  const returning = await issue();
+  await join("request", returning.code);
+  await waitFor("waiting");
+  const allow = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: returning.ticket, action, request});
+  const approval = await allow("poll");
+  const approved = await allow("approve", approval.request);
+  assert.equal(approved.key, renewed.keyNow);
+  assert.equal((await waitFor("joined")).primary, "Studio");
+  assert.equal((await setup(app)).setup, original.setup);
+  assert.equal((await setup(app)).you.key, renewed.keyNow);
+  // The main uses this origin to restore Work Queue links to local sessions.
+  const members = readJSON(path.join(homes.Studio, "run", "link.json")).shared.membershipAndAccess.value;
+  const returned = members.boxes.find(peer => peer.key === renewed.keyNow);
+  assert.equal(returned.joinedWork.previous, key);
+  assert.equal(returned.joinedWork.setup, retired.setup.id);
+  assert.equal(fs.readFileSync(kept, "utf8"), "already here");
+  // The resident, not just the temporary enrollment connection, must
+  // receive authenticated mail on the new address without a restart.
+  const secondRemoval = await main("POST", `kuvo/computers/${renewed.keyNow}/unlink`,
+    { operation: Buffer.alloc(16, 44).toString("base64url") }, { "x-kuvo-from": "app" });
+  assert.equal(secondRemoval.status, 200, secondRemoval.text);
+  await until(() => {
+    const state = readJSON(link);
+    return state.departedKey === renewed.keyNow && state.setup?.role === "primary" && !state.localUnlink;
+  }, "Workshop did not receive mail on its new identity", 30000);
+  await recovered.stop();
 
   // A restored standalone copy predating removal cannot know its key was
   // retired. The main rejects that key after the local reservation.
-  const { box, resident } = residents.Workshop;
-  await resident.stop();
+  const restored = await issue();
   write(link, JSON.stringify(standalone));
   app = box.connect(await box.start().ready());
-  await join("request", next.code);
+  await join("request", restored.code);
   await waitFor("waiting");
-  const pair = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: next.ticket, action, request});
+  const pair = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: restored.ticket, action, request});
   const pending = await pair("poll");
   await pair("approve", pending.request);
   const rejection = await waitFor("blocked");
