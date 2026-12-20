@@ -205,6 +205,14 @@ impl SignIn {
         }
     }
 
+    /// Welcome can draw the wait entirely in its row when there's no code or return field.
+    pub(crate) fn browser_only(&self) -> bool {
+        matches!(&self.step, Step::Waiting { attempt, status }
+            if !self.pasting && self.browser_return.is_none()
+            && attempt.user_code.is_none() && status.as_ref().is_none_or(|status| status.user_code.is_none())
+            && is_page(&attempt.url))
+    }
+
     pub fn step(&self) -> &Step {
         &self.step
     }
@@ -274,11 +282,17 @@ impl SignIn {
         self.run(
             move |client| client.sign_in_methods(side, &account),
             |this, ways, cx| match ways {
+                Ok(_) if this.closed.load(Ordering::SeqCst) => {}
                 Ok(ways) => {
                     this.ways = ways;
                     this.step = Step::Choose;
                     let primary: Vec<Method> = this.ways.primary().cloned().collect();
-                    if let ([only], 0) = (primary.as_slice(), this.ways.legacy().count()) {
+                    // Welcome's plan button takes the native account’s first browser
+                    // method (the plan), ahead of console and API key alternatives.
+                    let preferred = primary.iter().find(|method| this.in_place && this.side == Side::Agents && method.kind == "oauth");
+                    if let Some(method) = preferred {
+                        this.pick(method.clone(), cx);
+                    } else if let ([only], 0) = (primary.as_slice(), this.ways.legacy().count()) {
                         this.pick(only.clone(), cx);
                     }
                 }
@@ -434,7 +448,11 @@ impl SignIn {
                 self.misses += 1;
                 if self.misses >= MISSES {
                     let who = if self.side == Side::Agents { "The coding agents" } else { "The engine" };
-                    self.step = Step::Failed(format!("{who} started over while you were signing in. Try again."));
+                    self.step = Step::Failed(if self.in_place {
+                        "Sign-in stopped responding. Try again.".into()
+                    } else {
+                        format!("{who} started over while you were signing in. Try again.")
+                    });
                     return false;
                 }
                 return true;
@@ -934,7 +952,9 @@ impl SignIn {
         let waits = !self.pasting && self.browser_return.is_some_and(BrowserReturn::finishes_by_itself);
         // It won't finish by itself: what to paste, with why under it.
         let refused = self.browser_return.is_some_and(|it| !it.finishes_by_itself()) && attempt.mode != "code";
-        let line = if waits {
+        let line = if self.in_place && waits {
+            "Finish in your browser.".to_owned()
+        } else if waits {
             "Finish signing in in your browser.".to_owned()
         } else if refused {
             "Copy the last page’s address from your browser and paste it here.".to_owned()
@@ -988,21 +1008,28 @@ impl SignIn {
                         .into_any_element(),
                 );
             }
-            // How it's going, in its box's words (an agent being downloaded first), else waiting.
-            let going = status.and_then(|status| status.message.clone()).filter(|message| !message.trim().is_empty()).unwrap_or_else(|| "Waiting for the page…".into());
-            out.push(
-                div()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::S2)
-                    .child(div().debug_selector(|| "sign-in-waiting".into()).min_w_0().child(waiting_line(&going, cx)))
-                    .when(waits, |row| {
-                        row.child(Button::new("sign-in-paste-instead", "Paste the Address Instead").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.paste_instead(cx))))
-                    })
-                    .into_any_element(),
-            );
+            // Welcome already shows progress next to the account name for a device code.
+            if !self.in_place || waits || attempt.user_code.is_none() {
+                // How it's going, in its box's words (an agent being downloaded first), else waiting.
+                let going = status.and_then(|status| status.message.clone()).filter(|message| !message.trim().is_empty()).unwrap_or_else(|| "Waiting for the page…".into());
+                out.push(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::S2)
+                        .child(div().debug_selector(|| "sign-in-waiting".into()).min_w_0().child(waiting_line(&going, cx)))
+                        .when(waits, |row| {
+                            row.child(Button::new("sign-in-paste-instead", "Paste the Address Instead").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.paste_instead(cx))))
+                        })
+                        .into_any_element(),
+                );
+            }
+        }
+        if self.in_place {
+            out.extend(Self::reopen_page(attempt).map(|button| div().flex().child(button).into_any_element()));
+            return out;
         }
         let url = attempt.url.clone();
         out.push(
@@ -1013,6 +1040,15 @@ impl SignIn {
                 .into_any_element(),
         );
         out
+    }
+
+    pub(crate) fn reopen_page(attempt: &Attempt) -> Option<Button> {
+        if !is_page(&attempt.url) {
+            return None;
+        }
+        let url = attempt.url.clone();
+        Some(Button::new("sign-in-open", "Reopen page").size(ButtonSize::Small).away()
+            .on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx)))
     }
 }
 

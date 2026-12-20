@@ -86,7 +86,6 @@ fn the_first_run_lands_in_chiefs_conversation_without_a_folder_step(cx: &mut Tes
     stand_in.with_chief(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "first-run-next");
-    click(cx, "first-run-next");
     assert!(stand_in.welcomed());
     assert!(!shown(cx, "first-run-card"));
     assert!(stand_in.seen_at("GET", "kuvo/folders/suggested").is_empty());
@@ -113,7 +112,6 @@ fn skipping_sign_in_opens_chief_without_a_project(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     stand_in.with_chief(false);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "first-run-next");
     click(cx, "first-run-next");
     assert!(stand_in.welcomed());
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));

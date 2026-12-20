@@ -21,6 +21,7 @@ pub mod settings_pages;
 pub mod sign_in_return;
 pub mod usage_limit;
 pub mod version;
+pub mod welcome;
 
 pub use check::{
     AnswerError, Lenient, Route, ShapeError, check_answer, check_shape, conform_answer, conform_shape,

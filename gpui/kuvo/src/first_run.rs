@@ -1,18 +1,5 @@
-//! The first run: what the window shows until the box says you've had it (`welcomed` in
-//! `kuvo/setup`). One step at a time in a card on the dotted backdrop: a welcome, the coding agents
-//! and plans to sign in to, what macOS must allow the program agents run under (only on a Mac
-//! whose Kuvo says one isn't allowed yet: [`crate::permissions`]). The workspace opens Chief afterwards.
-//!
-//! Every fact is the box's: the accounts, how each stands and what can be done with it, in its
-//! words (`kuvo/sign-in/accounts`: `plan` keeps the plans in the list and the keys apart, `added`
-//! leaves out an account you added beside an agent's own); the models that need no account and
-//! whether there's anything to ask about them at all (`kuvo/models/offered`'s `free`, `kuvo/setup/ready`).
-//! Signing in happens in place, under the account's row, with Settings' own
-//! sign-in ([`SignIn`]); nothing here opens Settings or leaves the flow.
-//!
-//! The welcome lists the coding agents as the box words them (`kuvo/setup/ready`'s `welcome`,
-//! #5629), one row each ([`crate::agent_rows`]): Sign In and Install there run the same sign-in
-//! and install as the agents' step, the row changing in place.
+//! Welcome shows the box's accounts in one list. Install and sign-in stay on the
+//! chosen row. Only macOS permissions, where needed, come before Chief.
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,24 +11,20 @@ use kuvo_box::BoxClient;
 use kuvo_box::accounts::{AccountEntry, Accounts, Side, State, said};
 use kuvo_box::bot_import::{Asked, Choice, Preview, Run, RunBotState, RunFrame, RunState, Standing};
 use kuvo_box::follow::{Follow, Followed};
-use kuvo_box::models::{Offered, OfferedModel};
+use kuvo_box::welcome::{self, Placement};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, AvatarFrame, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize,
+    icon::Mark,
     backdrop::backdrop,
     small::{Switch, spinner},
     theme::{radius, space},
 };
 
-use crate::agent_rows::{self, Pressed};
 use crate::areas::Reading;
 use crate::settings::sign_in::{self, SignIn};
 use crate::workspace::{BoxState, held_words};
 use crate::{ToggleAppearance, title_bar};
 
-/// How many times, and how long apart, the box is asked again whether there's anything to ask
-/// about your accounts, while it says a side can't tell yet.
-const READY_AGAIN: u32 = 5;
-const READY_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How wide its card is, where the window has the room.
 const CARD: f32 = 560.;
 
@@ -51,9 +34,7 @@ pub enum Step {
     Welcome,
     /// Bringing bots over from another app inside the Welcome card (09b–09d).
     Import,
-    /// The coding agents and plans, to sign in to.
-    Agents,
-    /// The accounts a key is entered for, behind "Use an API Key Instead…" (part of Agents).
+    /// Accounts that take a key or the computer’s credentials.
     Keys,
     /// What macOS must allow the program this Mac's agents run under, each with its own Open
     /// System Settings; only where this Mac's Kuvo says one isn't allowed yet.
@@ -64,9 +45,8 @@ impl Step {
     /// Which of the dots it's at.
     fn dot(self) -> usize {
         match self {
-            Step::Welcome | Step::Import => 0,
-            Step::Agents | Step::Keys => 1,
-            Step::Allow => 2,
+            Step::Welcome | Step::Import | Step::Keys => 0,
+            Step::Allow => 1,
         }
     }
 }
@@ -98,22 +78,7 @@ pub struct FirstRun {
     /// words while its Kuvo starts or if it couldn't.
     this_computer: Option<kuvo_box::info::ThisComputer>,
     accounts: Reading<Accounts>,
-    offered: Reading<Offered>,
-    /// Whether the box says there's nothing to ask about your accounts (`kuvo/setup/ready`).
-    ready: Reading<bool>,
-    /// The welcome's coding agents as the box words them (`kuvo/setup/ready`'s `welcome`): the
-    /// last it sent.
-    welcome: Option<kuvo_box::setup::Welcome>,
-    /// The welcome's agents to install are shown.
-    install_open: bool,
-    /// The agents just signed in to from the welcome, until the box has said how they stand now.
-    confirming: HashSet<String>,
-    /// Which ask of that is the latest (an older one's answer is dropped), and how many times
-    /// it's been asked again because the box couldn't say yet (`pending`).
-    ready_asked: u64,
-    ready_again: u32,
-    /// The box said a side can't tell yet, and it's being asked again.
-    waits_for_ready: bool,
+    more: bool,
     /// Which read of the accounts is the latest asked for: an older one's answer is dropped.
     accounts_asked: u64,
     /// How many times in a row the box said it's still reading its providers.
@@ -125,8 +90,10 @@ pub struct FirstRun {
     /// A sign-in under way in place: its account's key, and the sign-in.
     sign_in: Option<(String, Entity<SignIn>)>,
     sign_in_watch: Vec<Subscription>,
-    /// The accounts whose agent is being installed, and what last went wrong with one, by key.
-    installing: HashSet<String>,
+    /// Only one attempt at a time, keyed by account even for a shared installer.
+    installing: Option<String>,
+    install_task: Option<Task<()>>,
+    after_install: Option<String>,
     problems: HashMap<String, String>,
     /// What macOS allows this Mac's agents, as the window's own reads it (none: not asked).
     permissions: Option<Entity<crate::permissions::HeadsUp>>,
@@ -170,21 +137,16 @@ impl FirstRun {
             box_name,
             this_computer,
             accounts: Reading::NotYet,
-            offered: Reading::NotYet,
-            ready: Reading::NotYet,
-            welcome: None,
-            install_open: false,
-            confirming: HashSet::new(),
-            ready_asked: 0,
-            ready_again: 0,
-            waits_for_ready: false,
+            more: false,
             accounts_asked: 0,
             providers_tries: 0,
             starting_agents: false,
             checking: HashSet::new(),
             sign_in: None,
             sign_in_watch: Vec::new(),
-            installing: HashSet::new(),
+            installing: None,
+            install_task: None,
+            after_install: None,
             problems: HashMap::new(),
             permissions: None,
             allow_shown: false,
@@ -230,8 +192,7 @@ impl FirstRun {
         self.step
     }
 
-    /// This computer's row on the welcome: none once its Kuvo is ready (the card opens on the
-    /// agents); while it starts or if it couldn't, in its box's words where it said them.
+    /// This computer's row appears only while starting or if it couldn't start.
     pub fn computer_row(&self) -> Option<ComputerRow> {
         let words = self.this_computer.as_ref();
         Some(match &self.box_state {
@@ -257,8 +218,11 @@ impl FirstRun {
             cx.notify();
         }
         // Reached (again, or let go by its update): what it couldn't say before is asked now.
-        if reached && (!matches!(self.accounts, Reading::Ready(_)) || !matches!(self.offered, Reading::Ready(_)) || !matches!(self.ready, Reading::Ready(_))) {
+        if reached {
+            self.accounts = Reading::NotYet;
             self.read(cx);
+        } else if self.box_state != BoxState::Connected && self.active_key().is_some() {
+            self.close_sign_in(cx);
         }
     }
 
@@ -424,7 +388,7 @@ impl FirstRun {
         self.import_run = None;
         self.offer_skipped = true;
         self.run(|client| client.bot_import_done(), |_, _, _| {}, cx);
-        self.show(Step::Agents, cx);
+        self.show(Step::Welcome, cx);
     }
 
     fn follow_import_run(&mut self, cx: &mut Context<Self>) {
@@ -505,16 +469,7 @@ impl FirstRun {
         )
     }
 
-    /// The accounts, and with them the models offered (a sign-in changes both).
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
-        self.ask_accounts(cx);
-        self.run(|client| client.offered_models(None, None), |this, read, _| this.offered = keeping(read, &this.offered), cx);
-        self.ready_again = 0;
-        self.read_ready(cx);
-    }
-
-    /// The accounts alone.
-    fn ask_accounts(&mut self, cx: &mut Context<Self>) {
         self.accounts_asked += 1;
         let asked = self.accounts_asked;
         self.run(
@@ -524,16 +479,24 @@ impl FirstRun {
                 if asked != this.accounts_asked {
                     return;
                 }
-                // An account just signed in to that couldn't be read again says so, rather than
-                // offering to sign in as if nothing had happened.
-                if let Err(error) = &read {
-                    for key in this.checking.clone() {
-                        this.problems.insert(key, format!("Its account couldn’t be read again. {}", said(error)));
+                this.checking.clear();
+                this.accounts = match read {
+                    Ok(accounts) => Reading::Ready(accounts),
+                    Err(error) => {
+                        this.after_install = None;
+                        Reading::Failed(said(&error))
+                    }
+                };
+                this.ask_again(cx);
+                if let Some(key) = this.after_install.take() {
+                    if let Some(entry) = this.entry(&key).cloned()
+                        && entry.state != State::SignedIn
+                        && this.offer(&entry).is_some_and(|action| action.signs_in()) {
+                        this.open_sign_in(&entry, cx);
+                    } else if matches!(&this.accounts, Reading::Ready(accounts) if accounts.providers_reading() || accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting)) {
+                        this.after_install = Some(key);
                     }
                 }
-                this.checking.clear();
-                this.accounts = keeping(read, &this.accounts);
-                this.ask_again(cx);
             },
             cx,
         );
@@ -554,88 +517,40 @@ impl FirstRun {
             cx.background_executor().timer(again).await;
             this.update(cx, |this, cx| {
                 if asked == this.accounts_asked {
-                    if providers_reading { this.ask_accounts(cx) } else { this.read_accounts(cx) }
+                    this.read_accounts(cx);
                 }
             })
             .ok();
         }));
     }
 
-    /// Asks the box whether there's anything to ask about your accounts. While it says a side
-    /// can't tell yet (`pending`: starting, or still listing an agent's models), it's asked again
-    /// in a moment, a few times: the welcome waits that long before it goes on.
-    fn read_ready(&mut self, cx: &mut Context<Self>) {
-        self.ready_asked += 1;
-        let asked = self.ready_asked;
-        self.run(
-            |client| client.first_run_ready(),
-            move |this, read, cx| {
-                // (The latest asked for is the one gone by. One it couldn't say is not ready,
-                // never what it said before a change.)
-                if asked != this.ready_asked {
-                    return;
-                }
-                let pending = read.as_ref().is_ok_and(|said| !said.ready && !said.pending.is_empty());
-                // (Whatever it answered, a row signed in from the welcome stops waiting for it.)
-                this.confirming.clear();
-                this.ready = match read {
-                    Ok(said) => {
-                        // (Where the agents couldn't be read just now, the rows shown stay.)
-                        if said.welcome.is_some() {
-                            this.welcome = said.welcome;
-                        }
-                        Reading::Ready(said.ready)
-                    }
-                    Err(error) => Reading::Failed(said(&error)),
-                };
-                if pending && this.live && this.ready_again < READY_AGAIN {
-                    this.ready_again += 1;
-                    this.waits_for_ready = true;
-                    let again = cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(READY_PAUSE).await;
-                        this.update(cx, |this, cx| {
-                            if asked == this.ready_asked {
-                                this.read_ready(cx);
-                            }
-                        })
-                        .ok();
-                    });
-                    this.tasks.push(again);
-                } else {
-                    this.waits_for_ready = false;
-                }
-            },
-            cx,
-        );
-    }
-
-    // MARK: The box's facts, as the steps list them
-
-    /// The plans the first run lists: the coding agents' accounts, then the engine's plans, each
-    /// as the box says it (`plan`), in its order; an account you added beside an agent's own is
-    /// left to Settings (`added`), so each agent has one row.
-    pub fn plans(&self) -> Vec<&AccountEntry> {
+    fn rows(&self) -> Vec<(&AccountEntry, welcome::Row<'_>)> {
         let Reading::Ready(accounts) = &self.accounts else { return Vec::new() };
-        accounts.agents.iter().chain(&accounts.engine).filter(|entry| entry.plan && !entry.added).collect()
+        let mut rows: Vec<_> = accounts.agents.iter().chain(&accounts.engine)
+            .filter(|entry| !entry.added && !entry.removed)
+            .filter_map(|entry| welcome::row(entry.side == Side::Agents, &entry.integration.id, &entry.integration.name, entry.plan).map(|row| (entry, row)))
+            .collect();
+        rows.sort_by_key(|(_, row)| row.placement);
+        rows
     }
 
-    /// The accounts a key (or the computer's credentials) is entered for, kept apart.
-    pub fn keys(&self) -> Vec<&AccountEntry> {
-        let Reading::Ready(accounts) = &self.accounts else { return Vec::new() };
-        accounts.agents.iter().chain(&accounts.engine).filter(|entry| !entry.plan && !entry.added).collect()
+    fn keys(&self) -> Vec<&AccountEntry> {
+        self.rows().into_iter().filter(|(_, row)| row.placement == Placement::Keys).map(|(entry, _)| entry).collect()
     }
 
-    /// The models that need no account, as the box offers them.
-    fn free_models(&self) -> Vec<&OfferedModel> {
-        match &self.offered {
-            Reading::Ready(offered) => offered.models.iter().filter(|model| model.free && model.is_offered()).collect(),
-            _ => Vec::new(),
+    fn active_key(&self) -> Option<&String> {
+        self.sign_in.as_ref().map(|(key, _)| key).or(self.installing.as_ref()).or(self.after_install.as_ref())
+    }
+
+    pub fn toggle_more(&mut self, cx: &mut Context<Self>) {
+        if self.more {
+            let active = self.active_key();
+            if self.rows().iter().any(|(entry, row)| matches!(row.placement, Placement::More(_)) && active == Some(&key_of(entry))) {
+                self.close_sign_in(cx);
+            }
         }
-    }
-
-    /// Whether the box says a model runs already and no plan needs attention.
-    pub fn ready(&self) -> bool {
-        matches!(self.ready, Reading::Ready(true))
+        self.more = !self.more;
+        cx.notify();
     }
 
     /// The same in a sentence: a Mac's says its title ("on This Mac"), as it always has; elsewhere
@@ -650,12 +565,12 @@ impl FirstRun {
             return false;
         }
         match self.step {
-            Step::Welcome => self.box_state == BoxState::Connected && !self.settling(),
+            Step::Welcome => self.box_state == BoxState::Connected,
             Step::Import => match &self.import_run {
                 Some(run) => run.state != RunState::Running,
                 None => !self.import_picked.is_empty() && !self.import_starting,
             },
-            Step::Agents | Step::Keys => true,
+            Step::Keys => true,
             // (Once nothing is asked about: else Not Now is the way on.)
             Step::Allow => !self.permissions.as_ref().is_some_and(|permissions| permissions.read(cx).asks()),
         }
@@ -677,29 +592,26 @@ impl FirstRun {
             return;
         }
         match self.step {
-            Step::Welcome => {
-                // (A sign-in opened from the welcome's rows is given up, as every step's is.)
-                self.close_sign_in(cx);
-                self.show(Step::Agents, cx)
-            }
             Step::Import => match &self.import_run {
                 Some(run) if run.state != RunState::Running => self.finish_import(cx),
                 Some(_) => {}
                 None => self.start_import(cx),
             },
-            Step::Agents => {
-                self.close_sign_in(cx);
-                if self.allows(cx) {
-                    self.show(Step::Allow, cx);
-                } else {
-                    cx.emit(Finished);
-                }
-            }
+            Step::Welcome => self.leave_accounts(cx),
             Step::Allow => cx.emit(Finished),
             Step::Keys => {
                 self.close_sign_in(cx);
-                self.show(Step::Agents, cx);
+                self.show(Step::Welcome, cx);
             }
+        }
+    }
+
+    fn leave_accounts(&mut self, cx: &mut Context<Self>) {
+        self.close_sign_in(cx);
+        if self.allows(cx) {
+            self.show(Step::Allow, cx);
+        } else {
+            cx.emit(Finished);
         }
     }
 
@@ -709,21 +621,17 @@ impl FirstRun {
             return;
         }
         match self.step {
-            Step::Welcome => {}
+            Step::Welcome => self.close_sign_in(cx),
             Step::Import => {
                 if self.import_run.is_none() {
                     self.skip_offer(cx);
                 }
             }
-            Step::Agents => {
+            Step::Keys => {
                 self.close_sign_in(cx);
                 self.show(Step::Welcome, cx);
             }
-            Step::Keys => {
-                self.close_sign_in(cx);
-                self.show(Step::Agents, cx);
-            }
-            Step::Allow => self.show(Step::Agents, cx),
+            Step::Allow => self.show(Step::Welcome, cx),
         }
     }
 
@@ -759,78 +667,55 @@ impl FirstRun {
     /// An account's button pressed: its agent installed, or its sign-in opened in place.
     pub fn act(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(key).cloned() else { return };
-        let Some(action) = self.offer(&entry) else { return };
+        if self.offer(&entry).is_none() { return; }
+        self.close_sign_in(cx);
         self.problems.remove(key);
-        if action.id == "install" {
-            self.install(&entry, cx);
+        let Some(row) = welcome::row(entry.side == Side::Agents, &entry.integration.id, &entry.integration.name, entry.plan) else { return };
+        let Reading::Ready(accounts) = &self.accounts else { return };
+        if let Some(program) = accounts.find(Side::Agents, row.program).filter(|program| self.offer(program).is_some_and(|action| action.id == "install")).cloned() {
+            self.install(key.to_owned(), &program, cx);
         } else {
             self.open_sign_in(&entry, cx);
         }
         cx.notify();
     }
 
-    fn install(&mut self, entry: &AccountEntry, cx: &mut Context<Self>) {
-        let key = key_of(entry);
-        if !self.installing.insert(key.clone()) {
-            return;
-        }
-        let (account, name) = (entry.integration.id.clone(), entry.integration.name.clone());
-        self.run(
-            // Installed, its accounts are read again in the same piece of work: what the box says
-            // of it then is what the next step goes by (before it, it offered only Install).
-            move |client| client.install_agent(&account).map(|installed| {
-                let read = installed.installed.then(|| client.sign_in_accounts());
-                (installed, read)
-            }),
+    fn install(&mut self, key: String, program: &AccountEntry, cx: &mut Context<Self>) {
+        self.installing = Some(key.clone());
+        let account = program.integration.id.clone();
+        let name = program.integration.name.clone();
+        let client = self.client.clone();
+        // The installer belongs to the box. Dropping this task on Skip also drops
+        // the continuation that would read the account and open the browser.
+        self.install_task = crate::live::run(self, self.live, cx,
+            move || client.install_agent(&account),
             move |this, done, cx| {
-                this.installing.remove(&key);
+                this.installing = None;
                 match done {
-                    Ok((installed, read)) if installed.installed => {
-                        // (A read asked for before the install ended is older than this one.)
-                        this.accounts_asked += 1;
-                        this.checking.clear();
-                        // (What's installed may be what was wanted: asked of the box again.)
-                        this.read_ready(cx);
-                        match read {
-                            Some(Ok(accounts)) => {
-                                this.accounts = Reading::Ready(accounts);
-                                this.ask_again(cx);
-                            }
-                            Some(Err(error)) => drop(this.problems.insert(key.clone(), format!("{name} is installed, but its account couldn’t be read again. {}", said(&error)))),
-                            None => {}
-                        }
-                        // Installed: on to signing in, where its box now offers it, no other
-                        // sign-in is under way, and its row is still on screen (a page opened in
-                        // the browser from a step that doesn't show why would only confuse).
-                        if this.sign_in.is_none()
-                            && matches!(this.step, Step::Welcome | Step::Agents | Step::Keys)
-                            && let Some(entry) = this.entry(&key).cloned()
-                            && this.offer(&entry).is_some_and(|action| action.signs_in())
-                        {
-                            // (Its row may be behind the welcome's fold still: shown, with its sign-in.)
-                            this.install_open = true;
-                            this.open_sign_in(&entry, cx);
-                        }
+                    Ok(installed) if installed.installed => {
+                        this.after_install = Some(key);
+                        this.read_accounts(cx);
                     }
-                    Ok((installed, _)) => {
-                        let reason = installed.message.unwrap_or_else(|| format!("Couldn’t install {name}."));
-                        this.problems.insert(key, reason);
+                    Ok(installed) => {
+                        this.problems.insert(key, installed.message.unwrap_or_else(|| format!("Couldn’t install {name}.")));
                     }
-                    Err(error) => { this.problems.insert(key, said(&error)); }
+                    Err(error) => {
+                        this.problems.insert(key, format!("Couldn’t install {name}. {}", said(&error)));
+                    }
                 }
-            },
-            cx,
-        );
+                cx.notify();
+            }
+        ).into_task();
     }
 
     /// Opens an account's sign-in under its row (one at a time: another under way is given up).
     fn open_sign_in(&mut self, entry: &AccountEntry, cx: &mut Context<Self>) {
-        self.close_sign_in(cx);
         let key = key_of(entry);
         let sheet = cx.new(|cx| SignIn::new(self.client.clone(), self.live, entry.side, &entry.integration.id, &entry.integration.name, cx).in_place());
         self.sign_in_watch = vec![
             // Signed in: its row says so (the accounts are read again as it closes).
             cx.observe(&sheet, |_: &mut FirstRun, sheet, cx| {
+                cx.notify();
                 if sheet.read(cx).step() == &sign_in::Step::Done {
                     sheet.update(cx, |sheet, cx| sheet.close(cx));
                 }
@@ -840,7 +725,6 @@ impl FirstRun {
                     // Signed in: its row waits for the box's word on it, offering nothing.
                     if closed.signed_in {
                         this.checking.insert(key.clone());
-                        this.confirming.insert(key.clone());
                     }
                     this.sign_in = None;
                     this.sign_in_watch.clear();
@@ -859,53 +743,26 @@ impl FirstRun {
     /// Draws an account as its agent's installer runs (shots, which run no clock).
     #[cfg(feature = "stand-in")]
     pub fn show_installing(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.installing.insert(key.to_owned());
+        self.installing = Some(key.to_owned());
         cx.notify();
     }
-
-    // MARK: The welcome's agents
 
     #[cfg(feature = "stand-in")]
     pub fn agent_problem(&self, id: &str) -> Option<&str> {
         self.problems.get(&format!("agent-{id}")).map(String::as_str)
     }
 
-    /// The welcome's coding agents, as the box last worded them.
-    pub fn welcome_agents(&self) -> Option<&kuvo_box::setup::Welcome> {
-        self.welcome.as_ref()
-    }
-
-    /// Something pressed among the welcome's agent rows: an agent's Sign In or Install (the same
-    /// sign-in and install as its account's row), Cancel on an open sign-in, or a fold.
-    pub fn press(&mut self, pressed: Pressed, cx: &mut Context<Self>) {
-        match pressed {
-            Pressed::Act(id, action) => {
-                let Some(entry) = self.agent_entry(&id).cloned() else { return };
-                let key = key_of(&entry);
-                self.problems.remove(&key);
-                if action.installs() {
-                    self.install(&entry, cx);
-                } else {
-                    self.open_sign_in(&entry, cx);
-                }
-            }
-            Pressed::Cancel(_) => self.close_sign_in(cx),
-            Pressed::InstallFold => self.install_open = !self.install_open,
-        }
-        cx.notify();
-    }
-
-    /// A coding agent's own account (not one added beside it), by its id.
-    fn agent_entry(&self, id: &str) -> Option<&AccountEntry> {
-        let Reading::Ready(accounts) = &self.accounts else { return None };
-        accounts.agents.iter().find(|entry| entry.side == Side::Agents && entry.integration.id == id && !entry.added)
-    }
-
-    /// Gives up the sign-in under way, on its engine too.
+    /// Give up both parts of a single attempt, including a pending catalog refresh.
     pub fn close_sign_in(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, sheet)) = self.sign_in.clone() {
+        self.install_task = None;
+        self.after_install = None;
+        self.installing = None;
+        if let Some((_, sheet)) = self.sign_in.take() {
+            self.sign_in_watch.clear();
+            self.wants_focus = true;
             sheet.update(cx, |sheet, cx| sheet.close(cx));
         }
+        cx.notify();
     }
 
     // MARK: What macOS allows
@@ -929,15 +786,6 @@ impl FirstRun {
     }
 }
 
-/// What a read makes of what's shown: what it read, or (failing) what was there, else why.
-fn keeping<T: Clone>(read: kuvo_box::Result<T>, before: &Reading<T>) -> Reading<T> {
-    match (read, before) {
-        (Ok(value), _) => Reading::Ready(value),
-        (Err(_), Reading::Ready(value)) => Reading::Ready(value.clone()),
-        (Err(error), _) => Reading::Failed(said(&error)),
-    }
-}
-
 impl Focusable for FirstRun {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -945,15 +793,6 @@ impl Focusable for FirstRun {
 }
 
 // MARK: Drawing
-
-/// An account's mark: the box's `service`, else its name's first letter.
-fn mark(service: Option<&str>, name: &str) -> AnyElement {
-    let size = kuvo_ui::AvatarSize::XLarge;
-    match service.and_then(kuvo_ui::icon::Mark::of_service) {
-        Some(mark) => kuvo_ui::AvatarFrame::new(size).child(mark.in_tile(size.pixels())).into_any_element(),
-        None => kuvo_ui::AvatarFrame::new(size).child(kuvo_ui::Avatar::initial(name)).into_any_element(),
-    }
-}
 
 /// A round tile with an icon, where a row has no mark of its own.
 pub(crate) fn icon_tile(icon: IconName, cx: &App) -> AnyElement {
@@ -1003,27 +842,20 @@ impl FirstRun {
     }
 
     /// Back on the left, the step's way on at the right.
-    fn foot(&self, back: bool, next: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        self.foot_as(back, next.into(), false, cx)
-    }
-
-    /// The same, the way on in the box's words (`quiet`: a quiet button, as Skip for now is).
-    fn foot_as(&self, back: bool, next: SharedString, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("first-run-next", next).size(ButtonSize::Medium).loading(self.settling()).disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.go_on(cx)));
+    fn keys_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new("first-run-next", "Done").size(ButtonSize::Medium).disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.go_on(cx)));
         div()
             .flex()
             .flex_none()
             .items_center()
             .pt(space::S1)
-            .when(back, |d| d.child(Button::new("first-run-back", "Back").icon(IconName::ArrowLeft).ghost().on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))))
+            .child(Button::new("first-run-back", "Back").icon(IconName::ArrowLeft).ghost().on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
             .child(div().flex_1())
-            .child(div().debug_selector(move || format!("first-run-next-{}", if quiet { "quiet" } else { "primary" })).child(if quiet { button.ghost().quiet() } else { button.primary().shortcut("↵") }))
+            .gap(space::S2)
+            .child(Button::new("first-run-skip", "Skip for now").ghost().quiet().size(ButtonSize::Row)
+                .on_click(cx.listener(|this, _, _, cx| this.leave_accounts(cx))))
+            .child(button.primary().shortcut("↵"))
             .into_any_element()
-    }
-
-    /// Whether the welcome still waits for the box's accounts and models before it can go on.
-    fn settling(&self) -> bool {
-        self.step == Step::Welcome && self.box_state == BoxState::Connected && !self.client.gate().is_held() && (matches!(self.accounts, Reading::NotYet) || matches!(self.offered, Reading::NotYet) || matches!(self.ready, Reading::NotYet) || self.waits_for_ready)
     }
 
     /// The scrolling middle of a card: what a step lists, however long.
@@ -1233,23 +1065,107 @@ impl FirstRun {
     // MARK: Welcome
 
     fn welcome(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // This computer's Kuvo, only while it isn't ready: starting, or why it couldn't.
         let mut body = Vec::new();
+        let mut keys = false;
+        let mut signed_in = false;
         if let Some(row) = self.computer_row() {
             body.push(list(vec![self.computer_row_drawn(row, cx)], cx));
-        }
-        // The coding agents, one row each, as the box words them (#5629), once it's ready.
-        if let Some(welcome) = self.welcome.clone() {
-            if self.box_state == BoxState::Connected {
-                body.extend(self.down(cx));
-                body.extend(self.agent_rows(&welcome, cx));
+        } else {
+            body.extend(self.down(cx));
+            match &self.accounts {
+                Reading::NotYet => body.push(waiting("first-run-accounts-reading", "Checking accounts…", cx)),
+                Reading::Failed(why) => body.push(self.failed("first-run-accounts-failed", why, cx)),
+                Reading::Ready(_) => {
+                    let rows = self.rows();
+                    keys = rows.iter().any(|(_, row)| row.placement == Placement::Keys);
+                    signed_in = rows.iter().any(|(entry, _)| entry.state == State::SignedIn);
+                    let more: Vec<_> = rows.iter().filter(|(_, row)| matches!(row.placement, Placement::More(_))).map(|(_, row)| row.name).collect();
+                    let mut shown = rows.iter().filter(|(_, row)| match row.placement {
+                        Placement::First(_) => true,
+                        Placement::More(_) => self.more,
+                        Placement::Keys => false,
+                    }).peekable();
+                    let mut list = div().flex().flex_col().flex_none().debug_selector(|| "first-run-accounts".into());
+                    let mut first = true;
+                    while let Some((entry, row)) = shown.next() {
+                        list = list.child(self.account_row(entry, row.name, cx).in_card(first, shown.peek().is_none() && more.is_empty()));
+                        first = false;
+                    }
+                    if !more.is_empty() {
+                        let chevron = if self.more { IconName::ChevronUp } else { IconName::ChevronDown };
+                        let mut fold = ListRow::new("first-run-more", if self.more { "Show less" } else { "More" })
+                            .selector("first-run-more")
+                            .start_slot(div().w(space::S5).flex().justify_center().child(Icon::new(chevron).color(cx.theme().colors.icon)))
+                            .spacing(RowSpacing::Dense)
+                            .in_card(first, true)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_more(cx)));
+                        if !self.more {
+                            let mut preview = more[..more.len().min(4)].join(", ");
+                            if more.len() > 4 {
+                                preview.push('…');
+                            }
+                            fold = fold.description(preview);
+                        }
+                        list = list.child(fold);
+                    }
+                    body.push(list.into_any_element());
+                }
             }
-            let next = welcome.next.clone();
-            body.extend(self.import_offer(cx));
-            return vec![heading(&welcome.title, welcome.line.as_deref(), cx), self.body(body), self.foot_as(false, next.label.into(), next.quiet, cx)];
         }
         body.extend(self.import_offer(cx));
-        vec![heading("Welcome to Kuvo", None, cx), self.body(body), self.foot(false, "Get Started", cx)]
+        let footer = div().flex().flex_none().items_center().gap(space::S2).ml(-space::S2)
+            .when(keys, |d| d.child(Button::new("first-run-keys", "Use an API key").icon(IconName::Key).ghost().size(ButtonSize::Row)
+                .on_click(cx.listener(|this, _, _, cx| this.show_keys(cx)))))
+            .child(div().flex_1())
+            .child(Button::new("first-run-next", "Skip for now").ghost().quiet().size(ButtonSize::Row).disabled(!self.can_go_on(cx))
+                .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
+            .when(signed_in && self.active_key().is_none(), |d| d.child(Button::new("first-run-continue", "Continue").primary().shortcut("↵")
+                .on_click(cx.listener(|this, _, _, cx| this.go_on(cx)))));
+        vec![heading("Welcome to Kuvo", Some("Sign in with an account you already use."), cx), self.body(body), footer.into_any_element()]
+    }
+
+    fn account_row(&self, entry: &AccountEntry, name: &str, cx: &mut Context<Self>) -> ListRow {
+        let c = cx.theme().colors.clone();
+        let key = key_of(entry);
+        let mark = match entry.integration.id.as_str() {
+            "codex-cli" => Mark::opencode_provider("openai"),
+            id if entry.side == Side::Engine && id != "github-copilot" => Mark::opencode_provider(id),
+            id => entry.service.as_deref().and_then(Mark::of_service).unwrap_or_else(|| Mark::opencode_provider(id)),
+        };
+        let selector = format!("first-run-{key}");
+        let mut row = ListRow::new(SharedString::from(selector.clone()), name.to_owned())
+            .selector(selector)
+            .start_slot(AvatarFrame::new(space::S5).child(mark.size(space::S5)))
+            .spacing(RowSpacing::Dense);
+        if let Some((_, sheet)) = self.sign_in.as_ref().filter(|(open, _)| *open == key) {
+            let sign_in = sheet.read(cx);
+            let cancel = Button::new(format!("first-run-{key}-cancel"), "Cancel").size(ButtonSize::Small).ghost().quiet()
+                .on_click(cx.listener(|this, _, _, cx| this.close_sign_in(cx)));
+            return match sign_in.step() {
+                sign_in::Step::Failed(why) => row
+                    .description_element(div().debug_selector(|| "sign-in-failure".into()).text_ui(TypeSize::Small).text_color(c.danger).child(why.clone()))
+                    .end_slot(Button::new("sign-in-again", "Try again").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(&key, cx)))),
+                sign_in::Step::Working(_) | sign_in::Step::Loading => row.title_extra(spinner("sign-in-loading", IconSize::Nav, c.icon)).end_slot(cancel),
+                sign_in::Step::Waiting { attempt, .. } if sign_in.browser_only() => {
+                    row.title_extra(spinner("sign-in-waiting", IconSize::Nav, c.icon))
+                        .description("Finish in your browser.")
+                        .when_some(SignIn::reopen_page(attempt), |row, reopen| row.end_slot(reopen))
+                        .end_slot(cancel)
+                }
+                sign_in::Step::Waiting { attempt, .. } if attempt.user_code.is_some() => row
+                    .title_extra(spinner("sign-in-waiting", IconSize::Nav, c.icon))
+                    .end_slot(cancel).below(sheet.clone()),
+                // Keep the full controls for pasted returns, keys and method choices.
+                _ => row.end_slot(cancel).below(sheet.clone()),
+            };
+        }
+        if let Some(why) = self.problems.get(&key) {
+            let problem = format!("first-run-{key}-problem");
+            row = row.description_element(div().debug_selector(move || problem).text_ui(TypeSize::Small).text_color(c.danger).child(why.clone()));
+        } else if entry.state.needs_you() || entry.state == State::Unchecked || self.step == Step::Keys || (entry.state != State::SignedIn && self.offer(entry).is_none()) {
+            row = row.description(entry.line.clone());
+        }
+        row.end_slot(self.row_end(entry, cx))
     }
 
     /// This computer's row: its words with a spinner while its Kuvo starts; why it couldn't, with
@@ -1284,36 +1200,10 @@ impl FirstRun {
             .into_any_element()
     }
 
-    /// The welcome's agent rows, with what's under way on each and its sign-in under it.
-    fn agent_rows(&self, welcome: &kuvo_box::setup::Welcome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let agent_id = |key: &str| key.strip_prefix("agent-").map(str::to_owned);
-        let ready: HashSet<&str> = welcome.agents.iter().filter(|row| row.state == kuvo_box::setup::AgentState::Ready).map(|row| row.id.as_str()).collect();
-        // Installing, or signed in and waiting for the box's word on it (until it says ready).
-        let busy: HashSet<String> = self
-            .installing
-            .iter()
-            .filter_map(|key| agent_id(key))
-            .chain(self.checking.iter().chain(&self.confirming).filter_map(|key| agent_id(key)).filter(|id| !ready.contains(id.as_str())))
-            .collect();
-        let problems: HashMap<String, String> = self.problems.iter().filter_map(|(key, why)| Some((agent_id(key)?, why.clone()))).collect();
-        let under = self.sign_in.as_ref().and_then(|(key, sheet)| Some((agent_id(key)?, sheet.clone().into_any_element())));
-        let this = cx.entity().downgrade();
-        let on: agent_rows::OnPress = std::rc::Rc::new(move |pressed, _, cx| {
-            this.update(cx, |this, cx| this.press(pressed, cx)).ok();
-        });
-        let shown = agent_rows::Shown { welcome, busy: &busy, under, problems: &problems, here: self.client.here(), install_open: self.install_open };
-        agent_rows::agent_rows(shown, on, cx)
-    }
-
-    // MARK: Agents and plans
-
-    /// What an account's row ends in: a check once it's signed in; the box's first action that
-    /// signs in or installs, in its words; "Installing…" while its installer runs; Cancel while
-    /// its sign-in is open under it.
     fn row_end(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let key = key_of(entry);
-        if self.installing.contains(&key) {
+        if self.installing.as_ref() == Some(&key) {
             return div()
                 .debug_selector({
                     let key = key.clone();
@@ -1329,10 +1219,7 @@ impl FirstRun {
                 .child("Installing…")
                 .into_any_element();
         }
-        if self.sign_in.as_ref().is_some_and(|(open, _)| *open == key) {
-            return Button::new(SharedString::from(format!("first-run-{key}-cancel")), "Cancel").size(ButtonSize::Small).ghost().on_click(cx.listener(|this, _, _, cx| this.close_sign_in(cx))).into_any_element();
-        }
-        if self.checking.contains(&key) && entry.state != State::SignedIn {
+        if (self.checking.contains(&key) || self.after_install.as_ref() == Some(&key)) && entry.state != State::SignedIn {
             return div()
                 .debug_selector({
                     let key = key.clone();
@@ -1354,71 +1241,18 @@ impl FirstRun {
                     let key = key.clone();
                     move || format!("first-run-{key}-signed-in")
                 })
-                .child(Icon::new(IconName::Check).color(c.success))
+                .flex().items_center().gap(space::S2).text_color(c.text_muted)
+                .child(Icon::new(IconName::Check).size(IconSize::Medium).color(c.success))
+                .child("Signed in")
                 .into_any_element();
         }
         match self.offer(entry) {
-            Some(action) => Button::new(SharedString::from(format!("first-run-{key}-act")), action.label.clone())
+            Some(_) => Button::new(SharedString::from(format!("first-run-{key}-act")), if self.problems.contains_key(&key) { "Try again" } else if entry.plan { "Sign in" } else if entry.ways.primary().any(|way| way.kind == "external") { "Connect" } else { "Add key" })
                 .size(ButtonSize::Small)
                 .on_click(cx.listener(move |this, _, _, cx| this.act(&key, cx)))
                 .into_any_element(),
             None => div().into_any_element(),
         }
-    }
-
-    /// An account's row: its mark, its name, the box's line (a warning where it needs you), what
-    /// it offers, and under it its sign-in while that's open, or what went wrong installing it.
-    fn account_row(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let key = key_of(entry);
-        let line_color = if entry.state.needs_you() { c.warning } else { c.text_muted };
-        let open = self.sign_in.as_ref().filter(|(open, _)| *open == key).map(|(_, sheet)| sheet.clone());
-        let problem = self.problems.get(&key).cloned();
-        let selector = format!("first-run-{key}");
-        div()
-            .debug_selector(move || selector)
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S4)
-                    .py(space::S3)
-                    .child(mark(entry.service.as_deref(), &entry.integration.name))
-                    .child(two_lines(entry.integration.name.clone(), entry.line.clone(), line_color, cx))
-                    .child(self.row_end(entry, cx)),
-            )
-            .children(open.map(|sheet| div().ml(px(60.)).mr(space::S4).mb(space::S3).p(space::S3).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(sheet)))
-            .children(problem.map(|why| {
-                let selector = format!("first-run-{key}-problem");
-                div().ml(px(60.)).mr(space::S4).mb(space::S3).child(kuvo_ui::Notice::said(selector, kuvo_ui::Tone::Error, why))
-            }))
-            .into_any_element()
-    }
-
-    /// The models that need no account: always there, so nothing has to be signed in to go on.
-    fn free_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let free = self.free_models();
-        if free.is_empty() {
-            return None;
-        }
-        let names = free.iter().map(|model| model.name.clone()).collect::<Vec<_>>().join(", ");
-        Some(
-            div()
-                .debug_selector(|| "first-run-free".into())
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .px(space::S4)
-                .py(space::S3)
-                .child(icon_tile(IconName::Sparkle, cx))
-                .child(two_lines("Free models", format!("No account needed · {names}"), c.text_muted, cx))
-                .child(Icon::new(IconName::Check).color(c.success))
-                .into_any_element(),
-        )
     }
 
     /// Why a side of the box couldn't list its accounts just now, in its words alone: the coding
@@ -1460,37 +1294,18 @@ impl FirstRun {
         );
     }
 
-    fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn keys_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut body = self.down(cx);
         match &self.accounts {
-            Reading::NotYet => body.push(waiting("first-run-accounts-reading", "Looking for your coding agents…", cx)),
-            Reading::Failed(why) => body.push(self.failed("first-run-accounts-failed", &why.clone(), cx)),
+            Reading::NotYet => body.push(waiting("first-run-accounts-reading", "Checking accounts…", cx)),
+            Reading::Failed(why) => body.push(self.failed("first-run-accounts-failed", why, cx)),
             Reading::Ready(_) => {
-                let plans: Vec<AccountEntry> = self.plans().into_iter().cloned().collect();
-                let mut rows: Vec<AnyElement> = plans.iter().map(|entry| self.account_row(entry, cx)).collect();
-                rows.extend(self.free_row(cx));
-                if !rows.is_empty() {
-                    body.push(list(rows, cx));
-                }
-                if !self.keys().is_empty() {
-                    // In a row of its own, so the column doesn't stretch it.
-                    body.push(div().flex().flex_none().ml(-space::S2).child(Button::new("first-run-keys", "Use an API Key Instead…").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.show_keys(cx)))).into_any_element());
-                }
+                let keys = self.keys();
+                let rows = keys.iter().enumerate().map(|(i, entry)| self.account_row(entry, &entry.integration.name, cx).in_card(i == 0, i + 1 == keys.len()));
+                body.push(div().flex().flex_col().flex_none().children(rows).into_any_element());
             }
         }
-        vec![
-            heading("Agents and plans", Some("Sign in to the ones you use. You can change them later in Settings."), cx),
-            self.body(body),
-            self.foot(true, "Continue", cx),
-        ]
-    }
-
-    fn keys_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let keys: Vec<AccountEntry> = self.keys().into_iter().cloned().collect();
-        let rows: Vec<AnyElement> = keys.iter().map(|entry| self.account_row(entry, cx)).collect();
-        let mut body = self.down(cx);
-        body.push(list(rows, cx));
-        vec![heading("API keys", Some(&format!("A key stays on {}.", Self::in_a_sentence(&self.box_name))), cx), self.body(body), self.foot(true, "Done", cx)]
+        vec![heading("API keys", Some(&format!("A key stays on {}.", Self::in_a_sentence(&self.box_name))), cx), self.body(body), self.keys_footer(cx)]
     }
 
     /// The box is older than this app needs: said in the window's own words, with nothing to go
@@ -1529,14 +1344,13 @@ impl Render for FirstRun {
             match self.step {
                 Step::Welcome => self.welcome(cx),
                 Step::Import => self.import_step(cx),
-                Step::Agents => self.agents(cx),
                 Step::Keys => self.keys_step(cx),
                 Step::Allow => self.allow_step(cx),
             }
         };
         let allows = self.allows(cx);
         let dot = if held { 0 } else { self.step.dot() };
-        framed(card, Some((dot, if allows { 3 } else { 2 })), cx)
+        framed(card, allows.then_some((dot, 2)), cx)
             .id("first-run")
             .debug_selector(|| "first-run".into())
             .key_context("FirstRun")
@@ -1549,7 +1363,7 @@ impl Render for FirstRun {
                 match event.keystroke.key.as_str() {
                     // (With a sign-in open under a row, Return isn't the way on: what's typed
                     // there would be lost.)
-                    "enter" if !event.keystroke.modifiers.modified() && this.sign_in.is_none() => this.go_on(cx),
+                    "enter" if !event.keystroke.modifiers.modified() && this.active_key().is_none() => this.go_on(cx),
                     "escape" => this.go_back(cx),
                     _ => {}
                 }

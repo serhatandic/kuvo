@@ -29,6 +29,7 @@ pub mod folders;
 pub mod follow;
 pub mod gate;
 pub use kuvo_protocol::update_menu;
+pub use kuvo_protocol::welcome;
 pub use kuvo_protocol::FEATURES;
 /// Sizes and relative times in the box's words ("2.5 MB", "3h ago"), by the one rule it words
 /// every size and time it sends by: for bytes only this app holds (a pasted picture, a tile before
