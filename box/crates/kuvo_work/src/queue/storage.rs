@@ -323,6 +323,15 @@ fn item_file(folder: &Path, owner: &str, item: &Value) -> Result<(PathBuf, Field
     ))
 }
 
+pub(super) fn split_owner(folder: &Path, owner: &str) -> Result<bool, Error> {
+    Ok(store::owner_id(owner) && header(&owner_path(folder, owner), owner)?.is_some_and(|h| h.version == 2))
+}
+
+pub(super) fn encoded_item(folder: &Path, owner: &str, item: &Value) -> Result<(PathBuf, Vec<u8>), Error> {
+    let (path, fields) = item_file(folder, owner, item)?;
+    Ok((path, serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?))
+}
+
 fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
     let (path, fields) = item_file(folder, owner, item)?;
     store::write(&path, QUEUE, fields)?;
@@ -334,7 +343,7 @@ fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
 /// Creating a header and changing several files still need a journal.
 pub(super) fn save_one(store: &store::Store, owner: &str, item: &Value) -> Result<bool, Error> {
     let folder = store.root.join("queues");
-    if !store::owner_id(owner) || !header(&owner_path(&folder, owner), owner)?.is_some_and(|h| h.version == 2) {
+    if !split_owner(&folder, owner)? {
         return Ok(false);
     }
     let (path, fields) = item_file(&folder, owner, item)?;
@@ -621,9 +630,14 @@ fn write_batch(folder: &Path, writes: Vec<(PathBuf, ObjectFormat, Fields)>, gone
         .into_iter()
         .map(|(path, format, fields)| Ok((path, serde_json::to_vec(&format.encode(fields)).map_err(io::Error::other)?)))
         .collect::<Result<Vec<_>, Error>>()?;
+    write_encoded(folder, &writes, gone)
+}
+
+pub(super) fn write_encoded(folder: &Path, writes: &[(PathBuf, Vec<u8>)], gone: &[PathBuf]) -> Result<(), Error> {
+    if writes.is_empty() && gone.is_empty() { return Ok(()); }
     // (Counted before, so a read meanwhile is read again; told after, once it's there to read.)
     store::writing();
-    let written = files::write_atomic_batch(folder, &writes, gone, |_| kill::reached(folder, "replaced"));
+    let written = files::write_atomic_batch(folder, writes, gone, |_| kill::reached(folder, "replaced"));
     store::wrote_files(writes.iter().map(|(path, _)| path.as_path()).chain(gone.iter().map(PathBuf::as_path)));
     written?;
     kill::reached(folder, "flushed");

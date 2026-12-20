@@ -129,6 +129,36 @@ impl Reads {
         self.item_view(name, true, false).await
     }
 
+    /// A write needs the local identity or the remote summary for a
+    /// refusal. Only a read needs mentions, history and activity.
+    pub(super) async fn tool_targets(&self, names: Vec<String>) -> Result<Vec<Value>, Refusal> {
+        let here = self.clone();
+        let targets = blocking(move || {
+            let all = here.store.items()?;
+            let mut targets = Vec::with_capacity(names.len());
+            for name in names {
+                let Some(reference) = here.refs.parse(&name) else { return Ok(None) };
+                if let Some(item) = here.refs.find(&all, &reference) {
+                    let mut row = Value::Object((*item.saved).clone());
+                    if item.source().is_some() {
+                        Seen::read(&here.store)?.apply(&here.refs, &mut row);
+                    }
+                    targets.push(row);
+                } else if let Some(summary) = here.summary(&all, &reference, true)? {
+                    targets.push(summary);
+                } else {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(targets))
+        }).await?;
+        targets.ok_or_else(no_item)
+    }
+
+    pub(super) async fn tool_target(&self, name: String) -> Result<Value, Refusal> {
+        Ok(self.tool_targets(vec![name]).await?.pop().expect("one target"))
+    }
+
     async fn item_view(&self, name: String, client: bool, refresh: bool) -> Result<Value, Refusal> {
         if refresh {
             self.refresh(&name).await;

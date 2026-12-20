@@ -3518,6 +3518,15 @@ test("an agent makes a sub-item, and sets and takes away each link the app sets"
   const wrong = await tool("queue_update", { item: id, relate: [{ item: other, kind: "next-to" }] });
   assert.equal(wrong.isError, true, wrong.text);
   assert.match(wrong.text, /related, blocks, blocked-by, duplicate-of, sub-of, parent-of/);
+  // A batch is one change. The second link would close a cycle, so neither
+  // the first link nor its history may be published.
+  const history = (await whole(parent)).events;
+  const refused = await tool("queue_update", { item: parent, relate: [
+    { item: other, kind: "related" }, { item: id, kind: "sub-of" },
+  ] });
+  assert.equal(refused.isError, true, refused.text);
+  assert.equal(await linkTo(parent, other), undefined);
+  assert.deepEqual((await whole(parent)).events, history);
   const loop = await tool("queue_update", { item: parent, parent: id });
   assert.equal(loop.isError, true, loop.text);
   assert.match(loop.text, /sub-item of itself/);
@@ -3526,6 +3535,17 @@ test("an agent makes a sub-item, and sets and takes away each link the app sets"
   assert.equal(off.isError, false, off.text);
   assert.equal((await row("Build the installer")).parent, undefined);
   assert.equal((await whole(id)).events.at(-1).kind, "unrelated");
+  // The parent and the agent's child have different owners. Later steps
+  // in one call see earlier steps, including the replacement of a link.
+  const batch = await tool("queue_update", { item: parent, relate: [
+    { item: id, kind: "related" }, { item: id, kind: "parent-of" },
+    { item: other, kind: "parent-of" }, { item: id, kind: "parent-of" },
+  ] });
+  assert.equal(batch.isError, false, batch.text);
+  assert.equal(await linkTo(id, parent), "sub-of");
+  assert.equal(await linkTo(other, parent), "sub-of");
+  assert.deepEqual((await whole(parent)).events.slice(-3).map(event => event.relation),
+    ["related", "parent-of", "parent-of"]);
   const shown = await tool("queue_add", { title: "Check the signing", relate: [{ item: parent, kind: "blocks" }] });
   assert.match(shown.text, /It's blocking .*Ship the release.* now\.$/);
 });

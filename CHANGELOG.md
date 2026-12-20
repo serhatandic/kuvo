@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Linking several Work Queue items at once leaves less time waiting for other edits. If a link is invalid, Kuvo leaves the whole set of links unchanged.
+
 - Computers running the latest Kuvo use less relay traffic while idle, even with shared notices and a large Work Queue.
 - Macs on 0.7 or 0.8.0-beta.1 with beta updates turned on can find the latest 0.8.0 beta.
 - On Mac, the permission guide now shows how to add Kuvo Helper with + if dragging it into System Settings doesn’t work.

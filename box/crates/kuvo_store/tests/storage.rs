@@ -213,6 +213,26 @@ fn write_new_cannot_clobber_an_already_published_key() {
     assert_eq!(fs::read_dir(run).unwrap().count(), 1);
 }
 
+#[test]
+fn atomic_batch_drafts_leave_the_snapshot_unchanged_until_publication() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let folder = root.join("items");
+    fs::create_dir(&folder).unwrap();
+    let item = folder.join("item.json");
+    fs::write(&item, b"old").unwrap();
+    let stamp = files::file_stamp(&folder).unwrap();
+    let prepare = || files::PreparedBatch::new(root, &folder, vec![(item.clone(), b"new".to_vec())]).unwrap();
+    let first = prepare();
+    assert_eq!(fs::read(&item).unwrap(), b"old");
+    assert_eq!(files::file_stamp(&folder).unwrap(), stamp);
+    drop(first);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    prepare().publish(|path| assert_eq!(path, item)).unwrap();
+    assert_eq!(fs::read(&item).unwrap(), b"new");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn atomic_write_replaces_a_link_and_keeps_temporary_and_secret_files_private() {

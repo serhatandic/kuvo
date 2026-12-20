@@ -17,6 +17,10 @@ use kuvo_protocol::routes::{
     get_kuvo_work_queue_tools as list, post_kuvo_work_queue_tools as route,
 };
 
+pub(super) fn relation_kind(name: &str) -> Option<&'static str> {
+    relate::KINDS.iter().copied().find(|kind| *kind == name)
+}
+
 impl Writer {
     pub(super) fn register_tools(&self, registry: &mut Registry, engine: Engine, home: &Path) {
         preferences::register(registry, home, self.setup.clone());
@@ -253,11 +257,7 @@ impl Writer {
                 if links.is_empty() {
                     return self.update_words(args, caller, operation).await;
                 }
-                let target = self
-                    .reads
-                    .item_for_tool(self.tool_item_reference(&args["item"])?)
-                    .await?;
-                let target = &target["item"];
+                let target = &self.reads.tool_target(self.tool_item_reference(&args["item"])?).await?;
                 let name = read::item_name(target);
                 if let Some(computer) = target["computer"]["name"].as_str() {
                     return Err(bad(format!(

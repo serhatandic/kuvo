@@ -11,6 +11,7 @@ pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged_checked};
 mod offline;
 mod peer_actions;
+mod replace;
 mod rows;
 mod session_links;
 pub use session_links::{Activity, StartLink};
@@ -923,7 +924,7 @@ impl Writer {
         let now = kuvo_store::now_ms();
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            let all = writer.before_add()?;
+            let all = writer.before_write()?;
             if let Some(answer) = writer.created(&all, &id, &operation, &digest)? {
                 return Ok(Prepared::Replay(answer));
             }
@@ -1003,7 +1004,7 @@ impl Writer {
         Ok(None)
     }
 
-    fn before_add(&self) -> Result<Arc<Vec<Item>>, Refusal> {
+    fn before_write(&self) -> Result<Arc<Vec<Item>>, Refusal> {
         match self.store.committed_items() {
             Err(Error::Transition) => {
                 let _guard = lock_queue(&self.store).map_err(storage_refusal)?;

@@ -106,6 +106,13 @@ pub(super) fn split(root: &Path) -> Result<bool, Error> {
         .is_some_and(|fields| fields.get("model").and_then(Value::as_u64) == Some(3)))
 }
 
+pub(super) fn items_ready(root: &Path) -> Result<bool, Error> {
+    Ok(store::read(&root.join("model.json"), MODEL)?.is_some_and(|fields| {
+        fields.get("model").and_then(Value::as_u64) == Some(3)
+            && fields.get("itemFilesReady").and_then(Value::as_bool) == Some(true)
+    }))
+}
+
 /// Caller holds the writer lock and has replayed any old copy journal.
 pub(super) fn upgrade_storage_locked(root: &Path) -> Result<bool, Error> {
     let path = root.join("model.json");
