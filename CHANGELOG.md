@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If a skill changes on another computer, you can review your draft and save again on older versions of Kuvo. Settings fields that become locked while you edit now stay locked after a refresh.
+
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
 - Shared .env files now refresh with your project. Clean projects still clone and update from their Git remote, with only the shared files sent from your other computer. Kuvo keeps local edits and tells you when it skips an update. Only the computer the project comes from offers to share those files.
 

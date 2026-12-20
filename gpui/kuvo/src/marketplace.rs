@@ -112,6 +112,7 @@ struct FormSheet {
     /// Each choice field's pick.
     picked: HashMap<String, String>,
     target: FormFor,
+    saving: Option<Task<()>>,
 }
 
 struct AppSheet {
@@ -811,7 +812,7 @@ impl MarketplaceView {
         self.sheet_problem = None;
         let client = self.client.clone();
         let task = cx.background_executor().spawn(async move { work(client) });
-        cx.spawn_in(window, async move |this, cx| {
+        let reply = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.working = false;
@@ -819,8 +820,12 @@ impl MarketplaceView {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        // Discard the callback with its form, even if the request has already gone out.
+        match &mut self.sheet {
+            Some(Sheet::Form(sheet)) => sheet.saving = Some(reply),
+            _ => reply.detach(),
+        }
         cx.notify();
     }
 
@@ -882,7 +887,7 @@ impl MarketplaceView {
         let fields = self.fields_of(&form, cx);
         let picked = form.fields.iter().filter_map(|field| field.choices.first().map(|choice| (field.id.clone(), choice.id.clone()))).collect();
         let first = fields.first().map(|(_, field)| field.clone());
-        self.sheet = Some(Sheet::Form(FormSheet { form, fields, picked, target }));
+        self.sheet = Some(Sheet::Form(FormSheet { form, fields, picked, target, saving: None }));
         self.sheet_problem = None;
         self.focus_sheet(first, window, cx);
     }
@@ -1872,6 +1877,29 @@ impl MarketplaceView {
         );
     }
 
+    /// Older computers edit a skill in a sheet. Adopt changes only in untouched
+    /// fields and wait for another Save before replacing a concurrent edit.
+    fn refresh_edit(&mut self, revision: String, form: MarketForm, cx: &mut Context<Self>) {
+        let Some(Sheet::Form(sheet)) = &mut self.sheet else { return };
+        let FormFor::Edit { was, .. } = &mut sheet.target else { return };
+        let (mut changed, mut kept) = (Vec::new(), Vec::new());
+        for (opened, text) in &mut sheet.fields {
+            let Some(now) = form.fields.iter().find(|f| f.id == opened.id) else { continue };
+            if opened.value != now.value {
+                changed.push(now.title.clone());
+                if text.read(cx).text() == opened.value.as_deref().unwrap_or_default() {
+                    text.update(cx, |text, cx| text.set_text(now.value.clone().unwrap_or_default(), cx));
+                } else {
+                    kept.push(now.title.clone());
+                }
+                *opened = now.clone();
+            }
+        }
+        *was = Some(revision);
+        sheet.form = form;
+        self.sheet_problem = crate::settings::form::changed_words(&changed, &kept, true, true);
+    }
+
     fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Form(sheet)) = &self.sheet else { return };
         let mut values = serde_json::Map::new();
@@ -1889,7 +1917,28 @@ impl MarketplaceView {
             }
             FormFor::Edit { id, was } => {
                 let (description, instructions) = (text("description"), text("instructions"));
-                self.run(move |client| client.edit_skill(&id, &description, &instructions, was.as_deref()), |this, done, _, cx| this.after_skill(done, cx), window, cx);
+                self.run(
+                    move |client| match client.edit_skill(&id, &description, &instructions, was.as_deref()) {
+                        Err(error) if error.status() == Some(409) => {
+                            let details = client.marketplace_skill(&id)?;
+                            let edit = details.item.actions.into_iter().find(|a| a.id == "edit" && a.enabled);
+                            match (details.revision, edit.and_then(|a| a.form)) {
+                                (Some(revision), Some(form)) if Some(&revision) != was.as_ref() => Ok(Some((revision, form))),
+                                _ => Err(error),
+                            }
+                        }
+                        result => result.map(|_| None),
+                    },
+                    |this, done, _, cx| match done {
+                        Ok(None) => {
+                            this.close_sheet(cx);
+                            this.read_now(cx);
+                        }
+                        Ok(Some((revision, form))) => this.refresh_edit(revision, form, cx),
+                        Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
+                    },
+                    window, cx,
+                );
             }
             FormFor::Preview => {
                 let from = values.values().next().and_then(|value| value.as_str()).unwrap_or_default().trim().to_owned();

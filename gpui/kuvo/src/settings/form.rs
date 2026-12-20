@@ -339,6 +339,15 @@ impl FormSheet {
                 self.opened.insert(field.id.clone(), then);
                 continue;
             };
+            // Permission can change even if the value didn't. Update all
+            // retained controls, including both sides of a key/value pair.
+            let locked = is_locked(field);
+            let pairs = self.pairs.get(&field.id).into_iter().flatten().flat_map(|(key, value)| [key, value]);
+            for text in self.texts.get(&field.id).into_iter().chain(pairs) {
+                if text.read(cx).is_disabled() != locked {
+                    text.update(cx, |text, cx| text.set_disabled(locked, cx));
+                }
+            }
             // (A secret's or a file's kept value never comes: what's typed or chosen stays.)
             if before == then || matches!(field.kind, FieldKind::Secret | FieldKind::File) {
                 continue;
