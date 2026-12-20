@@ -1310,7 +1310,10 @@ pub(crate) fn register(
             // (A conversation in a project put here from another computer says how that is, on
             // its first page.)
             let project = match first_page {
-                true => engine.session_project(&id).await.and_then(|project| serde_json::from_value(project).ok()),
+                true => {
+                    let local = matches!(call.request.caller.transport(), kuvo_server::Transport::Http { .. });
+                    engine.session_project(&id, local).await.and_then(|project| serde_json::from_value(project).ok())
+                }
                 false => None,
             };
             Ok(RouteReply::json::<200>(transcript::Status200 {

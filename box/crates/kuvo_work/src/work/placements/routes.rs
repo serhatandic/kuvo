@@ -29,6 +29,10 @@ fn id_of<T>(call: &kuvo_server::RouteCall<T>) -> String {
     percent_encoding::percent_decode_str(call.param("id").unwrap_or_default()).decode_utf8_lossy().into_owned()
 }
 
+fn local<T>(call: &kuvo_server::RouteCall<T>) -> bool {
+    matches!(call.request.caller.transport(), kuvo_server::Transport::Http { .. })
+}
+
 pub fn register(placements: &Placements, routes: &mut Registry) {
     let here = placements.clone();
     routes.register::<place::Spec, _, _>(Access::Any, move |call| {
@@ -45,7 +49,7 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
                 Refused::Unreadable => refusal(503, "What's kept of projects put here is from a newer Kuvo Code."),
                 Refused::NotYet => refusal(503, "This computer is still starting: try again in a moment."),
             })?;
-            let told = placements.told_one(&placement.id).await.unwrap_or_default();
+            let told = placements.told_one(&placement.id, local(&call)).await.unwrap_or_default();
             Ok(RouteReply::json_as_kept::<202>(json!({"placement": told})))
         }
     });
@@ -81,9 +85,9 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
         }
     });
     let here = placements.clone();
-    routes.register::<placements_get::Spec, _, _>(Access::Any, move |_| {
+    routes.register::<placements_get::Spec, _, _>(Access::Any, move |call| {
         let placements = here.clone();
-        async move { Ok(RouteReply::json_as_kept::<200>(json!({"placements": placements.told().await}))) }
+        async move { Ok(RouteReply::json_as_kept::<200>(json!({"placements": placements.told(local(&call)).await}))) }
     });
     let here = placements.clone();
     routes.register::<placements_events::Spec, _, _>(Access::Any, move |call| {
@@ -91,10 +95,11 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
         async move {
             let mut changed = placements.changed();
             let cancel = call.cancel.clone();
+            let on_destination = local(&call);
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last: Option<Value> = None;
                 loop {
-                    let now = json!({"placements": placements.told().await});
+                    let now = json!({"placements": placements.told(on_destination).await});
                     if last.as_ref() != Some(&now) {
                         yield JsonLine::new(serde_json::from_value(now.clone())?)?;
                         last = Some(now);
@@ -117,7 +122,7 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
         async move {
             let id = id_of(&call);
             placements.retry(&id).ok_or_else(|| refusal(404, "There's no such project here."))?;
-            let told = placements.told_one(&id).await.unwrap_or_default();
+            let told = placements.told_one(&id, local(&call)).await.unwrap_or_default();
             Ok(RouteReply::json_as_kept::<200>(json!({"placement": told})))
         }
     });

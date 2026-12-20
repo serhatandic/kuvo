@@ -192,22 +192,54 @@ fn clone_ssh(home: &Path, _vault: bool) -> String {
     )
 }
 
+/// Why a clone didn't happen: a remote git failure (which may need a key) or a local filesystem
+/// problem (which never waits for a key).
+#[derive(Debug)]
+pub(super) enum CloneFailure {
+    Remote(String),
+    Local(String),
+}
+
+/// Git can continue with checkout advice after the actual write error.
+/// Inspect its diagnostics before reducing them to a single public reason.
+/// SSH access failures have no local filesystem operation or destination.
+fn clone_error(stderr: &str, folder: &Path) -> CloneFailure {
+    let destination = folder.to_string_lossy();
+    for line in stderr.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("remote:") { continue; }
+        let denied = ["permission denied", "access is denied", "access denied", "operation not permitted", "read-only file system"]
+            .iter().any(|why| lower.contains(why));
+        if denied && (line.contains(destination.as_ref())
+            || ["create ", "write ", "mkdir ", "chmod ", "unlink ", "open ", "lock file ", "checkout "]
+                .iter().any(|op| lower.contains(op)))
+        {
+            return CloneFailure::Local(format!("Git couldn’t write the project files here. Check the folder permissions. {line}"));
+        }
+    }
+    let reason = stderr.trim().lines().last().unwrap_or("git failed");
+    CloneFailure::Remote(reason.to_owned())
+}
+
 /// git clone, for as long as a big repository takes (ten minutes at most), never asking anything:
 /// ssh too, unless you set how git runs it, signing with the Vault's keys where this computer has
 /// no SSH agent of its own. Why not, if it failed.
-async fn clone_into(address: &str, folder: &Path, home: &Path) -> Option<String> {
+async fn clone_into(address: &str, folder: &Path, home: &Path) -> Option<CloneFailure> {
     let into = folder.to_string_lossy();
     reach_remote(&["clone", "--quiet", "--", address, &into], None, folder, home).await
 }
 
 /// Clones `address` into `folder` (in the placement's staging area) and makes its first commit
 /// only if it has none. The caller moves it into the project's place when it's ready.
-pub(super) async fn clone_folder(address: &str, folder: &Path, home: &Path) -> Result<(), String> {
+pub(super) async fn clone_folder(address: &str, folder: &Path, home: &Path) -> Result<(), CloneFailure> {
     if let Some(parent) = folder.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(parent).map_err(|error| CloneFailure::Local(error.to_string()))?;
     }
     if let Some(why) = clone_into(address, folder, home).await {
-        return Err(format!("Couldn't clone {address}: {why}"));
+        return Err(match why {
+            CloneFailure::Remote(why) => CloneFailure::Remote(format!("Couldn't clone {address}: {why}")),
+            local => local,
+        });
     }
     first_commit(folder).await;
     Ok(())
@@ -216,7 +248,7 @@ pub(super) async fn clone_folder(address: &str, folder: &Path, home: &Path) -> R
 /// git reaching a project's remote as the person asked (a clone, or a fetch in `cwd`), the same
 /// way as [`clone_into`]: never asking anything, ssh signing with the Vault where there's no agent
 /// here. `near` is the folder it's about. Why not, if it failed.
-pub(crate) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path, home: &Path) -> Option<String> {
+pub(super) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path, home: &Path) -> Option<CloneFailure> {
     let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     // (Read where a folder is already: one that git makes for a project in a new folder has
     // no parent yet, and git can't run there.)
@@ -227,10 +259,10 @@ pub(crate) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path,
     let at = cwd.map(Path::to_owned);
     let asked = spawn_blocking(move || safe::asked_args(&args, at.as_deref())).await;
     let Ok(Ok(args)) = asked else {
-        return Some("Kuvo Code won’t run git there.".into());
+        return Some(CloneFailure::Local("Kuvo Code won’t run git there.".into()));
     };
     let mut command = Command::new(kuvo_os::git::program());
-    command.args(args).env("GIT_TERMINAL_PROMPT", "0");
+    command.args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
@@ -244,11 +276,13 @@ pub(crate) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path,
     let output = match run(command, 600).await {
         Ok(output) if output.status.success() => return None,
         Ok(output) => output,
-        Err(error) => return Some(error),
+        Err(error) if error.contains("Permission denied") || error.contains("Access is denied") => {
+            return Some(CloneFailure::Local(error));
+        }
+        Err(error) => return Some(CloneFailure::Remote(error)),
     };
     let said = String::from_utf8_lossy(&output.stderr);
-    let last = said.trim().lines().last();
-    Some(last.unwrap_or("git failed").to_owned())
+    Some(clone_error(&said, near))
 }
 
 /// A new project called `given.name`, in the projects folder (or the folder named for it): what's
@@ -321,7 +355,10 @@ pub async fn make_project(
             if !there && is_empty_folder(&folder) {
                 let _ = std::fs::remove_dir(&folder);
             }
-            return no(502, format!("Couldn't clone {clone}: {why}"));
+            return match why {
+                CloneFailure::Local(why) => no(500, why),
+                CloneFailure::Remote(why) => no(502, format!("Couldn't clone {clone}: {why}")),
+            };
         }
         Kind::Cloned
     } else {

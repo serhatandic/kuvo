@@ -7,6 +7,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
+- Shared .env files now refresh with your project. Clean projects still clone and update from their Git remote, with only the shared files sent from your other computer. Kuvo keeps local edits and tells you when it skips an update. Only the computer the project comes from offers to share those files.
+
+- If Git can’t write the project folder on this computer, Kuvo reports the folder problem instead of asking for a key.
+
+- Cleaning up a large project copy no longer makes other requests wait.
+
+- Trying a project copy again waits for the stopped copy to finish unpacking.
+
+- Stopping a project copy now sticks even if a progress update arrives at the same time.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.
 

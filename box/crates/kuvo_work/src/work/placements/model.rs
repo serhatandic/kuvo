@@ -91,6 +91,13 @@ pub struct Placed {
     pub head: Option<String>,
     #[serde(default)]
     pub files: std::collections::BTreeMap<String, String>,
+    /// Local baselines for shared configuration. Never put these digests
+    /// in a pack request, a bring-back or the regular file deletion set.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env_files: std::collections::BTreeMap<String, String>,
+    /// Paths kept on this computer during the last refresh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_env: Vec<String>,
 }
 
 /// A project from another of your computers being put on this one.
@@ -224,7 +231,7 @@ pub struct Changes {
 
 impl Placement {
     /// As a client reads it: with what changed here since, and its words.
-    pub fn told(&self, changes: Option<Changes>, brought_current: bool, names: super::project_shown::Names<'_>) -> Value {
+    pub fn told(&self, changes: Option<Changes>, brought_current: bool, local: bool, names: super::project_shown::Names<'_>) -> Value {
         let mut told = serde_json::to_value(self).unwrap_or_default();
         if let Some(fields) = told.as_object_mut() {
             fields.remove("placed");
@@ -235,9 +242,16 @@ impl Placement {
             fields.remove("brought");
             fields.remove("bringBack");
             fields.insert("changes".into(), serde_json::to_value(changes).unwrap_or_default());
-            fields.insert("shown".into(), serde_json::to_value(super::project_shown::shown(self, changes.as_ref(), brought_current, names)).unwrap_or_default());
+            let mut shown = super::project_shown::shown(self, changes.as_ref(), brought_current, names);
+            let mut choice = super::project_shown::env_shown(self, names);
+            // Older clients always draw a checkbox for an env card, even
+            // without an action. Give the destination the reason on its line.
+            if local && choice.take().is_some() && let Some(line) = &mut shown {
+                line.words.push_str(&format!(" Only {}, where this project comes from, can share its .env files.", names.from));
+            }
+            fields.insert("shown".into(), serde_json::to_value(shown).unwrap_or_default());
             if let Some(env) = fields.get_mut("env").and_then(Value::as_object_mut) {
-                env.insert("shown".into(), serde_json::to_value(super::project_shown::env_shown(self, names)).unwrap_or_default());
+                env.insert("shown".into(), serde_json::to_value(choice).unwrap_or_default());
             }
         }
         told

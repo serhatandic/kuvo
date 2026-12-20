@@ -113,12 +113,23 @@ fn failure(code: BringCode, message: impl Into<String>) -> BringFailure {
     BringFailure { code, message: message.into() }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HistoryError {
+    Unreadable,
+    Newer,
+}
+
 impl Placements {
-    fn brings(&self) -> Option<Kept> {
-        match std::fs::read(file(&self.home)) {
-            Ok(bytes) => serde_json::from_slice::<Kept>(&bytes).ok().filter(|kept| kept.format_version == 1),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Kept::default()),
-            Err(_) => None,
+    fn brings(&self) -> Result<Kept, HistoryError> {
+        let kept = match std::fs::read(file(&self.home)) {
+            Ok(bytes) => serde_json::from_slice::<Kept>(&bytes).map_err(|_| HistoryError::Unreadable)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::default()),
+            Err(_) => return Err(HistoryError::Unreadable),
+        };
+        match kept.format_version {
+            1 => Ok(kept),
+            0 => Err(HistoryError::Unreadable),
+            _ => Err(HistoryError::Newer),
         }
     }
 
@@ -126,7 +137,7 @@ impl Placements {
     /// folder), keeps it and tells the computer it's of. Serialised with the placements.
     fn keep_bring(&self, record: Record) {
         let Ok(_guard) = self.kept.lock() else { return };
-        let Some(mut kept) = self.brings() else { return };
+        let Ok(mut kept) = self.brings() else { return };
         kept.bring_backs.retain(|each| each.back.id != record.back.id && !(each.computer == record.computer && each.directory == record.directory));
         kept.bring_backs.push(record);
         let extra = kept.bring_backs.len().saturating_sub(MOST_KEPT);
@@ -139,7 +150,7 @@ impl Placements {
 
     pub fn bring_back_record(&self, id: &str) -> Option<Record> {
         let _guard = self.kept.lock().ok()?;
-        self.brings()?.bring_backs.into_iter().find(|each| each.back.id == id)
+        self.brings().ok()?.bring_backs.into_iter().find(|each| each.back.id == id)
     }
 
     /// The names a bring-back's words use here: the computer it's on, and this one.
@@ -168,7 +179,10 @@ impl Placements {
         let here = view.roster.here.ok_or((503, "This computer is still starting: try again in a moment.".to_owned()))?;
         let key = decode_exact::<32>(computer).filter(|key| *key != here && view.roster.member(key).is_some())
             .ok_or((404, "There's no such computer in this setup.".to_owned()))?;
-        let kept = self.brings().ok_or_else(|| (409, "Kuvo Code can’t read the history of changes brought back here. Check for an update.".to_owned()))?;
+        let kept = self.brings().map_err(|error| (409, match error {
+            HistoryError::Newer => "A newer version of Kuvo saved the history of changes brought back here. Check for an update.",
+            HistoryError::Unreadable => "Kuvo can’t read the history of changes brought back here. Check that bring-backs.json is readable and hasn’t been damaged.",
+        }.to_owned()))?;
         let under_way = kept.bring_backs.into_iter()
             .find(|each| each.computer == computer && each.directory == directory && matches!(each.back.state, BringState::Fetching | BringState::Applying));
         if let Some(record) = under_way.filter(|each| self.running.lock().is_ok_and(|running| running.contains_key(&each.back.id))) {
@@ -193,7 +207,7 @@ impl Placements {
             if let Ok(mut running) = placements.running.lock() { running.remove(&record.back.id); }
         });
         if let Ok(mut running) = self.running.lock() {
-            running.insert(id.clone(), Running { abort: task.abort_handle(), cancel: Arc::new(AtomicBool::new(false)), writing: Arc::new(AtomicBool::new(false)), again: false });
+            running.insert(id.clone(), Running { abort: task.abort_handle(), applying: false, cancel: Arc::new(AtomicBool::new(false)), writing: Arc::new(AtomicBool::new(false)), again: false });
         }
         Ok(self.bring_back_record(&id).unwrap_or_else(|| fresh_record(computer, directory, id)))
     }
@@ -278,7 +292,7 @@ impl Placements {
         self.bring_said(key, record);
         let (there, _) = self.bring_names(&record.computer);
         let made = onto_branch(&part, &staging, &folder, base.as_deref(), &there, &name).await;
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = tokio::fs::remove_dir_all(&staging).await;
         let made = made?;
         record.back.state = BringState::Done;
         record.back.branch = Some(made.branch);
@@ -304,8 +318,8 @@ impl Placements {
         let head = git(&folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         let (files, _) = pack::working(&folder, true).await?;
         let base = placement.placed.as_ref().and_then(|placed| placed.head.clone());
-        let built = pack::build(&self.home, directory, from, &pack::Ask { have: base.clone(), files: Default::default() }).await?;
-        let snapshot = Bringing { id: id.to_owned(), placed: Placed { head, files } };
+        let built = pack::build(&self.home, directory, from, &pack::Ask { have: base.clone(), ..Default::default() }).await?;
+        let snapshot = Bringing { id: id.to_owned(), placed: Placed { head, files, ..Placed::default() } };
         self.update(&placement.id, |p| p.bringing = Some(snapshot));
         Ok(json!({"bringBack": {"git": true, "source": placement.source, "pack": built, "base": base, "name": placement.name}}))
     }
@@ -439,6 +453,11 @@ mod tests {
         std::fs::write(file(home.path()), newer).unwrap();
         here.keep_bring(fresh_record("computer", "/project", "bb_test".into()));
         assert_eq!(std::fs::read_to_string(file(home.path())).unwrap(), newer);
+        assert_eq!(here.brings().unwrap_err(), HistoryError::Newer);
+        std::fs::write(file(home.path()), "{").unwrap();
+        assert_eq!(here.brings().unwrap_err(), HistoryError::Unreadable);
+        here.keep_bring(fresh_record("computer", "/project", "bb_test".into()));
+        assert_eq!(std::fs::read_to_string(file(home.path())).unwrap(), "{");
     }
 
     #[test]
@@ -484,7 +503,7 @@ mod tests {
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), files: Default::default() }).await.unwrap();
+        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
         let path = pack::pack_path(&home, &built.id);
         for (n, branch) in [(1, "from-mini-website"), (2, "from-mini-website-2")] {
             let made = onto_branch(&path, &test.path().join(format!("staging{n}")), &mac, Some(&base), "Mini", "website").await.unwrap();
@@ -516,7 +535,7 @@ mod tests {
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), files: Default::default() }).await.unwrap();
+        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
         let path = pack::pack_path(&home, &built.id);
         for (n, branch) in [(1, "from-mini/website"), (2, "from-mini/website-2")] {
             let staging = test.path().join(format!("staging{n}"));
