@@ -303,7 +303,16 @@ box)
   if ! (umask 077; : >>"$log"); then
     echo "Kuvo couldn’t open its keeper log." >&2; exit 1
   fi
-  env -i HOME="$HOME" PATH="$PATH" "$S" sh "$keeper" keep </dev/null >>"$log" 2>&1 9>&- &
+  # A restart from the rental service needs the same broker and process
+  # census as its foreground keeper. Never forward the one-time claim.
+  set --
+  if [ -f "$R/rental-broker.json" ] && [ -n "${KUVO_RENTAL_ID-}" ]; then
+    set -- "KUVO_RENTAL_ID=$KUVO_RENTAL_ID" "KUVO_RENTAL_BROKER=${KUVO_RENTAL_BROKER-}"
+    if [ "${KUVO_RENTAL_CGROUP_CONFINED-}" = 1 ]; then
+      set -- "$@" KUVO_RENTAL_CGROUP_CONFINED=1
+    fi
+  fi
+  env -i HOME="$HOME" PATH="$PATH" "$@" "$S" sh "$keeper" keep </dev/null >>"$log" 2>&1 9>&- &
   child=$!
   message="Kuvo couldn’t confirm its keeper started in time."
   attempt=0
