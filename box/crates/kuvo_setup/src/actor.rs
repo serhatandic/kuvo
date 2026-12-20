@@ -771,6 +771,9 @@ struct Owner {
     next: Option<Instant>,
     next_edits: Option<Instant>,
     next_digest: Instant,
+    // The last complete inventory from each sender. Only an exact heartbeat
+    // match can replay it through the ordinary document comparison.
+    inventories: HashMap<[u8; 32], (String, Vec<crate::document::DigestEntry>)>,
     /// Recent, authenticated reports of our signed documents held by each member.
     member_documents: HashMap<[u8; 32], replication::HeldDocuments>,
     activity: activity::Sender,
@@ -1301,6 +1304,9 @@ impl Owner {
                 self.save_marketplace_installations(expected, value).await
             }
             Command::PeersHeard => {
+                if let Err(error) = self.offer_inventory(false).await {
+                    eprintln!("Sharing the setup document inventory: {error}");
+                }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
                 if let Err(error) = self.primary_bot_work().await {

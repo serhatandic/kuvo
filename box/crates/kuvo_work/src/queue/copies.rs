@@ -478,11 +478,13 @@ impl Copies {
         let now = kuvo_store::now_ms();
         match self.role() {
             Role::Alone => {
+                self.0.peers.confirm_queue(None);
                 self.0.main.lock().await.catching = None;
                 Ok(None)
             }
             Role::Main { setup, term } => {
                 if !self.ready(&setup, term) {
+                    self.0.peers.confirm_queue(None);
                     // Already the main in this term, its journal on disk: a change of its own being
                     // made (one cut short is finished by `upkeep` before a round). It is the main
                     // still, not one taking the queue over again.
@@ -501,14 +503,26 @@ impl Copies {
                 main.heard.retain(|key| online.iter().any(|(each, _)| each == key));
                 main.full_offers.retain(|key, _| online.iter().any(|(each, _)| each == key));
                 main.asked.retain(|key| online.iter().any(|(each, _)| each == key));
+                // Only after the first position exchange. Until then even an
+                // equal position can belong to an earlier count of this term.
+                use kuvo_peers::setup_lists::QueueRevision;
+                let view = self.0.peers.view();
+                let revision = QueueRevision {
+                    setup: setup.clone(),
+                    term: main.term,
+                    seq: main.seq,
+                    members: online.iter().map(|(key, _)| *key)
+                        .filter(|key| main.known.contains_key(key) && view.supports_activity_revisions(key))
+                        .collect(),
+                };
                 let told: Vec<_> = online
                     .into_iter()
-                    .filter(|(key, _)| every || !main.heard.contains(key))
+                    .filter(|(key, _)| !main.heard.contains(key) || (every && !revision.members.contains(key)))
                     .collect();
                 if every {
                     main.said = now;
-                    main.heard.clear();
                 }
+                self.0.peers.confirm_queue(Some(revision));
                 main.heard.extend(told.iter().map(|(key, _)| *key));
                 main.asked.extend(told.iter().map(|(key, _)| *key));
                 let at = json!({"copyAt":{"setup":setup,"term":main.term,"seq":main.seq}});
@@ -525,6 +539,7 @@ impl Copies {
                 Ok(Some(next))
             }
             Role::Member { setup, main } => {
+                self.0.peers.confirm_queue(None);
                 self.0.main.lock().await.catching = None;
                 let (was_main, mark) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
                 let sender = kuvo_wire::keys::encode(&main);
@@ -990,6 +1005,17 @@ impl Copies {
         if let Some(copy) = field("copy").filter(|_| from_main) {
             self.take_copy(&setup, &sender, copy).await?;
         } else if let Some(at) = field("copyAt").filter(|_| from_main) {
+            // A matching position needs no response. Still report an
+            // unexpectedly higher count, including a previous main's mark.
+            if at["check"] == true && let Some((term, seq)) = position(at) {
+                let held = setup.clone();
+                let (other, count) = self.blocking(move |store| Ok(Self::held_position(store, &held))).await?;
+                if other == term && count > seq {
+                    self.send_to(&from, json!({"copyHas":{
+                        "setup":setup,"term":term,"has":{"term":other,"seq":count}
+                    }}));
+                }
+            }
             let mark = self.blocking(|store| Ok(files::read_mark(store))).await?;
             if mark.is_none_or(|mark| mark.setup != setup || mark.main != sender || position(at).is_some_and(|at| mark.position() < at)) {
                 self.ask(&setup, &from).await?;

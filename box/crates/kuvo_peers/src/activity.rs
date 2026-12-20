@@ -130,12 +130,13 @@ pub(crate) fn take(
         heard: now,
         rows,
     };
-    kept::write(
-        &run.join("activity").join(format!("{}.json", encode(&key))),
-        &copy,
-    )?;
+    save(run, &key, &copy)?;
     copies.insert(key, Arc::new(copy));
     Ok(())
+}
+
+pub(crate) fn save(run: &Path, key: &ComputerKey, copy: &Saved) -> io::Result<()> {
+    kept::write(&run.join("activity").join(format!("{}.json", encode(key))), copy)
 }
 
 fn read_fact(row: Value) -> Option<Fact> {

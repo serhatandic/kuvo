@@ -32,6 +32,10 @@ pub(super) struct HeldDocuments {
     legacy_marketplace: Option<Instant>,
 }
 
+fn inventory_revision(have: &[document::DigestEntry]) -> String {
+    encode(&Sha256::digest(serde_json::to_vec(have).expect("document inventory serializes")))
+}
+
 impl HeldDocuments {
     fn empty() -> Self {
         Self { received: Instant::now(), hashes: HashMap::new(), legacy_marketplace: None }
@@ -483,6 +487,9 @@ impl Owner {
                 self.receive_unlink(*hinted_key, *from, envelope).await?;
             }
             relay::RelayEvent::Connected(_) => {
+                if let Some(peers) = self.handle.heard.get() {
+                    peers.confirm_documents(None);
+                }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
                 self.publish(true).await?;
@@ -602,6 +609,9 @@ impl Owner {
             part: Option<documents::Part>,
             #[serde(default)]
             have: Vec<document::DigestEntry>,
+            same: Option<String>,
+            #[serde(default)]
+            ask: bool,
             #[serde(default)]
             reply: bool,
         }
@@ -624,8 +634,29 @@ impl Owner {
             }
         }
         if !given.have.is_empty() {
-            self.receive_digest(from, &given.have[..given.have.len().min(512)], given.reply)
-                .await?;
+            let mut have = given.have;
+            have.truncate(512);
+            self.receive_digest(from, &have, given.reply).await?;
+            if !given.reply {
+                let members = self.roster()?;
+                self.inventories.retain(|key, _| {
+                    let origin = encode(key);
+                    members.boxes.iter().any(|peer| peer.key == origin)
+                });
+                self.inventories.insert(key, (inventory_revision(&have), have));
+            }
+        } else if let Some(revision) = given.same {
+            if let Some((_, have)) = self.inventories.get(&key).filter(|(known, _)| known == &revision) {
+                // Recompare even when the remote inventory is unchanged:
+                // we may have learned a newer tip or missed a transfer.
+                let have = have.clone();
+                self.receive_digest(from, &have, false).await?;
+            } else if let Some(peer) = self.host(from) {
+                self.send(&peer, json!({"docs":{"ask":true},"at":lease::wall()})).await;
+            }
+        } else if given.ask && let Some(peer) = self.host(from) {
+            let have = document::header(&self.link, &self.exports);
+            self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
         }
         Ok(())
     }
@@ -893,6 +924,39 @@ impl Owner {
         }
         if changed {
             self.commit(next).await?;
+            if !large_skills { self.offer_inventory(false).await?; }
+        }
+        Ok(())
+    }
+
+    /// Report a changed inventory promptly to the main, which otherwise
+    /// resends signed bodies on every lease. Keep comparisons between members
+    /// periodic. Two valid replicas of the same settings can differ on the
+    /// wire, and swapping them must never trigger another immediate exchange.
+    pub(super) async fn offer_inventory(&self, periodic: bool) -> Result<(), Error> {
+        if self.network.is_none() { return Ok(()); }
+        let setup = self.link.setup()?;
+        if setup.role != Role::Member {
+            return Ok(());
+        }
+        let view = self.handle.heard.get().map(|peers| peers.view());
+        let supports = |key: &[u8; 32]| view.as_ref().is_some_and(|view| view.supports_activity_revisions(key));
+        let roster = self.roster()?;
+        let own = &self.own()?.public;
+        let hosts = || roster.hosts(own);
+        let negotiated = hosts().any(|peer| supports(&peer.key));
+        if !periodic && !negotiated { return Ok(()); }
+        let have = document::header(&self.link, &self.exports);
+        let changed = self.handle.heard.get().is_some_and(|peers| {
+            let revision = (negotiated && !have.is_empty()).then(|| inventory_revision(&have));
+            peers.confirm_documents(revision.clone()) != revision
+        });
+        for peer in hosts() {
+            if !periodic && encode(&peer.key) != setup.position.primary { continue; }
+            let due = if supports(&peer.key) { changed } else { periodic };
+            if due {
+                self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
+            }
         }
         Ok(())
     }
@@ -903,19 +967,24 @@ impl Owner {
         }
         self.refresh_exports().await?;
         let setup = self.link.setup()?;
+        if setup.role == Role::Member {
+            if tip { self.offer_inventory(true).await?; }
+            return Ok(());
+        }
+        if let Some(peers) = self.handle.heard.get() {
+            peers.confirm_documents(None);
+        }
         let have = document::header(&self.link, &self.exports);
         for peer in self.roster()?.hosts(&self.own()?.public) {
             if tip {
                 self.send(&peer, json!({"docs": {"have": have}, "at": lease::wall()}))
                     .await;
             }
-            if setup.role == Role::Primary {
-                let known_tip = self.member_documents.get(&peer.key).is_some_and(|held| {
-                    held.recent() && self.link.leadership.get(&setup.position.epoch)
-                        .is_some_and(|doc| held.contains(Kind::Leadership, doc))
-                });
-                self.publish_to(peer, tip && !known_tip, None).await?;
-            }
+            let known_tip = self.member_documents.get(&peer.key).is_some_and(|held| {
+                held.recent() && self.link.leadership.get(&setup.position.epoch)
+                    .is_some_and(|doc| held.contains(Kind::Leadership, doc))
+            });
+            self.publish_to(peer, tip && !known_tip, None).await?;
         }
         Ok(())
     }

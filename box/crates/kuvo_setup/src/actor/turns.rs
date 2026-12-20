@@ -72,6 +72,11 @@ impl Owner {
         self.link = link;
         self.identity = identity;
         self.exports.clear();
+        self.inventories.clear();
+        self.member_documents.clear();
+        if let Some(peers) = self.handle.heard.get() {
+            peers.confirm_documents(None);
+        }
         self.parts = Parts::default();
         self.manifests.clear();
         self.pending_tips.clear();

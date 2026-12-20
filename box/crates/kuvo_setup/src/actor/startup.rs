@@ -235,6 +235,7 @@ impl PreparedSetup {
             next_edits: Some(Instant::now()),
             next_digest: Instant::now(),
             member_documents: HashMap::new(),
+            inventories: HashMap::new(),
             activity: activity.clone(),
             primary_report_base: None,
         };

@@ -3060,7 +3060,7 @@ test("the last linked turn on either computer restores the shared queue on both"
   await studio.agents.finishTurn(barrier);
 });
 
-// A released computer sends only the start of a turn, and a released main doesn't know its end.
+// Early releases send only the start. Later releases also track the turn to its end.
 for (const older of ["main", "member"]) test(`with an older ${older} computer, linked turns still start work and only a known end restores it`, {
   timeout: 90000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released box.",
 }, async t => {
@@ -3096,7 +3096,12 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   for (const row of [own, far, shared]) {
     await until(async () => await status(main, row) === "in-progress", `Item ${row.number} did not start`);
   }
-  // An older member records no turn: the main knows it's at work from its session list.
+  // Check what the main actually recorded before either turn ends. A
+  // start-only member is still known to be at work from its session list.
+  const started = savedRows(ownQueues(studio), "usr_you");
+  const tracked = row => started.find(item => item.id === row.id).sessions[0].activeTurn?.running === true;
+  if (older === "member") assert.ok(tracked(own), "The current main records its own turn");
+  if (older === "main") assert.equal(tracked(far), tracked(own), "A main tracking turns records both starts");
   const line = await openLine(mainRecord, "", "kuvo/setup/sessions/list/events", { "x-kuvo-from": "app" }, 30000);
   try {
     for await (const frame of line.frames()) {
@@ -3106,16 +3111,17 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   } finally { line.close(); }
   // The main's own session stops while the member's still works on the shared item.
   await studio.agents.finishTurn(here);
-  if (older === "member") await until(async () => await status(main, own) === "backlog", "The newer main did not restore its own work");
+  if (tracked(own)) await until(async () => await status(main, own) === "backlog", "The main did not restore its own work");
   assert.equal(await status(main, shared), "in-progress");
   await lab.agents.finishTurn(there);
   await lab.agents.holdTurn(barrier);
   await until(async () => await status(main, other) === "in-progress", "The barrier did not start");
-  // No end was understood: nothing is guessed, and nothing failed.
-  assert.equal(await status(main, far), "in-progress");
-  assert.equal(await status(main, shared), "in-progress");
-  if (older === "main") assert.equal(await status(main, own), "in-progress");
-  await until(async () => await status(member, far) === "in-progress", "Lab shows another status than the main");
+  // Restore only a recorded turn. Never infer a stop from a quiet session list.
+  const expected = tracked(far) ? "backlog" : "in-progress";
+  assert.equal(await status(main, far), expected);
+  assert.equal(await status(main, shared), expected);
+  assert.equal(await status(main, own), tracked(own) ? "backlog" : "in-progress");
+  await until(async () => await status(member, far) === expected, "Lab shows another status than the main");
   await lab.agents.finishTurn(barrier);
 });
 

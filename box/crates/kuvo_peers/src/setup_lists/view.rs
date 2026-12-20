@@ -312,6 +312,11 @@ impl View {
         self.announced.contains_key(&encode(key))
     }
 
+    pub fn supports_activity_revisions(&self, key: &ComputerKey) -> bool {
+        self.confirmed_announcement(&encode(key))
+            .is_some_and(|entry| entry.supports(ACTIVITY_REVISIONS))
+    }
+
     pub fn advertises(&self, key: &ComputerKey, feature: &str) -> bool {
         self.announced
             .get(&encode(key))
@@ -608,6 +613,7 @@ impl View {
         features.push(delta::REVISION);
         features.push(AGENTS_REVISION);
         features.push(ARCHIVE_REVISION);
+        features.push(ACTIVITY_REVISIONS);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
