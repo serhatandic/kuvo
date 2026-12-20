@@ -2832,6 +2832,65 @@ async function remoteBrowser(t, multiTab = false) {
   return {socket, b, search, release, fs, until, readJSON, send, next, viewed, frame, chrome};
 }
 
+test("a relay viewer skips repeated pictures but gets scroll changes and dropped pictures", remoteBrowserCases, async t => {
+  const {socket, chrome, until, send} = await remoteBrowser(t, true);
+  assert.equal(socket.status, 101);
+  t.after(() => socket.close());
+  async function picture() {
+    for (;;) {
+      const {binary, end} = await socket.next();
+      assert.ok(!end);
+      if (binary) {
+        const offset = 4 + binary.readUInt32BE();
+        const {params} = JSON.parse(binary.subarray(4, offset));
+        return {...params, data: binary.subarray(offset).toString("base64")};
+      }
+    }
+  }
+  const [{targetId}] = await chrome.step("tabs");
+  await chrome.step("follow", {id: targetId, url: site + "/inbox"});
+  const show = () => send({method: "Kuvo.view", params: {targetId, width: 480, height: 320}});
+  const ack = frameId => send({method: "Kuvo.frameAck", params: {frameId}});
+  show();
+  const first = await picture();
+  ack(first.frameId);
+
+  // Chrome must get credit even for a picture never forwarded.
+  async function paint(sessionId, scrollOffsetY) {
+    await chrome.step("tell", {
+      id: targetId, method: "Page.screencastFrame",
+      params: {sessionId, data: first.data, metadata: {scrollOffsetY}},
+    });
+    await until(async () => (await chrome.step("calls"))["Page.screencastFrameAck"] >= sessionId, "capture credit");
+  }
+  await paint(2, 0);
+  // A title update still reaches the viewer without a second picture.
+  await chrome.step("title", {id: targetId, title: "Inbox", draws: false});
+  for (;;) {
+    const {binary, text, end} = await socket.next();
+    assert.ok(!end);
+    assert.ok(!binary, "sent an identical picture");
+    const event = JSON.parse(text);
+    if (event.method === "Kuvo.pages" && event.params.pages.some(p => p.targetId === targetId && p.title === "Inbox")) break;
+  }
+  await paint(3, 42);
+  const scrolled = await picture();
+  assert.equal(scrolled.scrollY, 42);
+  assert.equal(scrolled.data, first.data);
+  send({method: "Kuvo.frameDropped", params: {frameId: scrolled.frameId, reason: "backpressure"}});
+  const retry = await picture();
+  assert.deepEqual(retry, {...scrolled, frameId: scrolled.frameId + 1});
+  ack(retry.frameId);
+
+  await chrome.step("title", {id: targetId, title: "Changed", draws: true});
+  const changed = await picture();
+  assert.notEqual(changed.data, first.data);
+  ack(changed.frameId);
+  send({method: "Kuvo.view", params: {targetId: null}});
+  show();
+  assert.equal((await picture()).data, changed.data);
+});
+
 test("a remote browser streams a page, search and result on the same socket", remoteBrowserCases, async t => {
   const {socket, b, release, readJSON, next, viewed, frame} = await remoteBrowser(t);
   try {

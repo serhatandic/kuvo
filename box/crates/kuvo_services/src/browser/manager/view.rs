@@ -98,6 +98,9 @@ struct View {
     pictures: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
     inflight: HashSet<u64>,
     last_sent: Option<Instant>,
+    // Compare with what this viewer was sent, since viewers can skip
+    // different captures while waiting for credit. Relay JPEGs are bounded.
+    last_relay_frame: Option<(u64, Arc<Picture>)>,
 }
 pub(super) struct Capture {
     latest: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
@@ -119,6 +122,7 @@ impl View {
         self.pictures = self.class.latest.clone();
     }
 }
+#[derive(PartialEq)]
 struct Picture {
     jpeg: Vec<u8>,
 
@@ -419,19 +423,30 @@ async fn serve(
                 if current.pictures.changed().await.is_err() {
                     return std::future::pending().await;
                 }
-                current.pictures.borrow_and_update().clone()
+                // Another command can win the select while we wait for room.
+                // Keep the change pending and take the newest picture once
+                // there is a slot, without repeatedly building a full frame.
+                current.pictures.mark_changed();
+                let slot=socket.send.reserve().await;
+                (slot,current.pictures.borrow_and_update().clone())
             }=>{
+                let (Ok(slot),picture)=picture else {break Ok(())};
                 let (Some(viewing),Some(picture))=(view.as_mut(),picture) else {continue};
                 if relay && picture.jpeg.len()>59000 {
                     viewing.smaller_frames(live);
                     continue;
                 }
+                if viewing.last_relay_frame.as_ref().is_some_and(|(_,last)|last==&picture) {
+                    continue;
+                }
                 frame_id+=1;
                 let frame=frame_message(json!({"targetId":viewing.key.target,"frameId":frame_id,"width":picture.width,"height":picture.height,"scrollX":picture.x,"scrollY":picture.y}),&picture.jpeg);
-                if socket.send.try_send(frame).is_ok(){
-                    viewing.last_sent=Some(Instant::now());
-                    viewing.inflight.insert(frame_id);
-                } else {viewing.pictures.mark_changed();}
+                slot.send(frame);
+                viewing.last_sent=Some(Instant::now());
+                viewing.inflight.insert(frame_id);
+                if relay {
+                    viewing.last_relay_frame=Some((frame_id,picture));
+                }
             }
         }
     }
@@ -818,8 +833,10 @@ async fn command(
             if let Some(view) = view.as_mut()
                 && let Some(id) = params["frameId"].as_u64()
             {
-                view.inflight.remove(&id);
-                if name == "Kuvo.frameDropped" {
+                if view.inflight.remove(&id) && name == "Kuvo.frameDropped" {
+                    if view.last_relay_frame.as_ref().is_some_and(|(last, _)| *last == id) {
+                        view.last_relay_frame = None;
+                    }
                     if !local && text(&params["reason"]) == "oversize" {
                         view.smaller_frames(live);
                     }
@@ -907,6 +924,7 @@ async fn command(
                 class,
                 inflight: HashSet::new(),
                 last_sent: None,
+                last_relay_frame: None,
             });
             return Ok(json!({}));
         }
