@@ -115,7 +115,7 @@ fn a_bot_is_drawn_as_its_box_says_and_a_change_plays_on_screen(cx: &mut TestAppC
     let (drew, _) = run_for(cx, 1.5);
     assert!(drew > 10, "the change plays: its blink, the symbol coming in ({drew} frames)");
     let symbol = cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", 40., cx)).unwrap();
-    assert!(symbol.glyph_amt > 0.9, "the orbit's in");
+    assert!(symbol.glyph_amt > 0.9, "the dots are in");
 }
 
 /// Idle bots ask for frames only during their blinks and glances: seconds go by with nothing
@@ -149,7 +149,7 @@ fn reduce_motion_shows_still_poses_and_schedules_nothing(cx: &mut TestAppContext
     let (drew, _) = run_for(cx, 2.);
     assert_eq!(drew, 0);
     let pose = cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", 40., cx)).unwrap();
-    assert_eq!(pose.glyph_amt, 1., "the bar at once");
+    assert_eq!(pose.glyph_amt, 1., "the exclamation mark at once");
     assert!(bounds(cx, "bot-bot_release").is_some());
 }
 
@@ -182,7 +182,7 @@ fn done_lasts_until_its_conversation_is_seen(cx: &mut TestAppContext) {
     box_says(&stand_in, &workspace, cx, "bot_release", json!({ "working": 0, "asking": 0, "finished": NOW, "state": "done", "since": NOW }));
     box_says(&stand_in, &workspace, cx, "bot_release", idle(NOW));
     assert_eq!(drawn(cx, "bot_release"), Some(State::Done), "held through its celebration");
-    run_for(cx, 1.6);
+    run_for(cx, kuvo_ui::bot::motion::CELEBRATION + 0.3);
     assert_eq!(drawn(cx, "bot_release"), Some(State::Idle), "then idle, as the box says");
 }
 
@@ -199,7 +199,7 @@ fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
     let celebrating = |cx: &mut VisualTestContext, size: f32| cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", size, cx).map(|pose| pose.burst > 0. || pose.spin.abs() > 0.01).unwrap_or(false));
     run_for(cx, 0.5);
     assert!(celebrating(cx, 40.), "seen finishing in the sidebar: it celebrates");
-    run_for(cx, 2.);
+    run_for(cx, kuvo_ui::bot::motion::CELEBRATION);
     click(cx, "bot-chat");
     assert!(bounds(cx, "bot-chat-title").is_some());
     for _ in 0..30 {
@@ -365,4 +365,54 @@ fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx:
     until(cx, &workspace, |cx| bounds(cx, "elsewhere-bot_release").is_some() && drawn(cx, "bot_release").is_some());
     assert_ne!(drawn(cx, "bot_release"), Some(State::Offline), "not greyed as away");
     assert!(bounds(cx, "bot-said-bot_release-Updating…").is_some(), "says it's updating");
+}
+
+/// Seeing a reply may finish its celebration, but fresh work or a question interrupts it.
+#[gpui::test]
+fn every_live_state_can_interrupt_done(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    let bot = "bot_release";
+    // The box checks the very same vectors from session facts to wire values.
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../box/test/fixtures/bot-states.json")).unwrap();
+    let said = |name: &str| {
+        vectors["cases"].as_array().unwrap().iter()
+            .find(|case| case.get("sessions").is_some() && case["expect"]["now"]["state"] == name)
+            .unwrap()["expect"]["now"].clone()
+    };
+    for (name, state) in [
+        ("needsYou", State::NeedsYou),
+        ("thinking", State::Thinking),
+        ("working", State::Working),
+        ("blocked", State::Blocked),
+    ] {
+        box_says(&stand_in, &workspace, cx, bot, said("done"));
+        assert_eq!(drawn(cx, bot), Some(State::Done));
+        run_for(cx, 0.4);
+        box_says(&stand_in, &workspace, cx, bot, said(name));
+        assert_eq!(drawn(cx, bot), Some(state));
+        run_for(cx, 0.5);
+    }
+    // Reading the open chat clears the report immediately. Keep the alert visible for one cycle.
+    box_says(&stand_in, &workspace, cx, bot, said("idle"));
+    assert_eq!(drawn(cx, bot), Some(State::Blocked));
+    run_for(cx, 2.);
+    assert_eq!(drawn(cx, bot), Some(State::Idle));
+}
+
+#[gpui::test]
+fn small_thinking_faces_follow_a_fast_display(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_now("bot_release", json!({"working":1,"asking":0,"thinking":1,"state":"thinking"}));
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    for _ in 0..12 {
+        let before = frames(cx);
+        cx.executor().advance_clock(Duration::from_micros(8333));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(frames(cx) > before);
+    }
 }

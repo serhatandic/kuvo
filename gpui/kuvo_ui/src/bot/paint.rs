@@ -2,12 +2,11 @@
 //! one. Everything is filled paths; GPUI only clips to rectangles, so nothing here clips.
 
 use std::f32::consts::{PI, TAU};
-use std::sync::OnceLock;
 
 use gpui::{Background, Bounds, Hsla, PathBuilder, Pixels, Point, Window, linear_color_stop, linear_gradient, point, px};
 
-use super::look::{Paints, Shape, paints, radial, soften};
-use super::motion::{Glyph, Pose};
+use super::look::{Shape, paints};
+use super::motion::{DOT_PERIOD, Pose};
 use crate::theme::BotTone;
 
 /// The body's radius in a square of `size` points: room is left above for a hop.
@@ -73,24 +72,6 @@ impl Frame {
         let (x, y) = (x + self.offset.0, y + self.offset.1);
         point(px(self.center.0 + x * self.r), px(self.center.1 + y * self.r))
     }
-}
-
-/// The outline a symbol gives the body (worked out once).
-fn glyph_outline(glyph: Glyph) -> Option<&'static [(f32, f32)]> {
-    static ORBIT: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
-    static BAR: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
-    Some(match glyph {
-        Glyph::None => return None,
-        Glyph::Orbit => ORBIT.get_or_init(|| radial(|_| 0.5)),
-        Glyph::Bar => BAR.get_or_init(|| {
-            let k = PI / 4.;
-            let oct = radial(|th| {
-                let a = (th + k / 2.).rem_euclid(k) - k / 2.;
-                0.95 * (k / 2.).cos() / a.cos()
-            });
-            soften(oct, 5)
-        }),
-    })
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -198,40 +179,57 @@ pub fn paint_profile_bot_cutout(bounds: Bounds<Pixels>, shape: Shape, color: &st
 
 fn paint_in_frame(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, tone: &BotTone, frame: Frame, window: &mut Window) {
     let size = f32::from(bounds.size.width);
-    let p: Paints = paints(color, tone, pose.color, pose.alpha);
-    let g = pose.glyph_amt.clamp(0., 1.);
-    let glyph = if g > 0.001 { pose.glyph } else { Glyph::None };
-
-    // The body, morphing into its symbol.
-    let outline = shape.outline();
-    let body: Vec<Point<Pixels>> = match glyph_outline(glyph) {
-        Some(target) => outline.iter().zip(target).map(|(&(x, y), &(tx, ty))| frame.map((lerp(x, tx, g), lerp(y, ty, g)))).collect(),
-        None => outline.iter().map(|&q| frame.map(q)).collect(),
+    let p = paints(color, tone, pose.color, pose.alpha);
+    let g = pose.glyph_amt;
+    let dots = g * pose.dots;
+    let alert = g - dots;
+    // The body itself shrinks into the middle or bottom dot. Its eyes travel in
+    // the same coordinate system, including on an interrupted change of symbol.
+    let pulse = |index: usize| {
+        if pose.still {
+            return (1., 0., 1.);
+        }
+        let phase = pose.glyph_t / DOT_PERIOD + 0.119 - index as f32 / 3.;
+        let beat = (-(phase - phase.round()).powi(2) / 0.045).exp();
+        (0.84 + 0.22 * beat, -0.079 * beat, 0.5 + 0.5 * beat)
     };
+    let boost = 1. + 0.5 * ((134. - size) / 90.).clamp(0., 1.);
+    let (pop, lift, opacity) = pulse(1);
+    let scale = 1. - g + dots * 0.2 * boost * pop + alert * 0.14;
+    let center = (0., dots * lift * boost + alert * 0.54);
+    let body_point = |(x, y): (f32, f32)| frame.map((center.0 + x * scale, center.1 + y * scale));
+    let body: Vec<_> = shape.outline().iter().copied().map(body_point).collect();
+    let fade = lerp(1., opacity, dots);
+    fill(window, &body, linear_gradient(180., linear_color_stop(p.body_top.opacity(fade), 0.), linear_color_stop(p.body_bottom.opacity(fade), 1.)));
 
-    // Orbit's moon passes behind the body for half its turn.
-    let moon = (glyph == Glyph::Orbit).then(|| {
-        let phase = TAU * pose.glyph_t / 1.9;
-        let (s, c) = phase.sin_cos();
-        let tilt: f32 = -0.32;
-        let (x, y) = (0.92 * c, 0.34 * s);
-        let at = (x * tilt.cos() - y * tilt.sin(), x * tilt.sin() + y * tilt.cos());
-        (at, s < 0., 0.21 * g * if s < 0. { 0.8 } else { 1. })
-    });
-    let moon_points = |at: (f32, f32), r: f32| -> Vec<Point<Pixels>> {
-        (0..32)
-            .map(|i| {
-                let a = TAU * i as f32 / 32.;
-                frame.map((at.0 + r * a.cos(), at.1 + r * a.sin()))
-            })
-            .collect()
-    };
-    if let Some((at, true, r)) = moon {
-        fill(window, &moon_points(at, r), p.body_bottom);
+    if dots > 0.001 {
+        for (i, side, delay) in [(0, -1., 0.), (2, 1., 0.12)] {
+            let progress = ((dots - delay) / (1. - delay)).max(0.);
+            let remaining = 1. - progress;
+            let spread = 1. + remaining.powi(2) * (1.7 - 2.7 * remaining);
+            let grow = 1. - remaining.powi(3);
+            let (pop, lift, opacity) = pulse(i);
+            let r = 0.2 * grow * pop;
+            let points: Vec<_> = shape.outline().iter().map(|&(x, y)| {
+                frame.map((boost * (0.54 * side * spread + r * x), boost * (lift * dots + r * y)))
+            }).collect();
+            fill(window, &points, p.body_top.opacity(grow * opacity));
+        }
     }
-    fill(window, &body, linear_gradient(180., linear_color_stop(p.body_top, 0.), linear_color_stop(p.body_bottom, 1.)));
-    if let Some((at, false, r)) = moon {
-        fill(window, &moon_points(at, r), p.body_top);
+    if alert > 0.001 {
+        let t = pose.alert_t;
+        let shake = if pose.still { 0. } else { 2.2_f32.to_radians() * (42. * t).sin() * (-5.5 * t).exp() };
+        let (sin, cos) = shake.sin_cos();
+        let grow = (alert * 1.2).min(1.);
+        let drop = 0.6 * (1. - 1.1 * alert).max(0.).powi(3);
+        let stem: Vec<_> = (0..32).map(|i| {
+            let angle = TAU * i as f32 / 32.;
+            let (s, c) = angle.sin_cos();
+            let x = (0.14 - 0.03 * s) * c;
+            let y = 0.14 * s + if i < 16 { 0.35 } else { -0.35 };
+            frame.map((grow * (x * cos - y * sin), grow * (x * sin + y * cos) - 0.26 - drop))
+        }).collect();
+        fill(window, &stem, p.body_top.opacity(grow));
     }
 
     // Done's sparks: a fan of small dots thrown up off the body, shrinking as they go.
@@ -242,7 +240,7 @@ fn paint_in_frame(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose
         for k in 0..7 {
             let a = -PI / 2. + (k as f32 - 3.) * 0.42;
             let d = 1.04 + 0.6 * out * pose.reach;
-            let r = 0.085 * (1. - b).powf(0.7) * if k % 2 == 0 { 1. } else { 0.75 };
+            let r = 0.085 * (b * 12.).min(1.) * (1. - b).powf(0.7) * if k % 2 == 0 { 1. } else { 0.75 };
             let at = (d * a.cos(), 0.15 + d * a.sin());
             let dots: Vec<Point<Pixels>> = (0..16)
                 .map(|i| {
@@ -254,38 +252,118 @@ fn paint_in_frame(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose
         }
     }
 
-    // The eyes.
-    let (ey, spacing) = (shape.eye_height(), 1.);
-    let (w0, h0, sep, q0) = (0.25, 0.37, 0.33, 2.);
-    // Small sizes get slightly bigger eyes, as small type gets wider letters.
-    let optical = 1. + 0.3 * ((44. - size) / 28.).clamp(0., 1.);
-    let min = (1.15 / radius(size)).max(0.04);
-    let hide = if glyph != Glyph::None && !glyph.eyes_make_it() { (1. - g * 1.9).max(0.) } else { 1. };
-    let make = if glyph.eyes_make_it() { g } else { 0. };
-    if hide <= 0.001 {
-        return;
-    }
-    for (i, side) in [(-1f32), 1.].into_iter().enumerate() {
-        let turn = pose.turn.clamp(-0.9, 0.9);
-        let far = (-side * turn).max(0.);
-        let near = (side * turn).max(0.);
-        let mut cx = side * sep * spacing * (1. - 0.22 * turn.abs()) + turn * 0.34 + pose.gx;
-        let mut cy = ey + pose.gy;
-        let scale = pose.scale * optical * hide;
-        let mut eye = Eye { w: w0 * scale * (1. - 0.5 * far + 0.08 * near), h: h0 * scale, q: q0, open: pose.open[i], squint: pose.squint, slant: pose.slant, curve: pose.curve, side, min };
-        // Bar: the two eyes slide together into one.
-        if make > 0. {
-            cx = lerp(cx, side * 0.2, make);
-            cy = lerp(cy, ey + 0.06, make);
-            eye.w = lerp(eye.w, 0.52, make);
-            eye.h = lerp(eye.h, 0.19, make);
-            eye.q = lerp(eye.q, 6., make);
-            eye.open = lerp(eye.open, 1., make);
-            eye.squint *= 1. - make;
-            eye.slant *= 1. - make;
-            eye.curve *= 1. - make;
-        }
-        let points: Vec<Point<Pixels>> = eye.outline().into_iter().map(|(x, y)| frame.map((cx + x, cy + y))).collect();
+    eyes(shape, pose, size, |points| {
+        let points: Vec<_> = points.into_iter().map(body_point).collect();
         fill(window, &points, p.eye);
+    });
+}
+
+/// Narrowest horizontal span across a lid's entire height. On each straight
+/// edge the limiting x is at an endpoint or where it crosses the band. This
+/// also covers the inward curves of Bloom and the sloping sides of Gem.
+fn span(shape: Shape, top: f32, bottom: f32) -> (f32, f32) {
+    let mut left = -1_f32;
+    let mut right = 1_f32;
+    let outline = shape.outline();
+    let mut prev = outline[outline.len() - 1];
+    for &(x, y) in outline {
+        let (u, v) = prev;
+        prev = (x, y);
+        if y.max(v) < top || y.min(v) > bottom {
+            continue;
+        }
+        let mut limit = |x: f32| {
+            if x < 0. { left = left.max(x) } else { right = right.min(x) }
+        };
+        if (top..=bottom).contains(&y) {
+            limit(x);
+        }
+        for edge in [top, bottom] {
+            if (y > edge) != (v > edge) {
+                limit(lerp(x, u, (edge - y) / (v - y)));
+            }
+        }
+    }
+    (left, right)
+}
+
+fn eyes(shape: Shape, pose: &Pose, size: f32, mut draw: impl FnMut(Vec<(f32, f32)>)) {
+    let visible = (1. - 2. * pose.glyph_amt).max(0.);
+    if visible <= 0.001 { return }
+    let optical = 1. + 0.3 * ((44. - size) / 28.).clamp(0., 1.);
+    let scale = pose.scale * optical * visible;
+    let cy = shape.eye_height() + pose.gy;
+    let min = (1.15 / radius(size)).max(0.04) * visible;
+    let half = 0.185 * scale * pose.open[0].max(pose.open[1]).max(1.) + min * 0.5;
+    let (left, right) = span(shape, cy - half, cy + half);
+    let margin = (0.65 / radius(size)).clamp(0.025, 0.09);
+    let radius = (right - left) * 0.5 - margin;
+    let base = (0.33 / radius).min(1.).asin();
+    for (i, side) in [-1., 1.].into_iter().enumerate() {
+        // Project the eye around the head. It narrows edge-on, then passes behind it.
+        let (s, depth) = (pose.turn + base * side).sin_cos();
+        if depth <= 0.001 { continue }
+        let w = 0.25 * scale * depth / base.cos().max(0.5);
+        let eye = Eye { w, h: 0.37 * scale, q: 2., open: pose.open[i], squint: pose.squint,
+            slant: pose.slant, curve: pose.curve, side, min };
+        let inset = margin + w * 0.5;
+        let cx = (radius * s + pose.gx).clamp(left + inset, right - inset);
+        draw(eye.outline().into_iter().map(|(x, y)| (cx + x, cy + y)).collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot::{Motion, State};
+
+    fn inside(outline: &[(f32, f32)], (x, y): (f32, f32)) -> bool {
+        let mut inside = false;
+        let mut prev = *outline.last().unwrap();
+        for &(u, v) in outline {
+            if (prev.1 > y) != (v > y) && x < u + (prev.0 - u) * (y - v) / (prev.1 - v) {
+                inside = !inside;
+            }
+            prev = (u, v);
+        }
+        inside
+    }
+
+    #[test]
+    fn both_eyes_stay_inside_every_body_even_when_a_turn_is_interrupted() {
+        for shape in Shape::ALL {
+            for size in [16., 22., 28., 64.] {
+                let check = |pose: Pose| {
+                    eyes(shape, &pose, size, |eye| {
+                        for point in eye {
+                            assert!(inside(shape.outline(), point), "{shape:?} {size} {point:?} {pose:?}");
+                        }
+                    });
+                };
+                for &from in State::ALL {
+                    // Include the complete celebration, the working turn and the
+                    // transition from each settled state into every other state.
+                    let mut motion = Motion::new(42, "bright");
+                    motion.set_state(from);
+                    for _ in 0..180 {
+                        motion.step(1. / 30.);
+                        check(motion.pose(size));
+                    }
+                    for &to in State::ALL {
+                        let mut m = motion.clone();
+                        m.set_state(to);
+                        for _ in 0..24 {
+                            m.step(1. / 30.);
+                            check(m.pose(size));
+                        }
+                        m.set_state(State::NeedsYou);
+                        for _ in 0..8 {
+                            m.step(1. / 30.);
+                            check(m.pose(size));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

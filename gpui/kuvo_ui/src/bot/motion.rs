@@ -63,22 +63,18 @@ impl State {
     }
 }
 
-/// A symbol the body becomes for a while (thinking and blocked), the face returning after.
+/// The state symbols share the body as one of their dots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
     None,
-    /// Thinking: the body draws in to a small core and a moon circles it, passing behind.
-    Orbit,
-    /// Blocked: the body squares into a rounded octagon and the two eyes slide together into one bar.
-    Bar,
+    Dots,
+    Alert,
 }
 
-impl Glyph {
-    /// Whether the eyes become the symbol (else they shrink away while it shows).
-    pub fn eyes_make_it(self) -> bool {
-        self == Glyph::Bar
-    }
-}
+/// The winding up, spin and recovery of a live finish.
+pub const CELEBRATION: f32 = 0.14 + 3.79 + 1.7;
+pub const ALERT_PERIOD: f32 = 2.2;
+pub const DOT_PERIOD: f32 = 1.4;
 
 /// A bot's temperament, from the face it was given (its saved `face`): the same states, moved a
 /// little differently, so a bot keeps its character.
@@ -201,7 +197,7 @@ pub struct Pose {
     /// The shape shut eyes make: over 0 a ∪ (asleep), under 0 a ∩ (happy).
     pub curve: f32,
     pub scale: f32,
-    /// The head turned to one side (-1 to 1): the eyes slide and the far one narrows.
+    /// Angle about the vertical axis in radians.
     pub turn: f32,
     /// Colour (1) to grey (0).
     pub color: f32,
@@ -211,6 +207,10 @@ pub struct Pose {
     pub glyph_amt: f32,
     /// The symbol's own clock (seconds).
     pub glyph_t: f32,
+    pub alert_t: f32,
+    /// Mix between the two symbols, so neither has to disappear first.
+    pub dots: f32,
+    pub still: bool,
     /// Done's sparks, how far along (0 none).
     pub burst: f32,
     /// How far big gestures reach at this size (1 at 64 points and up): small copies stay in
@@ -239,6 +239,9 @@ impl Pose {
             glyph: Glyph::None,
             glyph_amt: 0.,
             glyph_t: 0.,
+            alert_t: 0.,
+            dots: 0.,
+            still: false,
             burst: 0.,
             reach: 1.,
         }
@@ -263,6 +266,7 @@ struct Springs {
     color: Spring,
     alpha: Spring,
     glyph: Spring,
+    dots: Spring,
     /// What's left of a flip cut short, turning back about the centre.
     spin: Spring,
 }
@@ -273,24 +277,25 @@ impl Springs {
         Springs {
             x: Spring::new(0., 4., 1.),
             y: Spring::new(0., 5., 1.),
-            lean: Spring::new(0., 4.5, 0.85),
-            sy: Spring::new(1., 14., 0.65),
-            gx: Spring::new(rest.gx, 16., 1.),
-            gy: Spring::new(rest.gy, 16., 1.),
+            lean: Spring::new(0., 5., 0.9),
+            sy: Spring::new(1., 10., 0.8),
+            gx: Spring::new(rest.gx, 13., 1.),
+            gy: Spring::new(rest.gy, 13., 1.),
             open: Spring::new(1., 12., 1.),
             squint: Spring::new(rest.squint, 11., 1.),
             slant: Spring::new(0., 11., 1.),
             curve: Spring::new(0., 11., 1.),
-            scale: Spring::new(1., 12., 0.7),
+            scale: Spring::new(1., 9., 0.85),
             turn: Spring::new(0., 7., 0.95),
             color: Spring::new(1., 3.5, 1.),
             alpha: Spring::new(1., 3.5, 1.),
-            glyph: Spring::new(0., 11., 1.),
+            glyph: Spring::new(0., 14., 1.),
+            dots: Spring::new(0., 11., 1.),
             spin: Spring::new(0., 9., 1.),
         }
     }
 
-    fn all(&mut self) -> [&mut Spring; 16] {
+    fn all(&mut self) -> [&mut Spring; 17] {
         [
             &mut self.x,
             &mut self.y,
@@ -307,6 +312,7 @@ impl Springs {
             &mut self.color,
             &mut self.alpha,
             &mut self.glyph,
+            &mut self.dots,
             &mut self.spin,
         ]
     }
@@ -316,29 +322,26 @@ impl Springs {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gesture {
     /// Both eyes, or one (0 left, 1 right); `double` shuts them again straight after.
-    Blink { eye: Option<usize>, double: bool, slow: bool },
-    /// Needs you, on entry: perks up.
-    Perk,
-    /// Needs you, now and then: a small lift and a double blink, "still here".
+    Blink { eye: Option<usize>, double: bool },
+    /// A short stretch while waiting.
     Nudge,
-    /// Working, now and then: turns to look at its other screen, and back.
-    Turn { side: f32 },
-    /// Blocked, now and then: a small shake of the head, stuck.
-    Shake,
+    /// A full turn about the vertical axis.
+    Turn,
+    /// Sparks already in flight finish independently of the spin.
+    Sparks,
     /// Done: the one celebration.
-    Celebrate,
+    Celebrate { direction: f32 },
 }
 
 impl Gesture {
     fn length(self) -> f32 {
         match self {
-            Gesture::Blink { double: true, slow, .. } => if slow { 0.75 } else { 0.48 },
-            Gesture::Blink { slow, .. } => if slow { 0.42 } else { 0.24 },
-            Gesture::Perk => 0.55,
+            Gesture::Blink { eye: Some(_), .. } => 0.32,
+            Gesture::Blink { double, .. } => if double { 0.75 } else { 0.48 },
             Gesture::Nudge => 0.6,
-            Gesture::Turn { .. } => 1.5,
-            Gesture::Shake => 0.5,
-            Gesture::Celebrate => 1.25,
+            Gesture::Turn => 1.6,
+            Gesture::Sparks => 1.05,
+            Gesture::Celebrate { .. } => CELEBRATION,
         }
     }
 }
@@ -355,78 +358,67 @@ struct Extra {
     burst: f32,
 }
 
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * t * (t * (t * 6. - 15.) + 10.)
-}
-
-/// How shut a lid is over a blink of length `len` at `t`: down in 40%, up in the rest.
-fn lid_dip(t: f32, len: f32) -> f32 {
-    let down = len * 0.38;
-    if t < 0. || t > len {
-        0.
-    } else if t < down {
-        let u = t / down;
-        u * u
-    } else {
-        let u = (t - down) / (len - down);
-        1. - smooth(u)
-    }
-}
-
-fn bump(t: f32, from: f32, len: f32) -> f32 {
-    if t < from || t > from + len { 0. } else { (PI * (t - from) / len).sin() }
+/// Step response of a critically damped spring. A blink closes quickly,
+/// opens just past neutral, then settles. A second blink can overlap the tail.
+fn response(elapsed: f32, rate: f32) -> f32 {
+    let t = elapsed.max(0.) * rate;
+    1. - (1. + t) * (-t).exp()
 }
 
 impl Gesture {
     fn extra(self, t: f32) -> Extra {
         let mut e = Extra::default();
         match self {
-            Gesture::Blink { eye, double, slow } => {
-                let one = if slow { 0.42 } else { 0.24 };
-                let mut dip = lid_dip(t, one);
-                if double {
-                    dip = dip.max(lid_dip(t - one - 0.02, one * 0.9));
-                }
-                match eye {
-                    None => e.lid = [dip, dip],
-                    Some(i) => e.lid[i] = dip * 0.85,
-                }
+            Gesture::Blink { eye: Some(i), .. } => {
+                let phase = t / 0.32;
+                e.lid[i] = 0.96 * (phase / 0.42).min((1. - phase) / 0.58);
             }
-            Gesture::Perk => {
-                e.y = -0.12 * bump(t, 0.05, 0.42);
-                e.sy = 0.035 * bump(t, 0.05, 0.3) - 0.025 * bump(t, 0.0, 0.08);
-                let dip = lid_dip(t, 0.22);
+            Gesture::Blink { eye: None, double } => {
+                let lid = |at| response(t - at, 26.);
+                let mut dip = 0.95 * lid(0.) - 1.03 * lid(0.15) + 0.08 * lid(0.30);
+                if double {
+                    dip += 0.95 * (lid(0.37) - lid(0.48));
+                }
                 e.lid = [dip, dip];
             }
             Gesture::Nudge => {
-                e.y = -0.07 * bump(t, 0.0, 0.34);
-                let dip = lid_dip(t - 0.08, 0.2).max(lid_dip(t - 0.32, 0.2));
-                e.lid = [dip, dip];
+                let lift = (PI * t / 0.6).sin();
+                e.sy = 0.05 * lift;
+                e.y = 0.026 * lift;
             }
-            Gesture::Turn { side } => {
-                // Out, hold, back: the eyes slide off to its other screen and the head follows.
-                let out = smooth(t / 0.35) * (1. - smooth((t - 1.05) / 0.4));
-                e.turn = side * 0.85 * out;
+            Gesture::Turn => {
+                // Critically damped approach to one revolution.
+                e.turn = TAU * response(t, 6.2);
             }
-            Gesture::Shake => {
-                let k = (-4.2 * t).exp();
-                e.x = 0.05 * (TAU * 4.6 * t).sin() * k;
-            }
-            Gesture::Celebrate => {
-                // Crouch, leap with a full flip, land with a squash, one small bounce.
-                let crouch = bump(t, 0.0, 0.2);
-                let air = ((t - 0.12) / 0.5).clamp(0., 1.);
-                let in_air = t > 0.12 && t < 0.62;
-                let rebound = bump(t, 0.7, 0.24);
-                e.y = 0.04 * crouch - if in_air { 0.38 * 4. * air * (1. - air) } else { 0. } - 0.06 * rebound;
-                e.sy = -0.06 * crouch + if in_air { 0.05 * (1. - air) } else { 0. } - 0.05 * bump(t, 0.6, 0.14);
-                e.spin = TAU * smooth((t - 0.16) / 0.42);
-                // A small burst of sparks off the top as it peaks.
+            Gesture::Sparks => {
                 let b = (t - 0.3) / 0.75;
-                if b > 0. && b < 1. {
-                    e.burst = b;
-                }
+                if b > 0. && b < 1. { e.burst = b }
+            }
+            Gesture::Celebrate { direction } => {
+                // Wind up, accelerate, coast, then brake to rest. Integrate the
+                // speed curve so position and velocity meet at each boundary.
+                let time = (t - 0.14).max(0.);
+                let travel = 9. * TAU;
+                let speed = (travel + 0.5) / (0.15 + 2. + 1.25 / 4.);
+                let angle = if time < 0.24 {
+                    -0.25 * (1. - (PI * time / 0.24).cos())
+                } else if time < 0.54 {
+                    -0.5 + speed * (time - 0.24).powi(2) / 0.6
+                } else if time < 2.54 {
+                    -0.5 + speed * (time - 0.39)
+                } else {
+                    travel - speed * 1.25 / 4. * ((3.79 - time).max(0.) / 1.25).powi(4)
+                };
+                let brake = (time - 2.54).max(0.);
+                let wobble = if brake < 1.25 {
+                    ((brake - 0.5).max(0.) / 0.75).powi(2)
+                } else {
+                    ((2.95 - brake).max(0.) / 1.7).powf(1.6)
+                };
+                e.turn = direction * angle;
+                e.spin = direction * (angle / 3. + 11_f32.to_radians() * wobble * (9.2 * brake).sin());
+                e.x = direction * 0.052 * ((9.2 * brake).cos() - 1.) * wobble;
+                e.y = 0.023 * (18.4 * brake).sin() * wobble;
             }
         }
         e
@@ -451,11 +443,9 @@ pub struct Motion {
     next_blink: f32,
     next_glance: f32,
     next_gesture: f32,
-    /// Working's reading: where along the line the eyes are.
-    read_at: f32,
-    next_read: f32,
     glyph: Glyph,
     glyph_t: f32,
+    alert_t: f32,
 }
 
 /// Whether the eyes show (not shut for the state, not hidden in a symbol).
@@ -481,10 +471,9 @@ impl Motion {
             next_blink: first_blink,
             next_glance: first_glance,
             next_gesture: f32::INFINITY,
-            read_at: 0.,
-            next_read: f32::INFINITY,
             glyph: Glyph::None,
             glyph_t: 0.,
+            alert_t: 0.,
         };
         m.retarget();
         m.springs.all().into_iter().for_each(|s| s.snap());
@@ -525,9 +514,6 @@ impl Motion {
             self.springs.open.target = 1.;
             self.springs.curve.target = 0.;
         }
-        if self.state_glyph() != Glyph::None {
-            self.springs.glyph.target = 1.;
-        }
     }
 
     /// Goes to `state` settled in it, as a copy first drawn in it would: no entry gesture. For a
@@ -554,63 +540,61 @@ impl Motion {
         if state == self.state {
             return;
         }
-        let from = self.state;
         // One-shots don't hold the new state up: what's left of them goes into the springs.
         self.cut_gestures();
+        if self.reduced {
+            self.settle(state);
+            return;
+        }
         self.state = state;
         self.since = 0.;
         self.retarget();
-        if self.reduced {
-            self.settle_entry();
-            self.springs.all().into_iter().for_each(|s| s.snap());
-            self.glyph = self.state_glyph();
-            return;
-        }
         let blinking = self.gestures.iter().any(|(g, _)| matches!(g, Gesture::Blink { .. }));
         match state {
-            State::Done => self.gestures.push((Gesture::Celebrate, self.t)),
-            State::NeedsYou => self.gestures.push((Gesture::Perk, self.t)),
+            State::Done => {
+                let direction = if self.rng.chance(0.5) { 1. } else { -1. };
+                self.gestures.push((Gesture::Celebrate { direction }, self.t));
+                self.gestures.push((Gesture::Sparks, self.t));
+            }
             State::Offline | State::Asleep => {}
             // A blink under way is the acknowledgement; one isn't started on top of it.
             _ if blinking => {}
-            _ => self.gestures.push((Gesture::Blink { eye: None, double: false, slow: false }, self.t)),
-        }
-        if from == State::Thinking || from == State::Blocked {
-            // The face comes back from the symbol a little quicker than it went.
-            self.springs.glyph.w = 13.;
+            _ => self.gestures.push((Gesture::Blink { eye: None, double: false }, self.t)),
         }
         self.plan_state_timers();
     }
 
     fn plan_state_timers(&mut self) {
-        let t = self.t;
+        let t = if self.state == State::Done { self.t + (CELEBRATION - self.since).max(0.) } else { self.t };
         let tm = self.temper;
         self.next_blink = t + self.rng.range(1.2, 3.0) * tm.blink_every;
         self.next_glance = match self.state {
-            State::Idle | State::Done | State::Thinking => t + self.rng.range(2.5, 6.0) * tm.glance_every,
+            State::Idle | State::Done => t + self.rng.range(2.5, 5.5) * tm.glance_every,
+            State::Working | State::NeedsYou => t + self.rng.range(0.5, 1.4),
             _ => f32::INFINITY,
         };
         self.next_gesture = match self.state {
-            State::Working => t + self.rng.range(2.5, 5.0),
-            State::NeedsYou => t + self.rng.range(4.0, 6.0),
-            State::Blocked => t + self.rng.range(2.5, 4.0),
+            State::Working => t + self.rng.range(1.2, 2.4),
+            State::NeedsYou => t + self.rng.range(0.5, 1.2),
             _ => f32::INFINITY,
         };
-        self.read_at = 0.;
-        self.next_read = if self.state == State::Working { t + 0.6 } else { f32::INFINITY };
     }
 
     /// Folds what's left of the gestures under way into the springs (blinks carry on).
     fn cut_gestures(&mut self) {
         let now = self.t;
-        let (blinks, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gestures).into_iter().partition(|(g, _)| matches!(g, Gesture::Blink { .. }));
+        let (blinks, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gestures).into_iter().partition(|(g, _)| matches!(g, Gesture::Blink { .. } | Gesture::Sparks));
         self.gestures = blinks;
         for (g, start) in rest {
             let e = g.extra(now - start);
             self.springs.y.x += e.y;
             self.springs.sy.x += e.sy;
             self.springs.x.x += e.x;
-            self.springs.turn.x += e.turn;
+            // Carry both position and velocity across a mid-spin interruption.
+            let prev = g.extra((now - start - 0.001).max(0.));
+            self.springs.turn.x += (e.turn + PI).rem_euclid(TAU) - PI;
+            self.springs.turn.v += (e.turn - prev.turn) * 1000.;
+            self.springs.spin.v += (e.spin - prev.spin) * 1000.;
             // A flip under way turns back about the centre, the short way round.
             self.springs.spin.x += (e.spin + PI).rem_euclid(TAU) - PI;
         }
@@ -619,16 +603,27 @@ impl Motion {
     /// The symbol this state shows, if any.
     pub fn state_glyph(&self) -> Glyph {
         match self.state {
-            State::Thinking => Glyph::Orbit,
-            State::Blocked => Glyph::Bar,
+            State::Thinking => Glyph::Dots,
+            State::Blocked => Glyph::Alert,
             _ => Glyph::None,
         }
     }
 
     /// Each state's posture: what the springs head for.
     fn retarget(&mut self) {
+        let glyph = self.state_glyph();
         let tm = self.temper;
         let s = &mut self.springs;
+        s.glyph.target = if glyph == Glyph::None { 0. } else { 1. };
+        if glyph != Glyph::None {
+            s.dots.target = if glyph == Glyph::Dots { 1. } else { 0. };
+            if s.glyph.x == 0. {
+                s.dots.snap();
+                self.glyph_t = 0.;
+                self.alert_t = 0.;
+            }
+            self.glyph = glyph;
+        }
         let gx;
         let gy;
         let (x, y, lean, sy, open, squint, slant, curve, scale, color, alpha);
@@ -653,9 +648,9 @@ impl Motion {
                 (color, alpha) = (1., 1.);
             }
             State::NeedsYou => {
-                (x, y, lean, sy) = (0., -0.07, 0., 1.02);
-                (open, squint, slant, curve, scale) = (1.08, 0., 0.08, 0., 1.22);
-                (gx, gy) = (0., 0.02);
+                (x, y, lean, sy) = (0., 0.044, -0.052, 0.99);
+                (open, squint, slant, curve, scale) = (0.8, 0., 0.08, 0., 0.90);
+                (gx, gy) = (0., 0.06);
                 (color, alpha) = (1., 1.);
             }
             State::Blocked => {
@@ -667,7 +662,7 @@ impl Motion {
             State::Done => {
                 // Smiling eyes: the lower lids high, a dome over each.
                 (x, y, lean, sy) = (0., 0., 0., 1.);
-                (open, squint, slant, curve, scale) = (0., 0.62, 0., -1., 1.06);
+                (open, squint, slant, curve, scale) = (1.1, 0.62, 0., 0., 0.86);
                 (gx, gy) = (0., -0.04);
                 (color, alpha) = (1., 1.);
             }
@@ -703,9 +698,41 @@ impl Motion {
         s.spin.target = 0.;
         // Asleep's eyes drift shut; everything else moves at its usual pace.
         s.open.w = if self.state == State::Asleep { 3.2 } else { 12. };
-        s.glyph.w = 11.;
-        // Done's eyes start shut and happy and open into the smile (see `step`); a symbol comes in
-        // once the eyes have reacted (see `step`).
+    }
+
+    /// Retarget posture, preserving the velocity of every spring. The clock
+    /// is shared across poses and copies, including when a view renders again.
+    fn posture(&mut self) {
+        let t = self.t;
+        let s = &mut self.springs;
+        match self.state {
+            State::Working => {
+                let beat = (TAU * 1.6 * t).sin();
+                s.lean.target = (4. + 2.5 * beat).to_radians();
+                s.sy.target = 1. - 0.02 * beat.max(0.);
+                s.y.target = (1.5 + 3. * beat.max(0.)) / 114.;
+            }
+            State::NeedsYou => {
+                s.lean.target = (-3. + 4. * (0.25 * t).sin()).to_radians();
+                s.x.target = 0.035 * (0.2 * t).sin();
+                s.y.target = (5. + 1.5 * (0.35 * t).sin()) / 114.;
+            }
+            State::Idle => {
+                s.lean.target = (1.5 * (0.5 * t).sin() + 0.6 * (0.17 * t).sin()).to_radians();
+                s.x.target = (0.27 * t).sin() / 114.;
+                s.y.target = 0.011 * (0.85 * t).sin();
+                s.sy.target = 1. + 0.007 * (0.85 * t).sin();
+            }
+            State::Asleep => {
+                let breath = 0.018 * (TAU * t / 4.6).sin();
+                s.sy.target = 0.965 + breath;
+                s.y.target = 0.05 - breath * 0.5;
+            }
+            State::Done => {
+                s.y.target = if self.since < CELEBRATION { -0.022 * (1.6 * t).sin().abs() } else { 0. };
+            }
+            _ => {}
+        }
     }
 
     /// Steps the motion on by `dt` seconds: the clocks by all of it, however long it slept.
@@ -713,69 +740,60 @@ impl Motion {
         let dt = dt.max(0.);
         self.t += dt;
         self.since = (self.since + dt).min(1000.);
-        self.glyph_t += dt;
+        self.glyph_t = (self.glyph_t + dt) % DOT_PERIOD;
+        self.alert_t = (self.alert_t + dt) % ALERT_PERIOD;
         if self.t > REBASE {
             self.rebase();
         }
         if self.reduced {
             self.gestures.clear();
+            self.retarget();
+            self.settle_entry();
+            self.glyph = self.state_glyph();
         }
-        let t = self.t;
         if !self.reduced {
-            self.events(t);
+            self.posture();
         }
-        // Done: the eyes stay shut and happy through the celebration, then open into the smile.
-        if self.state == State::Done {
-            let happy = self.since < 1.3 && !self.reduced;
-            self.springs.open.target = if happy { 0. } else { 1. };
-            self.springs.curve.target = if happy { -1. } else { 0. };
-        }
-        // A symbol comes in once the eyes have reacted; from one symbol to another it goes
-        // through the face.
         let wanted = self.state_glyph();
-        if wanted == Glyph::None {
-            self.springs.glyph.target = 0.;
-        } else if self.glyph == Glyph::None || self.glyph == wanted || self.springs.glyph.x < 0.02 {
-            self.glyph = wanted;
-            self.springs.glyph.target = if self.since < 0.22 && !self.reduced { 0. } else { 1. };
-        } else {
-            self.springs.glyph.target = 0.;
-        }
         // Springs: a long sleep has settled them anyway.
         let long = dt > 1.;
         for s in self.springs.all() {
             if self.reduced || long { s.snap() } else { s.step(dt) }
         }
+        // A timer wake belongs to the end of the elapsed interval. Integrating a
+        // new gaze over the preceding rest would skip the whole glance.
+        if !self.reduced {
+            self.events(self.t);
+        }
         let now = self.t;
         self.gestures.retain(|(g, start)| now - start < g.length());
-        if wanted == Glyph::None && self.springs.glyph.x < 0.002 {
+        if wanted == Glyph::None && self.springs.glyph.x < 0.0001 {
+            self.springs.glyph.snap();
             self.glyph = Glyph::None;
         }
     }
 
     fn rebase(&mut self) {
-        self.t -= REBASE;
-        for at in [&mut self.next_blink, &mut self.next_glance, &mut self.next_gesture, &mut self.next_read] {
-            *at -= REBASE;
+        let shift = (self.t / REBASE).floor() * REBASE;
+        self.t -= shift;
+        for at in [&mut self.next_blink, &mut self.next_glance, &mut self.next_gesture] {
+            *at -= shift;
         }
         for (_, start) in self.gestures.iter_mut() {
-            *start -= REBASE;
-        }
-        if self.glyph == Glyph::None {
-            self.glyph_t = 0.;
+            *start -= shift;
         }
     }
 
     fn events(&mut self, t: f32) {
         let tm = self.temper;
-        let blinking = self.gestures.iter().any(|(g, _)| matches!(g, Gesture::Blink { .. } | Gesture::Perk | Gesture::Nudge | Gesture::Celebrate));
+        let blinking = self.gestures.iter().any(|(g, _)| matches!(g, Gesture::Blink { .. } | Gesture::Celebrate { .. }));
         let eyes_open = eyes_show(self.state, self.state_glyph(), self.since);
         if t >= self.next_blink {
             let (lo, hi) = match self.state {
-                State::Idle | State::Done => (5.0, 12.0),
+                State::Idle | State::Done => (6.0, 14.0),
                 State::Working => (2.8, 5.5),
                 State::Thinking => (3.0, 6.0),
-                State::NeedsYou => (4.0, 7.0),
+                State::NeedsYou => (4.0, 8.0),
                 State::Blocked => (5.0, 8.0),
                 _ => (8.0, 12.0),
             };
@@ -783,15 +801,15 @@ impl Motion {
             if eyes_open && !blinking {
                 let quiet = matches!(self.state, State::Idle | State::Done);
                 let eye = (quiet && self.rng.chance(tm.one_eye)).then(|| if self.rng.chance(0.5) { 0 } else { 1 });
-                let double = eye.is_none() && self.rng.chance(0.12);
-                let slow = self.state == State::Blocked;
-                self.gestures.push((Gesture::Blink { eye, double, slow }, t));
+                let double = eye.is_none() && self.rng.chance(0.14);
+                self.gestures.push((Gesture::Blink { eye, double }, t));
             }
         }
         if t >= self.next_glance {
             self.next_glance = match self.state {
                 State::Idle | State::Done => t + self.rng.range(8.0, 16.0) * tm.glance_every,
-                State::Thinking => t + self.rng.range(2.2, 4.0) * tm.glance_every,
+                State::Working => t + self.rng.range(1.2, 2.4),
+                State::NeedsYou => t + self.rng.range(3., 6.),
                 _ => f32::INFINITY,
             };
             let s = &mut self.springs;
@@ -807,10 +825,14 @@ impl Motion {
                     s.lean.target = s.gx.target * 0.12;
                     s.x.target = s.gx.target * 0.08;
                 }
-                State::Thinking => {
-                    s.gx.target = if s.gx.target > 0. { -self.rng.range(0.08, 0.16) } else { self.rng.range(0.1, 0.17) };
-                    s.gy.target = -self.rng.range(0.13, 0.2);
-                    s.lean.target = -s.gx.target * 0.35;
+                State::Working => {
+                    s.gx.target = self.rng.range(-0.053, 0.053);
+                    s.gy.target = self.rng.range(0.11, 0.16);
+                }
+                State::NeedsYou => {
+                    let side = if self.rng.chance(0.5) { -1. } else { 1. };
+                    s.gx.target = side * self.rng.range(0.09, 0.13);
+                    s.gy.target = self.rng.range(0.03, 0.07);
                 }
                 _ => {}
             }
@@ -818,43 +840,19 @@ impl Motion {
         if t >= self.next_gesture {
             match self.state {
                 State::Working => {
-                    let side = if self.rng.chance(0.5) { 1. } else { -1. };
-                    self.gestures.push((Gesture::Turn { side }, t));
-                    self.next_gesture = t + self.rng.range(7.0, 12.0);
+                    self.gestures.push((Gesture::Turn, t));
+                    self.next_gesture = t + self.rng.range(6., 9.);
                 }
                 State::NeedsYou => {
                     self.gestures.push((Gesture::Nudge, t));
-                    self.next_gesture = t + self.rng.range(6.0, 9.0);
-                }
-                State::Blocked => {
-                    self.gestures.push((Gesture::Shake, t));
-                    self.next_gesture = t + self.rng.range(3.5, 5.5);
+                    self.next_gesture = t + self.rng.range(4., 7.);
                 }
                 _ => self.next_gesture = f32::INFINITY,
             }
         }
-        // Working reads: the eyes step along a line, pause, and sweep back to start the next, the
-        // body settling a little lower as they do.
-        if t >= self.next_read && self.state == State::Working {
-            let s = &mut self.springs;
-            if self.read_at >= 3. {
-                self.read_at = 0.;
-                s.gx.target = -0.13;
-                s.gy.target = 0.14;
-                s.y.target = 0.05;
-                self.next_read = t + self.rng.range(1.2, 2.4);
-            } else {
-                self.read_at += 1.;
-                s.gx.target = -0.13 + 0.09 * self.read_at;
-                s.gy.target = 0.14 + 0.012 * self.read_at;
-                s.y.target = 0.035;
-                self.next_read = t + self.rng.range(0.6, 1.1);
-            }
-        }
     }
 
-    /// The pose to draw now, at `size` points: big hops and sparks are scaled down where they'd
-    /// leave a small copy's place, and asleep breathes only where it's big enough to see.
+    /// All copies share the pose. Sparks stay closer to a small face.
     pub fn pose(&self, size: f32) -> Pose {
         let s = &self.springs;
         let mut e = Extra::default();
@@ -870,14 +868,13 @@ impl Motion {
             e.lid[1] = e.lid[1].max(x.lid[1]);
         }
         let reach = (size / 64.).clamp(0.45, 1.);
-        let breath = if self.breathes(size) { 0.018 * (TAU * self.t / 4.6).sin() } else { 0. };
         let open = s.open.x.max(0.);
         Pose {
             x: s.x.x + e.x,
-            y: s.y.x + e.y * reach - breath * 0.5,
+            y: s.y.x + e.y,
             lean: s.lean.x,
             spin: e.spin + s.spin.x,
-            sy: s.sy.x + e.sy + breath,
+            sy: s.sy.x + e.sy,
             gx: s.gx.x,
             gy: s.gy.x,
             open: [open * (1. - e.lid[0]), open * (1. - e.lid[1])],
@@ -889,48 +886,41 @@ impl Motion {
             color: s.color.x.clamp(0., 1.),
             alpha: s.alpha.x.clamp(0., 1.),
             glyph: self.glyph,
-            glyph_amt: s.glyph.x.clamp(0., 1.05),
+            glyph_amt: s.glyph.x.clamp(0., 1.),
             glyph_t: self.glyph_t,
+            alert_t: self.alert_t,
+            dots: s.dots.x.clamp(0., 1.),
+            still: self.reduced,
             burst: e.burst,
             reach,
         }
     }
 
-    fn breathes(&self, size: f32) -> bool {
-        self.state == State::Asleep && !self.reduced && size >= 48.
-    }
-
-    /// When a copy drawn at `size` points next needs a frame, in seconds: 0 for the next one (a
-    /// spring moving more than a quarter point there, a gesture under way), a short wait for a
-    /// loop that moves slowly at this size (the orbit at 30 fps when small, the breath at 4), or
-    /// the time to its next blink, glance or gesture. Infinite when nothing will ever move.
+    /// Display-paced while moving. For small resting copies the slow sway is
+    /// subpixel, so sample it only on an eye movement or another redraw.
     pub fn next_frame_in(&self, size: f32) -> f32 {
-        if self.reduced {
-            return f32::INFINITY;
-        }
+        if self.reduced { return f32::INFINITY }
         let eps = 0.25 / (size * 0.42);
         let mut springs = self.springs.clone();
         if !self.gestures.is_empty() || springs.all().into_iter().any(|s| !s.settled(eps)) {
             return 0.;
         }
-        let looping = self.glyph != Glyph::None && self.springs.glyph.x > 0.01 && self.glyph == Glyph::Orbit;
-        let mut wait = self.next_event_in();
-        if looping {
-            wait = wait.min(if size < 40. { 1. / 30. } else { 0. });
+        match self.state {
+            State::Thinking | State::Working | State::NeedsYou => 0.,
+            State::Blocked if self.alert_t < 0.9 => 0.,
+            State::Blocked => ALERT_PERIOD - self.alert_t,
+            State::Idle | State::Asleep if size >= 48. => 0.,
+            _ => self.next_event_in(),
         }
-        if self.breathes(size) {
-            wait = wait.min(0.25);
-        }
-        wait
     }
 
-    /// Seconds until the next timed event (a blink, a glance, a gesture, a step of reading).
+    /// Seconds until the next timed event (a blink, a glance, a gesture).
     pub fn next_event_in(&self) -> f32 {
         if self.reduced {
             return f32::INFINITY;
         }
         let blink = if eyes_show(self.state, self.state_glyph(), self.since) { self.next_blink } else { f32::INFINITY };
-        (blink.min(self.next_glance).min(self.next_gesture).min(self.next_read) - self.t).max(0.)
+        (blink.min(self.next_glance).min(self.next_gesture) - self.t).max(0.)
     }
 }
 
@@ -950,9 +940,9 @@ mod tests {
         let (idle, working) = (pose(State::Idle), pose(State::Working));
         assert!(working.open[0] < idle.open[0] - 0.3 && working.gy > idle.gy + 0.1, "working: narrowed eyes, down at its work");
         assert!(working.lean > 0.05, "working leans in");
-        assert_eq!((pose(State::Thinking).glyph, pose(State::Thinking).glyph_amt), (Glyph::Orbit, 1.), "thinking: the orbit");
-        assert_eq!((pose(State::Blocked).glyph, pose(State::Blocked).glyph_amt), (Glyph::Bar, 1.), "blocked: the bar");
-        assert!(pose(State::NeedsYou).scale > 1.15, "needs you: eyes bigger, at you");
+        assert_eq!((pose(State::Thinking).glyph, pose(State::Thinking).glyph_amt), (Glyph::Dots, 1.), "thinking: three dots");
+        assert_eq!((pose(State::Blocked).glyph, pose(State::Blocked).glyph_amt), (Glyph::Alert, 1.), "blocked: exclamation mark");
+        assert!(pose(State::NeedsYou).lean < -0.04 && pose(State::NeedsYou).open[0] < 0.9, "waiting: tilted, lowered lids");
         assert!(pose(State::Done).squint > 0.5 && pose(State::Done).open[0] > 0.9, "done: smiling eyes, settled");
         assert!(pose(State::Offline).color < 0.5 && pose(State::Offline).alpha == 1. && pose(State::Offline).open[0] < 0.01, "offline: a faded tint, drawn whole, eyes shut");
         assert!(pose(State::Asleep).open[0] < 0.01 && pose(State::Asleep).curve > 0.5, "asleep: eyes shut as ∪");
@@ -967,10 +957,10 @@ mod tests {
         let mut seen = settled(State::Working);
         seen.set_state(State::Done);
         assert!(seen.gesturing() && seen.next_frame_in(28.) == 0., "seen finishing: the celebration plays");
-        seen.step(2.);
+        seen.step(super::CELEBRATION + 0.1);
         seen.step(0.);
         assert!(!seen.gesturing(), "and plays once: done after it");
-        assert!(seen.next_frame_in(28.) > 1., "then it rests till its next blink or glance");
+        assert!(seen.next_frame_in(28.) > 0., "then it rests till its next blink or glance");
     }
 
     /// At rest, an idle bot needs no frame until its next one-shot, seconds away.
@@ -1014,7 +1004,7 @@ mod tests {
         motion.set_state(State::NeedsYou);
         motion.step(0.6);
         let pose = motion.pose(28.);
-        assert!(pose.scale > 1.1 && pose.spin.abs() < 0.3, "needs you's eyes, the flip turned back");
+        assert!(pose.scale < 0.95 && pose.spin.abs() < 0.3, "needs you's eyes, the flip turned back");
     }
 
     /// Bots never move in step: their seeds differ, and so do their next one-shots.
@@ -1022,5 +1012,47 @@ mod tests {
     fn two_bots_never_blink_together() {
         let (a, b) = (Motion::settled_in(seed_of("bot_a"), "calm", State::Idle), Motion::settled_in(seed_of("bot_b"), "calm", State::Idle));
         assert_ne!(a.next_event_in(), b.next_event_in());
+    }
+
+    #[test]
+    fn a_change_mid_gesture_keeps_the_visible_pose_at_every_size() {
+        for &state in State::ALL {
+            for &next in State::ALL {
+                for size in [16., 28., 72.] {
+                    let mut m = Motion::new(7, "bright");
+                    m.set_state(state);
+                    for _ in 0..180 {
+                        m.step(1. / 30.);
+                        let before = m.pose(size);
+                        let mut changed = m.clone();
+                        changed.set_state(next);
+                        let after = changed.pose(size);
+                        for (a, b) in [(before.y, after.y), (before.sy, after.sy), (before.x, after.x),
+                            (before.spin.sin(), after.spin.sin()), (before.turn.sin(), after.turn.sin()),
+                            (before.open[0], after.open[0]), (before.open[1], after.open[1]),
+                            (before.glyph_amt, after.glyph_amt), (before.burst, after.burst)] {
+                            assert!((a - b).abs() < 0.0001, "{state:?} to {next:?} at {}s, {size}pt: {a} to {b}", m.now());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_frame_after_a_long_rest_starts_the_glance() {
+        let mut m = Motion::settled_in(42, "calm", State::Idle);
+        let mut moved = false;
+        for _ in 0..10 {
+            let before = m.pose(28.).gx;
+            let wait = m.next_event_in();
+            m.step(wait);
+            assert!((m.pose(28.).gx - before).abs() < 0.001, "the wait belongs to the previous pose");
+            for _ in 0..60 {
+                m.step(1. / 60.);
+            }
+            moved |= (m.pose(28.).gx - before).abs() > 0.04;
+        }
+        assert!(moved);
     }
 }
