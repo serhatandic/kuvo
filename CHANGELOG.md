@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Trying a project copy again waits for the stopped copy to finish unpacking.
+
 - Stopping a project copy now sticks even if a progress update arrives at the same time.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.

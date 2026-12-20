@@ -412,6 +412,14 @@ pub(super) fn unpack(pack: &Path, into: &Path, cancel: Arc<AtomicBool>) -> io::R
 fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manifest> {
     if cancelled(cancel) { return Err(stopped()); }
     let _ = std::fs::remove_dir_all(into);
+    #[cfg(test)]
+    {
+        let hold = UNPACK_HOLD.lock().unwrap().remove(pack);
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            let _ = release.blocking_recv();
+        }
+    }
     std::fs::create_dir_all(into)?;
     let gz = flate2::read::GzDecoder::new(io::BufReader::new(File::open(pack)?));
     let mut tar = tar::Archive::new(gz);
@@ -462,6 +470,8 @@ type Holds = std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>>;
 #[cfg(test)]
 pub(super) static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 #[cfg(test)]
+pub(super) static UNPACK_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
+#[cfg(test)]
 static FETCHED_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 
 /// Test-only: pauses the next `apply` for `folder` right after commits are checked out.
@@ -471,7 +481,7 @@ pub(super) fn hold_apply_at(folder: &Path) -> (tokio::sync::mpsc::UnboundedRecei
 }
 
 #[cfg(test)]
-fn hold_at(holds: &Holds, folder: &Path) -> (tokio::sync::mpsc::UnboundedReceiver<()>, tokio::sync::oneshot::Sender<()>) {
+pub(super) fn hold_at(holds: &Holds, folder: &Path) -> (tokio::sync::mpsc::UnboundedReceiver<()>, tokio::sync::oneshot::Sender<()>) {
     let (reached, reached_rx) = tokio::sync::mpsc::unbounded_channel();
     let (release, release_rx) = tokio::sync::oneshot::channel();
     if let Ok(mut slot) = holds.lock() {
@@ -497,8 +507,7 @@ pub(super) async fn held(holds: &Holds, folder: &Path) {
 pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
-    // A cancelled blocking unpack can outlive its task. Its cleanup must only ever touch
-    // that unpack, even if the same pack is immediately requested again.
+    // The placement keeps staging reserved until both blocking jobs finish.
     std::fs::create_dir_all(staging).map_err(|error| error.to_string())?;
     let scratch = tempfile::Builder::new().prefix("unpacked-").tempdir_in(staging)
         .map_err(|error| error.to_string())?;
@@ -548,6 +557,7 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         let _ = std::fs::remove_dir_all(&keep);
         return Ok(None);
     }
+    if cancelled(&cancel) { return Err(stopped().to_string()); }
     if !staged_target && let Some(writing) = &writing {
         writing.store(true, Ordering::SeqCst);
         if cancelled(&cancel) {
@@ -581,6 +591,7 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     }
     #[cfg(test)]
     held(&APPLY_HOLD, folder).await;
+    if staged_target && cancelled(&cancel) { return Err(stopped().to_string()); }
     // Put back as the commit has it (or take away) what's no longer changed there.
     let mut back: BTreeSet<&str> = manifest.files.iter().filter(|(_, entry)| entry.digest == DELETED).map(|(path, _)| path.as_str()).collect();
     for path in previous.into_iter().flat_map(BTreeMap::keys) {
@@ -598,9 +609,11 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         }
     }
     let (folder_, keep_, unpacked_, files) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone());
+    let stage_cancel = staged_target.then(|| cancel.clone());
     let env_copied = tokio::task::spawn_blocking(move || -> io::Result<bool> {
         let mut copied = false;
         for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
+            if stage_cancel.as_deref().is_some_and(cancelled) { return Err(stopped()); }
             let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
             let to = folder_.join(path);
             if entry.env {

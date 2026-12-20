@@ -110,6 +110,9 @@ impl Drop for TaskCleanup {
 
 struct Running {
     abort: AbortHandle,
+    /// Blocking unpack and file copies cannot be aborted. During apply,
+    /// use cooperative cancellation and keep the task until they return.
+    applying: bool,
     cancel: Arc<AtomicBool>,
     /// Set once a refresh may be writing the project itself: cancel then lets it finish.
     writing: Arc<AtomicBool>,
@@ -572,7 +575,7 @@ impl Placements {
             task.cancel.store(true, Ordering::SeqCst);
             // A write to the live project must finish with its sessions held.
             if task.writing.load(Ordering::SeqCst) { return self.get(id); }
-            task.abort.abort();
+            if !task.applying { task.abort.abort(); }
         }
         let placement = self.update(id, |p| if p.state != State::Ready { stopped(p); })?;
         if placement.state == State::Cancelled && !running.contains_key(id) {
@@ -626,7 +629,7 @@ impl Placements {
             let _cleanup = cleanup;
             body(placements, id_owned, task_cancel).await;
         });
-        running.insert(id.to_owned(), Running { abort: task.abort_handle(), cancel, writing, again: false });
+        running.insert(id.to_owned(), Running { abort: task.abort_handle(), applying: false, cancel, writing, again: false });
     }
 
     /// Where a new project called `name` goes here: in the projects folder (your home's Projects
@@ -1246,7 +1249,14 @@ impl Placements {
         } else {
             folder.to_owned()
         };
-        let writing = self.running.lock().ok().and_then(|running| running.get(id).map(|run| run.writing.clone()));
+        let writing = {
+            let Ok(mut running) = self.running.lock() else { return };
+            if cancel.load(Ordering::SeqCst) { return; }
+            running.get_mut(id).map(|run| {
+                run.applying = true;
+                run.writing.clone()
+            })
+        };
         let applied = pack::apply(part, staging, &apply_target, placed, placement.remote.as_deref(), cancel.clone(), writing).await;
         let applied = match applied {
             Ok(Some(applied)) => applied,
@@ -2140,7 +2150,7 @@ mod tests {
         };
         started_rx.await.unwrap();
         here.running.lock().unwrap().insert("plc_race".into(), Running {
-            abort: task.abort_handle(), cancel: cancel.clone(), writing: Arc::new(AtomicBool::new(false)), again: false,
+            abort: task.abort_handle(), applying: false, cancel: cancel.clone(), writing: Arc::new(AtomicBool::new(false)), again: false,
         });
         let cancelled = here.cancel("plc_race").unwrap();
         assert_eq!(cancelled.state, State::Cancelled);
@@ -2171,7 +2181,7 @@ mod tests {
         let task = tokio::spawn(std::future::pending::<()>());
         let new_cancel = Arc::new(AtomicBool::new(false));
         here.running.lock().unwrap().insert("plc_replaced".into(), Running {
-            abort: task.abort_handle(), cancel: new_cancel, writing: Arc::new(AtomicBool::new(false)), again: false,
+            abort: task.abort_handle(), applying: false, cancel: new_cancel, writing: Arc::new(AtomicBool::new(false)), again: false,
         });
         drop(TaskCleanup { placements: here.clone(), id: "plc_replaced".into(), cancel: Arc::new(AtomicBool::new(true)) });
         assert!(staging.exists(), "the old run's cleanup leaves the replaced run's staging alone");
@@ -2486,6 +2496,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_waits_for_the_cancelled_unpack_before_reusing_staging() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "plc_unpack";
+        let Refresh { folder, staging, part, placed, .. } = refresh_pulled(home.path(), id).await;
+        let here = placements(home.path());
+        let placement = here.get(id).unwrap();
+        let (mut reached, release) = pack::hold_at(&pack::UNPACK_HOLD, &part);
+        let path = staging.clone();
+        here.start(id, false, move |places, _, cancel| async move {
+            places.copy_pulled(&placement, false, false, &folder, &path, &part, Some(&placed), cancel).await;
+        });
+        reached.recv().await.unwrap();
+        here.cancel(id).unwrap();
+        here.retry(id).unwrap();
+        // The retry must not be able to finish or clean the staging directory
+        // while the unpacker can still write to it.
+        let queued = here.running.lock().unwrap().get(id).is_some_and(|run| run.again);
+        release.send(()).unwrap();
+        assert!(queued);
+        assert_eq!(settled(&here, id).await.state, State::Ready);
+        assert!(!staging.exists());
+    }
+
+    #[tokio::test]
     async fn stopping_a_fast_forward_keeps_the_hold_until_the_new_commit_is_recorded() {
         let home = tempfile::tempdir().unwrap();
         let Refresh { folder, new_head, .. } = refresh_pulled(home.path(), "plc_fast").await;
@@ -2546,7 +2580,7 @@ mod tests {
         };
         ready_rx.await.unwrap();
         here.running.lock().unwrap().insert("plc_refresh".into(), Running {
-            abort: task.abort_handle(), cancel: cancel.clone(), writing: writing.clone(), again: false,
+            abort: task.abort_handle(), applying: false, cancel: cancel.clone(), writing: writing.clone(), again: false,
         });
         go.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(10), reached.recv()).await.unwrap().unwrap();
