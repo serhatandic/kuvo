@@ -120,7 +120,7 @@ const WAKE_ASKED_AGAIN: Duration = Duration::from_secs(30);
 
 impl WakeStatus {
     /// How long work sent to a rented computer on standby waits for it to wake and answer.
-    pub const WORK_WAITS: Duration = Duration::from_secs(90);
+    pub const WORK_WAITS: Duration = kuvo_os::rental::WORK_WAITS;
     /// After this long a wake is said to be taking longer than usual.
     pub const DELAYED_AFTER: Duration = Duration::from_secs(15);
     /// After this long it's given up on, and can be tried again.

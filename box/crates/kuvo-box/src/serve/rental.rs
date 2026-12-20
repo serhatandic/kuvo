@@ -257,14 +257,14 @@ fn idle_of(answer: &Value) -> Option<Duration> {
 /// How long before a plan that won't renew ends a sandbox that's main hands main back.
 const HAND_BACK_BEFORE: Duration = Duration::from_secs(30 * 60);
 
-fn grant(gate: &Gate, answer: &Value, elapsed: Duration) -> bool {
+fn grant(gate: &Gate, answer: &Value, elapsed: Duration, sent_drained: bool) -> bool {
     let lease = answer["paidUntil"].as_u64().zip(answer["serverAt"].as_u64())
         .and_then(|(until, now)| until.checked_sub(now))
         .map(Duration::from_millis).and_then(|remaining| remaining.checked_sub(elapsed));
     if answer["paid"] == true && let Some(lease) = lease && !lease.is_zero()
         && let Some(demand) = answer["demandRevision"].as_u64() {
         gate.set_idle(idle_of(answer));
-        if answer["mayWork"] == true { gate.authorize(lease, demand); }
+        if answer["mayWork"] == true { gate.authorize_heartbeat(lease, demand, sent_drained); }
         else { gate.keep_fenced(lease); }
         true
     } else { gate.revoke(); false }
@@ -286,7 +286,7 @@ pub(super) async fn authorize(
     let deadline = state.deadline;
     let main = setup.main_here();
     let answer = guest.heartbeat(&mut state, deadline, Some(accepted), false, None, main).await?;
-    let paid = grant(&gate, &answer, started.elapsed()) && gate.blocked().is_none();
+    let paid = grant(&gate, &answer, started.elapsed(), false) && gate.blocked().is_none();
     // Its plan has ended, but it's still its owner's main computer: its broker started it only for
     // it to hand main to one of their computers. Its identity was proven by the heartbeat; it runs
     // fenced (its gate refuses all work) and only hands main over.
@@ -455,7 +455,7 @@ pub(super) fn start(
                 // A drained guest whose lease lapsed reports Unpaid until the
                 // next grant. It must release the same standby locks on wake.
                 let was_blocked = gate.blocked().is_some();
-                if accepted.is_some() && accepted == state.setup && grant(&gate, &answer, started.elapsed()) {
+                if accepted.is_some() && accepted == state.setup && grant(&gate, &answer, started.elapsed(), drained) {
                     revoked = false;
                     if was_blocked && gate.blocked().is_none() {
                         if let Some(updates) = &mut updates { updates.woke(); }
@@ -596,19 +596,19 @@ mod tests {
     #[test]
     fn the_idle_time_comes_from_the_heartbeat_answer() {
         let gate = Gate::new();
-        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 60})), Duration::ZERO));
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 60})), Duration::ZERO, false));
         assert_eq!(gate.idle(), Some(Duration::from_secs(60)));
-        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": null})), Duration::ZERO));
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": null})), Duration::ZERO, false));
         assert_eq!(gate.idle(), None, "null: never drains");
-        assert!(grant(&gate, &paid(json!({})), Duration::ZERO));
+        assert!(grant(&gate, &paid(json!({})), Duration::ZERO, false));
         assert_eq!(gate.idle(), Some(Duration::from_secs(3600)), "missing: an hour, as an older broker gets");
-        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 5})), Duration::ZERO));
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": 5})), Duration::ZERO, false));
         assert_eq!(gate.idle(), Some(Duration::from_secs(60)), "a minute at least");
-        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": "soon"})), Duration::ZERO));
+        assert!(grant(&gate, &paid(json!({"idleSleepSeconds": "soon"})), Duration::ZERO, false));
         assert_eq!(gate.idle(), Some(Duration::from_secs(3600)));
         // An unpaid answer leaves the last idle time as it was.
         gate.set_idle(None);
-        assert!(!grant(&gate, &json!({"paid": false, "idleSleepSeconds": 60}), Duration::ZERO));
+        assert!(!grant(&gate, &json!({"paid": false, "idleSleepSeconds": 60}), Duration::ZERO, false));
         assert_eq!(gate.idle(), None);
     }
 }
