@@ -1,6 +1,6 @@
 //! The first run as someone meets it, against the stand-in box (nothing real is reached, no key is
 //! real): a new computer with nothing on it; one with several agents, some signed in, one ended,
-//! one not installed; one where a model runs already; a machine picked; a box that turns out
+//! one not installed; one where a model runs already; a box that turns out
 //! older mid-way. Clicks and keys go through the window; a sign-in is followed on the test's own
 //! clock.
 
@@ -88,7 +88,7 @@ fn a_box_youve_had_the_first_run_with_opens_the_app(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn on_a_new_computer_you_install_an_agent_sign_in_choose_a_folder_and_land_on_it(cx: &mut TestAppContext) {
+fn on_a_new_computer_sign_in_and_start_a_chat_without_picking_a_folder(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     let (workspace, cx) = open(cx, stand_in.clone());
     // The first run has the window to itself: no rail, no sidebar, none of the app's keys.
@@ -120,111 +120,23 @@ fn on_a_new_computer_you_install_an_agent_sign_in_choose_a_folder_and_land_on_it
     assert!(!shown(cx, "sign-in"));
     assert!(shown(cx, "first-run-agent-claude-code-signed-in"));
 
-    // Where to work: nothing's suggested here, so nothing's picked and Continue waits.
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
-    assert!(shown(cx, "first-run-no-folders"));
-    assert!(!shown(cx, "first-run-computer-this"), "one computer: nothing to pick between");
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
-    assert!(!stand_in.welcomed());
-
-    // A folder chosen by looking through the computer's own, as its box lists them.
-    click(cx, "first-run-choose");
-    assert_eq!(step(&workspace, cx), Step::Browse);
-    click(cx, "first-run-browse-Desktop");
-    assert!(shown(cx, "first-run-browse-unreadable"), "a folder the computer won't show says why");
-    let before = stand_in.seen_at("GET", "kuvo/folders");
-    click(cx, "first-run-browse-unreadable-retry");
-    let after = stand_in.seen_at("GET", "kuvo/folders");
-    assert_eq!(after.len(), before.len() + 1);
-    assert_eq!(after.last().unwrap().path, before.last().unwrap().path);
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Browse, "one that can't be read can't be chosen");
-    click(cx, "first-run-up");
-    click(cx, "first-run-browse-Projects");
-    // (A chooser's folders: no files asked for, and none of the hidden ones.)
-    let asked = stand_in.seen_at("GET", "kuvo/folders");
-    assert!(asked.len() >= 3 && asked.iter().all(|seen| !seen.path.contains("hidden") && !seen.path.contains("files")), "{asked:?}");
-    click(cx, "first-run-browse-website");
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
-    assert!(shown(cx, "first-run-folder-chosen"));
-    assert_eq!(run(&workspace, cx).read_with(cx, |run, _| run.place().cloned()), Some(StartIn::Project("/Users/sam/Projects/website".into())));
-
-    // Done: the box is told, and the window is the app, on its landing view, set to start there.
+    // With no Chief yet, setup finishes directly in a chat.
     click(cx, "first-run-next");
     assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
     assert!(stand_in.welcomed());
     assert_eq!(stand_in.seen_at("POST", "kuvo/setup/welcomed").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), [json!({ "welcomed": true })]);
     assert!(shown(cx, "rail-settings"));
     assert!(workspace.read_with(cx, |workspace, _| workspace.is_landing() && workspace.area() == Area::Sessions));
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), StartIn::Project("/Users/sam/Projects/website".into()));
-    // The keyboard is in the composer: what's typed and sent starts the first session there.
-    cx.simulate_input("Fix the sign-up form");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), StartIn::Chat);
+    assert!(stand_in.seen_at("GET", "kuvo/folders/suggested").is_empty());
+    assert!(stand_in.seen_at("GET", "kuvo/folders").is_empty());
+    cx.simulate_input("What can you do?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let started: Vec<_> = stand_in.seen_at("POST", "kuvo/sessions").into_iter().filter_map(|seen| seen.body).collect();
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0]["project"], json!("/Users/sam/Projects/website"));
-}
-
-/// New Folder… in the first run's chooser: the name typed in place, made by the computer in the
-/// folder shown. Refused, it says why right there; made, it's open and Return uses it.
-#[gpui::test]
-fn choosing_where_to_work_you_can_make_a_new_folder_and_start_in_it(cx: &mut TestAppContext) {
-    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "first-run-next");
-    click(cx, "first-run-next");
-    click(cx, "first-run-choose");
-    // (None in a folder the computer won't show.)
-    click(cx, "first-run-browse-Desktop");
-    assert!(shown(cx, "first-run-browse-unreadable") && !shown(cx, "first-run-folder-new"));
-    click(cx, "first-run-up");
-    click(cx, "first-run-browse-Projects");
-
-    // Given up (Escape, or its Cancel), the folders stay; opening another folder gives it up too.
-    click(cx, "first-run-folder-new");
-    assert!(shown(cx, "first-run-new-folder-name"));
-    cx.simulate_input("never");
-    cx.simulate_keystrokes("escape");
-    assert!(!shown(cx, "first-run-new-folder") && shown(cx, "first-run-browse-api"));
-    click(cx, "first-run-folder-new");
-    click(cx, "first-run-new-folder-cancel");
-    assert!(!shown(cx, "first-run-new-folder") && shown(cx, "first-run-browse-api"));
-    click(cx, "first-run-folder-new");
-    click(cx, "first-run-browse-api");
-    assert!(!shown(cx, "first-run-new-folder"));
-    click(cx, "first-run-up");
-    assert!(stand_in.seen_at("POST", "kuvo/folders").is_empty(), "nothing made");
-
-    click(cx, "first-run-folder-new");
-    cx.simulate_input("a/b");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(shown(cx, "first-run-new-folder-problem"), "why, in place");
-    assert_eq!(step(&workspace, cx), Step::Browse, "Return in the name isn't the way on");
-    cx.simulate_keystrokes("cmd-a backspace");
-    assert!(!shown(cx, "first-run-new-folder-problem"), "gone as the name changes");
-    cx.simulate_input("api");
-    click(cx, "first-run-new-folder-make");
-    assert!(shown(cx, "first-run-new-folder-problem"), "one already there");
-    cx.simulate_keystrokes("cmd-a backspace");
-    cx.simulate_input("garden");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let asked: Vec<_> = stand_in.seen_at("POST", "kuvo/folders").into_iter().filter_map(|seen| seen.body).collect();
-    assert_eq!(asked.len(), 3);
-    assert_eq!(asked[2], json!({ "in": "/Users/sam/Projects", "name": "garden" }));
-    assert!(!shown(cx, "first-run-new-folder") && shown(cx, "first-run-browse-empty"), "the new folder, empty, is open");
-
-    // The keyboard is back on the card: Return uses the folder.
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(step(&workspace, cx), Step::Where);
-    assert!(shown(cx, "first-run-folder-chosen"));
-    assert_eq!(run(&workspace, cx).read_with(cx, |run, _| run.place().cloned()), Some(StartIn::Project("/Users/sam/Projects/garden".into())));
+    assert_eq!(started[0]["chat"], json!(true));
+    assert!(started[0]["project"].is_null());
 }
 
 #[gpui::test]
@@ -302,7 +214,7 @@ fn a_sign_in_that_fails_says_why_in_place_and_cancel_gives_one_up(cx: &mut TestA
     // Going on with one open gives it up too.
     click(cx, "first-run-agent-antigravity-act");
     click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
     assert_eq!(cancelled(), 2);
 }
 
@@ -315,56 +227,19 @@ fn ready_models_still_visit_every_step_forward_and_back(cx: &mut TestAppContext)
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(step(&workspace, cx), Step::Agents);
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert_eq!(step(&workspace, cx), Step::Agents);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(step(&workspace, cx), Step::Welcome);
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Agents);
     assert!(shown(cx, "first-run-agent-claude-code-signed-in"));
-    click(cx, "first-run-next");
-    // The folder worked in latest is picked to begin with; another is a click.
-    assert_eq!(run(&workspace, cx).read_with(cx, |run, _| run.place().cloned()), Some(StartIn::Project("/Users/sam/Projects/website".into())));
-    click(cx, "first-run-folder-1");
-    assert_eq!(run(&workspace, cx).read_with(cx, |run, _| run.place().cloned()), Some(StartIn::Project("/Users/sam/Projects/api".into())));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.welcomed());
     assert!(shown(cx, "rail-settings"));
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), StartIn::Project("/Users/sam/Projects/api".into()));
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), StartIn::Project("/Users/sam/Projects/website".into()));
     let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
     assert!(cx.update(|window, cx| landing.focus_handle(cx).contains_focused(window, cx)), "the keyboard is in the composer");
-}
-
-#[gpui::test]
-fn no_project_starts_the_first_session_as_a_chat(cx: &mut TestAppContext) {
-    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "first-run-next");
-    click(cx, "first-run-next");
-    click(cx, "first-run-no-project");
-    click(cx, "first-run-next");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), StartIn::Chat);
-    cx.simulate_input("What can you do?");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let started: Vec<_> = stand_in.seen_at("POST", "kuvo/sessions").into_iter().filter_map(|seen| seen.body).collect();
-    assert_eq!(started[0]["chat"], json!(true));
-}
-
-#[gpui::test]
-fn picking_another_computer_leaves_first_run(cx: &mut TestAppContext) {
-    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
-    let (workspace, cx) = open(cx, stand_in);
-    click(cx, "first-run-next");
-    click(cx, "first-run-next");
-    click(cx, "first-run-computer-key_devbox");
-    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "first-run"));
 }
 
 #[gpui::test]
@@ -389,11 +264,11 @@ fn a_box_that_turns_out_older_holds_the_first_run_until_it_has_updated(cx: &mut 
     cx.run_until_parked();
     assert!(!shown(cx, "first-run-held") && shown(cx, "first-run-agent-cursor-act"));
     click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
 }
 
 #[gpui::test]
-fn what_the_box_cant_say_is_said_with_a_way_to_ask_again(cx: &mut TestAppContext) {
+fn a_bridge_that_is_down_and_unreadable_folders_do_not_block_setup(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
     stand_in.set_first_run(|first_run| first_run.folders_fail = true);
     stand_in.agents_running(false);
@@ -404,11 +279,8 @@ fn what_the_box_cant_say_is_said_with_a_way_to_ask_again(cx: &mut TestAppContext
     assert_eq!(step(&workspace, cx), Step::Agents);
     assert!(shown(cx, "first-run-down") && shown(cx, "first-run-account-github-copilot-signed-in"));
     click(cx, "first-run-next");
-    // The folders couldn't be read: No project can still be picked, and Try Again reads them.
-    assert!(shown(cx, "first-run-folders-failed") && shown(cx, "first-run-no-project"));
-    stand_in.set_first_run(|first_run| first_run.folders_fail = false);
-    click(cx, "first-run-folders-failed-retry");
-    assert!(shown(cx, "first-run-folder-0") && !shown(cx, "first-run-folders-failed"));
+    assert!(stand_in.welcomed());
+    assert!(stand_in.seen_at("GET", "kuvo/folders/suggested").is_empty());
 }
 
 /// A first run whose box is still reading its providers says so in its words, asks again a second
@@ -781,8 +653,8 @@ fn what_macos_must_allow_kuvo_helper_is_a_step_after_the_agents(cx: &mut TestApp
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Agents);
-    // Four dots, not three: the current one 16 wide, the rest 6, 6 apart.
-    assert_eq!(dots(cx), 16. + 3. * 6. + 3. * 6., "a dot more for the step");
+    // The permissions step adds a third dot. The current one is 16 wide, the others 6, with 6 between.
+    assert_eq!(dots(cx), 16. + 2. * 6. + 2. * 6., "a dot more for the step");
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Allow);
     // Each permission with the box's line and its own Open System Settings; Continue waits.
@@ -808,11 +680,12 @@ fn what_macos_must_allow_kuvo_helper_is_a_step_after_the_agents(cx: &mut TestApp
     permissions.update(cx, |permissions, cx| permissions.read(cx));
     cx.run_until_parked();
     assert!(shown(cx, "permission-accessibility-allowed") && shown(cx, "permission-fullDiskAccess-allowed") && !shown(cx, "first-run-not-now"));
-    click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
-    // Back comes to it again, still one of the steps.
     click(cx, "first-run-back");
+    assert_eq!(step(&workspace, cx), Step::Agents);
+    click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Allow);
+    click(cx, "first-run-next");
+    assert!(stand_in.welcomed());
     // And nothing's ever put off.
     assert!(stand_in.seen_at("POST", "kuvo/box/permissions").is_empty());
 }
@@ -826,29 +699,22 @@ fn not_now_puts_off_what_the_step_asks_about_and_goes_on(cx: &mut TestAppContext
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Allow);
     click(cx, "first-run-not-now");
-    assert_eq!(step(&workspace, cx), Step::Where);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
     let later: Vec<_> = stand_in.seen_at("POST", "kuvo/box/permissions").iter().map(|seen| seen.body.as_ref().map(|body| body["later"].clone())).collect();
     assert_eq!(later, [Some(json!("screenRecording")), Some(json!("accessibility")), Some(json!("fullDiskAccess"))]);
     assert_eq!(cx.opened_url(), None);
-    // On to the end: the window opens with nothing over it.
-    click(cx, "first-run-no-project");
-    click(cx, "first-run-next");
     assert!(shown(cx, "rail-settings") && !shown(cx, "permissions-step"));
 }
 
 #[gpui::test]
 fn the_step_is_passed_over_where_nothing_needs_allowing(cx: &mut TestAppContext) {
-    // Both allowed already: the agents go straight on to where to work.
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "first-run-next");
+    assert_eq!(dots(cx), 16. + 6. + 6., "two dots");
     click(cx, "first-run-next");
-    assert_eq!(step(&workspace, cx), Step::Where);
-    assert_eq!(dots(cx), 16. + 2. * 6. + 2. * 6., "three dots");
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert_eq!(step(&workspace, cx), Step::Agents);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
 }
 
 #[gpui::test]

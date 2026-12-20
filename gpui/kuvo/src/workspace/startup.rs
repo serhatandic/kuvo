@@ -297,28 +297,16 @@ impl Workspace {
         match said {
             Ok(false) => {
                 let (client, live, state, name, words) = (self.client.clone(), self.live, self.box_state.clone(), self.box_name(), self.this_computer());
-                let (computers, now, permissions) = (self.computers.clone(), self.now, self.permissions.clone());
+                let permissions = self.permissions.clone();
                 let run = cx.new(|cx| {
                     let mut run = FirstRun::new(client, live, state, name, words, cx);
-                    run.set_computers(computers, cx);
                     run.set_permissions(permissions, cx);
-                    if let Some(now) = now {
-                        run.set_now(now);
-                    }
                     run
                 });
-                let finished = cx.subscribe(&run, |this: &mut Workspace, _, finished: &Finished, cx| this.finish_first_run(finished.place.clone(), cx));
-                let switch = cx.subscribe(&run, |this: &mut Workspace, _, event: &Switch, cx| {
-                    if let Switch::To(key) = event {
-                        let key = key.clone();
-                        this.skip_first_run(cx);
-                        crate::yours::change(crate::yours::Change::Welcomed, cx);
-                        cx.emit(Switch::To(key));
-                    }
-                });
+                let finished = cx.subscribe(&run, |this: &mut Workspace, _, _: &Finished, cx| this.finish_first_run(cx));
                 // (Its row for this computer's Kuvo that couldn't start offers Try Again: reached again.)
                 let again = cx.subscribe(&run, |this: &mut Workspace, _, _: &crate::first_run::TryAgain, cx| this.reach_again_now(cx));
-                self.welcome = Welcome::FirstRun { run, _finished: finished, _switch: switch, _again: again };
+                self.welcome = Welcome::FirstRun { run, _finished: finished, _again: again };
             }
             Ok(true) => {
                 self.welcome = Welcome::Had;
@@ -329,10 +317,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The first run is done: the box is told (so every client of it agrees, and one installed
-    /// again doesn't welcome you again), and the window opens on its landing view, set to start
-    /// where you picked.
-    fn finish_first_run(&mut self, place: StartIn, cx: &mut Context<Self>) {
+    /// Tell the box and open Chief when available. The landing composer keeps the ordinary
+    /// session default from the list. No project has been picked during setup.
+    fn finish_first_run(&mut self, cx: &mut Context<Self>) {
         crate::yours::change(crate::yours::Change::Welcomed, cx);
         self.welcome = Welcome::Had;
         let client = self.client.clone();
@@ -347,7 +334,7 @@ impl Workspace {
         self.area = Area::Sessions;
         self.open = Open::Landing;
         self.restoring = Restoring::default();
-        self.pick_place(place, cx);
+        self.landing.update(cx, |composer, cx| composer.read_models(cx));
         let landing = self.landing.clone();
         self.show_composer(Some(&landing), cx);
         // (What was signed in to on the way: the rail's accounts are read again.)

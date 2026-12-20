@@ -1,4 +1,4 @@
-//! New Folder… in a folder chooser (Settings', Create Project's, the first run's): a name typed in
+//! New Folder… in a folder chooser (Settings' or Create Project's): a name typed in
 //! place, over the folders listed, and why the computer didn't make it, right under it. The chooser
 //! asks the computer whose folders it shows (`BoxClient::make_folder`) and opens what it made.
 
