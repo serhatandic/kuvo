@@ -1,4 +1,4 @@
-//! The long invite stays on the issuing computer until a decision. The relay
+//! The private invitation stays on the issuing computer until a decision. The relay
 //! knows a lookup digest, two unrelated poll secrets, and, on approval only,
 //! an invite sealed to the requesting installer's new key.
 use hmac::{Hmac, Mac};
@@ -159,7 +159,7 @@ impl Relay {
             Some("used") => Err(problem(USED)),
             Some("limited") => Err(problem(LIMITED)),
             Some("wrong") => Err(problem(INVALID)),
-            Some("waiting" | "request" | "approved" | "denied" | "long") => Ok(result),
+            Some("waiting" | "request" | "approved" | "denied") => Ok(result),
             _ => Err(problem(OFFLINE)),
         }
     }
@@ -180,20 +180,6 @@ pub(crate) struct Offers(Arc<Mutex<HashMap<String, Arc<Offer>>>>);
 
 impl Offers {
     pub(crate) async fn start(
-        &self,
-        answer: Value,
-        scope: Option<(String, u64)>,
-        by: Submitter,
-    ) -> Value {
-        match self.register(&answer, scope, by).await {
-            Ok(short) => short,
-            Err(e) => {
-                json!({"code":answer["code"],"expires":answer["expires"],"problem":e.to_string()})
-            }
-        }
-    }
-
-    async fn register(
         &self,
         answer: &Value,
         scope: Option<(String, u64)>,
@@ -261,6 +247,9 @@ impl Offers {
             return Err(problem(EXPIRED));
         }
         let action = field(input, "action")?;
+        if !matches!(action, "poll" | "approve" | "deny") {
+            return Err(problem(INVALID));
+        }
         let result = offer.answer(action, input).await?;
         if action != "poll" {
             self.0.lock().unwrap().remove(ticket);
@@ -277,12 +266,6 @@ impl Offer {
     async fn answer(&self, action: &str, input: &Value) -> Result<Value, Error> {
         let id = index(&self.code);
         let mut msg = json!({"action":action,"id":id,"owner":self.owner});
-        if action == "long" {
-            if self.relay.send(msg).await?["state"] != "long" {
-                return Err(problem(USED));
-            }
-            return Ok(json!({"state":"long","code":self.invite}));
-        }
         let poll = self
             .relay
             .send(json!({"action":"poll","id":id,"owner":self.owner}))
@@ -346,12 +329,8 @@ impl From<String> for ResolvedCode {
     }
 }
 
-/// Run before a fresh or kept install changes anything. Scripts and older
-/// computers sending a full invitation never contact the short-code service.
+/// Resolve typed input before a fresh or kept install changes anything.
 pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode, Error> {
-    if input.trim().starts_with("kuvo-add-") {
-        return Ok(input.into());
-    }
     let code = parse(&input)?;
     let relay = Relay::new(&endpoint())?;
     let code = code.as_str();
@@ -418,6 +397,14 @@ pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_full_invitation_is_not_a_setup_code() {
+        assert!(matches!(
+            resolve_join_code("kuvo-add-1.e30".into(), "studio").await,
+            Err(Error::Installer(message)) if message == INVALID
+        ));
+    }
+
     #[tokio::test]
     async fn every_single_typo_and_swap_is_refused_before_contacting_the_relay() {
         let code = "K7QF2MXDAB2G".to_owned();

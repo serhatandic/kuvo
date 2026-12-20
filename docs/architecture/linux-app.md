@@ -79,7 +79,7 @@ The script needs a shell, `curl` or `wget`, `tar`, `gzip` and the basic tools ev
 
 ## A server
 
-`--server` takes only the box's release out of the archive, and joins this computer to the person's others (`kuvo-install join`). The setup code is read from the terminal (`/dev/tty`), never from an argument or a variable, which other people on the computer could see. It works over SSH, as an ordinary user or on a server that has only root, and in WSL.
+`--server` takes only the box's release out of the archive, and joins this computer to the person's others (`kuvo-install join`). The setup code is read from the terminal (`/dev/tty`), never from an argument or a variable, which other people on the computer could see. Compare the six digits in the terminal with Add a Computer and approve there only if the computer and number match. It works over SSH, as an ordinary user or on a server that has only root, and in WSL.
 
 Kuvo starts again after a restart through the account's crontab. Where cron isn't running, the script says so, with the command that turns it on.
 

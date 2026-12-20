@@ -71,7 +71,7 @@ attempts per code and eight per source with one replenished every 7½ minutes (I
 
 Interim storage is process memory. A restart invalidates outstanding short codes. Before using
 multiple relay processes, share atomic reservations, decisions, single-use collection and limits
-in an expiring store. Long codes and the setup lease need no migration.
+in an expiring store. The setup lease needs no migration.
 
 ## Setup leases on disk
 

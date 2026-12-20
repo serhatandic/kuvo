@@ -1,6 +1,6 @@
 # Re-enrollment after unlink
 
-An OS account can use ordinary SSH Add or a plain installer code when its Box is
+An OS account can use ordinary SSH Add or an approved setup code request when its Box is
 unused, or when a completed unlink retained an unchanged local inventory. The
 SSH discovery card reports the same work check used by the Box under the link
 lock. The card is a cached hint. The locked check decides admission even if the
@@ -21,7 +21,7 @@ account started, changed, or entered another enrollment after discovery.
   reservation, or with no reservation. A restart between unlink and add can
   bootstrap a standalone setup. None of those transitions turns foreign
   revocation history into independent work. SSH may retain keys for live
-  membership refreshes. A new plain-code attempt on a machine-layout Box
+  membership refreshes. A new setup code request on a machine-layout Box
   persists fresh credentials for that code, including when an older detach
   left no evidence on disk. Retrying the same claim reuses those keys.
 - Active device grants, pending saves and deliveries, and allocated number
@@ -44,7 +44,7 @@ uncertain reads, nonregular files, and changed databases recorded by preceding
 Boxes can still require a merge. Non-database files use the physical stamp,
 and external project trees are outside this admission inventory.
 
-A Mac with a rotation-capable helper journals each new plain-code
+A Mac with a rotation-capable helper journals each new installer key
 rotation before asking the authenticated host. The host publishes an entire new
 identity in one Keychain update scoped to that helper. The original public key
 and installer attempt identify a retry, even if the host saved the keys and the
@@ -52,14 +52,13 @@ reply was lost. The Box stores the journal and public setup identity. Fresh priv
 keys stay in the helper’s Keychain and the Box’s host overlay.
 
 An independent edit detected after the installer confirmed its claim keeps the
-local setup and cancels the provisional enrollment. While the original issuer
-can reconcile the live invitation, retry the original code. The issuer checks
+local setup and cancels the provisional enrollment. The issuer checks
 the complete peer identity and its accepted enrollment operation before
 retiring that key pair through a membership save. The applicant clears the
 live cancellation journal once the issuer confirms the exact retirement or
 verifies that the invitation added no computer.
 
-With a compatible issuer, plain-code confirmation puts a commitment to a
+With a compatible issuer, installer confirmation puts a commitment to a
 random cancellation secret in the accepted membership for the exact setup,
 invitation, computer key, signing key, and Relay address. The applicant keeps
 the secret locally and erases it when it adopts the setup. The issuer removes

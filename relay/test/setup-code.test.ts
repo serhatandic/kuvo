@@ -27,7 +27,6 @@ test('only the approved request can collect the invite, once', async t => {
   const {post, register} = await scenario(t);
   assert.equal((await post('register', {...register, owner:reader})).state, 'used');
   assert.equal((await post('claim', claim)).state, 'waiting');
-  assert.equal((await post('long', {owner})).state, 'used');
   assert.equal((await post('claim', {...claim, reader:owner})).state, 'used');
   assert.deepEqual(await post('poll', {owner}), {state:'request', key:claim.key, proof:claim.proof, name:'studio', system:'Linux', source:'127.0.0.1'});
   assert.equal((await post('approve', {...decision,owner:reader})).state, 'wrong');
@@ -62,11 +61,10 @@ test('limits apply per code and across guesses from one source', async t => {
   assert.equal((await post('claim', {...claim,id:reader})).state, 'limited');
 });
 
-test('an unclaimed code can switch to the long form, once', async t => {
+test('an obsolete action cannot spend an unclaimed code', async t => {
   const {post} = await scenario(t);
-  assert.equal((await post('long', {owner})).state, 'long');
-  assert.equal((await post('claim', claim)).state, 'used');
-  assert.equal((await post('long', {owner})).state, 'used');
+  assert.equal((await post('long', {owner})).state, 'wrong');
+  assert.equal((await post('claim', claim)).state, 'waiting');
 });
 test('an approved invite cannot be collected after its deadline', async t => {
   const {post, expire} = await scenario(t);

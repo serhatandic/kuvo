@@ -804,7 +804,7 @@ any other answer, so this service is deployed before such a box is released.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
-made (or the hold carried its setup), seals its normal installer code to the claimed guest key
+made (or the hold carried its setup), seals a private installer invitation to the claimed guest key
 and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
 the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared

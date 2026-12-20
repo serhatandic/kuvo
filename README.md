@@ -49,7 +49,7 @@ or start with free models that need no account.
   panel's browser, reads them, clicks, types and scrolls, and you see every
   step.
 - **Sessions on your computers.** Add another Mac or Linux machine over SSH
-  or with an installer code. Switch to its sessions, bots and settings from the
+  or by approving a setup code request. Switch to its sessions, bots and settings from the
   desktop. Files and Changes follow the conversation's computer. The browser
   view and interactive terminals need a socket-capable connection.
 - **Attach anything.** Drop, paste or pick files of any kind.

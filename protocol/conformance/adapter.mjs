@@ -407,6 +407,7 @@ export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = 
   return launch(ts ? typescriptRuntime() : binary.file,
     ts ? [`--config=${os.devNull}`, "--no-env-file", binary.file, ...args] : args,
     { ...env, ...(ts ? { BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : {}),
+      KUVO_TEST_INVITATIONS: env.KUVO_TEST_INVITATIONS ?? "1",
       KUVO_HOME: home, KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, ...extra }, home, stdout);
 }
 

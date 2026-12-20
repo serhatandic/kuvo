@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Linking several Work Queue items at once leaves less time waiting for other edits. If a link is invalid, Kuvo leaves the whole set of links unchanged.
+- Add a Computer now offers only the 12-symbol setup code for a server. Compare the number in the terminal and approve on the computer that made the code.
 
 - Computers running the latest Kuvo use less relay traffic while idle, even with shared notices and a large Work Queue.
 - Macs on 0.7 or 0.8.0-beta.1 with beta updates turned on can find the latest 0.8.0 beta.

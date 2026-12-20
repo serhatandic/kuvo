@@ -7,7 +7,8 @@
 #   test-server-install.sh <release> <kuvo-box> [<folder for what the terminal showed>]
 #
 # <release> as test-linux-release.sh makes it, signed with the key <kuvo-box> and its own programs trust
-# (it's the account's real home, where no other key counts). Run as root in a container that's thrown
+# (it's the account's real home, where no other key counts). Both boxes need debug assertions for
+# the loopback setup service. Run as root in a container that's thrown
 # away (Debian's, with node 24, python3 and apt), from a checkout: it makes an account and installs cron.
 set -euo pipefail
 [[ $# -ge 2 && $(id -u) == 0 && -f /.dockerenv ]] || { awk 'NR > 1 && /^set -/ { exit } NR > 1' "$0" >&2; exit 2; }
@@ -30,7 +31,7 @@ sed "s|^    from='.*'\$|    from='http://127.0.0.1:$(cat "$work/main/port")/rele
 run() {
     local name=$1; shift
     local answers=(); while [[ "$1" != -- ]]; do answers+=("$1"); shift; done; shift
-    as sam python3 -I "$here/install-test/typed.py" "${answers[@]}" -- sh -c 'cat "$0" | sh -s -- "$@"' "$work/install.sh" "$@" > "$work/said" 2>&1 9>&- || fail "$name: ended with $?"
+    as sam KUVO_TEST_SETUP_PORT="$(cat "$work/main/setup-port")" python3 -I "$here/install-test/typed.py" "${answers[@]}" -- sh -c 'cat "$0" | sh -s -- "$@"' "$work/install.sh" "$@" > "$work/said" 2>&1 9>&- || fail "$name: ended with $?"
     [[ -z "$shown" ]] || cp "$work/said" "$shown/$name.txt"
 }
 said() { grep -qF -- "$1" "$work/said" || fail "it didn’t say: $1"; }
@@ -42,7 +43,7 @@ said 'it’s one of your computers now'; said 'cron starts it, and isn’t runni
 listed connected; runs || fail 'it ended with its terminal'
 [[ -z "$(find "$home" -maxdepth 4 -name '*.desktop' -o -maxdepth 4 -path '*/.local/share/kuvo')" ]] || fail 'the app was installed too'
 echo '  joined, and runs on once its terminal is closed'
-! ps -eo args | grep -F kuvo-add-1 | grep -qvE 'grep|typed.py' || fail 'the code can be seen among the processes'
+! ps -eo args | grep -F -f "$work/main/code" | grep -qvE 'grep|typed.py' || fail 'the code can be seen among the processes'
 DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends cron > /dev/null 2>&1; cron 9>&-
 run again -- --server; said 'is running on this server'; ! grep -q 'cron' "$work/said" || fail 'cron runs now'
 crontab -u sam -l | grep -q kuvo-start || fail 'it won’t start after a restart'

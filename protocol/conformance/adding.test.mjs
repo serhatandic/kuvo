@@ -14,11 +14,12 @@ test("a short setup code joins only the computer approved in the app", { timeout
   const { createServer } = await import("node:http");
   const { SetupCodes } = await import("../../relay/src/setup-code.ts");
   let offset = 0;
+  let offline = false;
   const codes = new SetupCodes(() => Date.now() + offset);
-  const server = createServer((request, response) => codes.handle(request, response, "127.0.0.1"));
+  const server = createServer((request, response) => offline ? response.writeHead(503).end() : codes.handle(request, response, "127.0.0.1"));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
-  const configure = () => ({ KUVO_TEST_SETUP_PORT: String(server.address().port) });
+  const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) });
   const { computer, leases } = await bench(t);
   const main = await computer("Studio", undefined, configure);
   const applicant = await computer("Workshop", undefined, configure);
@@ -27,19 +28,24 @@ test("a short setup code joins only the computer approved in the app", { timeout
   const setup = async () => (await ask("GET", "kuvo/setup")).json;
   const original = await setup();
   const post = (route, body) => ask("POST", "kuvo/computers/add/" + route, body, {"x-kuvo-from": "app"});
-  const issue = async () => {
-    const reply = await post("code", {short:true});
+  const issue = async (body = {short:true}) => {
+    const reply = await post("code", body);
     assert.equal(reply.status, 201, reply.text);
     assert.match(reply.json.code, /^[2-9A-HJKMNP-Z]{4}(-[2-9A-HJKMNP-Z]{4}){2}$/);
     assert.ok(reply.json.ticket);
     return reply.json;
   };
-  const fallback = await issue();
+  offline = true;
+  const unavailable = await post("code", {short:true});
+  assert.equal(unavailable.status, 409);
+  assert.equal(unavailable.json.code, undefined);
+  offline = false;
+  const expired = await issue({});
   await until(() => leases.leaseFor(original.setup), "The main computer needs a lease.");
-  const long = await post("pairing", {ticket:fallback.ticket, action:"long"});
-  assert.match(long.json.code, /^kuvo-add-1\./);
-  assert.match((await other.join(fallback.code)).log, /already used/);
-  const expired = await issue();
+  const refused = await post("pairing", {ticket:expired.ticket, action:"long"});
+  assert.equal(refused.status, 409);
+  assert.equal(refused.json.code, undefined);
+  assert.match((await other.join("kuvo-add-1.e30")).log, /not a setup code/);
   offset = 900001;
   assert.match((await other.join(expired.code)).log, /expired/);
   offset = 0;
@@ -55,7 +61,6 @@ test("a short setup code joins only the computer approved in the app", { timeout
       const {request, number, name, system, source} = poll.json;
       assert.ok(name && system && child.log().includes(number));
       assert.equal(source, "127.0.0.1");
-      assert.equal((await pair("long")).status, 409);
       assert.equal((await pair("approve", "stale")).status, 409);
       assert.match((await other.join(code)).log, /already used/);
       assert.equal((await setup()).computers.length, 1);
@@ -226,26 +231,26 @@ test("the main refuses a code whose stored invitation has expired even when the 
   assert.equal((await askAgain("GET", "kuvo/setup")).json.computers.length, 1);
 });
 
-test("an unsupported installer code leaves the new computer’s home untouched", async t => {
+test("an invitation pasted as a setup code leaves the new computer’s home untouched", async t => {
   const implementation = boxBinary();
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   privateHome(home);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const version of [0, 2]) {
+  for (const version of [0, 1, 2]) {
     const args = ["install", "--join"];
     const process = boxCommand(implementation, home, isolatedEnv(root), { url: "ws://127.0.0.1:1" }, args);
     t.after(() => process.stop());
     process.child.stdin.end(`kuvo-add-${version}.e30\n`);
     assert.equal((await process.exited).code, 1);
-    assert.match(process.log(), new RegExp(`kuvo-add format version ${version} is unsupported`));
+    assert.match(process.log(), /not a setup code/);
     assert.deepEqual(fs.readdirSync(home), []);
     const fresh = path.join(root, `fresh-${version}`);
     const going = launch(implementation.file, args, { ...isolatedEnv(root), KUVO_HOME: fresh }, root);
     t.after(() => going.stop());
     going.child.stdin.end(`kuvo-add-${version}.e30\n`);
     assert.equal((await going.exited).code, 1);
-    assert.match(going.log(), new RegExp(`kuvo-add format version ${version} is unsupported`));
+    assert.match(going.log(), /not a setup code/);
     assert.equal(fs.existsSync(fresh), false, "a rejected code does not make an installation directory");
   }
 });
@@ -504,7 +509,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   refuseSignIns(remote.home, true);
   const interrupted = await remote.join(issued.json.code);
   assert.equal(interrupted.code, 1, interrupted.log);
-  assert.match(interrupted.log, /same code/);
+  assert.match(interrupted.log, /couldn’t finish copying/);
   assert.equal(readJSON(path.join(remote.home, "run", "link.json")).installerClaim.credentialsPending, true);
   assert.equal(typeof invite().credentialSeed, "string");
   main.engine.credentials[0].value.key = "source-key-rotated-after-consent";

@@ -940,6 +940,11 @@ impl StandIn {
         self.state().areas.setup_code.clone()
     }
 
+    /// An older computer ignores the short code request and returns a bare invitation.
+    pub fn legacy_setup_codes(&self, legacy: bool) {
+        self.state().areas.legacy_setup_codes = legacy;
+    }
+
     /// It refuses to make a setup code, in its words; `None` makes one again.
     pub fn setup_code_refused(&self, why: Option<&str>) {
         self.state().areas.setup_code_refusal = why.map(str::to_owned);

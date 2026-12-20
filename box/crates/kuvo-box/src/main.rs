@@ -303,7 +303,11 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         .transpose()?
         .unwrap_or_default();
     let code = if matches!(command, AtHome::Join) {
-        resolve_code(code)?
+        #[cfg(debug_assertions)]
+        let fixture = kuvo_setup::installer::fixture_invitation(&code);
+        #[cfg(not(debug_assertions))]
+        let fixture = false;
+        if fixture { code.into() } else { resolve_code(code)? }
     } else {
         code.into()
     };
@@ -739,9 +743,6 @@ async fn start_ssh_resident(home: &Home, identity: &str) -> io::Result<()> {
 }
 
 fn resolve_code(code: String) -> Result<kuvo_setup::installer::ResolvedCode, Box<dyn std::error::Error>> {
-    if code.trim().starts_with("kuvo-add-") {
-        return Ok(code.into());
-    }
     let name = hostname::get()?.to_string_lossy().into_owned();
     let runtime = runtime()?;
     let result = runtime.block_on(kuvo_setup::installer::resolve_join_code(code, &name));

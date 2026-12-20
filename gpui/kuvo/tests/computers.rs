@@ -434,7 +434,7 @@ fn adding_by_setup_code_shows_the_command_and_code_then_updates_when_the_server_
     assert!(!command.contains(&code));
     click(cx, "setup-code-value-copy");
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(code.as_str()));
-    assert!(code.len() <= 14 && shown(cx, "setup-code-long"));
+    assert!(code.len() == 14 && !shown(cx, "setup-code-long"));
     stand_in.request_setup_approval("lokum");
     page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
     cx.run_until_parked();
@@ -467,6 +467,19 @@ fn denying_a_setup_code_hides_the_request_and_spent_code(cx: &mut TestAppContext
     click(cx, "setup-code-deny");
     assert!(shown(cx, "setup-code-denied"));
     assert!(!shown(cx, "setup-code-approve") && !shown(cx, "setup-code-value-copy"));
+}
+
+#[gpui::test]
+fn a_setup_code_without_an_approval_ticket_is_never_offered(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.legacy_setup_codes(true);
+    let (_, _, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "setup-code-unavailable"));
+    assert!(!shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-long"));
+    stand_in.legacy_setup_codes(false);
+    click(cx, "setup-code-unavailable-action");
+    assert!(shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-long"));
 }
 
 /// A setup code that ran out says so, hides what can't be used again, and can be made afresh.
@@ -507,14 +520,15 @@ fn the_setup_code_countdown_reaches_expired_after_a_fleet_update(cx: &mut TestAp
 
 /// An Add update arriving while the joined screen shows keeps it, and doesn't make a new code.
 #[gpui::test]
-fn an_add_update_while_joined_keeps_the_joined_screen(cx: &mut TestAppContext) {
+fn an_add_update_after_setup_code_approval_keeps_the_joined_screen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
     assert!(shown(cx, "setup-code-ready"));
-    click(cx, "setup-code-long");
-    click(cx, "setup-code-value-copy");
-    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("kuvo-add-1.long"));
+    stand_in.request_setup_approval("lokum");
+    page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
+    cx.run_until_parked();
+    click(cx, "setup-code-approve");
     stand_in.server_joined("lokum");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();

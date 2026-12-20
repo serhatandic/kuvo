@@ -227,11 +227,11 @@ Run the downloaded script with sh install.sh --server."
     # The script itself comes in on standard input.)
     { true </dev/tty; } 2>/dev/null || stop 'There’s no terminal here to type the setup code in. Run this in one; over SSH, with ssh -t.'
     if [ "$kept" = joining ]; then
-        say 'This server was being added to your computers, and that wasn’t finished. Enter a new setup code, reuse your long code, or press Enter to go on without.'
+        say 'This server was being added to your computers, and that wasn’t finished. Enter a new setup code or press Enter to continue without joining.'
     else
         [ -z "$kept" ] || say 'Kuvo was removed here and its data kept. It goes on with that: its sessions, bots and settings.'
-        say 'Open Add a Computer in Kuvo on your other computer. Keep it open to approve this request.'
     fi
+    say 'Open Add a Computer in Kuvo on your other computer. Keep it open to approve this request.'
     say 'Only enter a code you made yourself. Someone else’s code gives them access to this computer.'
     tries=0
     while :; do

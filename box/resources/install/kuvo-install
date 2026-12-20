@@ -4,7 +4,7 @@
 #   sh kuvo-install status|new|move|join|again [--app <bundle>] [--root <name>]
 #     status   what this computer holds (a verdict), and what to run next
 #     new      a new box, made in its home and started
-#     join     install and enter a code from one of your devices
+#     join     install with the setup code from Add a Computer
 #     move     the old app's box and data moved into its home
 #     again    (Linux) a computer that has Kuvo already: put right, started, and looking for updates
 #   --app <bundle>   the app that runs it (a Mac's: its bundle says whose folder holds the old data)
@@ -84,19 +84,12 @@ if [ "$SYSTEM" = darwin ]; then
     if [ "$REAL" = 1 ] && [ "$ID" != run.kuvo.code ]; then refuse "Only Kuvo itself sets up ~/.kuvo-code: a copy of it keeps a folder of its own."; fi
     if [ "$REAL" = 0 ] && [ "$ID" = run.kuvo.code ]; then refuse "Kuvo itself sets up ~/.kuvo-code only."; fi
 fi
-# Admission to staging only needs the outer code tag. The staged link owns the
-# payload decoder and checks it again before installing or accepting membership.
+# The native installer checks the 12 symbols and waits for approval before staging.
 if [ "$VERB" = join ]; then
     [ ! -t 0 ] || printf '%s: ' "Enter the setup code shown in Add a Computer" >&2
     JOIN_CODE=""
-    IFS= read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || refuse "Enter the installer code shown on your device."
-    [ "${#JOIN_CODE}" -le 4200 ] || refuse "That installer code is too long."
-    JOIN_CODE=$(printf '%s' "$JOIN_CODE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-    case "$JOIN_CODE" in
-        kuvo-add-1.*) ;;
-        kuvo-add-*.*) refuse "Unsupported installer code format. Update Kuvo and retry." ;;
-        *) [ "${#JOIN_CODE}" -le 32 ] || refuse "That’s not a setup code. Check it in Add a Computer and try again." ;;
-    esac
+    IFS= read -r JOIN_CODE || [ -n "$JOIN_CODE" ] || refuse "Enter the setup code shown in Add a Computer."
+    [ "${#JOIN_CODE}" -le 32 ] || refuse "That’s not a setup code. Check it in Add a Computer and try again."
 fi
 DAMAGED="This copy of Kuvo is damaged. Download it again, then try again."
 D=$(cd "$(dirname "$0")" && pwd -P) || fail "$DAMAGED"

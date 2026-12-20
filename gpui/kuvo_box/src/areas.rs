@@ -769,7 +769,6 @@ pub enum SetupPairing {
     Request { request: String, name: String, system: String, source: String, number: String },
     Approved { name: String, key: String },
     Denied,
-    Long { code: String },
 }
 
 #[derive(Deserialize)]
