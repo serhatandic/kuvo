@@ -19,6 +19,7 @@ pub mod session_menu;
 pub mod session_unread;
 pub mod settings_pages;
 pub mod sign_in_return;
+pub mod usage_limit;
 pub mod version;
 
 pub use check::{

@@ -462,6 +462,22 @@ impl DeliveryBox {
 mod tests {
     use super::{Item, ItemDelivery, NotEdited};
 
+    #[cfg(feature = "stand-in")]
+    #[test]
+    fn a_provider_limit_marks_the_stand_in_turn_and_its_notice() {
+        use serde_json::json;
+        let mut page = json!({"data": [
+            {"id":"a", "type":"assistant", "content":[{"type":"text", "text":"Weekly quota exceeded."}]},
+            {"id":"b", "type":"idle", "outcome":"failed",
+             "error":{"type":"provider.go-limit", "limit":{"resetsAt":9000}}}
+        ]});
+        super::word_turns(&mut page);
+        let end = &page["data"][1]["metadata"]["kuvo"]["limit"];
+        assert_eq!(end["scope"], "plan");
+        assert_eq!(end["resetsAt"], 9000);
+        assert_eq!(page["data"][0]["metadata"]["kuvo"]["limitWords"], json!([0]));
+    }
+
     // Delivery names are read as kinds: "steer" isn't queued, "queue" is, and an unknown one waits
     // as queued (as the old string check did).
     #[test]
@@ -504,13 +520,6 @@ mod tests {
 }
 
 // Reuse the engine's page wording in the stand-in without linking the resident and its runtime.
-// These are the two inputs it needs from outside the page (the test messages use "usage limit").
-#[cfg(feature = "stand-in")]
-mod limit {
-    pub fn limit_reached(text: &str) -> bool {
-        text.to_ascii_lowercase().contains("usage limit")
-    }
-}
 #[cfg(feature = "stand-in")]
 mod tool_words {
     pub use crate::own_tools::is as own;

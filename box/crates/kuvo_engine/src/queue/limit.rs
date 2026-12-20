@@ -6,88 +6,51 @@ use jiff::Timestamp;
 use kuvo_server::Refusal;
 use kuvo_store::time_labels::display_zone;
 pub use kuvo_store::time_labels::{reset_time, resets_in};
-use regex::Regex;
+use kuvo_protocol::usage_limit::{LimitScope, scope};
+pub use kuvo_protocol::usage_limit::limit_reached;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{LimitStop, drain, inbox};
 use crate::{Engine, disk};
 
-#[derive(Clone)]
-pub(super) struct Classifier {
-    usage: Regex,
+pub(super) fn classify(value: &Value, at: u64) -> Option<LimitStop> {
+    let scope = scope(value)?;
+    let mut message = value["message"].as_str().unwrap_or_default().trim();
+    let absolute = value["limit"]["resetsAt"].as_u64();
+    if absolute.is_some()
+        && message.ends_with('.')
+        && let Some((reason, _)) = message.rsplit_once(" It resets at ")
+    {
+        message = reason;
+    }
+    Some(LimitStop {
+        cap: None,
+        provider: None,
+        model: None,
+        account: None,
+        pays: false,
+        tries: 0,
+        message: if message.is_empty() {
+            "The model reached a usage limit.".to_owned()
+        } else {
+            message.to_owned()
+        },
+        resets_at: absolute.or_else(|| resets_in(message, at)).or_else(|| {
+            kuvo_store::time_labels::printed_claude_reset(
+                message,
+                at,
+                jiff::tz::TimeZone::system(),
+            )
+        }),
+        stopped_at: Some(at),
+        model_scoped: scope == LimitScope::Model,
+        releasing: false,
+    })
 }
 
-impl Classifier {
-    pub(super) fn new() -> Self {
-        Self {
-            usage: Regex::new(r"(?i)\b429\b|rate.?limit|usage limit|limit (?:was |has been )?reached|reached (?:its|your|the) (?:usage )?limit|quota|too many requests|resets? in|try again in").unwrap(),
-        }
-    }
-
-    pub(super) fn classify(&self, value: &Value, at: u64) -> Option<LimitStop> {
-        let kind = value["type"].as_str().unwrap_or_default();
-        let mut message = value["message"].as_str().unwrap_or_default().trim();
-        if kind == "provider.auth" {
-            return None;
-        }
-        let details = &value["limit"];
-        let explicit = matches!(details["scope"].as_str(), Some("model" | "provider"));
-        let limited = match kind {
-            "provider.quota"
-            | "provider.budget-limit"
-            | "provider.free-limit"
-            | "provider.rate-limit"
-            | "provider.model-budget-limit"
-            | "limit" => true,
-            "" | "provider.unknown" => {
-                let lower = message.to_ascii_lowercase();
-                self.usage.is_match(message)
-                    && !lower.contains("overloaded")
-                    && !lower.contains("capacity")
-            }
-            _ => false,
-        };
-        if !explicit && !limited {
-            return None;
-        }
-        let absolute = details["resetsAt"].as_u64();
-        if absolute.is_some()
-            && message.ends_with('.')
-            && let Some((reason, _)) = message.rsplit_once(" It resets at ")
-        {
-            message = reason;
-        }
-        Some(LimitStop {
-            cap: None,
-            provider: None,
-            model: None,
-            account: None,
-            pays: false,
-            tries: 0,
-            message: if message.is_empty() {
-                "The model reached a usage limit.".to_owned()
-            } else {
-                message.to_owned()
-            },
-            resets_at: absolute.or_else(|| resets_in(message, at)).or_else(|| {
-                kuvo_store::time_labels::printed_claude_reset(
-                    message,
-                    at,
-                    jiff::tz::TimeZone::system(),
-                )
-            }),
-            stopped_at: Some(at),
-            model_scoped: details["scope"] == "model",
-            releasing: false,
-        })
-    }
-}
-
-/// Whether a turn's `error` is a usage limit (an account's or a model's), as its stop would be.
 pub(crate) fn is_limit(error: &Value) -> bool {
-    static CLASSIFIER: std::sync::LazyLock<Classifier> = std::sync::LazyLock::new(Classifier::new);
-    CLASSIFIER.classify(error, 0).is_some()
+    scope(error).is_some()
 }
 
 /// The queue will continue the turn without anyone sending another message.
@@ -310,9 +273,16 @@ pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitSto
             stop.account = Some(account.title);
             stop.pays = account.pays;
         }
-        // (Where it didn't say when it resets, its account may, if read while its agent still runs.)
         if stop.resets_at.is_none() {
-            models.plan_limit_read(&context.provider);
+            // Save an already known reset with the stop. The starter may read
+            // it before the watcher has a chance to check the account again.
+            let now = disk::now();
+            stop.resets_at = models.plan_limit_reset(
+                &context.provider, &context.model, stop.stopped_at.unwrap_or(now), stop.model_scoped,
+            ).filter(|reset| *reset > now);
+            if stop.resets_at.is_none() {
+                models.plan_limit_read(&context.provider);
+            }
         }
     }
     stop.provider = Some(context.provider);
@@ -640,7 +610,7 @@ pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &
 }
 
 impl Engine {
-    /// Released clients can send directly to a coding agent; they still respect a plan cap.
+    /// Direct prompts from released clients also wait at provider limits and plan caps.
     /// Returns true only after the message has been durably held by the box.
     pub async fn keep_agent_prompt_at_cap(
         &self,
@@ -657,9 +627,7 @@ impl Engine {
             delivery: if prompt.queue { super::Delivery::Queue } else { super::Delivery::Steer },
             metadata: prompt.metadata.map(Value::Object),
         };
-        if !force && !self.queues.get(session).await.map_err(super::target::refusal)?
-            .limit_stop.as_ref().is_some_and(|s| s.cap.is_some())
-        {
+        if !force && !self.queues.get(session).await.map_err(super::target::refusal)?.has_limit_stop() {
             return Ok(false);
         }
         if source.has_message(session, &waiting.id).await.map_err(super::target::refusal)? {
@@ -763,15 +731,6 @@ pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> 
     )
     .ok()
     .map(|midnight| deadline.min(midnight).min(minute))
-}
-
-static WORDS: std::sync::LazyLock<Classifier> = std::sync::LazyLock::new(Classifier::new);
-
-/// Whether an error's words say a model's limit was reached (a plan's window, a rate limit, a 429),
-/// which resets, rather than that it's busy, overloaded or at capacity.
-pub fn limit_reached(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    WORDS.usage.is_match(message) && !lower.contains("overloaded") && !lower.contains("capacity")
 }
 
 pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
@@ -901,7 +860,7 @@ pub(crate) async fn release_ready(
                 return Ok(false);
             }
         }
-        return release_now(engine, target, session, saved, None, false).await;
+        return release_now(engine, target, session, saved, Resume::CapCleared).await;
     }
     if !stop.due(disk::now()) {
         let checked = stop.check_at().is_some_and(|at| at <= disk::now());
@@ -935,16 +894,21 @@ pub(crate) async fn release_ready(
     }
     // (A try Kuvo makes by itself, at a reset or without one: counted, so one that ends at the
     // limit again waits longer for the next.)
-    release_now(engine, target, session, saved, Some(stop.tries.saturating_add(1)), true).await
+    release_now(engine, target, session, saved, Resume::Automatic(stop.tries.saturating_add(1))).await
 }
 
-/// The box's word to an agent that stopped at its usage limit, once it reset with nothing
-/// waiting: go on. It shows nothing in the conversation (a note with no line).
-async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<()> {
+enum Resume {
+    CapCleared,
+    ModelChanged,
+    Automatic(u32),
+}
+
+/// With nothing queued to continue the turn, send a hidden note.
+async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str, text: &str) -> io::Result<()> {
     let id = crate::send::new_id(engine).map_err(|_| io::Error::other("No message ID"))?;
     let prompt = super::Prompt {
         id,
-        text: "[Limit reset] Your usage limit reset. Go on with what you were doing.".to_owned(),
+        text: text.to_owned(),
         delivery: super::Delivery::Queue,
         send_now: false,
         files: Vec::new(),
@@ -959,15 +923,13 @@ async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str) -
 
 /// Called with the conversation's turn lock and move admission held: the limit is over (its reset,
 /// a try, another account or model), so what waited goes, in order, unless its folder is gone or
-/// it waited too long, when it waits for the person instead. `probe`: a try Kuvo makes by itself,
-/// the count of its tries so far.
-pub(crate) async fn release_now(
+/// it waited too long, when it waits for the person instead.
+async fn release_now(
     engine: &Engine,
     target: super::Target<'_>,
     session: &str,
     saved: &super::Queue,
-    probe: Option<u32>,
-    go_on: bool,
+    resume: Resume,
 ) -> io::Result<bool> {
     if saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing)
         && let Some(reason) = held_back(engine, session, saved).await
@@ -996,7 +958,7 @@ pub(crate) async fn release_now(
                 if !stop.releasing {
                     state.resumed = Some(now);
                     state.resumed_limit_at = Some(now);
-                    state.probes = probe.unwrap_or(0);
+                    state.probes = match resume { Resume::Automatic(tries) => tries, _ => 0 };
                 }
                 stop.resets_at = Some(now.min(stop.resets_at.unwrap_or(now)));
                 stop.releasing = true;
@@ -1010,8 +972,15 @@ pub(crate) async fn release_now(
         .await
         .map_err(io::Error::other)?;
     // (Nothing waits: the agent, stopped at its limit, is told to go on, as its row promised.)
-    if go_on && saved.order(&rows).is_empty() {
-        go_on_note(engine, target, session).await?;
+    if saved.order(&rows).is_empty() {
+        let note = match resume {
+            Resume::CapCleared => None,
+            Resume::ModelChanged => Some("[Model changed] Go on with what you were doing before the usage limit."),
+            Resume::Automatic(_) => Some("[Limit reset] Your usage limit reset. Go on with what you were doing."),
+        };
+        if let Some(text) = note {
+            go_on_note(engine, target, session, text).await?;
+        }
     }
     let current = engine.queues.get(session).await?;
     if drain(engine, target, session, &current, &rows).await? {
@@ -1027,9 +996,8 @@ pub(crate) async fn release_now(
     Ok(true)
 }
 
-/// Called with the conversation's turn lock and move admission held: it was put on `provider`'s
-/// `model`. A stop on another account, or on another model's own limit, is over, and what waited
-/// goes now.
+/// A different model can have a separate allowance even on the same account.
+/// A variant change alone leaves the wait in place.
 pub(super) async fn model_changed(
     engine: &Engine,
     target: super::Target<'_>,
@@ -1047,8 +1015,8 @@ pub(super) async fn model_changed(
     }
     let other_account = stop.provider.as_deref().is_some_and(|was| was != provider);
     let other_model = stop.model.as_deref().is_some_and(|was| was != model);
-    if other_account || stop.model_scoped && other_model {
-        release_now(engine, target, session, &saved, None, false).await?;
+    if other_account || other_model {
+        release_now(engine, target, session, &saved, Resume::ModelChanged).await?;
     }
     Ok(())
 }
