@@ -354,7 +354,7 @@ pub struct Composer {
     /// Whether it reads the box by itself (the app), or shows what it's handed (tests and shots).
     live: bool,
     models: Models,
-    /// The model a new conversation starts on, as picked here (the box's `starting` until then).
+    /// Only a user's pick. Until then the current catalog supplies the starting model.
     picked: Option<ModelRef>,
     /// The conversation's folder, where its project's own settings may add models (`set_folder`).
     folder: Option<String>,
@@ -1080,7 +1080,7 @@ impl Composer {
     pub fn model(&self) -> Option<ModelRef> {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().map_or_else(|| self.header_model.clone(), |state| state.model.clone()),
-            Target::New(_) => self.picked.clone(),
+            Target::New(_) => self.picked.clone().or_else(|| self.models.offered.as_ref()?.starting.clone().flatten()),
             Target::Group { .. } => None,
         }
     }
@@ -1171,9 +1171,6 @@ impl Composer {
 
     /// Takes what the box says of the models, as a read brings it (tests and shots hand it in).
     pub fn take_models(&mut self, models: Models, cx: &mut Context<Self>) {
-        if self.picked.is_none() {
-            self.picked = models.offered.as_ref().and_then(|offered| offered.starting.clone().flatten());
-        }
         self.models = models;
         self.header_model = None;
         self.last_model_name = None;
@@ -1222,9 +1219,6 @@ impl Composer {
     fn took_models(&mut self, offered: Option<Offered>, said_all: bool, state: Option<Said>, cx: &mut Context<Self>) {
         self.model_read_pending = false;
         let mut said_all = said_all;
-        if self.picked.is_none() {
-            self.picked = offered.as_ref().and_then(|offered| offered.starting.clone().flatten());
-        }
         // The box alone confirms the list, including an incomplete answer.
         self.remember_model_name();
         let before_model = self.model();
@@ -1737,7 +1731,7 @@ impl Composer {
                 if !quotes.is_empty() {
                     draft.capture_quote(&|words| quoting::message(&quotes, words));
                 }
-                let model = self.picked.clone();
+                let model = self.model();
                 let how = StartHow { worktree: self.starts_in_worktree(), approval: self.picked_approval.clone(), computer: self.on.clone() };
                 let on = self.on.clone();
                 // (Another computer's project starts in its folder there.)

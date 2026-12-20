@@ -10,6 +10,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Macs on 0.7 or 0.8.0-beta.1 with beta updates turned on can find the latest 0.8.0 beta.
 - On Mac, the permission guide now shows how to add Kuvo Helper with + if dragging it into System Settings doesn’t work.
 - Kuvo opens Chief after setup without asking you to choose a project or folder.
+- On Windows, the model picker lists models in Chief, projects and chats after the first message.
+- Chief and new sessions prefer a signed-in coding agent when you haven’t chosen a default model.
+- Accounts can check older OpenCode sign-ins on Windows. A failed check of an external connection no longer says the sign-in ended.
 
 - Idle computers use less relay traffic when both run the latest Kuvo.
 

@@ -1154,3 +1154,34 @@ fn full_access_has_its_own_icon_beside_fast_and_auto() {
     assert_ne!(full, approval_icon(&Approval::Auto));
     assert_eq!(full, IconName::Key);
 }
+
+#[gpui::test]
+fn a_new_session_follows_the_computers_starting_model_through_sign_in_and_send(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let earlier = json!({"providerID":"opencode","id":"flash-free"});
+    let signed_in = json!({"providerID":"claude-code","id":"opus"});
+    let offer = |starting: &Value| stand.set_offered_answer(json!({
+        "models":[
+            {"providerID":"opencode","id":"flash-free","name":"Flash","side":"engine","efforts":[],"aliases":[]},
+            {"providerID":"claude-code","id":"opus","name":"Opus","side":"agents","efforts":[],"aliases":[]}
+        ],
+        "known":{"engine":true,"agents":true}, "starting":starting
+    }));
+    offer(&earlier);
+    let (workspace, cx) = landing(cx, stand.clone());
+    let composer = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
+    let current = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, _| json!(composer.model()));
+    assert_eq!(current(cx), earlier);
+    offer(&signed_in);
+    composer.update(cx, |composer, cx| composer.read_models(cx));
+    cx.run_until_parked();
+    assert_eq!(current(cx), signed_in);
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("Check the build");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let started = stand.seen_at("POST", "kuvo/sessions");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].body.as_ref().unwrap()["model"], signed_in);
+}

@@ -260,6 +260,17 @@ impl BotEngine {
         crate::models::starting_here_without_asking(&self.engine, lease.as_ref(), directory).await
     }
 
+    /// A model to keep for Chief. Preserve a model already selected for
+    /// the conversation, including one chosen by its first turn.
+    pub async fn welcome_model(&self, session: &str) -> Option<Value> {
+        let header = self.session_data(session).await.ok()?;
+        if header["model"]["providerID"].is_string() {
+            return Some(header["model"].clone());
+        }
+        let lease = self.engine.opencode(Demand::Passive).await;
+        crate::models::starting_here_with(&self.engine, lease.as_ref(), "", crate::models::StartFor::Welcome).await.flatten()
+    }
+
     /// The conversation's rules and notes changed in its turn, as `change` makes them from the
     /// conversation as it is then (nothing for no change). Refused where it isn't there.
     pub async fn rewrite(

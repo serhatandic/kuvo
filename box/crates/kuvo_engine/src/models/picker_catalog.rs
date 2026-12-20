@@ -190,8 +190,13 @@ impl crate::AgentModelSource for Agents {
         })
     }
 
-    fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
-        Box::pin(async { Ok(None) })
+    fn session_folder<'a>(&'a self, id: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+        Box::pin(async move {
+            Ok(match id {
+                "ses_primary" | "ses_chat" => Some(r"C:\Users\Sam\.kuvo-code\workspace".into()),
+                _ => None,
+            })
+        })
     }
 }
 
@@ -252,4 +257,84 @@ async fn a_configured_agent_default_starts_new_sessions_and_bots_on_that_agent_m
         crate::models::starting_here(&engine, None, "").await,
         Some(Some(json!({"providerID":"claude-code","id":"opus"})))
     );
+}
+
+#[tokio::test]
+async fn fresh_setup_offers_the_signed_in_agent_in_windows_projects_bots_and_chats() {
+    use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_model_source(std::sync::Arc::new(Agents));
+    let mut routes = Registry::new();
+    let _sessions = engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    for (query, status) in [
+        ("", StatusCode::OK),
+        ("folder=C%3A%5CUsers%5CSam%5CProject", StatusCode::OK),
+        ("session=ses_primary&folder=C%3A%5CUsers%5CSam%5C.kuvo-code%5Cworkspace", StatusCode::OK),
+        ("refresh=1&session=ses_chat&folder=C%3A%5CUsers%5CSam%5C.kuvo-code%5Cworkspace", StatusCode::OK),
+        ("session=gone&folder=C%3A%5CUsers%5CSam", StatusCode::NOT_FOUND),
+        ("folder=C%3A%5CUsers%5C..%5Cother", StatusCode::FORBIDDEN),
+        ("model=a%5Cb", StatusCode::FORBIDDEN),
+    ] {
+        let reply = dispatcher.dispatch(DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/models/offered?{query}"),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, tokio_util::sync::CancellationToken::new()).await;
+        assert_eq!(reply.status, status, "{query}");
+        if status == StatusCode::OK {
+            let bytes = reply.checked_body("GET", "kuvo/models/offered").await;
+            let answer: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(answer["models"].as_array().unwrap().iter().any(|row| row["providerID"] == "claude-code" && row["id"] == "opus"));
+            assert_eq!(answer["scoped"] == true, query.contains("session="));
+        }
+    }
+}
+
+#[tokio::test]
+async fn fresh_setup_starts_the_picker_and_first_message_on_the_signed_in_agent() {
+    for (provider, id) in [("refuseless", "glm"), ("opencode", "flash-free")] {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_model_source(std::sync::Arc::new(Agents));
+        let list = LocalSessions::start(engine.clone());
+        let other = json!({"providerID":provider, "id":id});
+        kept::keep(home.path(), &kept::Raw {
+            providers: vec![json!({"id":provider})],
+            accounts: vec![json!({"id":provider,"methods":[{"type":"key"}]})],
+            models: vec![other.clone()],
+            fallback: Some(other.clone()),
+        });
+        let signed_in = json!({"providerID":"claude-code","id":"opus"});
+        let answer = engine.offered_here(&list, None, false).await.unwrap();
+        assert_eq!(answer["starting"], signed_in);
+        assert_eq!(starting_here_with(&engine, None, "", StartFor::Welcome).await, Some(Some(signed_in.clone())));
+        assert_eq!(crate::start_session::starting_model(&engine).await, Some(signed_in));
+        assert_eq!(engine.offered_here(&list, Some(&other), false).await.unwrap()["starting"], other);
+        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions {
+            agent: Some("opencode".into()), thinking: None,
+        }).unwrap();
+        assert_eq!(crate::start_session::starting_model(&engine).await, Some(other));
+    }
+}
+
+#[tokio::test]
+async fn fresh_setup_does_not_pin_an_engine_fallback_to_chief_before_sign_in() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let fallback = json!({"providerID":"opencode","id":"flash-free"});
+    kept::keep(home.path(), &kept::Raw {
+        providers: vec![json!({"id":"opencode"})],
+        accounts: vec![json!({"id":"opencode"})],
+        models: vec![fallback.clone()],
+        fallback: Some(fallback.clone()),
+    });
+    assert_eq!(starting_here_without_asking(&engine, None, "").await, None);
+    assert_eq!(starting_here_with(&engine, None, "", StartFor::Welcome).await, None);
+    assert_eq!(crate::start_session::starting_model(&engine).await, Some(fallback));
 }

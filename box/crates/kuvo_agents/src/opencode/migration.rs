@@ -73,15 +73,21 @@ fn database(env: &Environment) -> io::Result<PathBuf> {
     if name == Path::new(":memory:") || !path.is_absolute() {
         return Err(failed("OpenCode needs a persistent database."));
     }
+    Ok(resolved_database(path))
+}
+
+/// Compare native stores using the same paths the migration journal records.
+/// Windows canonical paths include the verbatim prefix.
+pub(super) fn resolved_database(path: PathBuf) -> PathBuf {
     // Resolve existing ancestors, including symlinks. The file might not be
     // made yet; a missing file must not conceal an alias of the native store.
     for parent in path.ancestors() {
         if let Ok(resolved) = parent.canonicalize() {
             let suffix = path.strip_prefix(parent).expect("ancestor");
-            return Ok(if suffix.as_os_str().is_empty() { resolved } else { resolved.join(suffix) });
+            return if suffix.as_os_str().is_empty() { resolved } else { resolved.join(suffix) };
         }
     }
-    Ok(path)
+    path
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -826,4 +832,34 @@ pub async fn migrate(
     journal.save(home)?;
     retire_after_cutover(home, &journal, computer_program);
     Ok(())
+}
+
+#[tokio::test]
+async fn fresh_setup_reads_legacy_auth_beside_the_database_after_path_resolution() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join(".kuvo-code");
+    let data = scratch.path().join("native");
+    fs::create_dir_all(&data).unwrap();
+    // Windows canonicalization adds a verbatim prefix. Exercise the same
+    // difference between the configured and recorded paths on Unix.
+    #[cfg(unix)]
+    let data = {
+        let alias = scratch.path().join("xdg");
+        std::os::unix::fs::symlink(&data, &alias).unwrap();
+        alias
+    };
+    let env: Environment = [
+        ("HOME".into(), scratch.path().into()),
+        ("USERPROFILE".into(), scratch.path().into()),
+        ("XDG_DATA_HOME".into(), data.clone().into()),
+    ].into_iter().collect();
+    let private = kuvo_store::opencode::private_environment(&home, env.clone()).unwrap();
+    let native = kuvo_store::opencode::native_sign_in_environment(&home, env.clone()).unwrap();
+    let executable = home.join("unused");
+    migrate(&home, &executable, &private, &native, &executable).await.unwrap();
+    let server = Server::new(&home, OpenCodeProgram { executable: executable.clone(), env: env.clone() });
+    assert_eq!(server.legacy_auth().unwrap(), data.join("opencode/auth.json"));
+    let mut changed = env;
+    changed.insert("OPENCODE_DB".into(), "another.db".into());
+    assert!(Server::new(&home, OpenCodeProgram { executable, env: changed }).legacy_auth().is_err());
 }
