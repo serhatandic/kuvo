@@ -199,6 +199,11 @@ fn refused_entry(why: &str) -> bool {
         .iter().any(|said| why.contains(said))
 }
 
+/// An ignored file can change without changing Git status or HEAD.
+fn shared_env(facts: &Facts) -> bool {
+    facts.copy_env == Some(true) && !facts.env.is_empty()
+}
+
 fn checking(p: &mut Placement) {
     if !p.state.busy() {
         p.state = State::Checking;
@@ -496,9 +501,9 @@ impl Placements {
 
     /// The project a session here works in, as its page tells it; none for one that isn't in a
     /// placement.
-    pub async fn session_project(&self, session: &str) -> Option<Value> {
+    pub async fn session_project(&self, session: &str, local: bool) -> Option<Value> {
         let placement = self.all().into_iter().find(|p| p.sessions.iter().any(|s| s == session))?;
-        let told = self.told_one(&placement.id).await?;
+        let told = self.told_one(&placement.id, local).await?;
         let here = self.link.get().and_then(|link| link.reader().view().roster.here).map(|key| encode(&key));
         let mut project = serde_json::Map::new();
         for field in ["state", "progress", "waiting", "error", "env", "changes", "shown", "directory"] {
@@ -593,8 +598,19 @@ impl Placements {
 
     /// The `.env` files, sent now (the person said yes on the computer they're on).
     pub fn env_now(&self, id: &str) -> Option<Placement> {
-        let placement = self.update(id, |p| { p.env_only = p.state == State::Ready; p.env.asked = true; if !p.state.busy() { p.state = State::Checking; } })?;
-        self.rerun(id);
+        let mut running = self.running.lock().ok()?;
+        let placement = self.update(id, |p| {
+            p.env_only = p.state == State::Ready;
+            p.env.asked = true;
+            checking(p);
+        })?;
+        // A pack already in flight can predate the person's choice.
+        if let Some(task) = running.get_mut(id) {
+            task.again = true;
+        } else {
+            drop(running);
+            self.rerun(id);
+        }
         Some(placement)
     }
 
@@ -742,7 +758,7 @@ impl Placements {
             return;
         }
         let remote = facts.and_then(|f| f.remote.clone()).or_else(|| placement.remote.clone());
-        let clean = facts.is_some_and(|f| f.git && !f.dirty && !f.unpushed);
+        let clean = facts.is_some_and(|f| f.git && !f.dirty && !f.unpushed && !shared_env(f));
         if let Some(remote) = remote
             .as_deref()
             .filter(|remote| kuvo_services::git::remote::cloneable(remote))
@@ -1047,7 +1063,7 @@ impl Placements {
         let moved = Moved {
             folder: folder.to_string_lossy().into_owned(),
             how: How::Clone,
-            placed: Placed { head, files: Default::default() },
+            placed: Placed { head, ..Placed::default() },
             env_copied: false,
         };
         if !self.begin_write(&placement.id) { return Ok(()); }
@@ -1292,7 +1308,7 @@ impl Placements {
             let moved = Moved {
                 folder: shown,
                 how: How::Copy,
-                placed: Placed { head: applied.head.clone(), files: applied.files.clone() },
+                placed: applied.placed,
                 env_copied: applied.env_copied,
             };
             if !self.begin_write(id) { return; }
@@ -1332,10 +1348,10 @@ impl Placements {
             p.progress = None;
             p.pulling = None;
             p.env_only = false;
-            p.current = Some(true);
-            p.behind_reason = None;
+            p.current = Some(!applied.env_kept);
+            p.behind_reason = applied.env_kept.then(|| "local_env".into());
             p.env.copied |= applied.env_copied;
-            p.placed = Some(Placed { head: applied.head.clone(), files: applied.files.clone() });
+            p.placed = Some(applied.placed);
         });
     }
 
@@ -1354,11 +1370,13 @@ impl Placements {
             self.step(id, |p| { p.state = State::Ready; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
             return;
         }
-        if !placement.env_only && placement.pulling.is_none() && head.is_some() && head == facts.head && !facts.dirty && placed.files.is_empty() {
+        let git_only = !placement.env_only && placement.pulling.is_none() && placed.files.is_empty()
+            && !facts.dirty && !shared_env(facts);
+        if git_only && head.is_some() && head == facts.head {
             self.step(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
             return;
         }
-        let quick = is_git && head.is_some() && !placement.env_only && placement.pulling.is_none() && placed.files.is_empty() && facts.remote.is_some() && !facts.unpushed && !facts.dirty;
+        let quick = git_only && is_git && head.is_some() && facts.remote.is_some() && !facts.unpushed;
         if quick && let Some(target) = &facts.head {
             self.step(id, |p| p.state = State::Updating);
             let fetched = projects::reach_remote(&["fetch", "--quiet", "origin"], Some(folder), folder, &self.home).await;
@@ -1373,7 +1391,7 @@ impl Placements {
                     self.step(id, |p| {
                         p.state = State::Ready;
                         p.current = Some(true); p.behind_reason = None;
-                        p.placed = Some(Placed { head: Some(target.clone()), files: Default::default() });
+                        p.placed = Some(Placed { head: Some(target.clone()), ..placed });
                     });
                     return;
                 }
@@ -1437,28 +1455,28 @@ impl Placements {
     }
 
     /// `placement` as a client reads it.
-    pub fn shown(&self, placement: &Placement, changes: Option<Changes>, brought_current: bool) -> Value {
+    fn shown(&self, placement: &Placement, changes: Option<Changes>, brought_current: bool, local: bool) -> Value {
         let (here, from) = self.names(placement);
-        placement.told(changes, brought_current, project_shown::Names { here: &here, from: &from })
+        placement.told(changes, brought_current, local, project_shown::Names { here: &here, from: &from })
     }
 
     /// Every placement here as a client reads it.
-    pub async fn told(&self) -> Vec<Value> {
+    pub async fn told(&self, local: bool) -> Vec<Value> {
         let mut told = Vec::new();
         for placement in self.all() {
             let changes = self.changes(&placement).await;
             let brought = self.brought_current(&placement).await;
-            told.push(self.shown(&placement, changes, brought));
+            told.push(self.shown(&placement, changes, brought, local));
         }
         told
     }
 
     /// `id`'s placement as a client reads it.
-    pub async fn told_one(&self, id: &str) -> Option<Value> {
+    pub async fn told_one(&self, id: &str, local: bool) -> Option<Value> {
         let placement = self.get(id)?;
         let changes = self.changes(&placement).await;
         let brought = self.brought_current(&placement).await;
-        Some(self.shown(&placement, changes, brought))
+        Some(self.shown(&placement, changes, brought, local))
     }
 
     /// What another computer asks of this one's projects, or of a placement here.
@@ -1511,7 +1529,7 @@ impl Placements {
                 Some("env") => self.env_now(&placement.id),
                 _ => return Err("There's no such action.".into()),
             };
-            return Ok(json!({"placement": done.map(|p| self.shown(&p, None, false))}));
+            return Ok(json!({"placement": done.map(|p| self.shown(&p, None, false, false))}));
         }
         Err("This computer doesn't know that question.".into())
     }
@@ -1558,7 +1576,7 @@ impl Placements {
     async fn forward(&self, computer: &str, here: Option<&str>, id: &str, action: &str) -> Result<Value, (u16, String)> {
         if here == Some(computer) {
             let done = match action { "retry" => self.retry(id), "cancel" => self.cancel(id), "env" => self.env_now(id), _ => self.get(id) };
-            return done.map(|p| json!({"placement": self.shown(&p, None, false)})).ok_or((404, "There's no such project here.".into()));
+            return done.map(|p| json!({"placement": self.shown(&p, None, false, true)})).ok_or((404, "There's no such project here.".into()));
         }
         let link = self.link.get().ok_or((503, "This computer isn't connected to your others yet.".to_owned()))?;
         let key = decode_exact::<32>(computer).ok_or((404, "There's no such computer in this setup.".to_owned()))?;
@@ -1622,8 +1640,18 @@ impl kuvo_engine::ProjectPlaces for Placements {
             if matches!(tokio::time::timeout(FACTS_WITHIN, ready).await, Ok(true)) {
                 return Ok(());
             }
-            Err(kuvo_server::Refusal::new(http::StatusCode::CONFLICT,
-                "The project isn’t ready here. Start the session again once the project is ready."))
+            let why = match self.get(&placed.id) {
+                Some(p) if p.state == State::Waiting && p.waiting.as_ref().is_some_and(|w| w.reason == WaitReason::ComputerAway) => {
+                    let (_, from) = self.names(&p);
+                    format!("Kuvo is waiting for {from} to answer. Try starting the session again when the project finishes copying.")
+                }
+                Some(p) if p.state.busy() => {
+                    let (here, _) = self.names(&p);
+                    format!("Kuvo is still getting {} ready on {here}. The copy will continue. Try starting the session again when it finishes.", p.name)
+                }
+                _ => "The project isn’t ready here. Start the session again once the project is ready.".into(),
+            };
+            Err(kuvo_server::Refusal::new(http::StatusCode::CONFLICT, why))
         })
     }
 
@@ -1631,8 +1659,8 @@ impl kuvo_engine::ProjectPlaces for Placements {
         self.update(id, |p| if !p.sessions.iter().any(|s| s == session) { p.sessions.push(session.to_owned()); });
     }
 
-    fn session_project<'a>(&'a self, session: &'a str) -> futures_util::future::BoxFuture<'a, Option<Value>> {
-        Box::pin(Placements::session_project(self, session))
+    fn session_project<'a>(&'a self, session: &'a str, local: bool) -> futures_util::future::BoxFuture<'a, Option<Value>> {
+        Box::pin(Placements::session_project(self, session, local))
     }
 
     fn holds(&self, session: &str) -> bool {
@@ -1680,7 +1708,7 @@ impl kuvo_peers::project_link::Source for Given {
             if ask.get("action").and_then(|a| a["action"].as_str()) == Some("look") {
                 let id = ask["action"]["placement"].as_str().unwrap_or_default();
                 let mine = self.0.get(id).filter(|p| p.from == encode(&from));
-                return Ok(json!({"placement": mine.map(|p| self.0.shown(&p, None, false))}));
+                return Ok(json!({"placement": mine.map(|p| self.0.shown(&p, None, false, false))}));
             }
             self.0.answer(from, ask).await
         })
@@ -2326,7 +2354,7 @@ mod tests {
         let moved = Moved {
             folder: reserved.to_string_lossy().into_owned(),
             how: How::Clone,
-            placed: Placed { head: head.clone(), files: Default::default() },
+            placed: Placed { head: head.clone(), ..Placed::default() },
             env_copied: false,
         };
         assert!(Placements::write_moved(&staging, &moved).is_ok());
@@ -2359,7 +2387,7 @@ mod tests {
         let moved = Moved {
             folder: reserved.to_string_lossy().into_owned(),
             how: How::Clone,
-            placed: Placed { head: head.clone(), files: Default::default() },
+            placed: Placed { head: head.clone(), ..Placed::default() },
             env_copied: false,
         };
         assert!(Placements::write_moved(&staging, &moved).is_ok());
@@ -2396,7 +2424,7 @@ mod tests {
         let moved = Moved {
             folder: reserved.to_string_lossy().into_owned(),
             how: How::Copy,
-            placed: Placed { head: None, files },
+            placed: Placed { files, ..Placed::default() },
             env_copied: false,
         };
         assert!(Placements::write_moved(&staging, &moved).is_ok());
@@ -2428,7 +2456,7 @@ mod tests {
         let moved = Moved {
             folder: reserved.to_string_lossy().into_owned(),
             how: How::Clone,
-            placed: Placed { head: head.clone(), files: Default::default() },
+            placed: Placed { head: head.clone(), ..Placed::default() },
             env_copied: false,
         };
         assert!(Placements::write_moved(&staging, &moved).is_ok());
@@ -2456,7 +2484,7 @@ mod tests {
         let moved = Moved {
             folder: nested.to_string_lossy().into_owned(),
             how: How::Clone,
-            placed: Placed { head: outer_head, files: Default::default() },
+            placed: Placed { head: outer_head, ..Placed::default() },
             env_copied: false,
         };
         assert!(Placements::write_moved(&staging, &moved).is_ok());
@@ -2484,7 +2512,7 @@ mod tests {
         let moved = Moved {
             folder: copied.to_string_lossy().into_owned(),
             how: How::Copy,
-            placed: Placed { head: None, files },
+            placed: Placed { files, ..Placed::default() },
             env_copied: false,
         };
         assert!(Placements::write_moved(&staging, &moved).is_ok());
@@ -2524,7 +2552,7 @@ mod tests {
             &pack::pack_path(home, &first.id), &staging, &folder, None, None,
             Arc::new(AtomicBool::new(false)), None,
         ).await.unwrap().unwrap();
-        let placed = Placed { head: first_applied.head.clone(), files: first_applied.files.clone() };
+        let placed = first_applied.placed;
 
         let settings = home.join("git-settings");
         std::fs::write(&settings, "").unwrap();
@@ -2843,10 +2871,19 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let here = placements(home.path());
         let first = here.place_member(&encode(&[1; 32]), "/first/app", None);
+        here.update(&first.id, |p| {
+            p.env.found.push(".env".into());
+            p.sessions.push("ses_env".into());
+        });
+        let local = here.session_project("ses_env", true).await.unwrap();
+        assert!(local["env"]["shown"].is_null());
+        let remote = here.session_project("ses_env", false).await.unwrap();
+        assert_eq!(remote["env"]["shown"]["action"]["id"], "copy_env");
         let look = json!({"action":{"action":"look", "placement":first.id}});
         assert!(here.answer([2; 32], look.clone()).await.is_err());
         let own = here.answer([1; 32], look).await.unwrap();
         assert_eq!(own["placement"]["source"], "/first/app");
+        assert_eq!(own["placement"]["env"]["shown"]["action"]["id"], "copy_env");
     }
 
     /// Another computer may say a project's `.env`-style files stay here (a placement there that

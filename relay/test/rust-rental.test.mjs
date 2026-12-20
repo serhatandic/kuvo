@@ -892,6 +892,30 @@ test('a Mac project with no remote and unsaved work is copied to the sandbox ove
     same('.env');
     assert.equal((await main.ask('GET','kuvo/projects')).json.projects.find(each=>each.directory===made.folder).copyEnv,true);
 
+    // A clean Git checkout still needs ignored configuration on refresh.
+    run(made.folder,'add','-A');run(made.folder,'commit','-qm','save work');
+    const refresh=async()=>{
+      const again=await guest.ask('POST','kuvo/projects/place',{from:mainKey,source:made.folder});
+      assert.equal(again.json.placement.id,id);
+      assert.equal((await settled(id)).state,'ready');
+    };
+    await refresh();
+    write(path.join(made.folder,'.env'),'MODE=updated\n');
+    await refresh();
+    same('.env');
+    assert.equal(placement.current,true);
+    assert.equal(placement.changes.files,0);
+    write(path.join(placement.directory,'.env'),'MODE=local\n');
+    write(path.join(made.folder,'.env'),'MODE=next\n');
+    await refresh();
+    assert.equal(fs.readFileSync(path.join(placement.directory,'.env'),'utf8'),'MODE=local\n');
+    assert.equal(placement.current,false);
+    assert.equal(placement.behindReason,'local_env');
+    assert.equal(placement.changes.files,0);
+    assert.equal(placement.shown.tone,'quiet');
+    assert.equal(placement.shown.action,undefined);
+    assert.equal(placement.placed,undefined);
+
     // An edit made on the sandbox is its own: never written over.
     write(path.join(placement.directory,'src','m1.js'),'// the sandbox changed this\n');
     write(path.join(made.folder,'src','m2.js'),'// the mac changed this\n');

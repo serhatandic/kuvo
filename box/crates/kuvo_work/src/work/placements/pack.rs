@@ -220,14 +220,6 @@ fn walk(folder: &Path) -> io::Result<Vec<String>> {
     Ok(found)
 }
 
-fn plain_env(folder: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    entries.flatten().filter_map(|entry| {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        (entry.file_type().is_ok_and(|kind| kind.is_file()) && source::env_like(&name)).then_some(name)
-    }).collect()
-}
-
 /// Packs `directory` (a listed project here) for `from` (a computer's key), who has `ask` of it
 /// already.
 pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Result<Built, String> {
@@ -240,8 +232,7 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
         (path, entry)
     }).collect();
     if copy_env {
-        let env = if facts.git { facts.env.clone() } else { plain_env(&folder) };
-        for path in env.into_iter().filter(|path| safe_path(path)) {
+        for path in facts.env.into_iter().filter(|path| safe_path(path)) {
             let at = folder.join(&path);
             if std::fs::symlink_metadata(&at).is_ok_and(|info| kuvo_os::files::plain_file(&at, &info))
                 && let Ok(digest) = digest_of(&at)
@@ -378,10 +369,9 @@ pub fn verified(pack: &Path, id: &str) -> io::Result<bool> {
 
 /// What unpacking a pack into a project here did.
 pub struct Applied {
-    pub head: Option<String>,
-    /// The working files as placed (not the `.env`-style ones).
-    pub files: BTreeMap<String, String>,
+    pub placed: super::model::Placed,
     pub env_copied: bool,
+    pub env_kept: bool,
 }
 
 fn cancelled(cancel: &AtomicBool) -> bool {
@@ -444,6 +434,60 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
         return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
     }
     Ok(manifest)
+}
+
+/// Return the digest actually installed, or None for local work. A copy
+/// from an older release has no baseline until the two versions agree.
+/// Keep local deletions too. Never follow links or truncate a shared inode.
+fn put_env(folder: &Path, path: &str, from: &Path, previous: Option<&String>) -> io::Result<Option<String>> {
+    use kuvo_os::files::{self, PinnedDirectory};
+    let incoming = digest_of(from)?;
+    let mut parent = folder.to_owned();
+    let mut dir = PinnedDirectory::open(folder)?;
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        parent.push(part);
+        if parts.peek().is_some() {
+            dir = match dir.open_dir(part) {
+                Ok(child) => child,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && previous.is_none() => {
+                    std::fs::create_dir(&parent)?;
+                    dir.open_dir(part)?
+                }
+                Err(_) => return Ok(None),
+            };
+            continue;
+        }
+
+        let mut current = match dir.open_file(part) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && previous.is_none() => {
+                files::set_permission_bits(from, 0o600)?;
+                dir.check()?;
+                return match files::publish_new_alone(from, &parent) {
+                    Ok(()) => Ok(Some(incoming)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+                    Err(e) => Err(e),
+                };
+            }
+            Err(_) => return Ok(None),
+        };
+        let stamp = files::opened_file_stamp(&current)?;
+        let mut hash = Sha256::new();
+        io::copy(&mut current, &mut hash)?;
+        let local = hex::encode(hash.finalize());
+        if local == incoming { return Ok(Some(incoming)); }
+        if previous != Some(&local) { return Ok(None); }
+        files::set_permission_bits(from, files::permission_bits(&current.metadata()?))?;
+        drop(current);
+        // Check the original name and revision again after syncing the new file.
+        if dir.open_file(part).and_then(|file| files::opened_file_stamp(&file)).ok() != Some(stamp) {
+            return Ok(None);
+        }
+        kuvo_store::files::replace_synced(from, &parent)?;
+        return Ok(Some(incoming));
+    }
+    Err(io::ErrorKind::InvalidInput.into())
 }
 
 fn put_file(from: &Path, to: &Path, exec: bool) -> io::Result<()> {
@@ -609,31 +653,39 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
     }
     let (folder_, keep_, unpacked_, files) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone());
     let stage_cancel = staged_target.then(|| cancel.clone());
-    let env_copied = tokio::task::spawn_blocking(move || -> io::Result<bool> {
-        let mut copied = false;
+    let mut env_files = placed.map(|p| p.env_files.clone()).unwrap_or_default();
+    let (env_files, env_copied, env_kept) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let (mut copied, mut kept) = (false, false);
         for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
             if stage_cancel.as_deref().is_some_and(cancelled) { return Err(stopped()); }
             let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
             let to = folder_.join(path);
             if entry.env {
-                // Untracked configuration has no saved baseline. Install it once, never
-                // replace an existing file (including one created during this refresh).
-                if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
-                match kuvo_os::files::publish_new_alone(&from, &to) {
-                    Ok(()) => copied = true,
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error),
+                if let Some(digest) = put_env(&folder_, path, &from, env_files.get(path))? {
+                    env_files.insert(path.clone(), digest);
+                    copied = true;
+                } else {
+                    kept = true;
                 }
             } else {
+                env_files.remove(path);
                 put_file(&from, &to, entry.exec)?;
             }
         }
-        Ok(copied)
+        Ok((env_files, copied, kept))
     }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
     Ok(Some(Applied {
-        head: manifest.head.clone(),
-        files: manifest.files.iter().filter(|(_, entry)| !entry.env).map(|(path, entry)| (path.clone(), entry.digest.clone())).collect(),
+        placed: super::model::Placed {
+            head: manifest.head,
+            // The restore loop already put these paths back at HEAD or
+            // removed them. Recording those instructions as local differences
+            // would block every subsequent refresh, including configuration.
+            files: manifest.files.into_iter().filter(|(_, entry)| !entry.env && entry.digest != DELETED)
+                .map(|(path, entry)| (path, entry.digest)).collect(),
+            env_files,
+        },
         env_copied,
+        env_kept,
     }))
 }
 
@@ -716,13 +768,30 @@ mod tests {
         let first = build_copy().await.unwrap();
         let applied = apply(&pack_path(home, &first.id), &staging, &folder, None, None, Arc::default(), None).await.unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "source");
-        let placed = super::super::model::Placed { head: applied.head, files: applied.files };
+        let placed = applied.placed;
+        std::fs::write(source.join(".env"), "second").unwrap();
+        let next = build_copy().await.unwrap();
+        let applied = apply(&pack_path(home, &next.id), &staging, &folder, Some(&placed), None, Arc::default(), None).await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "second");
+        // Reload just as a restarted computer would.
+        let placed: super::super::model::Placed = serde_json::from_value(serde_json::to_value(applied.placed).unwrap()).unwrap();
         std::fs::write(folder.join(".env"), "local").unwrap();
         std::fs::write(source.join("README"), "new").unwrap();
         let refresh = build_copy().await.unwrap();
-        apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&placed), None, Arc::default(), None).await.unwrap().unwrap();
+        let result = apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&placed), None, Arc::default(), None).await.unwrap().unwrap();
+        assert!(result.env_kept);
+        assert_eq!(result.placed.env_files, placed.env_files);
+        assert!(!result.placed.files.contains_key(".env"));
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
         assert_eq!(std::fs::read_to_string(folder.join("README")).unwrap(), "new");
+
+        // An older copy has no saved hash. It must not adopt the other
+        // computer's digest while the files differ.
+        let mut legacy = result.placed;
+        legacy.env_files.clear();
+        let kept = apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&legacy), None, Arc::default(), None).await.unwrap().unwrap();
+        assert!(kept.env_kept && kept.placed.env_files.is_empty());
+        assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
     }
 
     /// A refresh pulled while a session here edits the project: the edit made meanwhile stays,
@@ -746,7 +815,7 @@ mod tests {
 
         let first = build(&home, source, "x", &Ask::default()).await.unwrap();
         let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false)), None).await.unwrap().unwrap();
-        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+        let placed = applied.placed;
 
         // The Mac edits; a refresh is packed, and meanwhile a session here edits the same file.
         std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
@@ -784,7 +853,7 @@ mod tests {
         let source = mac.to_str().unwrap();
         let first = build(&home, source, "x", &Ask::default()).await.unwrap();
         let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false)), None).await.unwrap().unwrap();
-        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+        let placed = applied.placed;
 
         // The Mac commits; its refresh comes, and while its commits are fetched a session edits.
         std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
@@ -852,7 +921,7 @@ mod tests {
         let source = mac.to_str().unwrap();
         let first = build(&home, source, "x", &Ask::default()).await.unwrap();
         let applied = apply(&pack_path(&home, &first.id), &test.path().join("staging"), &there, None, None, Arc::new(AtomicBool::new(false)), None).await.unwrap().unwrap();
-        let placed = super::super::model::Placed { head: applied.head.clone(), files: applied.files.clone() };
+        let placed = applied.placed;
 
         // A session here edits the committed .env; the Mac commits something else.
         std::fs::write(there.join(".env"), "MODE=sandbox\n").unwrap();

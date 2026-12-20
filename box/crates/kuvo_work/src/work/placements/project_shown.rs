@@ -92,10 +92,14 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
             line(Tone::Attention, format!("Couldn’t get {name} ready on {here}: {why}."), short, true, Some(("retry", "Try Again")))
         }
         State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}."), "Stopped", true, Some(("retry", "Try Again"))),
-        // (Ready with nothing changed here, or with its changes brought back already: nothing to say.)
         State::Ready => {
-            let changes = changes.copied().filter(|c| (c.files > 0 || c.commits > 0) && !brought_current)?;
-            let words = if changes.files > 0 { format!("{here} changed {} in {name}", files(changes.files)) } else { format!("{here} has new commits in {name}") };
+            let kept = (placement.behind_reason.as_deref() == Some("local_env"))
+                .then(|| format!(".env was changed on {here}, so it wasn't updated from {from}."));
+            let Some(changes) = changes.copied().filter(|c| (c.files > 0 || c.commits > 0) && !brought_current) else {
+                return kept.map(|words| line(Tone::Quiet, words, ".env", false, None));
+            };
+            let mut words = if changes.files > 0 { format!("{here} changed {} in {name}", files(changes.files)) } else { format!("{here} has new commits in {name}") };
+            if let Some(kept) = kept { words.push_str(&format!(". {kept}")); }
             line(Tone::Quiet, words, "Changed", false, Some(("bring_back", &format!("Bring Changes to {from}"))))
         }
     })
@@ -201,6 +205,15 @@ mod tests {
         assert_eq!(said.words, "Mini changed 3 files in website");
         assert_eq!(said.action.map(|a| (a.id, a.label)), Some(("bring_back", "Bring Changes to This Mac".to_owned())));
         assert_eq!(shown(&ready, Some(&changes), true, NAMES), None, "brought back already");
+    }
+
+    #[test]
+    fn keeping_local_configuration_does_not_hide_other_changes() {
+        let mut copy = placement(State::Ready);
+        copy.behind_reason = Some("local_env".into());
+        assert!(shown(&copy, None, false, NAMES).unwrap().action.is_none());
+        let changes = Changes { files: 1, commits: 0 };
+        assert_eq!(shown(&copy, Some(&changes), false, NAMES).unwrap().action.unwrap().id, "bring_back");
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub trait ProjectPlaces: Send + Sync {
     /// Whether `session` works in a project put here (held now or before).
     fn placed(&self, session: &str) -> bool;
     /// `session`'s project as its page tells it; none for one in no placement.
-    fn session_project<'a>(&'a self, session: &'a str) -> futures_util::future::BoxFuture<'a, Option<Value>>;
+    fn session_project<'a>(&'a self, session: &'a str, local: bool) -> futures_util::future::BoxFuture<'a, Option<Value>>;
 }
 
 impl Engine {
@@ -68,8 +68,8 @@ impl Engine {
     }
 
     /// `session`'s project as its page tells it (`project`), where it's one put here.
-    pub async fn session_project(&self, session: &str) -> Option<Value> {
-        self.project_places.get()?.session_project(session).await
+    pub async fn session_project(&self, session: &str, local: bool) -> Option<Value> {
+        self.project_places.get()?.session_project(session, local).await
     }
 
     /// `session`'s project is here: what waited for it goes, in order. False where its coding
