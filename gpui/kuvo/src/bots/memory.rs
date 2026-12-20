@@ -51,11 +51,24 @@ impl BotsView {
             .rows
             .iter()
             .find(|r| matches!(r.action.as_deref(), Some("edit" | "open")))?;
+        self.memory_key(&file.title)
+    }
+
+    fn memory_key(&self, file: &str) -> Option<FileKey> {
         Some(FileKey {
             owner: self.page_key()?,
             session: self.snapshot()?.bot.session.clone(),
-            file: file.title.clone(),
+            file: file.to_owned(),
         })
+    }
+
+    pub(super) fn has_memory_draft(&self, file: &str, cx: &App) -> bool {
+        let Some(key) = self.memory_key(file) else { return false };
+        // After reopening the page, only the selected file has a field.
+        match self.memory_drafts.get(&key) {
+            Some(draft) => draft.changed(cx),
+            None => unsent::has_draft_under(&key.prefix(), cx),
+        }
     }
 
     pub(super) fn memory_draft(&self) -> Option<&MemoryDraft> {
