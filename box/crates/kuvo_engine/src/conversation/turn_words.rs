@@ -129,12 +129,14 @@ fn limits(rows: &mut [Value]) {
             }
             Some("idle") => {
                 let error = rows[at].get("error").filter(|error| !error.is_null()).or_else(|| rows[at].get("reason").filter(|reason| reason.is_object()));
-                let limit = error.filter(|error| error["type"] == "limit").map(|error| {
-                    let mut said = json!({ "scope": if error["limit"]["scope"] == "model" { "model" } else { "plan" } });
+                let limit = error.and_then(|error| {
+                    let scope = kuvo_protocol::usage_limit::scope(error)?;
+                    let model = scope == kuvo_protocol::usage_limit::LimitScope::Model;
+                    let mut said = json!({ "scope": if model { "model" } else { "plan" } });
                     if let Some(reset) = error["limit"]["resetsAt"].as_u64() {
                         said["resetsAt"] = json!(reset);
                     }
-                    said
+                    Some(said)
                 });
                 match limit {
                     Some(mut said) => {
@@ -151,7 +153,7 @@ fn limits(rows: &mut [Value]) {
                         kuvo_marks(&mut rows[at]).insert("limit".into(), said);
                         if let Some((row, n)) = last_words {
                             let text = rows[row]["content"][n]["text"].as_str().unwrap_or_default();
-                            if text.len() <= 600 && crate::queue::limit::limit_reached(text) {
+                            if text.len() <= 600 && kuvo_protocol::usage_limit::limit_reached(text) {
                                 let marks = kuvo_marks(&mut rows[row]);
                                 match marks.get_mut("limitWords").and_then(Value::as_array_mut) {
                                     Some(parts) => parts.push(json!(n)),

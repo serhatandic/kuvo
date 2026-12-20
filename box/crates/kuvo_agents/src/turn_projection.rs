@@ -1761,7 +1761,7 @@ fn idle(id: String, at: u64, result: &TurnResult, ran_on: &ModelRef) -> Value {
         row["error"] = reason(error);
         // The failure may precede the first step. Keep the account it ran on
         // here, even after the conversation's model has changed.
-        if matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent") {
+        if error.limit.is_some() || matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent") {
             row["error"]["model"] = model(ran_on);
         }
     }

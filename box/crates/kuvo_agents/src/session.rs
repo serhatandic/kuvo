@@ -559,11 +559,7 @@ impl TurnError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LimitScope {
-    Provider,
-    Model,
-}
+pub use kuvo_protocol::usage_limit::LimitScope;
 
 #[derive(Clone, Debug)]
 pub struct Limit {
