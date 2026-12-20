@@ -3,7 +3,6 @@
 //! install command (the server reads the code from stdin at its prompt, never as an argument), how
 //! long the code lasts, and when the server joins.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Styled, Task, div};
@@ -33,8 +32,6 @@ pub(super) struct Code {
     deciding: bool,
     /// Which ask the answer belongs to (an earlier ask's answer is dropped).
     asked: u64,
-    /// Older long invitations don't name the joining key. Keep their list snapshot.
-    known: Option<HashSet<String>>,
     /// The server that joined while this code was live: its key and name.
     joined: Option<(String, String)>,
     /// The ask under way (the live app's task).
@@ -50,7 +47,6 @@ impl Code {
             pairing: SetupPairing::Waiting,
             deciding: false,
             asked: 0,
-            known: None,
             joined: None,
             asking: None,
             tick: None,
@@ -67,7 +63,8 @@ enum Drawn {
     Minting,
     Refused(String),
     Expired,
-    Waiting { code: Option<String>, left: String, problem: Option<String>, long: bool },
+    Waiting { code: String, left: String },
+    Unavailable(Option<String>),
     Request { name: String, system: String, source: String, number: String, left: String },
     Approved(String),
     Denied,
@@ -89,13 +86,6 @@ impl ComputersView {
             crate::time::now_ms()
         } else {
             self.now.unwrap_or_else(crate::time::now_ms)
-        }
-    }
-
-    fn listed_keys(&self) -> Option<HashSet<String>> {
-        match &self.computers {
-            Reading::Ready(computers) => Some(computers.iter().map(|computer| computer.key.clone()).collect()),
-            _ => None,
         }
     }
 
@@ -141,7 +131,6 @@ impl ComputersView {
         if finished {
             self.setup_code.asked += 1;
             self.setup_code.made = Reading::NotYet;
-            self.setup_code.known = None;
             self.setup_code.joined = None;
             self.setup_code.asking = None;
             self.setup_code.tick = None;
@@ -155,7 +144,6 @@ impl ComputersView {
         self.setup_code.made = Reading::NotYet;
         self.setup_code.pairing = SetupPairing::Waiting;
         self.setup_code.deciding = false;
-        self.setup_code.known = None;
         self.setup_code.joined = None;
         self.setup_code.asking = None;
         self.setup_code.tick = None;
@@ -195,17 +183,10 @@ impl ComputersView {
     fn setup_action(&mut self, action: &'static str, cx: &mut Context<Self>) {
         let Reading::Ready(made) = &self.setup_code.made else { return };
         if self.setup_code.deciding || left(made.expires, self.now_ms()).is_none() { return }
-        let Some(ticket) = made.ticket.clone() else {
-            if action == "long" {
-                self.setup_code.pairing = SetupPairing::Long { code: made.code.clone() };
-                self.setup_code.known = self.listed_keys();
-                self.rebuild(cx);
-            }
-            return;
-        };
+        let Some(ticket) = made.ticket.clone() else { return };
         let request = match &self.setup_code.pairing {
             SetupPairing::Request { request, .. } if matches!(action, "approve" | "deny") => Some(request.clone()),
-            SetupPairing::Waiting if matches!(action, "poll" | "long") => None,
+            SetupPairing::Waiting if action == "poll" => None,
             _ => return,
         };
         self.setup_code.deciding = action != "poll";
@@ -219,9 +200,6 @@ impl ComputersView {
             this.setup_code.deciding = false;
             match done {
                 Ok(pairing) => {
-                    if matches!(pairing, SetupPairing::Long { .. }) {
-                        this.setup_code.known = this.listed_keys();
-                    }
                     this.setup_code.pairing = pairing;
                     this.note_setup_code_joined();
                 }
@@ -293,19 +271,11 @@ impl ComputersView {
     /// list must never replace an approval request or count as success.
     pub(super) fn note_setup_code_joined(&mut self) {
         let Reading::Ready(computers) = &self.computers else { return };
-        let Reading::Ready(made) = &self.setup_code.made else { return };
-        if self.setup_code.joined.is_some() {
-            return;
-        }
-        let found = match &self.setup_code.pairing {
-            SetupPairing::Approved { key, .. } => computers.iter().find(|computer| !computer.here && &computer.key == key),
-            SetupPairing::Long { .. } if made.expires > self.now_ms() => {
-                let known = self.setup_code.known.get_or_insert_with(|| computers.iter().map(|computer| computer.key.clone()).collect());
-                computers.iter().find(|computer| !computer.here && !known.contains(&computer.key))
-            }
-            _ => None,
-        };
-        if let Some(computer) = found {
+        let Reading::Ready(_) = &self.setup_code.made else { return };
+        let SetupPairing::Approved { key, .. } = &self.setup_code.pairing else { return };
+        if self.setup_code.joined.is_none()
+            && let Some(computer) = computers.iter().find(|computer| !computer.here && &computer.key == key)
+        {
             self.setup_code.joined = Some((computer.key.clone(), computer.name.clone()));
             self.setup_code.tick = None;
         }
@@ -322,8 +292,8 @@ impl ComputersView {
             Reading::Ready(made) => match left(made.expires, self.now_ms()) {
                 Some(_) if self.setup_code.deciding => Drawn::Deciding,
                 Some(left) => match self.setup_code.pairing.clone() {
-                    SetupPairing::Waiting => Drawn::Waiting { code: made.ticket.as_ref().map(|_| made.code.clone()), left, problem: made.problem.clone(), long: false },
-                    SetupPairing::Long { code } => Drawn::Waiting { code: Some(code), left, problem: None, long: true },
+                    SetupPairing::Waiting if made.ticket.is_some() => Drawn::Waiting { code: made.code.clone(), left },
+                    SetupPairing::Waiting => Drawn::Unavailable(made.problem.clone()),
                     SetupPairing::Request { name, system, source, number, .. } => Drawn::Request { name, system, source, number, left },
                     SetupPairing::Approved { name, .. } => Drawn::Approved(name),
                     SetupPairing::Denied => Drawn::Denied,
@@ -370,26 +340,16 @@ impl ComputersView {
                     .child(div().debug_selector(|| "setup-code-deny".into()).child(Button::new("deny-request", "Deny").on_click(cx.listener(|this, _, _, cx| this.setup_action("deny", cx)))))
                     .child(div().debug_selector(|| "setup-code-approve".into()).child(Button::new("approve-request", "Approve").primary().on_click(cx.listener(|this, _, _, cx| this.setup_action("approve", cx))))))
                 .into_any_element(),
-            Drawn::Waiting { code, left, problem, long } => {
-                let mut column = div().debug_selector(|| "setup-code-ready".into()).flex().flex_col().gap(space::S3);
-                if let Some(code) = code {
-                    let instructions = if long { "Run this on the new computer and paste the long code when asked." }
-                        else { "Run this on the new computer. Enter the setup code, then come back here to approve." };
-                    column = column
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(instructions))
-                        .child(CodeBlock::new("setup-code-command", INSTALL_COMMAND).language("Terminal").wrap(true))
-                        .child(CodeBlock::new("setup-code-value", code).language(if long { "Long code" } else { "Setup code" }).wrap(true))
-                        .child(Notice::inline("setup-code-status", NoticeTone::Info, format!("Expires in {left}")).leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)));
-                } else {
-                    column = column.child(Notice::inline("setup-code-unavailable", NoticeTone::Warning, "Short codes are unavailable")
-                        .detail(problem.unwrap_or_else(|| "Update Kuvo on this computer or use the long code.".into())).callout()
-                        .action("Try Again", cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.mint_setup_code(cx))));
-                }
-                if !long {
-                    column = column.child(div().flex().child(div().debug_selector(|| "setup-code-long".into()).child(Button::new("choose-long", "Use the long code").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.setup_action("long", cx))))));
-                }
-                column.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Anyone with the long code can join without approval. Keep it private.")).into_any_element()
-            }
+            Drawn::Waiting { code, left } => div().debug_selector(|| "setup-code-ready".into()).flex().flex_col().gap(space::S3)
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Run this on the new computer. Enter the setup code, then come back here to approve."))
+                .child(CodeBlock::new("setup-code-command", INSTALL_COMMAND).language("Terminal").wrap(true))
+                .child(CodeBlock::new("setup-code-value", code).language("Setup code").wrap(true))
+                .child(Notice::inline("setup-code-status", NoticeTone::Info, format!("Expires in {left}")).leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)))
+                .into_any_element(),
+            Drawn::Unavailable(problem) => Notice::inline("setup-code-unavailable", NoticeTone::Warning, "Short codes are unavailable")
+                .detail(problem.unwrap_or_else(|| "Update Kuvo on this computer and try again.".into())).callout()
+                .action("Try Again", cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.mint_setup_code(cx)))
+                .into_any_element(),
             Drawn::Joined { key, name } => {
                 let place = format!("computer:{key}");
                 let label = format!("Show {name}");

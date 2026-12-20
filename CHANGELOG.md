@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Add a Computer now offers only the 12-symbol setup code for a server. Compare the number in the terminal and approve on the computer that made the code.
+
 - Computers running the latest Kuvo use less relay traffic while idle, even with shared notices and a large Work Queue.
 - Macs on 0.7 or 0.8.0-beta.1 with beta updates turned on can find the latest 0.8.0 beta.
 - On Mac, the permission guide now shows how to add Kuvo Helper with + if dragging it into System Settings doesn’t work.

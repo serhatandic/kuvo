@@ -131,6 +131,7 @@ pub struct Areas {
     pub setup_code: Option<(String, f64)>,
     /// How many setup codes it made.
     pub setup_codes: usize,
+    pub legacy_setup_codes: bool,
     pub setup_applicant: Option<String>,
     /// Why it refuses to make a setup code, in its words; none: it does.
     pub setup_code_refusal: Option<String>,
@@ -578,7 +579,7 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
             return Some(((409, json!({ "message": why })), false));
         }
         areas.setup_codes += 1;
-        let code = if body["short"] == true {
+        let code = if body["short"] == true && !areas.legacy_setup_codes {
             ["K7QF-2MXD-AB2G", "K7QF-2MXD-AB3U", "K7QF-2MXD-AB47"][(areas.setup_codes - 1) % 3].to_owned()
         } else {
             format!("kuvo-add-1.stand-in-code-{}", areas.setup_codes)
@@ -587,7 +588,7 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         let expires = now + 15.0 * MINUTE;
         areas.setup_code = Some((code.clone(), expires));
         let mut answer = json!({ "code": code, "expires": expires });
-        if body["short"] == true {
+        if body["short"] == true && !areas.legacy_setup_codes {
             answer["ticket"] = json!("private-ticket");
         }
         return Some(((201, answer), false));
@@ -595,7 +596,6 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
     if rest == "pairing" && method == "POST" {
         let answer = match (body["action"].as_str(), &areas.setup_applicant) {
             (Some("poll"), None) => json!({"state":"waiting"}),
-            (Some("long"), None) => json!({"state":"long","code":"kuvo-add-1.long"}),
             (Some("poll"), Some(name)) => json!({"state":"request","request":"exact-request","name":name,"system":"Linux","source":"203.0.113.8","number":"583 924"}),
             (Some("approve"), Some(name)) if body["request"] == "exact-request" => json!({"state":"approved","name":name,"key":format!("key_added_{name}")}),
             (Some("deny"), Some(_)) if body["request"] == "exact-request" => json!({"state":"denied"}),
