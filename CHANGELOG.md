@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Windows, background commands and commands using Vault values no longer inherit Kuvo’s internal variables under different capitalization.
+
 - If a skill changes on another computer, you can review your draft and save again on older versions of Kuvo. Settings fields that become locked while you edit now stay locked after a refresh.
 
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
