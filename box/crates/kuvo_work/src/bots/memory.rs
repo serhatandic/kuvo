@@ -175,6 +175,10 @@ pub(super) fn save(here: &BotHere, value: Value) -> Result<(), (u16, String)> {
     if revision(&current.text) != edit.revision {
         return Err(conflict());
     }
+    // Replacing all the visible text can also select the invisible UTF-8 mark.
+    if current.text.starts_with('\u{feff}') && !edit.text.starts_with('\u{feff}') {
+        edit.text.insert(0, '\u{feff}');
+    }
     edit.text = restore_endings(&current.text, edit.text);
     if edit.text.len() > LIMIT {
         return Err((400, "Shorten the memory file to 1 MB or less.".into()));

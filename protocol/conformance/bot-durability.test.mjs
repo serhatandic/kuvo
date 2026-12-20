@@ -228,11 +228,24 @@ test("bot page memory lists files, opens one at a time and saves only that revis
   assert.equal(topics[0].detail,text);
 });
 
+test("only one concurrent save of the same bot memory revision wins",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-concurrent");
+  const file="MEMORY.md", record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  const page=await request(record,"GET",route+"/page",undefined,headers);
+  const revision=page.json.sections.find(s=>s.id==="memory").rows[0].meta;
+  const edits=["first","second"];
+  const replies=await Promise.all(edits.map(text=>request(record,"PATCH",route,{memory:{file,revision,text}},headers)));
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  assert.equal(fs.readFileSync(path.join(folder,file),"utf8"),edits[replies.findIndex(r=>r.status===200)]);
+});
+
 test("bot page memory preserves permissions and line endings when saving",opts,async t=>{
   const {here,id,folder}=await bot(t,"memory-format");
   const file="MEMORY.md", target=path.join(folder,file);
   const record=await here.start().ready(), route=`kuvo/bots/${id}`;
   for(const [original,edited,expected] of [
+    ["\uFEFFA\r\n","edited\n","\uFEFFedited\r\n"],
+    ["\uFEFFA\n","\uFEFFedited\n","\uFEFFedited\n"],
     ["A\r\nB\nC\r\n","A\nedited\nC\n","A\r\nedited\nC\r\n"],
     ["A\r\nB\nC\r\n","A\nextra\nB\nC\n","A\r\nextra\nB\nC\r\n"],
     ["A\r\nB\nC\r\n","A\nC\n","A\r\nC\r\n"],
