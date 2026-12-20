@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Account uses the same sandbox names as Computers. Sandbox exports can follow redirects within the same storage service.
+
 - Starting a session on a connected sandbox waits while the sandbox comes out of standby. A retry starts the session only once.
 
 - Granted sandboxes start getting ready right away. A request over the remaining grant limit can no longer open a paid checkout. Once a cancelled sandbox is deleted, its place on the grant is available again.

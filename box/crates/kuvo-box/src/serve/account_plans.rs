@@ -1423,7 +1423,7 @@ impl Account {
         let on_sale = |plan: &str| availability.as_ref().is_some_and(|available| available["sales"] == "open"
             && available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["available"] == true)));
         let plan_name = |plan: &str| super::rental_shown::plan_name(availability.as_ref(), plan);
-        let listed = |key: &str| kuvo_wire::keys::decode_exact::<32>(key).and_then(|key| view.roster.member(&key)).map(|member| member.name.clone());
+        let listed = |key: &str| listed_name(&view.roster, key);
         let said = super::rental_shown::Said {
             // Rental presentation takes a full timestamp for calendar and deadline calculations.
             now: jiff::Timestamp::now(),
@@ -1480,16 +1480,31 @@ impl Account {
         }
     }
 
-    /// A granted subscription's sandbox gets its one line, said here as on its Computers row.
-    fn say_grants(&self, value: &mut Value) {
+    /// Account and Computers use the same setup names, including after a rename.
+    fn say_subscriptions(&self, value: &mut Value) {
+        let view = self.peers.view();
+        let given = self.enrolled(&(self.setup)()).names;
         let availability = self.availability.lock().expect("availability").as_ref().map(|(_, value, _)| value.clone());
         let mut say = |subscription: &mut Value| {
-            if subscription["granted"] != true || !subscription["sandbox"].is_object() { return; }
-            let plan = subscription["sandbox"]["plan"].as_str().unwrap_or_default().to_owned();
-            let name = super::rental_shown::plan_name(availability.as_ref(), &plan);
-            subscription["sandbox"]["grant"] = json!(super::rental_shown::grant(name.as_deref()));
-            for sandbox in subscription["sandboxes"].as_array_mut().into_iter().flatten() {
-                sandbox["grant"] = json!(super::rental_shown::grant(name.as_deref()));
+            let granted = subscription["granted"] == true;
+            let describe = |sandbox: &mut Value| {
+                if let Some(name) = sandbox["computerKey"].as_str().and_then(|key| listed_name(&view.roster, key))
+                    .or_else(|| sandbox["name"].as_str().map(str::to_owned))
+                    .or_else(|| given.get(sandbox["id"].as_str()?).cloned())
+                {
+                    sandbox["name"] = json!(name);
+                }
+                if granted {
+                    let plan = sandbox["plan"].as_str().unwrap_or_default();
+                    let name = super::rental_shown::plan_name(availability.as_ref(), plan);
+                    sandbox["grant"] = json!(super::rental_shown::grant(name.as_deref()));
+                }
+            };
+            if let Some(sandbox) = subscription.get_mut("sandbox").filter(|s| s.is_object()) {
+                describe(sandbox);
+            }
+            if let Some(listed) = subscription.get_mut("sandboxes").and_then(Value::as_array_mut) {
+                listed.iter_mut().for_each(describe);
             }
         };
         match value["subscriptions"].as_array_mut() {
@@ -1648,6 +1663,12 @@ fn erased_since(exportable: &mut std::collections::BTreeSet<String>, rows: &[Ren
     erased
 }
 
+fn listed_name(roster: &kuvo_peers::directory::Roster, key: &str) -> Option<String> {
+    let key = kuvo_wire::keys::decode_exact::<32>(key)?;
+    if roster.here == Some(key) { Some(roster.name.clone()) }
+    else { roster.member(&key).map(|member| member.name.clone()) }
+}
+
 fn rentals_from(answer: &Value) -> Option<Vec<Rental>> {
     let mut rentals = Vec::new();
     for sub in answer["subscriptions"].as_array().into_iter().flatten().filter(|sub| !sub["sandbox"].is_null()) {
@@ -1740,7 +1761,7 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             let mut answer = answer;
             if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || is_plan_change(R::ROUTE.method, &call.request.path)
                 || call.request.path.ends_with("/cancel")) {
-                account.say_grants(&mut answer.value);
+                account.say_subscriptions(&mut answer.value);
             }
             if answer.status == 200 && call.request.path == "kuvo/account/availability" {
                 super::rental_shown::say_plans(&mut answer.value, rented);
