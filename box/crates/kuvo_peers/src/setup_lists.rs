@@ -1195,6 +1195,15 @@ impl Resident {
                 if let Some(value) = payload.remove("setupListsDelta") {
                     list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)?;
                 }
+                // Activity confirms only the exact acknowledged list. A restored
+                // receiver can have an older checkpoint or no copy at all.
+                if let Some(at) = payload.get("setupListsAt").and_then(Value::as_i64) {
+                    if let Some(copy) = self.view.lists.get_mut(&key).filter(|copy| copy.at == at) {
+                        Arc::make_mut(copy).seen = now;
+                    } else {
+                        list_reply = Some(0);
+                    }
+                }
                 let list_ack = payload.remove("setupListsAck").and_then(|value| value.as_i64()).map(|at| (key, at));
                 let list_reply = list_reply.and_then(|at| peer.host().map(|host| (host, envelope(json!({"at":now,"setupListsAck":at})))));
                 let _ = take_copy(

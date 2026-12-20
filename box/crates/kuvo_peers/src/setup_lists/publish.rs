@@ -146,15 +146,17 @@ impl Publisher {
                                 && refresh.peers.is_empty() && refresh.reach.is_empty()
                             {
                                 if let Some(lists) = view.local_lists.as_ref().filter(|lists| view.local.knows_its_own() && lists.bots.is_some()) {
+                                    let mut without_primary_facts = None;
                                     for key in acknowledged {
                                         if view.away(&key) { continue; }
-                                        if !view.announced.get(&encode(&key)).is_some_and(|known| known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE)) {
-                                            continue;
-                                        }
+                                        let Some(known) = view.announced.get(&encode(&key))
+                                            .filter(|known| known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE))
+                                        else { continue };
                                         if let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
                                             && let Some(state) = deltas.get_mut(&key)
                                         {
-                                            state.publish(&relay, &host, lists.clone(), now, false).await;
+                                            let current = lists_for(known, lists, &mut without_primary_facts);
+                                            state.publish(&relay, &host, current, now, false, known).await;
                                         }
                                     }
                                 }
@@ -222,6 +224,24 @@ impl Publisher {
         drop(pending);
         self.ready.send_modify(|revision| *revision = revision.wrapping_add(1));
     }
+}
+
+// ACKs can release a queued edit outside a publication round. Both paths
+// must compare the same projection against the recipient's baseline.
+fn lists_for(known: &Announcement, lists: &Arc<Lists>, without_primary_facts: &mut Option<Arc<Lists>>) -> Arc<Lists> {
+    if known.supports("bots.primary") {
+        return lists.clone();
+    }
+    without_primary_facts.get_or_insert_with(|| {
+        let mut copy = lists.as_ref().clone();
+        copy.agent_signed_in = None;
+        for row in copy.sessions.iter_mut().filter(|row| row.has_run.is_some() || row.agent.is_some()) {
+            let row = Arc::make_mut(row);
+            row.has_run = None;
+            row.agent = None;
+        }
+        Arc::new(copy)
+    }).clone()
 }
 
 async fn publish_round(
@@ -461,54 +481,17 @@ async fn publish_round(
         if away {
             continue;
         }
-        let activity_key = (peer.key, "activity");
-        let before = previous.get(&activity_key);
-        if forced
-            || before.is_none_or(|(hash, at)| {
-                *hash != activity_digest || now.saturating_sub(*at) >= 60_000
-            })
-        {
-            let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
-            let mut sent = false;
-            for part in activity::split(&activity, at) {
-                sent = relay
-                    .mail(host.clone(), envelope(json!({"at":now,"activity":part})))
-                    .await
-                    .is_ok();
-                if !sent {
-                    break;
-                }
-            }
-            if sent {
-                previous.insert(activity_key, (activity_digest, at));
-            }
-        }
-        let Some(known) = known else {
-            continue;
-        };
-        if known.supports(lists::FEATURE)
+        let mut lists_at = None;
+        if let Some(known) = known
+            && known.supports(lists::FEATURE)
             && let Some(lists) = lists
             // (Not before this box has read its bots: one that takes them keeps the copy it has.)
             && (lists.bots.is_some() || !known.supports(lists::BOT_FEATURE))
         {
-            let lists: &Arc<Lists> = if known.supports("bots.primary") {
-                lists
-            } else {
-                without_primary_facts.get_or_insert_with(|| {
-                    let mut copy = lists.as_ref().clone();
-                    copy.agent_signed_in = None;
-                    // (Only the rows that say it are copied: the rest stay shared.)
-                    for row in copy.sessions.iter_mut().filter(|row| row.has_run.is_some() || row.agent.is_some()) {
-                        let row = Arc::make_mut(row);
-                        row.has_run = None;
-                        row.agent = None;
-                    }
-                    Arc::new(copy)
-                })
-            };
+            let lists = lists_for(known, lists, &mut without_primary_facts);
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
-                state.publish(relay, &host, lists.clone(), now, forced || refresh.disconnected).await;
+                lists_at = state.publish(relay, &host, lists, now, forced || refresh.disconnected, known).await;
             } else {
                 let content = if known.supports(lists::BOT_FEATURE) {
                     serde_json::to_value(lists.as_ref()).expect("lists serialize")
@@ -524,6 +507,35 @@ async fn publish_round(
                 state.publish_legacy(relay, &host, content, now, forced).await;
             }
         }
+        let activity_key = (peer.key, "activity");
+        let before = previous.get(&activity_key);
+        if forced
+            || before.is_none_or(|(hash, at)| {
+                *hash != activity_digest || now.saturating_sub(*at) >= 60_000
+            })
+        {
+            let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
+            let mut sent = false;
+            for (index, part) in activity::split(&activity, at).enumerate() {
+                let mut fields = json!({"at":now,"activity":part});
+                if index == 0 && let Some(revision) = lists_at {
+                    fields["setupListsAt"] = json!(revision);
+                }
+                sent = relay
+                    .mail(host.clone(), envelope(fields))
+                    .await
+                    .is_ok();
+                if !sent {
+                    break;
+                }
+            }
+            if sent {
+                previous.insert(activity_key, (activity_digest, at));
+            }
+        }
+        let Some(known) = known else {
+            continue;
+        };
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &view.local_archives
         {

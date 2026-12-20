@@ -2905,6 +2905,56 @@ mod reconnect {
     }
 
     #[tokio::test]
+    async fn idle_lists_stay_live_on_activity_alone_and_the_next_edit_uses_the_same_base() {
+        tokio::time::timeout(Duration::from_secs(320), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            resident.local(edit("ses_initial", 1)).await;
+            wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
+                "features":["line.setup-lists","bots.peer-activity","bots.primary","line.setup-list-deltas",
+                            "line.setup-lists-revision","line.merged-notices"]}}))).await;
+            let full = wire.mailed("setupLists").await;
+            wire.mailed("noticeCopy").await;
+            // Mirror the acknowledged copy and its heartbeats back as the other computer.
+            wire.send(mail(json!({"setupLists":full,"setupListsAck":full["at"]}))).await;
+            assert_eq!(wire.mailed("setupListsAck").await, full["at"]);
+            expect(&resident, "ses_initial").await;
+            for minute in 1..=5 {
+                let now = 1_000_000 + minute * 60_001;
+                clock.store(now, Ordering::SeqCst);
+                tokio::time::pause();
+                wire.advance_alive(Duration::from_secs(60)).await;
+                tokio::time::resume();
+                let mut confirmations = 0;
+                loop {
+                    let sent = tokio::time::timeout(Duration::from_secs(5), wire.binary()).await.unwrap();
+                    if sent.get(1..17) != Some(PEER_ADDRESS.as_slice()) { continue; }
+                    let Some((Kind::Mail, _, body)) = frames::read_frame(&sent[17..]) else { continue };
+                    let fields = Envelope::open(body, &PEER_KEY, &public(RUST_KEY)).unwrap().0;
+                    assert!(!fields.contains_key("setupLists") && !fields.contains_key("setupListsDelta")
+                        && !fields.contains_key("setupListsAck"), "minute {minute}: {fields:?}");
+                    if fields.contains_key("activity") {
+                        if fields.get("setupListsAt") == Some(&full["at"]) { confirmations += 1; }
+                        wire.send(mail(Value::Object(fields))).await;
+                    } else if fields.contains_key("noticeCopy") {
+                        break; // last mail in this heartbeat
+                    }
+                }
+                assert_eq!(confirmations, 1);
+                assert!(!resident.reader().view().standing(public(PEER_KEY), now).away());
+            }
+            resident.local(edit("ses_initial", 2)).await;
+            let change = next_list(&mut wire).await;
+            assert_eq!(change["setupListsDelta"]["base"], full["at"]);
+            assert_eq!(change["setupListsDelta"]["sessions"][0]["facts"]["updated"], 2);
+            // A receiver without that exact revision asks for a full copy.
+            wire.send(mail(json!({"setupListsAt":change["setupListsDelta"]["at"]}))).await;
+            assert_eq!(wire.mailed("setupListsAck").await, 0);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn lost_delta_and_lost_ack_replay_then_a_restored_receiver_recovers() {
         tokio::time::timeout(Duration::from_secs(15), async {
             let home = tempfile::tempdir().unwrap();
