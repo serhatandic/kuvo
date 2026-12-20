@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When another computer takes over the Work Queue, it checks for newer edits even if the saved copies report the same number of changes.
+
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.
 
 - Quick changes to a Work Queue item’s properties and text save in turn. You can still change its priority or status if an agent edits it while you type. Reopening a description after attaching a file uses the saved text.

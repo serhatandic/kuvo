@@ -10,7 +10,7 @@
 //!   A computer counts as holding it only once the main knows its copy is of this count: it's asked
 //!   where it stands before it's sent anything (`ask_where`).
 //! - A computer that takes over as main first asks the others what they hold (`copyState`,
-//!   `copyHas`), catches up from the furthest (`copyGive`, `copyGiven`), and only then takes
+//!   `copyHas`), catches up from every copy tied for furthest (`copyGive`, `copyGiven`), and only then takes
 //!   writes. A main that's no longer the main makes its queue its read copy.
 //!
 //! Writes from other computers reach the main through `items::main_writes`; what waits while the
@@ -167,8 +167,53 @@ struct CatchUp {
     started: Instant,
     asked: HashSet<ComputerKey>,
     answers: HashMap<ComputerKey, (u64, u64)>,
+    requested: HashSet<ComputerKey>,
+    given: Option<files::Replica>,
     giver: Option<(ComputerKey, Instant)>,
     pages: Pages,
+}
+
+impl CatchUp {
+    fn new(term: u64, asked: impl Iterator<Item = ComputerKey>) -> Self {
+        Self {
+            term,
+            started: Instant::now(),
+            asked: asked.collect(),
+            answers: HashMap::new(),
+            requested: HashSet::new(),
+            given: None,
+            giver: None,
+            pages: Pages::default(),
+        }
+    }
+
+    /// An older main could restart its count within a term. Even our own
+    /// position can have several different copies. Fetch them one at a time
+    /// in a stable order so we only assemble one set of pages at once.
+    fn next_giver(&mut self, own: (u64, u64)) -> Option<ComputerKey> {
+        let best = self.answers.values().copied().max()?.max(own);
+        if best == (0, 0) {
+            return None;
+        }
+        let key = self.answers.iter()
+            .filter_map(|(key, at)| (*at == best && !self.requested.contains(key)).then_some(*key))
+            .min()?;
+        self.requested.insert(key);
+        self.giver = Some((key, Instant::now()));
+        self.pages = Pages::default();
+        Some(key)
+    }
+
+    fn receive(&mut self, from: ComputerKey, at: (u64, u64), rows: Vec<Row>) -> Result<(), Error> {
+        let copy = files::Replica::new(at, rows)?;
+        self.answers.insert(from, at);
+        self.given = Some(match self.given.take() {
+            Some(previous) => previous.combine(copy),
+            None => copy,
+        });
+        self.giver = None;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -768,20 +813,11 @@ impl Copies {
         let mut main = self.0.main.lock().await;
         if main.catching.as_ref().is_none_or(|catching| catching.term != term) {
             let online = self.online();
-            main.catching = Some(CatchUp {
-                term,
-                started: Instant::now(),
-                asked: online.iter().map(|(key, _)| *key).collect(),
-                answers: HashMap::new(),
-                giver: None,
-                pages: Pages::default(),
-            });
-            drop(main);
+            main.catching = Some(CatchUp::new(term, online.iter().map(|(key, _)| *key)));
             let ask = json!({"copyState":{"setup":setup,"term":term}});
             for (_, host) in online {
                 self.send(host, ask.clone());
             }
-            main = self.0.main.lock().await;
         }
         // (One that comes online meanwhile is asked too.)
         let newcomers: Vec<_> = self.online().into_iter()
@@ -800,9 +836,9 @@ impl Copies {
             if since.elapsed() < GIVING && !self.0.peers.view().away(&giver) {
                 return Ok(Some(now + 1_000));
             }
-            eprintln!("Work Queue: the furthest copy didn't arrive; taking writes with what's here.");
-            drop(main);
-            return self.finish(setup, term, None).await;
+            eprintln!("Work Queue: one of the furthest copies didn't arrive.");
+            catching.giver = None;
+            catching.pages = Pages::default();
         }
         // (With no one asked yet, it waits the while anyway where it held the queue under another
         // main, and there are others in the setup: they may not be heard yet. One that never held
@@ -815,35 +851,23 @@ impl Copies {
         if !answered && catching.started.elapsed() < ASKING {
             return Ok(Some(now + 500));
         }
-        let held = setup.to_owned();
-        let own = self.blocking(move |store| Ok(Self::held_position(store, &held))).await?;
-        let best = catching
-            .answers
-            .iter()
-            .max_by_key(|(_, at)| **at)
-            .filter(|(_, at)| **at > own)
-            .map(|(key, _)| *key);
-        match best {
-            Some(giver) => {
-                catching.giver = Some((giver, Instant::now()));
-                drop(main);
-                self.send_to(&giver, json!({"copyGive":{"setup":setup,"term":term}}));
-                Ok(Some(now + 1_000))
-            }
-            None => {
-                drop(main);
-                self.finish(setup, term, None).await
-            }
-        }
+        self.advance(setup, term, main).await
     }
 
-    async fn finish(
+    /// Keep the same turn through selection and commitment. A timer round
+    /// cannot finish without the rows just delivered by the last giver.
+    async fn advance(
         &self,
         setup: &str,
         term: u64,
-        caught_up: Option<Vec<Row>>,
+        mut main: tokio::sync::MutexGuard<'_, MainSide>,
     ) -> Result<Option<i64>, Error> {
-        let mut main = self.0.main.lock().await;
+        let held = setup.to_owned();
+        let own = self.blocking(move |store| Ok(Self::held_position(store, &held))).await?;
+        if let Some(giver) = main.catching.as_mut().expect("catching up").next_giver(own) {
+            self.send_to(&giver, json!({"copyGive":{"setup":setup,"term":term}}));
+            return Ok(Some(kuvo_store::now_ms() + 1_000));
+        }
         let guard = self.lock().await?;
         if self.role() != (Role::Main { setup: setup.into(), term }) { return Ok(None); }
         // (Under the lock, with any journal finished: one that took the queue over in this term
@@ -868,11 +892,9 @@ impl Copies {
             Ok(main.max(copy).unwrap_or(0))
         }).await?.max(heard);
         let mark = MainMark { setup: setup.into(), term, seq, ready: true };
-        self.blocking(move |store| {
-            files::take_over(store, &mark, caught_up)
-        })
-        .await?;
-        main.catching = None;
+        // A failed transition starts discovery afresh after recovery.
+        let caught_up = main.catching.take().and_then(|catching| catching.given);
+        self.blocking(move |store| files::take_over(store, &mark, caught_up)).await?;
         // (Primed afresh: every member is told the new term, and asks for the whole queue.)
         main.term = 0;
         drop(main);
@@ -979,12 +1001,18 @@ impl Copies {
             }) else {
                 return Ok(true);
             };
-            let at = position(&given["has"]).unwrap_or_default();
+            // A whole copy without its own position follows the giver's
+            // copyHas. Keep the older single-page reply usable too.
+            let Some(&expected) = catching.answers.get(&from) else { return Ok(true) };
+            let at = position(&given["has"]).unwrap_or(expected);
+            if at < expected {
+                return Ok(true);
+            }
             let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
             if let Some(rows) = catching.pages.add(at, page, of, rows_of(&given["rows"])?) {
                 let term = catching.term;
-                drop(main);
-                self.finish(&setup, term, Some(rows)).await?;
+                catching.receive(from, at, rows)?;
+                self.advance(&setup, term, main).await?;
             }
         } else {
             return Ok(false);

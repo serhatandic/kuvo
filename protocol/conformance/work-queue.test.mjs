@@ -1860,6 +1860,40 @@ test("a new item made on a member while the main is away waits for it and lands 
   assert.equal(queueRows(ownQueues(lab)).some(row => row.id === id), false);
 });
 
+test("a new main keeps a confirmed edit from another copy at the same count", { timeout: 120000 }, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const lab = await computer("Lab"), spare = await computer("Spare");
+  // Studio is gone. Both surviving computers have a real copy at 7 in
+  // Studio's term, one from before an older release restarted its count.
+  const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);
+  seedPeerSetup(spare.home, relay.url, 3, 3);
+  const { setup } = readJSON(path.join(lab.home, "run/link.json"));
+  leases.seed(setup, Object.fromEntries([main, member, other].map(row => [row.key, row.sign])), 500);
+  leases.disconnect(other.key); // Only Lab can claim the lease. Both can exchange mail.
+  const id = "wqi_abcdefghijklmnopqrst";
+  const stamp = at => ({ at, by: { user: true } });
+  for (const [peer, title, at] of [[lab, "Original", 8], [spare, "Confirmed", 9]]) {
+    const row = { id, owner: "usr_you", number: 1, title, status: "todo", order: 1, created: stamp(8), updated: stamp(at) };
+    write(path.join(queueRoot(peer), "model.json"), JSON.stringify({ formatVersion: 1, model: 2 }));
+    write(path.join(copyQueues(peer), "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [row] }));
+    write(path.join(queueRoot(peer), "copy/state.json"), JSON.stringify({
+      formatVersion: 1, setup: setup.id, main: main.key, term: 1, seq: 7,
+    }));
+  }
+  const [local, remote] = await Promise.all([lab, spare].map(async peer => connectQueue(peer, await peer.start().ready())));
+  for (const [ask, key] of [[local, other.key], [remote, member.key]]) {
+    await until(async () => (await ask("GET", "kuvo/computers")).json.computers
+      .some(row => row.key === key && row.features?.includes("work-queue.main")), "The two copies did not connect.", 30000);
+  }
+  leases.advance(125000);
+  await until(() => readIf(path.join(queueRoot(lab), "main.json"))?.ready
+    && !existsSync(path.join(queueRoot(lab), "copy-transition.json")), "Lab did not take over.", 75000, 50);
+  assert.equal(queueRows(ownQueues(lab)).find(row => row.id === id)?.title, "Confirmed");
+  const changed = await local("PATCH", "kuvo/work-queue/items/" + id, { priority: "high" }, { "x-kuvo-from": "app" });
+  assert.equal(changed.status, 200, changed.text);
+  assert.deepEqual([changed.json.item.title, changed.json.item.priority], ["Confirmed", "high"]);
+});
+
 test("the main changing hands loses no confirmed Work Queue change, and the old main writes on the new one", {
   timeout: 180000,
 }, async t => {
