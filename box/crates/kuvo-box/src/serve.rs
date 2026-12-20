@@ -39,8 +39,20 @@ use serde_json::json;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Outlives the runtime. The watcher's own file thread must also be done
+/// before releasing the resident lock, including on a failed startup.
+#[derive(Default)]
+pub struct ResidentHome(Option<kuvo_store::locks::OwnedLock>);
+
+impl Drop for ResidentHome {
+    fn drop(&mut self) {
+        kuvo_work::work::watch::told::shutdown();
+    }
+}
+
 pub async fn run(
     home: &Path,
+    owner: &mut ResidentHome,
     mut vault_launch: kuvo_services::vault::Launch,
     helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
     shutdown: impl std::future::Future<Output = ()>,
@@ -61,8 +73,7 @@ pub async fn run(
     else {
         return Ok(());
     };
-    // (Released as this returns, after every stop write below.)
-    let _home_lock = resident.keep_lock();
+    owner.0 = resident.keep_lock();
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
     let home_for_recovery = home.to_owned();

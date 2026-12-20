@@ -22,6 +22,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Granted sandboxes start getting ready right away. A request over the remaining grant limit can no longer open a paid checkout. Once a cancelled sandbox is deleted, its place on the grant is available again.
 
 - Sandboxes can take work again when their clock is out of sync or the provider refuses standby.
+- Kuvo remembers delivered notices when two messages include the same notice and one is edited or removed.
+
+- Kuvo remembers stopped work and pending notices even if you disconnect while it saves them.
 
 - A side chat stays in its original tab if you switch conversations while it starts.
 - If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.

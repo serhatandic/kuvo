@@ -301,6 +301,12 @@ pub struct Kept {
 
 static IO: Lane = Lane::new("kuvo-work-told");
 
+/// The resident has stopped its tasks and still owns the home. Finish any
+/// outstanding file work before another resident or the wipe takes it over.
+pub fn shutdown() {
+    IO.shutdown();
+}
+
 impl Kept {
     pub fn new(run: &std::path::Path) -> Self {
         Self {
@@ -317,6 +323,13 @@ impl Kept {
             Ok(value) => value,
             Err(error) => panic!("work watcher files stopped: {error}"),
         }
+    }
+
+    /// Each accepted change runs once, in order, even on disconnect. Reads
+    /// and especially take_waiting need a recipient and stay on cancellable io.
+    async fn save<T: Send + 'static>(&self, work: impl FnOnce(Kept) -> T + Send + 'static) -> T {
+        let kept = self.clone();
+        IO.run_to_end(move || work(kept)).await.expect("work watcher files stopped")
     }
 
     fn locked<T>(&self, lock: &str, change: impl FnOnce() -> T) -> T {
@@ -350,12 +363,12 @@ impl Kept {
         .await
     }
 
-    /// What waits, as `change` leaves it.
-    pub async fn change_waiting<T: Send + 'static>(
+    /// Change pending notices without taking a batch out for delivery.
+    pub async fn change_waiting(
         &self,
-        change: impl FnOnce(&mut Map<String, Value>) -> T + Send + 'static,
-    ) -> T {
-        self.io(move |kept| kept.change_waiting_now(change)).await
+        change: impl FnOnce(&mut Map<String, Value>) + Send + 'static,
+    ) {
+        self.save(move |kept| kept.change_waiting_now(change)).await
     }
 
     fn change_waiting_now<T>(
@@ -385,7 +398,7 @@ impl Kept {
     /// What `starter` was still to hear of its sessions, dropped (Stop All).
     pub async fn forget_wakes(&self, starter: &str) {
         let starter = starter.to_owned();
-        self.io(move |kept| kept.forget_wakes_now(&starter)).await
+        self.save(move |kept| kept.forget_wakes_now(&starter)).await
     }
 
     fn forget_wakes_now(&self, starter: &str) {
@@ -424,7 +437,7 @@ impl Kept {
     /// `sent` went to `starter`, and may wait there unread, in place of those it replaces.
     pub async fn note_unread(&self, starter: &str, sent: Unread) {
         let starter = starter.to_owned();
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.change_unread(&starter, |its| {
                 its.retain(|each| each.id != sent.id && !sent.replaces.contains(&each.id));
                 its.push(sent);
@@ -441,7 +454,7 @@ impl Kept {
             return;
         }
         let (starter, read) = (starter.to_owned(), read.to_vec());
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.change_unread(&starter, |its| its.retain(|each| !read.contains(&each.id)));
         })
         .await
@@ -451,7 +464,7 @@ impl Kept {
     /// it; one waiting already isn't added again. The starters to send to.
     pub async fn add_lines(&self, told: &[(String, String)]) -> Vec<String> {
         let told = told.to_vec();
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.change_waiting_now(|all| {
                 for (starter, line) in &told {
                     let kept = all
@@ -486,7 +499,7 @@ impl Kept {
     ) -> bool {
         let (session, starter, from) =
             (session.to_owned(), starter.to_owned(), from.map(str::to_owned));
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.tell_asks_now(&session, &starter, asks, from.as_deref())
         })
         .await
@@ -537,7 +550,7 @@ impl Kept {
     /// resident), its starter must hear of it again.
     pub async fn forget_ask(&self, session: &str, ask: &str) {
         let (session, ask) = (session.to_owned(), ask.to_owned());
-        self.io(move |kept| kept.forget_ask_now(&session, &ask)).await
+        self.save(move |kept| kept.forget_ask_now(&session, &ask)).await
     }
 
     fn forget_ask_now(&self, session: &str, ask: &str) {
@@ -569,7 +582,7 @@ impl Kept {
         if asks.is_empty() {
             return;
         }
-        self.io(move |kept| kept.note_ask_news_now(asks, &message)).await;
+        self.save(move |kept| kept.note_ask_news_now(asks, &message)).await;
     }
 
     fn note_ask_news_now(&self, asks: Vec<AskLine>, message: &str) {
@@ -593,7 +606,7 @@ impl Kept {
         if asks.is_empty() {
             return;
         }
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.change_told_now(|told| {
                 let sessions = told["sessions"].as_object_mut().expect("sessions");
                 let was = sessions.shift_remove(&session).unwrap_or_default();
@@ -616,7 +629,7 @@ impl Kept {
         if asks.is_empty() {
             return;
         }
-        self.io(move |kept| kept.discard_ask_news_now(asks)).await;
+        self.save(move |kept| kept.discard_ask_news_now(asks)).await;
     }
 
     fn discard_ask_news_now(&self, asks: Vec<AskLine>) {
@@ -634,7 +647,7 @@ impl Kept {
     /// A previous process could stop while taking a batch. If it left no waiting
     /// lines or assigned ID, the pending ask is still shown, without a news link.
     pub async fn reconcile_ask_news(&self) {
-        self.io(|kept| kept.reconcile_ask_news_now()).await;
+        self.save(|kept| kept.reconcile_ask_news_now()).await;
     }
 
     fn reconcile_ask_news_now(&self) {
@@ -683,7 +696,7 @@ impl Kept {
         until: u64,
     ) {
         let from = from.map(str::to_owned);
-        self.io(move |kept| kept.change_told_now(change, from.as_deref(), until))
+        self.save(move |kept| kept.change_told_now(change, from.as_deref(), until))
             .await;
     }
 
@@ -738,7 +751,7 @@ impl Kept {
     /// What's noted of `session` as it's told, as the latest told of.
     pub async fn note_told(&self, session: &str, note: Note, from: Option<&str>) {
         let (session, from) = (session.to_owned(), from.map(str::to_owned));
-        self.io(move |kept| kept.note_told_now(&session, note, from.as_deref()))
+        self.save(move |kept| kept.note_told_now(&session, note, from.as_deref()))
             .await;
     }
 
@@ -814,7 +827,7 @@ impl Kept {
     /// `session` was stopped, now: nothing comes of it until someone writes to it.
     pub async fn note_stopped(&self, session: &str) {
         let session = session.to_owned();
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.change_stopped_now(|stopped| {
                 stopped.shift_remove(&session);
                 stopped.insert(session.clone(), json!(now()));
@@ -826,7 +839,7 @@ impl Kept {
     /// `session` was written to since it was stopped: it's at work again.
     pub async fn forget_stopped(&self, session: &str) {
         let session = session.to_owned();
-        self.io(move |kept| {
+        self.save(move |kept| {
             if kept.stopped_now().contains_key(&session) {
                 kept.change_stopped_now(|stopped| {
                     stopped.shift_remove(&session);
@@ -864,7 +877,7 @@ impl Kept {
     /// `session`'s finish noted as waiting.
     pub async fn wait(&self, session: &str, waited: &Waited) {
         let (session, waited) = (session.to_owned(), waited.clone());
-        self.io(move |kept| {
+        self.save(move |kept| {
             kept.change_told_now(|told| told["waiting"][session.as_str()] = json!(waited), None, now());
         })
         .await;
@@ -873,7 +886,7 @@ impl Kept {
     /// A finish waiting on a turn or a scheduled wake-up, no longer.
     pub async fn let_go_of(&self, session: &str) {
         let wanted = session.to_owned();
-        self.io(move |kept| kept.let_go_of_now(&wanted)).await;
+        self.save(move |kept| kept.let_go_of_now(&wanted)).await;
     }
 
     fn let_go_of_now(&self, session: &str) {
@@ -915,6 +928,41 @@ pub struct Waited {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn disconnect_keeps_queued_notices_and_stops_without_taking_a_batch() {
+        use futures_util::FutureExt;
+
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        kept.add_lines(&[("ses_bot".into(), "first".into())]).await;
+        // Hold the lane ahead of the requests. Poll each through submission,
+        // then drop the request while its file operation is still waiting.
+        let (release, gate) = std::sync::mpsc::channel();
+        let mut busy = Box::pin(IO.run(move || gate.recv().unwrap()));
+        assert!(busy.as_mut().now_or_never().is_none());
+        assert!(kept.note_stopped("ses_one").now_or_never().is_none());
+        let note = Note { reply: Some("msg_reply".into()), ..Note::default() };
+        assert!(kept.note_told("ses_one", note, None).now_or_never().is_none());
+        let sent = Unread {
+            id: "msg_sent".into(),
+            lines: vec!["earlier".into()],
+            ask_lines: BTreeMap::new(),
+            replaces: Vec::new(),
+        };
+        assert!(kept.note_unread("ses_bot", sent).now_or_never().is_none());
+        assert!(kept.add_lines(&[("ses_bot".into(), "second".into())]).now_or_never().is_none());
+        assert!(kept.take_waiting("ses_bot").now_or_never().is_none());
+        release.send(()).unwrap();
+        busy.await.unwrap();
+
+        let reopened = Kept::new(run.path());
+        assert!(reopened.stopped().await.contains_key("ses_one"));
+        assert_eq!(reopened.session_told("ses_one").await.reply.as_deref(), Some("msg_reply"));
+        let unread = reopened.unread_by("ses_bot").await;
+        assert_eq!(unread.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["msg_sent"]);
+        assert_eq!(reopened.waiting_for("ses_bot").await.unwrap().lines, ["first", "second"]);
+    }
 
     // An ask found twice, as it's asked and by a look back after events went unheard, is told
     // once; another of the same session still is.

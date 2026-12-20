@@ -488,7 +488,8 @@ fn timer_report(_home: &Home, _resident: bool) -> io::Result<Option<()>> {
 
 fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
     #[cfg(target_os = "macos")]
-    if kuvo_setup::wipe::launch_app_wipe(home.root())? {
+    if let Some(launch) = kuvo_setup::wipe::pending_app_wipe(home.root())? {
+        launch()?;
         return Ok(ExitCode::SUCCESS);
     }
     if kuvo_setup::wipe::headless_member_pending(home.root())? {
@@ -499,6 +500,7 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         return Ok(ExitCode::SUCCESS);
     }
     open_moved(home)?;
+    let mut owner = serve::ResidentHome::default();
     let runtime = runtime()?;
     let result = runtime.block_on(async {
         let _timer_report = timer_report(home, true)?;
@@ -530,6 +532,7 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         };
         serve::run(
             home.root(),
+            &mut owner,
             launch,
             helper_ended,
             resident_shutdown(home.root(), supervised),
@@ -537,16 +540,21 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         .await
     });
     #[cfg(target_os = "macos")]
-    if result.is_ok() && kuvo_setup::wipe::launch_app_wipe(home.root())? {
+    if result.is_ok() && let Some(launch) = kuvo_setup::wipe::pending_app_wipe(home.root())? {
+        drop(runtime);
+        drop(owner);
+        launch()?;
         return Ok(ExitCode::SUCCESS);
     }
     if result.is_ok() && kuvo_setup::wipe::headless_member_pending(home.root())? {
         drop(runtime);
+        drop(owner);
         return finish_headless_member(home);
     }
     if result.is_ok() && kuvo_setup::wipe::pending(home.root())? {
         // Let resident tasks and blocking file writers finish before detaching their home.
         drop(runtime);
+        drop(owner);
         // Windows: the folder stays open while this process lives; a copy erases it after.
         #[cfg(windows)]
         let finished = kuvo_setup::wipe::hand_over(home.root())?;

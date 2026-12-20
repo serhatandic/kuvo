@@ -214,15 +214,16 @@ pub enum InstallerWipe {
 }
 
 #[cfg(target_os = "macos")]
-pub fn launch_app_wipe(home: &Path) -> io::Result<bool> {
+pub fn pending_app_wipe(home: &Path) -> io::Result<Option<impl FnOnce() -> io::Result<()>>> {
     let Some(target) = app::Target::for_box(home)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if !target.pending()? {
-        return Ok(false);
+        return Ok(None);
     }
-    target.launch_worker()?;
-    Ok(true)
+    // The worker needs the resident lock. Let the caller drain its file
+    // writers and release the lock before starting it.
+    Ok(Some(move || target.launch_worker()))
 }
 
 #[cfg(target_os = "macos")]

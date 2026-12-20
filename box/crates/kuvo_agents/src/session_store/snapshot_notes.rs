@@ -959,6 +959,32 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn routine_aliases_follow_the_rows_kept_by_removal_undo_and_edit() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_cut";
+        let folder = home.path().join("chats/chat_1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut rows = Vec::new();
+        for name in ["remove", "first", "edit", "undo"] {
+            rows.push(marked(name, name, json!({"routineAliases":[format!("alias_{name}"), "shared"]})));
+            rows.extend(answer(name));
+        }
+        let store = conversation(home.path(), id, &folder, json!({}), rows).await;
+        store.remove_messages(id, vec!["remove".into()]).await.unwrap();
+        assert!(!store.has_message(id, "alias_remove").await.unwrap());
+        assert!(store.has_message(id, "shared").await.unwrap());
+        store.change_header(id, |header| {
+            header.insert("revert".into(), json!({"messageID":"undo"}));
+        }).await.unwrap();
+        assert_eq!(store.commit_revert(id, Default::default()).await.unwrap().as_deref(), Some("undo"));
+        assert!(!store.has_message(id, "alias_undo").await.unwrap());
+        store.edit_resend(id, "edit", replacement("Again"), None, None).await.unwrap();
+        assert!(!store.has_message(id, "alias_edit").await.unwrap());
+        assert!(store.has_message(id, "alias_first").await.unwrap());
+        assert!(store.has_message(id, "shared").await.unwrap());
+    }
+
     // In a bot's own folder (no Git there, so no files kept): Edit is on each message the person
     // wrote, and on no other agent's letter, wake-up or note of the box's, new or from before marks.
     #[tokio::test]
