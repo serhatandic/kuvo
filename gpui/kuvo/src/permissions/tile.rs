@@ -29,10 +29,6 @@ const ICON: f32 = 64.;
 /// You closed the tile yourself.
 pub struct Closed;
 
-/// What's dragged: the program's bundle.
-#[derive(Clone)]
-struct Dragged(PathBuf);
-
 /// What follows the pointer until the drag leaves the tile's window and macOS draws its own.
 struct Preview(Option<Arc<Image>>);
 
@@ -110,7 +106,10 @@ pub fn beside(settings: Bounds<Pixels>, screen: Bounds<Pixels>) -> Point<Pixels>
 impl Render for Tile {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        let (bundle, shown, name) = (self.bundle.clone(), self.icon.clone(), self.name.clone());
+        let (shown, name) = (self.icon.clone(), self.name.clone());
+        // An .app is a directory. GPUI passes this flag straight to NSURL, so a file
+        // URL without it resolves relative paths outside the bundle.
+        let payload = ExternalDragPayload::Files(FileDragPaths::new([(self.bundle.clone(), true)]));
         let picture = match &self.icon {
             Some(icon) => img(icon.clone()).size(px(ICON)).into_any_element(),
             // (A bundle with no icon to read: a plain tile, dragged all the same.)
@@ -146,8 +145,8 @@ impl Render for Tile {
                     .cursor(CursorStyle::OpenHand)
                     // (Pressed on the icon, it's the icon that's dragged, not the window moved.)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_drag(Dragged(bundle.clone()), move |_, _, _, cx| cx.new(|_| Preview(shown.clone())))
-                    .external_drag_payload(|dragged: &Dragged, _, _| Some(ExternalDragPayload::Files(FileDragPaths::new([(dragged.0.clone(), false)]))))
+                    .on_drag(payload, move |_, _, _, cx| cx.new(|_| Preview(shown.clone())))
+                    .external_drag_payload(|payload: &ExternalDragPayload, _, _| Some(payload.clone()))
                     .child(picture),
             )
             .child(
@@ -157,7 +156,7 @@ impl Render for Tile {
                     .items_center()
                     .gap(px(2.))
                     .child(div().debug_selector(|| "permission-tile-title".into()).text_ui(TypeSize::Small).medium().text_center().child(format!("Drag {name} into the list")))
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).text_center().child("Then switch it on. This window closes by itself.")),
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).text_center().child(format!("Or click + and choose {name}. Then switch it on."))),
             )
             // Without a pointer to drag with (VoiceOver, a keyboard): the list's + takes it from Finder.
             .child(Button::new("permission-tile-finder", "Show in Finder").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| cx.reveal_path(&this.bundle))))
