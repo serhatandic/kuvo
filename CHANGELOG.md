@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
+
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.

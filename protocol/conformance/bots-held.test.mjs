@@ -201,8 +201,9 @@ test("a held delete survives an unreadable bot on the other computer", { timeout
   assert.equal(fs.existsSync(folder), false);
 });
 
-test("a bot with a held delete does not run overdue work on reconnect", { timeout: 150000 }, async t => {
-  const { studio, ask } = await heldPair(t, true);
+for (const unreadable of [false, true])
+test(`a bot with a held delete does not run overdue work on reconnect${unreadable ? " while unreadable without a peer reply" : ""}`, { timeout: 150000 }, async t => {
+  const { studio, lab, relay, ask } = await heldPair(t, true);
   const id = "bot_far1";
   const folder = path.join(studio.home, "bots", id);
   const scheduled = path.join("wakes", "1700000000-Wake1");
@@ -217,6 +218,29 @@ test("a bot with a held delete does not run overdue work on reconnect", { timeou
   assert.equal(deleting.status, 202);
   assert.equal(deleting.json.held.bot, id);
 
+  if (unreadable) {
+    // The owner must decide from its own records before any outbox answer or delete arrives.
+    const description = path.join(folder, "bot.json");
+    const original = fs.readFileSync(description);
+    write(description, "{");
+    for (const part of ["every", "check", "note"]) {
+      write(path.join(live, watch, part), fs.readFileSync(path.join(folder, watch, part)));
+    }
+    const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
+    const resume = relay.pause(address(lab), address(studio));
+    const first = studio.start();
+    try {
+      await first.ready();
+      await until(() => fs.existsSync(path.join(live, watch, "last")), "The other watch did not run", 20000);
+      await first.stop();
+      assert.deepEqual((await listed(ask)).held.map(row => row.bot), [id]);
+      assert.equal(fs.existsSync(path.join(folder, scheduled)), true);
+      assert.equal(fs.existsSync(path.join(folder, watch, "last")), false);
+    } finally {
+      resume();
+      write(description, original);
+    }
+  }
   const owner = studio.start();
   await owner.ready();
   await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 90000);
