@@ -1560,6 +1560,7 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     queue.check_ready()?;
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
+    let preparing = super::memory::sequence();
     // Warm the snapshot outside the lock. Take our turn once, even if
     // another writer won the race. The first read under this hold checks
     // the directory again and rescans if the listing cannot be reused.
@@ -1569,7 +1570,7 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     {
         let _ = queue.shared_items();
     }
-    let lock = QueueLock::take_by(&queue.root, wait, by)
+    let lock = QueueLock::take_by(&queue.root, wait, by, preparing)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     // A newer writer may have changed the model while we waited for the lock.
     // Check again before replaying a transition or converting any files.
