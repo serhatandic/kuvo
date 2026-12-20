@@ -315,6 +315,12 @@ async fn an_interrupted_command_after_a_restart_wakes_once_and_is_not_listed_as_
     let log = dir.join("bg_interrupted.log");
     std::fs::write(&log, "old output\n").unwrap();
     let started = kuvo_agents::background::now().saturating_sub(5_000);
+    #[cfg(unix)]
+    let mut leftover = {
+        let mut spec = kuvo_os::process::Spawn::new("/bin/sleep", Default::default());
+        spec.args.push("30".into());
+        spec.spawn().unwrap()
+    };
     let kept = json!({
         "id": "bg_interrupted",
         "session": "ses_restarted",
@@ -326,6 +332,13 @@ async fn an_interrupted_command_after_a_restart_wakes_once_and_is_not_listed_as_
         "state": "running",
         "woken": false
     });
+    #[cfg(unix)]
+    let kept = {
+        let mut kept = kept;
+        kept["pid"] = json!(leftover.identity().pid);
+        kept["startIdentity"] = json!(leftover.identity().start_identity);
+        kept
+    };
     std::fs::write(
         dir.join("bg_interrupted.json"),
         serde_json::to_vec(&kept).unwrap(),
@@ -340,6 +353,11 @@ async fn an_interrupted_command_after_a_restart_wakes_once_and_is_not_listed_as_
     let commands = BackgroundCommands::new(home.path());
     commands.attach(background.clone());
     commands.recover(&engine).await;
+    #[cfg(unix)]
+    {
+        assert!(leftover.has_exited().unwrap());
+        leftover.wait().unwrap();
+    }
 
     assert!(
         !background.work(false).contains_key("ses_restarted"),

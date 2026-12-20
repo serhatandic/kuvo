@@ -811,15 +811,25 @@ impl Adopted {
         self.signal(Signal::TERM)
     }
 
-    pub(super) fn stop(&mut self, grace: Duration) -> io::Result<()> {
-        self.signal(Signal::TERM)?;
-        if !self.wait(grace) {
-            self.signal(Signal::KILL)?;
-            if !self.wait(Duration::from_secs(5)) {
-                return Err(io::Error::other("the adopted worker did not exit"));
-            }
+    pub(super) fn force_stop(&self) -> io::Result<()> {
+        self.signal(Signal::KILL)
+    }
+
+    pub(super) fn wait_for_exit(&self, remaining: Duration) -> io::Result<()> {
+        if self.wait(remaining) {
+            Ok(())
+        } else {
+            Err(io::Error::other("the adopted worker did not exit"))
         }
-        Ok(())
+    }
+
+    pub(super) fn stop(&mut self, grace: Duration) -> io::Result<()> {
+        self.terminate()?;
+        if self.wait(grace) {
+            return Ok(());
+        }
+        self.force_stop()?;
+        self.wait_for_exit(Duration::from_secs(5))
     }
 
     /// As `stop`, for a process that leads its own group: the whole group (it and the processes

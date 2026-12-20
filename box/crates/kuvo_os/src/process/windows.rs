@@ -23,7 +23,7 @@ use windows_sys::Win32::{
             TH32CS_SNAPPROCESS,
         },
         JobObjects::*,
-        SystemInformation::{GetSystemDirectoryW, GetSystemTimePreciseAsFileTime},
+        SystemInformation::{GetSystemDirectoryW, GetSystemTimeAsFileTime},
         SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE},
         Threading::*,
     },
@@ -773,11 +773,11 @@ impl Adopted {
     }
 
     pub(super) fn stop(&mut self, _grace: Duration) -> io::Result<()> {
-        self.terminate()?;
+        self.force_stop()?;
         self.wait_for_exit(Duration::from_secs(5))
     }
 
-    pub(super) fn terminate(&self) -> io::Result<()> {
+    pub(super) fn force_stop(&self) -> io::Result<()> {
         let process = self.process.as_raw_handle();
         // SAFETY: the handle pins the adopted process and has synchronization access.
         match unsafe { WaitForSingleObject(process, 0) } {
@@ -810,10 +810,11 @@ impl Adopted {
 pub(super) fn table() -> io::Result<Vec<super::ProcessInfo>> {
     let own_sid = crate::windows::user_sid()?;
     // A Toolhelp row names only PIDs. A process born after this point may
-    // have replaced the child whose parent the snapshot reports.
+    // have replaced the child whose parent the snapshot reports. Use
+    // the same coarse clock as creation times and reject ties too.
     let mut before = FILETIME::default();
     // SAFETY: before is writable.
-    unsafe { GetSystemTimePreciseAsFileTime(&mut before) };
+    unsafe { GetSystemTimeAsFileTime(&mut before) };
     let before = ticks(&before);
     // SAFETY: a process snapshot takes no buffers.
     let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;

@@ -28,7 +28,7 @@ use kuvo_agents::{
 use kuvo_engine::Engine;
 use kuvo_os::{
     platform::user_shell_spawn,
-    process::{AdoptedProcess, ChildGroup, Stdio, exit_code},
+    process::{AdoptedProcess, ChildGroup, ProcessIdentity, Stdio, exit_code},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -459,7 +459,7 @@ impl BackgroundCommands {
                 State::Running => {
                     if let (Some(pid), Some(start)) = (record.pid, record.start_identity.clone()) {
                         let _ = kuvo_os::threads::own_thread("kuvo-background-stop", move || {
-                            stop_leftover(pid, &start)
+                            stop_leftover(ProcessIdentity { pid, start_identity: start })
                         })
                         .await;
                     }
@@ -614,8 +614,8 @@ fn wait_child(mut child: ChildGroup, cancel: CancellationToken) -> (Option<i32>,
     }
 }
 
-fn stop_leftover(pid: u32, start: &str) {
-    if let Ok(Some(mut process)) = AdoptedProcess::open(pid, Some(start), |_| true, None) {
+fn stop_leftover(identity: ProcessIdentity) {
+    if let Ok(Some(mut process)) = AdoptedProcess::open_identity(&identity) {
         let _ = process.stop_group(Duration::from_secs(2));
     }
 }
