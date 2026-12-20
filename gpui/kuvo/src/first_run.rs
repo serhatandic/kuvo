@@ -21,6 +21,7 @@ use kuvo_ui::{
 };
 
 use crate::areas::Reading;
+use crate::join_setup::{JoinEvent, JoinSetup};
 use crate::settings::sign_in::{self, SignIn};
 use crate::workspace::{BoxState, held_words};
 use crate::{ToggleAppearance, title_bar};
@@ -72,6 +73,7 @@ pub struct FirstRun {
     client: BoxClient,
     live: bool,
     step: Step,
+    join: Option<Entity<JoinSetup>>,
     box_state: BoxState,
     box_name: SharedString,
     /// This computer in its box's words, as last read (`kuvo/info`'s `thisComputer`): its row's
@@ -133,6 +135,7 @@ impl FirstRun {
             client,
             live,
             step: Step::Welcome,
+            join: None,
             box_state,
             box_name,
             this_computer,
@@ -646,6 +649,20 @@ impl FirstRun {
         cx.emit(Finished);
     }
 
+    fn join_setup(&mut self, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| JoinSetup::new(self.client.clone(), self.live, cx));
+        cx.subscribe(&form, |this, _, event, cx| {
+            this.join = None;
+            this.wants_focus = true;
+            match event {
+                JoinEvent::Back | JoinEvent::AddAnother => cx.notify(),
+                JoinEvent::ShowComputers => this.leave_accounts(cx),
+            }
+        }).detach();
+        self.join = Some(form);
+        cx.notify();
+    }
+
     pub fn show_keys(&mut self, cx: &mut Context<Self>) {
         self.close_sign_in(cx);
         self.show(Step::Keys, cx);
@@ -1113,14 +1130,18 @@ impl FirstRun {
             }
         }
         body.extend(self.import_offer(cx));
-        let footer = div().flex().flex_none().items_center().gap(space::S2).ml(-space::S2)
-            .when(keys, |d| d.child(Button::new("first-run-keys", "Use an API key").icon(IconName::Key).ghost().size(ButtonSize::Row)
-                .on_click(cx.listener(|this, _, _, cx| this.show_keys(cx)))))
-            .child(div().flex_1())
-            .child(Button::new("first-run-next", "Skip for now").ghost().quiet().size(ButtonSize::Row).disabled(!self.can_go_on(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
-            .when(signed_in && self.active_key().is_none(), |d| d.child(Button::new("first-run-continue", "Continue").primary().shortcut("↵")
-                .on_click(cx.listener(|this, _, _, cx| this.go_on(cx)))));
+        let actions = || div().flex().items_center().gap(space::S1);
+        let footer = actions().flex_wrap().flex_none().justify_between().ml(-space::S2)
+            .child(actions()
+                .when(keys, |d| d.child(Button::new("first-run-keys", "Use an API key").icon(IconName::Key).ghost().size(ButtonSize::Row)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_keys(cx)))))
+                .child(Button::new("first-run-join", "Join your setup").icon(IconName::Link).ghost().size(ButtonSize::Row)
+                    .disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.join_setup(cx)))))
+            .child(actions().ml_auto()
+                .child(Button::new("first-run-next", "Skip for now").ghost().quiet().size(ButtonSize::Row).disabled(!self.can_go_on(cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
+                .when(signed_in && self.active_key().is_none(), |d| d.child(Button::new("first-run-continue", "Continue").primary().shortcut("↵")
+                    .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))));
         vec![heading("Welcome to Kuvo", Some("Sign in with an account you already use."), cx), self.body(body), footer.into_any_element()]
     }
 
@@ -1338,6 +1359,11 @@ impl Render for FirstRun {
             window.focus(&self.focus, cx);
         }
         let held = self.client.gate().is_held();
+        if !held && let Some(form) = &self.join {
+            return div().id("first-run").size_full().flex().flex_col().bg(cx.theme().colors.background)
+                .child(crate::chrome::plain_bar("first-run-title-bar", title_bar::HEIGHT))
+                .child(div().flex_1().min_h_0().child(form.clone()));
+        }
         let card = if held {
             self.held(cx)
         } else {

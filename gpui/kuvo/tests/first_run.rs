@@ -542,3 +542,59 @@ fn desktop_welcome_is_kept_across_launches_and_does_not_depend_on_the_box(cx: &m
     assert!(shown(cx, "rail-settings") && !shown(cx, "first-run"));
     assert!(stand_in.seen_at("GET", "kuvo/setup/welcomed").is_empty());
 }
+
+#[gpui::test]
+fn welcome_join_opens_the_same_form_and_back_keeps_welcome(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    for (width, height) in [(1280., 820.), (1247., 812.), (720., 480.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let card = bounds(cx, "first-run-card").unwrap();
+        let keys = bounds(cx, "first-run-keys").expect("API keys");
+        let join = bounds(cx, "first-run-join").expect("Join your setup");
+        let skip = bounds(cx, "first-run-next").expect("Skip for now");
+        assert!(card.left() <= keys.left() && keys.right() <= join.left());
+        assert!(join.right() <= skip.left() && skip.right() <= card.right());
+        assert_eq!(keys.top(), join.top());
+        assert_eq!(join.top(), skip.top());
+        click(cx, "first-run-join");
+        assert!(shown(cx, "join-request") && !shown(cx, "first-run-next"));
+        assert!(!shown(cx, "add-another") && !shown(cx, "join-this"));
+        click(cx, "join-back");
+        assert_eq!(step(&workspace, cx), Step::Welcome);
+        assert!(shown(cx, "first-run-join") && !shown(cx, "join-request"));
+    }
+    assert!(!stand_in.welcomed());
+    assert!(stand_in.setup_code_now().is_none());
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/join").len(), 3);
+    click(cx, "first-run-keys");
+    assert_eq!(step(&workspace, cx), Step::Keys);
+}
+
+#[gpui::test]
+fn welcome_join_keeps_signed_in_actions_available_and_finishes_after_join(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Crowded);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1247.), px(812.)));
+    cx.run_until_parked();
+    let card = bounds(cx, "first-run-card").unwrap();
+    // Continue adds a fourth action. If it needs another line, keep
+    // both navigation actions together and below the two shortcuts.
+    let keys = bounds(cx, "first-run-keys").unwrap();
+    let join = bounds(cx, "first-run-join").unwrap();
+    let skip = bounds(cx, "first-run-next").unwrap();
+    let next = bounds(cx, "first-run-continue").unwrap();
+    assert!(keys.left() >= card.left() && keys.right() <= join.left() && join.right() <= card.right());
+    assert!(skip.left() >= card.left() && skip.right() <= next.left() && next.right() <= card.right());
+    assert_eq!(keys.center().y, join.center().y);
+    assert_eq!(skip.center().y, next.center().y);
+    assert!(join.right() <= skip.left() || join.bottom() <= next.top());
+    assert!(next.bottom() <= card.bottom());
+    stand_in.desktop_join_state("joined");
+    click(cx, "first-run-join");
+    assert!(!stand_in.welcomed());
+    click(cx, "join-show");
+    assert!(stand_in.welcomed());
+    assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
+}

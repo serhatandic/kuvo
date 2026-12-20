@@ -261,7 +261,7 @@ impl JoinSetup {
                 .child(title("Joining your setup…".into()))
                 .child(note(format!("Keep Kuvo open while {name} joins."))),
             Some(State::Joined { name, primary }) => {
-                let show = Button::new("join-show", "Show computers").primary()
+                let show = Button::new("join-show", if self.choices { "Show computers" } else { "Continue" }).primary()
                     .on_click(cx.listener(|this, _, _, cx| {
                         let client = this.client.clone();
                         if this.live {
@@ -300,7 +300,7 @@ impl JoinSetup {
             Some(State::Offline) => body
                 .child(title("Couldn’t check the request".into()))
                 .child(note("Reconnect to check whether your other computer approved the request.".into()))
-                .child(row().child(flex()).child(check())),
+                .child(row().when(!self.choices, |d| d.child(back())).child(flex()).child(check())),
         }
     }
 }

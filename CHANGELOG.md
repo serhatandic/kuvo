@@ -9,8 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Welcome lists your accounts in one place. Choose **Sign in** and Kuvo installs what it needs. You can **Skip for now** even while it’s installing or waiting for sign-in.
 
 - Linking several Work Queue items at once leaves less time waiting for other edits. If a link is invalid, Kuvo leaves the whole set of links unchanged.
-- Add a Computer now offers only the 12-symbol setup code for a server. Compare the number in the terminal and approve on the computer that made the code.
-- Join your setup from Settings › Add a Computer on Mac, Windows or Linux. Enter the 12-symbol code, compare the numbers and approve on the computer that made it. Servers use the same code and approval in the terminal.
+- Join your setup from Welcome or Settings › Add a Computer on Mac, Windows or Linux. Enter the 12-symbol code, compare the numbers and approve on the computer that made it. Servers use the same code and approval in the terminal.
 
 - Computers running the latest Kuvo use less relay traffic while idle, even with shared notices and a large Work Queue.
 - Macs on 0.7 or 0.8.0-beta.1 with beta updates turned on can find the latest 0.8.0 beta.
