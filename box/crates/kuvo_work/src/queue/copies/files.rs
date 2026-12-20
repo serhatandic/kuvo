@@ -618,6 +618,7 @@ fn apply_transition(store: &Store, transition: Transition) -> Result<(), Error> 
 /// A complete copy received during takeover. A higher position supersedes
 /// a lower one (including removals). At the same position use the same
 /// per-item rule as changes sent back to a new main.
+#[derive(Clone)]
 pub(super) struct Replica {
     at: (u64, u64),
     rows: Vec<Row>,
@@ -1526,13 +1527,13 @@ mod tests {
         let other = super::super::Copies::held_position(&peer, "lab");
         assert_eq!(own, other);
         let key = [2; 32];
-        let mut catching = super::super::CatchUp::new(2, [key].into_iter());
+        let mut catching = super::super::CatchUp::new("lab", 2, [key].into_iter());
         catching.answers.insert(key, other);
         if let Some(giver) = catching.next_giver(own) {
             catching.receive(giver, other, copy_rows(&peer).unwrap()).unwrap();
         }
         assert_eq!(catching.next_giver(own), None);
-        let given = catching.given;
+        let given = catching.given.map(std::sync::Arc::unwrap_or_clone);
         take_over(&next, &MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true }, given).unwrap();
         // The next main accepts an unrelated priority edit before its first whole copy arrives.
         let mut edit = own_rows(&next).unwrap();
@@ -1548,10 +1549,38 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_takeover_reuses_the_complete_copy_after_disk_repair() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let key = [2; 32];
+        let mut catching = super::super::CatchUp::new("lab", 2, [key].into_iter());
+        catching.answers.insert(key, (1, 7));
+        assert_eq!(catching.next_giver((1, 6)), Some(key));
+        catching.receive(key, (1, 7), vec![row("usr_you", "a", 9, "Confirmed")]).unwrap();
+        let now = tokio::time::Instant::now();
+        let mark = MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true };
+        let moved = crate::queue::items::moved_path(&store);
+        disk::write_atomic(&moved, b"not json").unwrap();
+        let mut attempt = |at| -> Result<_, std::time::Duration> {
+            let input = catching.begin_takeover(at)?;
+            Ok(take_over(&store, &mark, input.as_deref().cloned()))
+        };
+        let seconds = std::time::Duration::from_secs;
+        assert!(attempt(now).unwrap().is_err());
+        assert_eq!(attempt(now).unwrap_err(), seconds(5));
+        assert!(attempt(now + seconds(5)).unwrap().is_err());
+        assert_eq!(attempt(now + seconds(5)).unwrap_err(), seconds(10));
+        disk::remove_file_synced(&moved).unwrap();
+        attempt(now + seconds(15)).unwrap().unwrap();
+        assert_eq!(catching.requested.len(), 1);
+        assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Confirmed".into())]);
+    }
+
+    #[test]
     fn every_peer_tied_for_furthest_contributes_its_latest_items() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
-        let mut catching = super::super::CatchUp::new(3, [[1; 32], [2; 32], [3; 32]].into_iter());
+        let mut catching = super::super::CatchUp::new("lab", 3, [[1; 32], [2; 32], [3; 32]].into_iter());
         let at = (2, 7);
         catching.answers.extend([([1; 32], at), ([2; 32], at), ([3; 32], (2, 6))]);
         while let Some(giver) = catching.next_giver((1, 9)) {
@@ -1562,7 +1591,7 @@ mod tests {
             };
             catching.receive(giver, at, rows).unwrap();
         }
-        take_over(&store, &MainMark { setup: "lab".into(), term: 3, seq: 0, ready: true }, catching.given).unwrap();
+        take_over(&store, &MainMark { setup: "lab".into(), term: 3, seq: 0, ready: true }, catching.given.map(std::sync::Arc::unwrap_or_clone)).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "First".into()), ("usr_you".into(), "Second".into())]);
     }
 

@@ -163,20 +163,26 @@ impl Offer {
 }
 
 struct CatchUp {
+    setup: String,
     term: u64,
     started: Instant,
     asked: HashSet<ComputerKey>,
     answers: HashMap<ComputerKey, (u64, u64)>,
     requested: HashSet<ComputerKey>,
-    given: Option<files::Replica>,
+    given: Option<Arc<files::Replica>>,
+    // Once discovery ends, retry only the local transition. A failed
+    // attempt (including journal recovery) leaves its input intact.
+    retry: Option<(Instant, Duration)>,
     giver: Option<(ComputerKey, Instant)>,
     pages: Pages,
 }
 
 impl CatchUp {
-    fn new(term: u64, asked: impl Iterator<Item = ComputerKey>) -> Self {
+    fn new(setup: &str, term: u64, asked: impl Iterator<Item = ComputerKey>) -> Self {
         Self {
             term,
+            setup: setup.to_owned(),
+            retry: None,
             started: Instant::now(),
             asked: asked.collect(),
             answers: HashMap::new(),
@@ -185,6 +191,19 @@ impl CatchUp {
             giver: None,
             pages: Pages::default(),
         }
+    }
+
+    fn begin_takeover(&mut self, now: Instant) -> Result<Option<Arc<files::Replica>>, Duration> {
+        let delay = if let Some((next, delay)) = self.retry {
+            if next > now {
+                return Err(next - now);
+            }
+            (delay * 2).min(Duration::from_secs(300))
+        } else {
+            Duration::from_secs(5)
+        };
+        self.retry = Some((now + delay, delay));
+        Ok(self.given.clone())
     }
 
     /// An older main could restart its count within a term. Even our own
@@ -207,10 +226,10 @@ impl CatchUp {
     fn receive(&mut self, from: ComputerKey, at: (u64, u64), rows: Vec<Row>) -> Result<(), Error> {
         let copy = files::Replica::new(at, rows)?;
         self.answers.insert(from, at);
-        self.given = Some(match self.given.take() {
-            Some(previous) => previous.combine(copy),
+        self.given = Some(Arc::new(match self.given.take() {
+            Some(previous) => Arc::unwrap_or_clone(previous).combine(copy),
             None => copy,
-        });
+        }));
         self.giver = None;
         Ok(())
     }
@@ -431,7 +450,10 @@ impl Copies {
     pub async fn round(&self) -> Result<Option<i64>, Error> {
         let now = kuvo_store::now_ms();
         match self.role() {
-            Role::Alone => Ok(None),
+            Role::Alone => {
+                self.0.main.lock().await.catching = None;
+                Ok(None)
+            }
             Role::Main { setup, term } => {
                 if !self.ready(&setup, term) {
                     // Already the main in this term, its journal on disk: a change of its own being
@@ -476,6 +498,7 @@ impl Copies {
                 Ok(Some(next))
             }
             Role::Member { setup, main } => {
+                self.0.main.lock().await.catching = None;
                 let (was_main, mark) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
                 let sender = kuvo_wire::keys::encode(&main);
                 let drops = |mark: &Mark| mark.setup != setup ||
@@ -811,13 +834,15 @@ impl Copies {
     ) -> Result<Option<i64>, Error> {
         let now = kuvo_store::now_ms();
         let mut main = self.0.main.lock().await;
-        if main.catching.as_ref().is_none_or(|catching| catching.term != term) {
+        if main.catching.as_ref().is_none_or(|catching| catching.setup != setup || catching.term != term) {
             let online = self.online();
-            main.catching = Some(CatchUp::new(term, online.iter().map(|(key, _)| *key)));
+            main.catching = Some(CatchUp::new(setup, term, online.iter().map(|(key, _)| *key)));
             let ask = json!({"copyState":{"setup":setup,"term":term}});
             for (_, host) in online {
                 self.send(host, ask.clone());
             }
+        } else if main.catching.as_ref().is_some_and(|catching| catching.retry.is_some()) {
+            return self.commit_takeover(setup, term, main).await;
         }
         // (One that comes online meanwhile is asked too.)
         let newcomers: Vec<_> = self.online().into_iter()
@@ -868,6 +893,20 @@ impl Copies {
             self.send_to(&giver, json!({"copyGive":{"setup":setup,"term":term}}));
             return Ok(Some(kuvo_store::now_ms() + 1_000));
         }
+        self.commit_takeover(setup, term, main).await
+    }
+
+    async fn commit_takeover(
+        &self,
+        setup: &str,
+        term: u64,
+        mut main: tokio::sync::MutexGuard<'_, MainSide>,
+    ) -> Result<Option<i64>, Error> {
+        let catching = main.catching.as_mut().expect("catching up");
+        let caught_up = match catching.begin_takeover(Instant::now()) {
+            Ok(copy) => copy,
+            Err(wait) => return Ok(Some(kuvo_store::now_ms() + wait.as_millis() as i64 + 1)),
+        };
         let guard = self.lock().await?;
         if self.role() != (Role::Main { setup: setup.into(), term }) { return Ok(None); }
         // (Under the lock, with any journal finished: one that took the queue over in this term
@@ -879,12 +918,7 @@ impl Copies {
         // In a term that had a count, it counts on from the furthest of it anyone holds: its own
         // (as the main, or kept as it stepped down) and what the others said. From 0, a computer
         // further on in the count would take none of its changes.
-        let heard = main
-            .catching
-            .as_ref()
-            .filter(|catching| catching.term == term)
-            .and_then(|catching| catching.answers.values().filter(|at| at.0 == term).map(|at| at.1).max())
-            .unwrap_or(0);
+        let heard = catching.answers.values().filter(|at| at.0 == term).map(|at| at.1).max().unwrap_or(0);
         let held = setup.to_owned();
         let seq = self.blocking(move |store| {
             let main = files::checked_main(store)?.filter(|mark| mark.setup == held && mark.term == term).map(|mark| mark.seq);
@@ -892,9 +926,8 @@ impl Copies {
             Ok(main.max(copy).unwrap_or(0))
         }).await?.max(heard);
         let mark = MainMark { setup: setup.into(), term, seq, ready: true };
-        // A failed transition starts discovery afresh after recovery.
-        let caught_up = main.catching.take().and_then(|catching| catching.given);
-        self.blocking(move |store| files::take_over(store, &mark, caught_up)).await?;
+        self.blocking(move |store| files::take_over(store, &mark, caught_up.as_deref().cloned())).await?;
+        main.catching = None;
         // (Primed afresh: every member is told the new term, and asks for the whole queue.)
         main.term = 0;
         drop(main);
@@ -956,7 +989,9 @@ impl Copies {
             self.send_to(&from, json!({"copyHas":{"setup":setup,"term":asked["term"],"has":{"term":at.0,"seq":at.1}}}));
         } else if let Some(has) = field("copyHas") {
             let mut main = self.0.main.lock().await;
-            if let Some(catching) = main.catching.as_mut().filter(|catching| has["term"] == catching.term)
+            if let Some(catching) = main.catching.as_mut().filter(|catching| {
+                catching.setup == setup && has["term"] == catching.term && catching.retry.is_none()
+            })
                 && let Some(at) = position(&has["has"])
             {
                 catching.answers.insert(from, at);
@@ -997,7 +1032,7 @@ impl Copies {
         } else if let Some(given) = field("copyGiven") {
             let mut main = self.0.main.lock().await;
             let Some(catching) = main.catching.as_mut().filter(|catching| {
-                given["term"] == catching.term && catching.giver.is_some_and(|(giver, _)| giver == from)
+                catching.setup == setup && given["term"] == catching.term && catching.giver.is_some_and(|(giver, _)| giver == from)
             }) else {
                 return Ok(true);
             };
