@@ -1256,6 +1256,56 @@ async fn a_queued_background_build_does_not_wake_the_overseer() {
     assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
 }
 
+/// A stale parent must not mask the bot the session reports to.
+#[tokio::test]
+async fn an_unavailable_parent_falls_back_to_the_reporting_bot() {
+    let fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    let bot = fixture._home.path().join("bots/bot_watch");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("session"), "ses_bot\n").unwrap();
+    fixture.agent.add_session("ses_bot", "Bot", None);
+    fixture.agent.add_session("ses_sub", "Child", None);
+    {
+        let mut sessions = fixture.agent.sessions.lock().unwrap();
+        let header = sessions.get_mut("ses_sub").unwrap();
+        header.insert("parentID".into(), json!("ses_gone"));
+        header["metadata"]["kuvo"]["by"] = json!({ "bot": "bot_watch" });
+    }
+    fixture.agent.set_running(&["ses_sub"]);
+    let t0 = 1_701_940_000_000u64;
+    fixture.work.stalls().check_at(t0).await;
+    fixture.work.stalls().check_at(t0 + ms(SILENT_TURN)).await;
+    assert_eq!(fixture.agent.prompts_for("ses_bot").len(), 1);
+    assert!(fixture.work.notices.read().is_empty());
+}
+
+/// A subagent has no parent in its header. Only the session running it
+/// can act on the wake, even if a different session is named in stale metadata.
+#[tokio::test]
+async fn a_subagent_with_no_saved_parent_wakes_its_live_parent_to_stop_the_command() {
+    let t0 = 1_701_950_000_000u64;
+    let probe = FakeProcesses::new(command_tree(900, t0));
+    let fixture = fixture(Some(probe.clone())).await;
+    fixture.agent.add_session("ses_parent", "Parent", None);
+    fixture.agent.add_session("ses_other", "Other", None);
+    fixture.agent.add_session("ses_sub", "Child", None);
+    fixture.agent.set_running(&["ses_parent", "ses_sub"]);
+    let _child = fixture.background.begin_child("ses_parent", "ses_sub", false);
+    let (source, _) = TestCommand::named("", 901, Some(t0 + 10));
+    let id = add_foreground(&fixture, "ses_sub", "find .", &source, t0);
+    fixture.work.stalls().check_at(t0).await;
+    fixture.work.stalls().check_at(t0 + ms(NO_OUTPUT_STALL)).await;
+    assert_eq!(fixture.agent.prompts_for("ses_parent").len(), 1);
+    assert!(fixture.work.notices.read().is_empty());
+
+    fixture.agent.sessions.lock().unwrap().get_mut("ses_sub").unwrap()
+        .insert("parentID".into(), json!("ses_other"));
+    assert!(stop(&fixture, "ses_other", "ses_sub", &id).await.refused);
+    assert!(probe.stopped().is_empty());
+    assert!(!stop(&fixture, "ses_parent", "ses_sub", &id).await.refused);
+    assert_eq!(probe.stopped().iter().map(|p| p.pid).collect::<BTreeSet<_>>(), [901, 902].into());
+}
+
 /// Long thinking or a large write streams pieces of text, which come as no event: activity all
 /// the same, and only once they stop does the quiet count.
 #[tokio::test]

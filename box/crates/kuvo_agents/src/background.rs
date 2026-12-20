@@ -464,6 +464,11 @@ impl Background {
         });
     }
 
+    /// The session running this subagent, for the lifetime of its child activity.
+    pub fn child_parent(&self, id: &str) -> Option<String> {
+        self.read(|state| state.children.get(id).map(|child| child.parent.clone()))
+    }
+
     /// The sessions with a subagent at work now.
     pub fn child_parents(&self) -> BTreeSet<String> {
         self.read(|state| {

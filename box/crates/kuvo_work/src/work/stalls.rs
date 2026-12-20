@@ -1051,6 +1051,35 @@ impl Stalls {
         Table::new(rows)
     }
 
+    /// A live child's parent is known even if its saved header is incomplete.
+    pub(super) fn live_parent(&self, session: &str) -> Option<String> {
+        self.inner.background.get()?.child_parent(session)
+    }
+
+    /// Prefer the live relationship. A missing or unusable address must not
+    /// hide the bot the session reports to. Never wake the stalled session itself.
+    async fn overseer(&self, wake: &WakeEngine, session: &str, data: &Value) -> Option<String> {
+        let live = self.live_parent(session);
+        let candidates = match live.as_deref() {
+            Some(parent) => [Some(parent), None],
+            None => [kuvo_engine::started_by(data), data["parentID"].as_str()],
+        };
+        for id in candidates.into_iter().flatten() {
+            if id != session && !id.trim().is_empty() && wake.session(id).await.ok().flatten().is_some() {
+                return Some(id.to_owned());
+            }
+        }
+        let bot = data["metadata"]["kuvo"]["by"]["bot"]
+            .as_str()
+            .filter(|id| crate::bots::here::bot_id(id))?;
+        let saved = std::fs::read_to_string(self.inner.home.join("bots").join(bot).join("session")).ok()?;
+        let id = saved.trim();
+        if id.is_empty() || id == session {
+            return None;
+        }
+        wake.session(id).await.ok().flatten().map(|_| id.to_owned())
+    }
+
     async fn deliver(&self, notice: &Due) -> bool {
         let Some(data) = self
             .inner
@@ -1067,9 +1096,8 @@ impl Stalls {
             .filter(|title| !title.trim().is_empty())
             .unwrap_or("New Session");
         let reason = notice.stall.reason;
-        if let Some(starter) = overseer(&self.inner.home, &data)
-            && let Some(wake) = self.inner.engine.agents_wake_engine()
-            && wakes(&wake, &starter).await
+        if let Some(wake) = self.inner.engine.agents_wake_engine()
+            && let Some(starter) = self.overseer(&wake, &notice.session, &data).await
         {
             let summary = match reason {
                 StallReason::NoOutput => format!("Quiet command in {title}"),
@@ -1404,23 +1432,6 @@ fn note_text(notice: &Due, title: &str) -> String {
         "Session “{title}” (address {session}) may be stuck: {how}\nCommand: {command}\nCommand id: {id}\nOutput so far ({total} bytes):\n{output}\nCPU so far: {cpu}.\n{act}",
         total = notice.output_total,
     )
-}
-
-async fn wakes(wake: &WakeEngine, starter: &str) -> bool {
-    wake.session(starter).await.ok().flatten().is_some()
-}
-
-/// Who to wake about `session`: the session or bot that started it, its parent for a subagent,
-/// or the bot it reports to; none for a session the user started (then the user is told).
-fn overseer(home: &Path, data: &Value) -> Option<String> {
-    let named = |value: &Value| value.as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-    named(&data["metadata"]["kuvo"]["startedBy"])
-        .or_else(|| named(&data["parentID"]))
-        .or_else(|| {
-            let bot = named(&data["metadata"]["kuvo"]["by"]["bot"])?;
-            let session = std::fs::read_to_string(home.join("bots").join(bot).join("session")).ok()?;
-            Some(session.trim().to_owned()).filter(|id| !id.is_empty())
-        })
 }
 
 #[cfg(test)]
