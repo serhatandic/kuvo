@@ -87,16 +87,24 @@ struct TaskCleanup {
 
 impl Drop for TaskCleanup {
     fn drop(&mut self) {
-        let cancelled = self.cancel.swap(true, Ordering::SeqCst);
-        let replaced = self.placements.running.lock().is_ok_and(|running| {
-            running.get(&self.id).is_some_and(|task| !Arc::ptr_eq(&task.cancel, &self.cancel))
-        });
-        if replaced { return; }
-        if let Some(placement) = self.placements.get(&self.id)
-            && (cancelled || placement.state == State::Cancelled)
+        // Abort only stops a task at its next yield. Keep ownership of the
+        // staging path through that last poll and cleanup, including on abort.
+        let Ok(mut running) = self.placements.running.lock() else { return };
+        let Some(task) = running.get(&self.id) else { return };
+        if !Arc::ptr_eq(&task.cancel, &self.cancel) { return; }
+        let again = task.again;
+        if self.cancel.load(Ordering::SeqCst)
+            && let Some(placement) = self.placements.get(&self.id)
         {
             self.placements.remove_staging(&placement);
         }
+        running.remove(&self.id);
+        if again {
+            self.placements.update(&self.id, checking);
+        }
+        drop(running);
+        self.placements.told.send_modify(|count| *count += 1);
+        if again { self.placements.run(&self.id); }
     }
 }
 
@@ -181,6 +189,22 @@ fn refused_entry(why: &str) -> bool {
         .iter().any(|said| why.contains(said))
 }
 
+fn checking(p: &mut Placement) {
+    if !p.state.busy() {
+        p.state = State::Checking;
+        p.error = None;
+        p.waiting = None;
+    }
+}
+
+fn stopped(p: &mut Placement) {
+    p.state = State::Cancelled;
+    p.progress = None;
+    p.pulling = None;
+    p.waiting = None;
+    p.error = None;
+}
+
 impl Placements {
     pub fn new(home: &Path, settings: WorkSettings) -> Self {
         let (kept, unreadable) = match std::fs::read(file(home)) {
@@ -260,6 +284,24 @@ impl Placements {
             let _ = std::fs::create_dir_all(self.home.join("box"));
             let _ = kuvo_store::files::write_atomic(&file(&self.home), &bytes);
         }
+    }
+
+    /// Publish a worker step under the same lock as Stop. A stopped task
+    /// can only finish recording a write to the live project. A queued retry
+    /// must keep the sessions on hold across that handoff.
+    fn step(&self, id: &str, change: impl FnOnce(&mut Placement)) -> Option<Placement> {
+        let running = self.running.lock().ok()?;
+        let task = running.get(id);
+        let stopping = task.filter(|task| task.cancel.load(Ordering::SeqCst));
+        if stopping.is_some_and(|task| !task.writing.load(Ordering::SeqCst)) { return None; }
+        self.update(id, |p| {
+            change(p);
+            if !p.state.busy() && let Some(task) = task {
+                task.writing.store(false, Ordering::SeqCst);
+            }
+            if stopping.is_some() { stopped(p); }
+            if task.is_some_and(|task| task.again) { checking(p); }
+        })
     }
 
     /// Changes `id`'s placement, keeps it and tells it. None if it's gone.
@@ -461,6 +503,8 @@ impl Placements {
 
     /// Progress is told, but not kept: it's only for now.
     fn progress(&self, id: &str, done: u64, total: Option<u64>) {
+        let Ok(running) = self.running.lock() else { return };
+        if running.get(id).is_some_and(|task| task.cancel.load(Ordering::SeqCst)) { return; }
         if let Ok(mut kept) = self.kept.lock()
             && let Some(placement) = kept.placements.iter_mut().find(|p| p.id == id)
         {
@@ -490,7 +534,7 @@ impl Placements {
         let placement = match existing {
             Some(placement) => self.update(&placement.id, |p| {
                 if remote.is_some() { p.remote = remote.clone(); }
-                if !p.state.busy() { p.state = State::Checking; p.error = None; p.waiting = None; }
+                checking(p);
             }).unwrap_or(placement),
             None => {
                 let name = Path::new(source).file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
@@ -515,29 +559,23 @@ impl Placements {
 
     /// Tries `id` again from where it is.
     pub fn retry(&self, id: &str) -> Option<Placement> {
-        let placement = self.update(id, |p| if !p.state.busy() { p.state = State::Checking; p.error = None; p.waiting = None; })?;
+        let placement = self.update(id, checking)?;
         self.rerun(id);
         Some(placement)
     }
 
     /// Stops `id` where it is.
     pub fn cancel(&self, id: &str) -> Option<Placement> {
-        let (was_running, writing) = self.running.lock().ok().map_or((false, false), |mut running| {
-            let Some(task) = running.get(id) else { return (false, false) };
+        let mut running = self.running.lock().ok()?;
+        if let Some(task) = running.get_mut(id) {
+            task.again = false;
             task.cancel.store(true, Ordering::SeqCst);
-            if task.writing.load(Ordering::SeqCst) { return (true, true); }
+            // A write to the live project must finish with its sessions held.
+            if task.writing.load(Ordering::SeqCst) { return self.get(id); }
             task.abort.abort();
-            running.remove(id);
-            (true, false)
-        });
-        // (One writing the project is told to stop and left to finish: it stays under way, still
-        // holding its sessions' messages, and listed as running, so a Try Again meanwhile waits
-        // for it instead of starting beside it. It says Cancelled once the write has ended.)
-        if writing { return self.get(id); }
-        let placement = self.update(id, |p| if p.state != State::Ready { p.state = State::Cancelled; p.progress = None; p.pulling = None; })?;
-        // (A running task removes its staging once it has actually ended; one that wasn't running
-        // has nothing that might still write there.)
-        if placement.state == State::Cancelled && !was_running {
+        }
+        let placement = self.update(id, |p| if p.state != State::Ready { stopped(p); })?;
+        if placement.state == State::Cancelled && !running.contains_key(id) {
             self.remove_staging(&placement);
         }
         Some(placement)
@@ -570,8 +608,13 @@ impl Placements {
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let Ok(mut running) = self.running.lock() else { return };
-        if let Some(task) = running.get_mut(id).filter(|task| !task.abort.is_finished()) {
-            if asked && task.cancel.load(Ordering::SeqCst) { task.again = true; }
+        // Stop may have landed after a retry or the automatic scan read
+        // the placement. Only a fresh explicit request reopens it.
+        let Some(p) = self.get(id).filter(|p| p.state != State::Cancelled) else { return };
+        if let Some(task) = running.get_mut(id) {
+            if asked && (task.cancel.load(Ordering::SeqCst) || p.state == State::Checking) {
+                task.again = true;
+            }
             return;
         }
         let (placements, id_owned) = (self.clone(), id.to_owned());
@@ -581,15 +624,7 @@ impl Placements {
         let cleanup = TaskCleanup { placements: placements.clone(), id: id_owned.clone(), cancel: task_cancel.clone() };
         let task = tokio::spawn(async move {
             let _cleanup = cleanup;
-            body(placements.clone(), id_owned.clone(), task_cancel.clone()).await;
-            let again = placements.running.lock().ok().is_some_and(|mut running| {
-                running.get(&id_owned).is_some_and(|task| Arc::ptr_eq(&task.cancel, &task_cancel))
-                    && running.remove(&id_owned).is_some_and(|task| task.again)
-            });
-            if again {
-                placements.update(&id_owned, |p| if !p.state.busy() { p.state = State::Checking; p.error = None; p.waiting = None; });
-                placements.run(&id_owned);
-            }
+            body(placements, id_owned, task_cancel).await;
         });
         running.insert(id.to_owned(), Running { abort: task.abort_handle(), cancel, writing, again: false });
     }
@@ -634,7 +669,7 @@ impl Placements {
     async fn work(&self, id: &str, cancel: Arc<AtomicBool>) {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
-        self.update(id, |p| { p.state = State::Checking; p.progress = None; });
+        if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
         let asked = self.ask_facts(&placement).await;
         self.work_with(id, asked, cancel).await;
     }
@@ -648,12 +683,12 @@ impl Placements {
             // (It answered, and it has no such project: nothing to wait for, until it's tried again.)
             Asked::NoSuchProject => {
                 if placement.placed.is_none() && self.finish_moved(&placement).await {
-                    self.update(id, |p| p.current = None);
+                    self.step(id, |p| p.current = None);
                     return;
                 }
                 self.remove_staging(&placement);
                 let placed = placement.directory.as_deref().is_some_and(|folder| Path::new(folder).is_dir()) && placement.placed.is_some();
-                self.update(id, |p| {
+                self.step(id, |p| {
                     p.pulling = None;
                     if placed {
                         p.state = State::Ready; p.current = None; p.progress = None;
@@ -667,7 +702,7 @@ impl Placements {
         };
         let checked = facts.is_some();
         if let Some(facts) = &facts {
-            self.update(id, |p| {
+            self.step(id, |p| {
                 p.from_checked = true;
                 p.name.clone_from(&facts.name);
                 if facts.remote.is_some() { p.remote.clone_from(&facts.remote); }
@@ -693,7 +728,7 @@ impl Placements {
     /// Its first time here: cloned where it can be, else copied.
     async fn first(&self, placement: &Placement, facts: Option<&Facts>, checked: bool, cancel: Arc<AtomicBool>) {
         let id = &placement.id;
-        if self.finish_moved(placement).await {
+        if cancel.load(Ordering::SeqCst) || self.finish_moved(placement).await {
             return;
         }
         let remote = facts.and_then(|f| f.remote.clone()).or_else(|| placement.remote.clone());
@@ -706,7 +741,7 @@ impl Placements {
             match self.clone_here(placement, remote).await {
                 Ok(()) => return,
                 Err(CloneFailure::Local(why)) => {
-                    self.update(id, |p| {
+                    self.step(id, |p| {
                         p.state = State::Failed; p.progress = None; p.waiting = None; p.how = None;
                         p.error = Some(Failure { code: FailCode::CloneFailed, message: why });
                     });
@@ -714,7 +749,7 @@ impl Placements {
                 }
                 Err(CloneFailure::Remote(why)) if !checked => {
                     let reason = refused_entry(&why).then_some(WaitReason::NoKey);
-                    self.update(id, |p| match reason {
+                    self.step(id, |p| match reason {
                         Some(reason) => { p.state = State::Waiting; p.waiting = Some(Waiting { computer: p.from.clone(), reason }); }
                         None => { p.state = State::Failed; p.progress = None; p.error = Some(Failure { code: FailCode::CloneFailed, message: why.clone() }); }
                     });
@@ -725,7 +760,7 @@ impl Placements {
             }
         }
         if !checked {
-            self.update(id, |p| { p.state = State::Waiting; p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::ComputerAway }); });
+            self.step(id, |p| { p.state = State::Waiting; p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::ComputerAway }); });
             return;
         }
         self.copy_here(placement, cancel).await;
@@ -749,6 +784,16 @@ impl Placements {
                 done => return done,
             }
         }
+    }
+
+    /// Stop either precedes the first live write, or lets the write finish.
+    fn begin_write(&self, id: &str) -> bool {
+        let Ok(running) = self.running.lock() else { return false };
+        if let Some(task) = running.get(id) {
+            if task.cancel.load(Ordering::SeqCst) { return false; }
+            task.writing.store(true, Ordering::SeqCst);
+        }
+        true
     }
 
     /// Moves a staged project into its reserved folder only while that folder is still empty
@@ -923,9 +968,10 @@ impl Placements {
             let _ = std::fs::remove_dir_all(&staging);
             return false;
         }
+        if !self.begin_write(&placement.id) { return true; }
         if let Err(why) = self.register_project(&folder, placement).await {
             let code = match moved.how { How::Clone => FailCode::CloneFailed, How::Copy => FailCode::CopyFailed };
-            self.update(&placement.id, |p| {
+            self.step(&placement.id, |p| {
                 p.state = State::Failed; p.progress = None; p.pulling = None;
                 p.error = Some(Failure { code, message: why });
             });
@@ -933,12 +979,12 @@ impl Placements {
         }
         let placed = moved.placed.clone();
         match moved.how {
-            How::Clone => self.update(&placement.id, |p| {
+            How::Clone => self.step(&placement.id, |p| {
                 p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
                 p.how = Some(How::Clone); p.current = p.from_checked.then_some(true);
                 p.behind_reason = None; p.pulling = None; p.placed = Some(placed);
             }),
-            How::Copy => self.update(&placement.id, |p| {
+            How::Copy => self.step(&placement.id, |p| {
                 p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
                 p.how = Some(How::Copy); p.pulling = None; p.env_only = false;
                 p.current = Some(true); p.behind_reason = None;
@@ -952,8 +998,8 @@ impl Placements {
     fn clone_failed(&self, placement: &Placement, reserved: &Option<PathBuf>, folder: &Path, staging: &Path, failure: CloneFailure) -> CloneFailure {
         let _ = std::fs::remove_dir_all(staging);
         match reserved {
-            Some(_) => { self.update(&placement.id, |p| { p.how = None; p.pulling = None; }); }
-            None => { self.update(&placement.id, |p| { p.how = None; p.pulling = None; if !folder.exists() { p.directory = None; } }); }
+            Some(_) => { self.step(&placement.id, |p| { p.how = None; p.pulling = None; }); }
+            None => { self.step(&placement.id, |p| { p.how = None; p.pulling = None; if !folder.exists() { p.directory = None; } }); }
         }
         failure
     }
@@ -978,7 +1024,7 @@ impl Placements {
         if let Err(why) = Self::prepare_staging(&staging, &folder) {
             return Err(self.clone_failed(placement, &reserved, &folder, &staging, CloneFailure::Local(why)));
         }
-        self.update(&placement.id, |p| {
+        self.step(&placement.id, |p| {
             p.state = State::Cloning; p.how = Some(How::Clone);
             p.directory = Some(folder.to_string_lossy().into_owned()); p.pulling = None;
         });
@@ -992,6 +1038,7 @@ impl Placements {
             placed: Placed { head, files: Default::default() },
             env_copied: false,
         };
+        if !self.begin_write(&placement.id) { return Ok(()); }
         if let Err(why) = Self::write_moved(&staging, &moved) {
             return Err(self.clone_failed(placement, &reserved, &folder, &staging, CloneFailure::Local(why)));
         }
@@ -1000,14 +1047,14 @@ impl Placements {
         }
         // (Keep the marker until Ready is saved; a restart after the move finishes registering.)
         if let Err(why) = self.register_project(&folder, placement).await {
-            self.update(&placement.id, |p| {
+            self.step(&placement.id, |p| {
                 p.state = State::Failed; p.progress = None; p.pulling = None;
                 p.error = Some(Failure { code: FailCode::CloneFailed, message: why });
             });
             return Ok(());
         }
         let placed = moved.placed.clone();
-        self.update(&placement.id, |p| {
+        self.step(&placement.id, |p| {
             p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
             p.how = Some(How::Clone); p.pulling = None;
             p.current = p.from_checked.then_some(true);
@@ -1019,7 +1066,7 @@ impl Placements {
     }
 
     fn wait_away(&self, id: &str) {
-        self.update(id, |p| {
+        self.step(id, |p| {
             p.state = State::Waiting;
             p.progress = None;
             p.waiting = Some(Waiting { computer: p.from.clone(), reason: WaitReason::ComputerAway });
@@ -1031,7 +1078,7 @@ impl Placements {
             self.remove_staging(&placement);
             if placement.state == State::Cancelled { return; }
         }
-        self.update(id, |p| {
+        self.step(id, |p| {
             p.state = State::Failed;
             p.progress = None;
             p.pulling = None;
@@ -1045,7 +1092,7 @@ impl Placements {
         let _ = std::fs::remove_dir_all(staging);
         if self.get(&placement.id).is_some_and(|p| p.state == State::Cancelled) { return; }
         if first {
-            self.update(&placement.id, |p| {
+            self.step(&placement.id, |p| {
                 p.how = None;
                 if made_here && !folder.exists() { p.directory = None; }
             });
@@ -1121,6 +1168,7 @@ impl Placements {
         let id = placement.id.as_str();
         let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
         let first = here.is_none() || placement.placed.is_none();
+        if cancel.load(Ordering::SeqCst) { return; }
         let Some(folder) = self.reserve(id) else {
             return self.copy_failed(id, "Couldn't make the project's folder here.".into());
         };
@@ -1137,7 +1185,7 @@ impl Placements {
         };
         let made_here = !folder.exists();
         let shown = folder.to_string_lossy().into_owned();
-        self.update(id, |p| {
+        self.step(id, |p| {
             p.state = State::Copying;
             p.error = None;
             p.waiting = None;
@@ -1160,10 +1208,10 @@ impl Placements {
                 },
             };
             let kept = built.clone();
-            self.update(id, |p| p.pulling = Some(kept));
+            self.step(id, |p| p.pulling = Some(kept));
             pulled = self.pull(&link, key, id, &staging, &built).await;
             if !matches!(pulled, Err(Pull::Gone)) { break; }
-            self.update(id, |p| p.pulling = None);
+            self.step(id, |p| p.pulling = None);
         }
         let part = match pulled {
             Ok(part) => part,
@@ -1206,16 +1254,16 @@ impl Placements {
             Ok(None) => {
                 let _ = std::fs::remove_dir_all(staging);
                 if cancel.load(Ordering::SeqCst) {
-                    self.update(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
+                    self.step(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
                     return;
                 }
-                self.update(id, |p| { p.state = State::Ready; p.progress = None; p.pulling = None; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
+                self.step(id, |p| { p.state = State::Ready; p.progress = None; p.pulling = None; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
                 return;
             }
             Err(why) => {
                 if cancel.load(Ordering::SeqCst) {
                     let _ = std::fs::remove_dir_all(staging);
-                    self.update(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
+                    self.step(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
                     return;
                 }
                 return self.copy_failed_at(placement, staging, first, made_here, folder, why);
@@ -1228,6 +1276,7 @@ impl Placements {
                 placed: Placed { head: applied.head.clone(), files: applied.files.clone() },
                 env_copied: applied.env_copied,
             };
+            if !self.begin_write(id) { return; }
             if let Err(why) = Self::write_moved(staging, &moved) {
                 return self.copy_failed_at(placement, staging, true, made_here, folder, why);
             }
@@ -1237,14 +1286,14 @@ impl Placements {
             // (The pack bytes are no longer needed; keep only the marker until Ready is saved.)
             let _ = std::fs::remove_file(part);
             if let Err(why) = self.register_project(folder, placement).await {
-                self.update(id, |p| {
+                self.step(id, |p| {
                     p.state = State::Failed; p.progress = None; p.pulling = None;
                     p.error = Some(Failure { code: FailCode::CopyFailed, message: why });
                 });
                 return;
             }
             let placed = moved.placed.clone();
-            self.update(id, |p| {
+            self.step(id, |p| {
                 p.state = State::Ready;
                 p.progress = None;
                 p.pulling = None;
@@ -1259,9 +1308,8 @@ impl Placements {
             return;
         }
         let _ = std::fs::remove_dir_all(staging);
-        let cancelled = cancel.load(Ordering::SeqCst);
-        self.update(id, |p| {
-            p.state = if cancelled { State::Cancelled } else { State::Ready };
+        self.step(id, |p| {
+            p.state = State::Ready;
             p.progress = None;
             p.pulling = None;
             p.env_only = false;
@@ -1277,48 +1325,49 @@ impl Placements {
         let id = &placement.id;
         let Some(facts) = facts else {
             // (Its computer is away: it stays as it is.)
-            self.update(id, |p| { p.state = State::Ready; p.current = None; });
+            self.step(id, |p| { p.state = State::Ready; p.current = None; });
             return;
         };
         let placed = placement.placed.clone().unwrap_or_default();
         let is_git = folder.join(".git").exists();
         let head = if is_git { projects::git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
         if pack::own_changes(folder, &placed).await {
-            self.update(id, |p| { p.state = State::Ready; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
+            self.step(id, |p| { p.state = State::Ready; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
             return;
         }
         if !placement.env_only && placement.pulling.is_none() && head.is_some() && head == facts.head && !facts.dirty && placed.files.is_empty() {
-            self.update(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
+            self.step(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
             return;
         }
         let quick = is_git && head.is_some() && !placement.env_only && placement.pulling.is_none() && placed.files.is_empty() && facts.remote.is_some() && !facts.unpushed && !facts.dirty;
         if quick && let Some(target) = &facts.head {
-            self.update(id, |p| p.state = State::Updating);
+            self.step(id, |p| p.state = State::Updating);
             let fetched = projects::reach_remote(&["fetch", "--quiet", "origin"], Some(folder), folder, &self.home).await;
             if fetched.is_none() {
                 // Stop can interrupt the fetch, but a fast-forward writes the live index and
                 // working tree. Keep the sessions held until Git exits and we record its result.
-                let writing = self.running.lock().ok().and_then(|running| running.get(id)
-                    .filter(|run| Arc::ptr_eq(&run.cancel, &cancel)).map(|run| run.writing.clone()));
-                if let Some(writing) = &writing { writing.store(true, Ordering::SeqCst); }
-                if cancel.load(Ordering::SeqCst) {
-                    self.update(id, |p| p.state = State::Cancelled);
-                    return;
-                }
+                if !self.begin_write(id) { return; }
                 #[cfg(test)]
                 pack::held(&pack::APPLY_HOLD, folder).await;
                 let merged = pack::git_long(folder, &["merge", "--ff-only", "--quiet", "--", target]).await.is_ok();
                 if merged {
-                    self.update(id, |p| {
-                        p.state = if cancel.load(Ordering::SeqCst) { State::Cancelled } else { State::Ready };
+                    self.step(id, |p| {
+                        p.state = State::Ready;
                         p.current = Some(true); p.behind_reason = None;
                         p.placed = Some(Placed { head: Some(target.clone()), files: Default::default() });
                     });
                     return;
                 }
-                if let Some(writing) = writing { writing.store(false, Ordering::SeqCst); }
+                // End the live write under the Stop lock. If Stop arrived
+                // during a failed merge, record it before falling back to copy.
+                {
+                    let Ok(running) = self.running.lock() else { return };
+                    if !cancel.load(Ordering::SeqCst) && let Some(run) = running.get(id) {
+                        run.writing.store(false, Ordering::SeqCst);
+                    }
+                }
                 if cancel.load(Ordering::SeqCst) {
-                    self.update(id, |p| p.state = State::Cancelled);
+                    self.step(id, stopped);
                     return;
                 }
             }
@@ -1746,6 +1795,30 @@ mod tests {
         let here = placements(home.path());
         assert_eq!(here.place(&encode(&[7u8; 32]), "/Users/someone/app", None).unwrap_err(), Refused::Unreadable);
         assert_eq!(std::fs::read(file(home.path())).unwrap(), newer);
+    }
+
+    // A task can finish its current poll even after abort. Stop between the facts
+    // arriving and the worker saving the resulting wait, without yielding in between.
+    #[tokio::test]
+    async fn stop_wins_over_a_late_wait_and_progress() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let p = here.place_member(&encode(&[1; 32]), "/app", None);
+        let _ = settled(&here, &p.id).await;
+        here.update(&p.id, |p| { p.state = State::Copying; p.sessions.push("ses_late".into()); });
+        let (done, finished) = tokio::sync::oneshot::channel();
+        here.start(&p.id, false, move |places, id, _| async move {
+            assert_eq!(places.cancel(&id).unwrap().state, State::Cancelled);
+            places.progress(&id, 10, Some(20));
+            places.wait_away(&id);
+            done.send(()).unwrap();
+        });
+        finished.await.unwrap();
+        let stopped = here.get(&p.id).unwrap();
+        assert_eq!(stopped.state, State::Cancelled);
+        assert!(stopped.progress.is_none() && stopped.waiting.is_none());
+        assert!(held_sessions(home.path()).is_empty());
+        assert_eq!(placements(home.path()).get(&p.id).unwrap().state, State::Cancelled);
     }
 
     #[tokio::test]
