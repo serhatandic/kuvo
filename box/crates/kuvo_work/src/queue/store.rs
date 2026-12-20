@@ -66,17 +66,17 @@ pub(crate) struct QueueLock {
 impl QueueLock {
     #[track_caller]
     pub(super) fn take(root: &Path, wait: std::time::Duration) -> io::Result<Self> {
-        Self::take_by(root, wait, std::panic::Location::caller())
+        Self::take_by(root, wait, std::panic::Location::caller(), super::memory::sequence())
     }
 
-    pub(super) fn take_by(root: &Path, wait: std::time::Duration, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
+    pub(super) fn take_by(root: &Path, wait: std::time::Duration, by: &'static std::panic::Location<'static>, hold: u64) -> io::Result<Self> {
         let file = kuvo_store::locks::LineLock::acquire(&root.join(".lock"), wait).map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock {
                 return io::Error::new(io::ErrorKind::WouldBlock, "Kuvo Code is updating its link. Try again in a moment.");
             }
             error
         })?;
-        let hold = super::memory::hold(root);
+        super::memory::hold(root, hold);
         Ok(Self {
             file: Some(file),
             root: root.to_owned(),

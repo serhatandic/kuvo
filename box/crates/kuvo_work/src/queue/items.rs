@@ -145,7 +145,7 @@ pub(super) fn register(
         ..
     } = &reads;
     let locked_store = store.clone();
-    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move |by| lock_queue_by(&locked_store, Duration::from_secs(3), by));
+    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move |by, preparing| lock_prepared_queue(&locked_store, Duration::from_secs(3), by, preparing));
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
@@ -1557,6 +1557,11 @@ pub(super) fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<QueueLock
 }
 
 fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Location<'static>) -> Result<QueueLock, Error> {
+    lock_prepared_queue(queue, wait, by, super::memory::sequence())
+}
+
+// A member may have already warmed the read copy for an incoming delta.
+fn lock_prepared_queue(queue: &Store, wait: Duration, by: &'static std::panic::Location<'static>, preparing: u64) -> Result<QueueLock, Error> {
     queue.check_ready()?;
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
@@ -1569,7 +1574,7 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     {
         let _ = queue.shared_items();
     }
-    let lock = QueueLock::take_by(&queue.root, wait, by)
+    let lock = QueueLock::take_by(&queue.root, wait, by, preparing)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     // A newer writer may have changed the model while we waited for the lock.
     // Check again before replaying a transition or converting any files.

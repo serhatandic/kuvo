@@ -255,7 +255,7 @@ struct Inner {
     peers: Reader,
     outbox: Outbox,
     /// The queue's writer lock: held while the copy and the queue trade places.
-    lock: Box<dyn Fn(&'static std::panic::Location<'static>) -> Result<super::store::QueueLock, Error> + Send + Sync>,
+    lock: Box<dyn Fn(&'static std::panic::Location<'static>, u64) -> Result<super::store::QueueLock, Error> + Send + Sync>,
     main: tokio::sync::Mutex<MainSide>,
     member: tokio::sync::Mutex<MemberSide>,
     /// What each member said it holds: (term, seq).
@@ -280,7 +280,7 @@ impl Copies {
         setup: SetupHandle,
         peers: Reader,
         relay: Option<RelayHandle>,
-        lock: impl Fn(&'static std::panic::Location<'static>) -> Result<super::store::QueueLock, Error> + Send + Sync + 'static,
+        lock: impl Fn(&'static std::panic::Location<'static>, u64) -> Result<super::store::QueueLock, Error> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Inner {
             store,
@@ -410,7 +410,7 @@ impl Copies {
     fn lock(&self) -> impl std::future::Future<Output = Result<super::store::QueueLock, Error>> + Send + 'static {
         let (copies, by) = (self.clone(), std::panic::Location::caller());
         async move {
-            tokio::task::spawn_blocking(move || (copies.0.lock)(by))
+            tokio::task::spawn_blocking(move || (copies.0.lock)(by, super::memory::sequence()))
                 .await
                 .map_err(io::Error::other)?
         }
@@ -1100,12 +1100,13 @@ impl Copies {
         };
         let held = self
             .blocking(move |store| {
+                let preparing = super::memory::sequence();
                 // Warm only. apply_marked reads the current owner index
                 // under the lock, even if this copy changed while waiting.
                 if matches!(delivery, Delivery::Delta(..)) && !files::transition_pending(store)? {
                     let _ = store.copy_items();
                 }
-                let _guard = (copies.0.lock)(std::panic::Location::caller())?;
+                let _guard = (copies.0.lock)(std::panic::Location::caller(), preparing)?;
                 if copies.role() != role {
                     return Ok(None);
                 }
