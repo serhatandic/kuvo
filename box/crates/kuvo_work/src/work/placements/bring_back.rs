@@ -318,7 +318,7 @@ impl Placements {
         let head = git(&folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         let (files, _) = pack::working(&folder, true).await?;
         let base = placement.placed.as_ref().and_then(|placed| placed.head.clone());
-        let built = pack::build(&self.home, directory, from, &pack::Ask { have: base.clone(), files: Default::default() }).await?;
+        let built = pack::build(&self.home, directory, from, &pack::Ask { have: base.clone(), ..Default::default() }).await?;
         let snapshot = Bringing { id: id.to_owned(), placed: Placed { head, files, ..Placed::default() } };
         self.update(&placement.id, |p| p.bringing = Some(snapshot));
         Ok(json!({"bringBack": {"git": true, "source": placement.source, "pack": built, "base": base, "name": placement.name}}))
@@ -503,7 +503,7 @@ mod tests {
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), files: Default::default() }).await.unwrap();
+        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
         let path = pack::pack_path(&home, &built.id);
         for (n, branch) in [(1, "from-mini-website"), (2, "from-mini-website-2")] {
             let made = onto_branch(&path, &test.path().join(format!("staging{n}")), &mac, Some(&base), "Mini", "website").await.unwrap();
@@ -535,7 +535,7 @@ mod tests {
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), files: Default::default() }).await.unwrap();
+        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
         let path = pack::pack_path(&home, &built.id);
         for (n, branch) in [(1, "from-mini/website"), (2, "from-mini/website-2")] {
             let staging = test.path().join(format!("staging{n}"));

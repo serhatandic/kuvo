@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Shared .env files now refresh with your project. Kuvo keeps local edits and tells you when it skips an update. Only the computer the project comes from offers to share those files.
+- Shared .env files now refresh with your project. Clean projects still clone and update from their Git remote, with only the shared files sent from your other computer. Kuvo keeps local edits and tells you when it skips an update. Only the computer the project comes from offers to share those files.
 
 - If Git can’t write the project folder on this computer, Kuvo reports the folder problem instead of asking for a key.
 

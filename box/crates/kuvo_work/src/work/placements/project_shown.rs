@@ -93,13 +93,24 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
         }
         State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}."), "Stopped", true, Some(("retry", "Try Again"))),
         State::Ready => {
-            let kept = (placement.behind_reason.as_deref() == Some("local_env"))
-                .then(|| format!(".env was changed on {here}, so it wasn't updated from {from}."));
+            let kept = (placement.behind_reason.as_deref() == Some("local_env")).then(|| {
+                let Some(placed) = placement.placed.as_ref().filter(|p| !p.kept_env.is_empty()) else {
+                    return (format!("Local configuration files on {here} were kept."), ".env");
+                };
+                let words = placed.kept_env.iter().map(|path| {
+                    if placed.env_files.contains_key(path) {
+                        format!("{path} was changed on {here}, so it wasn't updated from {from}.")
+                    } else {
+                        format!("{path} on {here} differs from {from}, so it was kept.")
+                    }
+                }).collect::<Vec<_>>().join(" ");
+                (words, placed.kept_env[0].as_str())
+            });
             let Some(changes) = changes.copied().filter(|c| (c.files > 0 || c.commits > 0) && !brought_current) else {
-                return kept.map(|words| line(Tone::Quiet, words, ".env", false, None));
+                return kept.map(|(words, short)| line(Tone::Quiet, words, short, false, None));
             };
             let mut words = if changes.files > 0 { format!("{here} changed {} in {name}", files(changes.files)) } else { format!("{here} has new commits in {name}") };
-            if let Some(kept) = kept { words.push_str(&format!(". {kept}")); }
+            if let Some((kept, _)) = kept { words.push_str(&format!(". {kept}")); }
             line(Tone::Quiet, words, "Changed", false, Some(("bring_back", &format!("Bring Changes to {from}"))))
         }
     })

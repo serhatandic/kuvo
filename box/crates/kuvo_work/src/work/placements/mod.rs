@@ -311,7 +311,9 @@ impl Placements {
         if stopping.is_some_and(|task| !task.writing.load(Ordering::SeqCst)) { return None; }
         self.update(id, |p| {
             change(p);
-            if !p.state.busy() && let Some(task) = task {
+            // A completed Git write may hand off to an interruptible
+            // configuration download without releasing the sessions.
+            if (!p.state.busy() || (p.state == State::Copying && p.env_only)) && let Some(task) = task {
                 task.writing.store(false, Ordering::SeqCst);
             }
             if stopping.is_some() { stopped(p); }
@@ -600,7 +602,7 @@ impl Placements {
     pub fn env_now(&self, id: &str) -> Option<Placement> {
         let mut running = self.running.lock().ok()?;
         let placement = self.update(id, |p| {
-            p.env_only = p.state == State::Ready;
+            if p.state == State::Ready { p.env_only = true; }
             p.env.asked = true;
             checking(p);
         })?;
@@ -708,7 +710,7 @@ impl Placements {
             Asked::Unanswered => None,
             // (It answered, and it has no such project: nothing to wait for, until it's tried again.)
             Asked::NoSuchProject => {
-                if placement.placed.is_none() && self.finish_moved(&placement).await {
+                if placement.placed.is_none() && self.finish_moved(&placement, false).await {
                     self.step(id, |p| p.current = None);
                     return;
                 }
@@ -739,8 +741,13 @@ impl Placements {
         let placement = self.get(id).unwrap_or(placement);
         let here = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir() && placement.placed.is_some());
         match here {
-            Some(folder) => self.sync(&placement, &folder, facts.as_ref(), cancel).await,
-            None => self.first(&placement, facts.as_ref(), checked, cancel).await,
+            Some(folder) => self.sync(&placement, &folder, facts.as_ref(), cancel.clone()).await,
+            None => self.first(&placement, facts.as_ref(), checked, cancel.clone()).await,
+        }
+        // Git supplied the project. Keep the same task and hold through
+        // the remaining download, including when recovering a moved clone.
+        if let Some(next) = self.get(id).filter(|p| p.state == State::Copying && p.env_only) {
+            self.copy_here(&next, cancel).await;
         }
         if let (Some(facts), Some(placement)) = (&facts, self.get(id))
             && placement.state == State::Ready && !facts.env.is_empty() && facts.copy_env.is_none()
@@ -754,17 +761,18 @@ impl Placements {
     /// Its first time here: cloned where it can be, else copied.
     async fn first(&self, placement: &Placement, facts: Option<&Facts>, checked: bool, cancel: Arc<AtomicBool>) {
         let id = &placement.id;
-        if cancel.load(Ordering::SeqCst) || self.finish_moved(placement).await {
+        let env = facts.is_some_and(shared_env);
+        if cancel.load(Ordering::SeqCst) || self.finish_moved(placement, env).await {
             return;
         }
         let remote = facts.and_then(|f| f.remote.clone()).or_else(|| placement.remote.clone());
-        let clean = facts.is_some_and(|f| f.git && !f.dirty && !f.unpushed && !shared_env(f));
+        let clean = facts.is_some_and(|f| f.git && !f.dirty && !f.unpushed);
         if let Some(remote) = remote
             .as_deref()
             .filter(|remote| kuvo_services::git::remote::cloneable(remote))
             .filter(|_| clean || !checked)
         {
-            match self.clone_here(placement, remote).await {
+            match self.clone_here(placement, remote, env).await {
                 Ok(()) => return,
                 Err(CloneFailure::Local(why)) => {
                     self.step(id, |p| {
@@ -956,7 +964,7 @@ impl Placements {
 
     /// Finishes a placement whose staged result was moved into its folder before the box stopped
     /// (a marker in the staging folder says so), when the folder still holds exactly that result.
-    async fn finish_moved(&self, placement: &Placement) -> bool {
+    async fn finish_moved(&self, placement: &Placement, env: bool) -> bool {
         let Some(folder) = placement.directory.as_deref().map(PathBuf::from) else { return false };
         let Some(staging) = Self::staging_for(&folder, &placement.id) else { return false };
         let Some(bytes) = kuvo_store::files::read(&Self::moved_path(&staging)).ok().flatten() else { return false };
@@ -1005,11 +1013,7 @@ impl Placements {
         }
         let placed = moved.placed.clone();
         match moved.how {
-            How::Clone => self.step(&placement.id, |p| {
-                p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
-                p.how = Some(How::Clone); p.current = p.from_checked.then_some(true);
-                p.behind_reason = None; p.pulling = None; p.placed = Some(placed);
-            }),
+            How::Clone => self.git_finished(&placement.id, placed, env, Some(How::Clone)),
             How::Copy => self.step(&placement.id, |p| {
                 p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
                 p.how = Some(How::Copy); p.pulling = None; p.env_only = false;
@@ -1030,7 +1034,7 @@ impl Placements {
         failure
     }
 
-    async fn clone_here(&self, placement: &Placement, remote: &str) -> Result<(), CloneFailure> {
+    async fn clone_here(&self, placement: &Placement, remote: &str, env: bool) -> Result<(), CloneFailure> {
         let reserved = placement.directory.as_deref().map(PathBuf::from).filter(|folder| folder.is_dir());
         let folder = self.reserve(&placement.id)
             .ok_or_else(|| CloneFailure::Local("Couldn't make the project's folder here.".into()))?;
@@ -1081,16 +1085,24 @@ impl Placements {
             });
             return Ok(());
         }
-        let placed = moved.placed.clone();
-        self.step(&placement.id, |p| {
-            p.state = State::Ready; p.progress = None; p.error = None; p.waiting = None;
-            p.how = Some(How::Clone); p.pulling = None;
-            p.current = p.from_checked.then_some(true);
-            p.behind_reason = None;
-            p.placed = Some(placed);
-        });
+        self.git_finished(&placement.id, moved.placed, env, Some(How::Clone));
         discard_tree(&staging);
         Ok(())
+    }
+
+    fn git_finished(&self, id: &str, placed: Placed, env: bool, how: Option<How>) -> Option<Placement> {
+        self.step(id, |p| {
+            p.state = if env { State::Copying } else { State::Ready };
+            p.env_only = env;
+            p.progress = None;
+            p.error = None;
+            p.waiting = None;
+            p.how = how;
+            p.pulling = None;
+            p.current = (p.from_checked && !env).then_some(true);
+            p.behind_reason = None;
+            p.placed = Some(placed);
+        })
     }
 
     fn wait_away(&self, id: &str) {
@@ -1129,7 +1141,7 @@ impl Placements {
     }
 
     async fn ask_pack(&self, link: &Link, key: ComputerKey, placement: &Placement, ask: &pack::Ask) -> Result<pack::Built, Pull> {
-        let asked = json!({"pack": {"directory": placement.source, "have": ask.have, "files": ask.files}});
+        let asked = json!({"pack": {"directory": placement.source, "have": ask.have, "files": ask.files, "envOnly": ask.env_only}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(Pull::from)?;
         serde_json::from_value::<pack::Built>(answer["pack"].clone())
             .ok().filter(|built| pack::valid_id(&built.id))
@@ -1223,7 +1235,11 @@ impl Placements {
             return self.copy_failed_at(placement, &staging, first, made_here, &folder, why);
         }
         let placed = placement.placed.clone().filter(|_| !first);
-        let ask = pack::Ask { have: placed.as_ref().and_then(|p| p.head.clone()), files: placed.as_ref().map(|p| p.files.clone()).unwrap_or_default() };
+        let ask = pack::Ask {
+            have: placed.as_ref().and_then(|p| p.head.clone()),
+            files: placed.as_ref().map(|p| p.files.clone()).unwrap_or_default(),
+            env_only: !first && placement.env_only,
+        };
         let mut pulling = placement.pulling.clone();
         let mut pulled = Err(Pull::Gone);
         // (A pack gone from there, a day old say, is made again: once.)
@@ -1282,7 +1298,7 @@ impl Placements {
                 run.writing.clone()
             })
         };
-        let applied = pack::apply(part, staging, &apply_target, placed, placement.remote.as_deref(), cancel.clone(), writing).await;
+        let applied = pack::apply(part, staging, &apply_target, placed, Some(placement), cancel.clone(), writing).await;
         let applied = match applied {
             Ok(Some(applied)) => applied,
             // (Changed here while the pack came: its own work stays, and it says so.)
@@ -1348,8 +1364,9 @@ impl Placements {
             p.progress = None;
             p.pulling = None;
             p.env_only = false;
-            p.current = Some(!applied.env_kept);
-            p.behind_reason = applied.env_kept.then(|| "local_env".into());
+            let current = applied.placed.kept_env.is_empty();
+            p.current = Some(current);
+            p.behind_reason = (!current).then(|| "local_env".into());
             p.env.copied |= applied.env_copied;
             p.placed = Some(applied.placed);
         });
@@ -1370,13 +1387,17 @@ impl Placements {
             self.step(id, |p| { p.state = State::Ready; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
             return;
         }
-        let git_only = !placement.env_only && placement.pulling.is_none() && placed.files.is_empty()
-            && !facts.dirty && !shared_env(facts);
-        if git_only && head.is_some() && head == facts.head {
-            self.step(id, |p| { p.state = State::Ready; p.current = Some(true); p.behind_reason = None; });
+        let clean = placed.files.is_empty() && !facts.dirty && is_git && head.is_some()
+            && (placement.pulling.is_none() || placement.env_only);
+        if clean && head == facts.head {
+            if placement.env_only && placement.pulling.is_some() && shared_env(facts) {
+                self.copy_here(placement, cancel).await;
+            } else {
+                self.git_finished(id, placed, shared_env(facts), placement.how);
+            }
             return;
         }
-        let quick = git_only && is_git && head.is_some() && facts.remote.is_some() && !facts.unpushed;
+        let quick = clean && facts.remote.is_some() && !facts.unpushed;
         if quick && let Some(target) = &facts.head {
             self.step(id, |p| p.state = State::Updating);
             let fetched = projects::reach_remote(&["fetch", "--quiet", "origin"], Some(folder), folder, &self.home).await;
@@ -1388,11 +1409,8 @@ impl Placements {
                 pack::held(&pack::APPLY_HOLD, folder).await;
                 let merged = pack::git_long(folder, &["merge", "--ff-only", "--quiet", "--", target]).await.is_ok();
                 if merged {
-                    self.step(id, |p| {
-                        p.state = State::Ready;
-                        p.current = Some(true); p.behind_reason = None;
-                        p.placed = Some(Placed { head: Some(target.clone()), ..placed });
-                    });
+                    let updated = Placed { head: Some(target.clone()), ..placed };
+                    self.git_finished(id, updated, shared_env(facts), placement.how);
                     return;
                 }
                 // End the live write under the Stop lock. If Stop arrived
@@ -1409,7 +1427,14 @@ impl Placements {
                 }
             }
         }
-        self.copy_here(placement, cancel).await;
+        // A previous configuration download cannot satisfy a full refresh.
+        if placement.env_only {
+            if let Some(full) = self.step(id, |p| { p.env_only = false; p.pulling = None; }) {
+                self.copy_here(&full, cancel).await;
+            }
+        } else {
+            self.copy_here(placement, cancel).await;
+        }
     }
 
     /// Notes in this computer's projects where `folder` came from.
@@ -2042,7 +2067,7 @@ mod tests {
         let here = placements(home.path());
         let placement = here.get("plc_interrupted").unwrap();
         let remote = source.to_string_lossy().into_owned();
-        here.clone_here(&placement, &remote).await.unwrap();
+        here.clone_here(&placement, &remote, false).await.unwrap();
         let ended = here.get("plc_interrupted").unwrap();
         assert_eq!(ended.state, State::Ready);
         assert!(ended.placed.is_some());
@@ -2087,7 +2112,7 @@ mod tests {
         local_repo(&source);
         // Change permissions after the write probe, so Git itself sees EACCES.
         let (mut reached, release) = pack::hold_apply_at(&staging.join("clone"));
-        let clone = here.clone_here(&p, source.to_str().unwrap());
+        let clone = here.clone_here(&p, source.to_str().unwrap(), false);
         let deny = async {
             reached.recv().await.unwrap();
             std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -2118,7 +2143,7 @@ mod tests {
         let here = placements(home.path());
         let placement = here.get("plc_locked").unwrap();
         let remote = source.to_string_lossy().into_owned();
-        let why = here.clone_here(&placement, &remote).await.unwrap_err();
+        let why = here.clone_here(&placement, &remote, false).await.unwrap_err();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(why, CloneFailure::Local(ref said) if said.contains("isn't writable")), "{why:?}");
         assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 1, "only the reserved folder is there");
@@ -2468,7 +2493,7 @@ mod tests {
         std::fs::write(file(home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
         let here = placements(home.path());
         let placement = here.get("plc_still_staged").unwrap();
-        assert!(!here.finish_moved(&placement).await, "not adopted while the staged clone is still there");
+        assert!(!here.finish_moved(&placement, false).await, "not adopted while the staged clone is still there");
         assert_eq!(here.get("plc_still_staged").unwrap().state, State::Cloning);
         assert!(!staging.exists(), "the stale marker and staging are removed");
 
@@ -2496,7 +2521,7 @@ mod tests {
         std::fs::write(file(outer_home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
         let here = placements(outer_home.path());
         let placement = here.get("plc_no_git").unwrap();
-        assert!(!here.finish_moved(&placement).await, "a clone needs its own .git to be adopted");
+        assert!(!here.finish_moved(&placement, false).await, "a clone needs its own .git to be adopted");
         assert_eq!(here.get("plc_no_git").unwrap().state, State::Cloning);
         assert!(!nested.join(".git").exists());
 
@@ -2524,7 +2549,7 @@ mod tests {
         std::fs::write(file(copy_home.path()), serde_json::to_vec(&kept).unwrap()).unwrap();
         let here = placements(copy_home.path());
         let placement = here.get("plc_copy_staged").unwrap();
-        assert!(!here.finish_moved(&placement).await, "not adopted while the staged copy is still there");
+        assert!(!here.finish_moved(&placement, false).await, "not adopted while the staged copy is still there");
         assert_eq!(here.get("plc_copy_staged").unwrap().state, State::Copying);
     }
 
@@ -2574,7 +2599,7 @@ mod tests {
         let new_head = projects::git(&source, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         std::fs::write(source.join("README.md"), "third\n").unwrap();
         std::fs::write(source.join("extra.txt"), "extra\n").unwrap();
-        let ask = pack::Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let ask = pack::Ask { have: placed.head.clone(), files: placed.files.clone(), ..Default::default() };
         let refresh = pack::build(home, &directory, "x", &ask).await.unwrap();
         let part = staging.join(format!("{}.part", refresh.id));
         std::fs::create_dir_all(&staging).unwrap();
@@ -2808,7 +2833,7 @@ mod tests {
         let remote = home.path().join("not-a-repository").to_string_lossy().into_owned();
         let task = {
             let (here, placement) = (here.clone(), placement.clone());
-            tokio::spawn(async move { here.clone_here(&placement, &remote).await })
+            tokio::spawn(async move { here.clone_here(&placement, &remote, false).await })
         };
         tokio::time::timeout(Duration::from_secs(10), changed.changed()).await.unwrap().unwrap();
         let note = reserved.join("agent.txt");
@@ -2838,7 +2863,7 @@ mod tests {
         let here = placements(home.path());
         let placement = here.get("plc_ds_store").unwrap();
         let remote = source.to_string_lossy().into_owned();
-        here.clone_here(&placement, &remote).await.unwrap();
+        here.clone_here(&placement, &remote, false).await.unwrap();
         assert_eq!(here.get("plc_ds_store").unwrap().state, State::Ready);
         assert_eq!(std::fs::read_to_string(reserved.join("README.md")).unwrap(), "hello\n");
         assert!(!reserved.join(".DS_Store").exists());

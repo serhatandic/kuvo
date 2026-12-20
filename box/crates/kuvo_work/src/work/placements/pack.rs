@@ -54,6 +54,9 @@ pub struct Ask {
     pub have: Option<String>,
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// The project itself was obtained directly from its remote.
+    #[serde(default)]
+    pub env_only: bool,
 }
 
 /// One working file in a pack: its digest ([`DELETED`] when it's gone), and whether its bytes
@@ -226,11 +229,19 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
     let (folder, entry) = source::listed(home, directory).ok_or("There's no such project here.")?;
     let copy_env = entry.get("copyEnv").and_then(serde_json::Value::as_bool) == Some(true);
     let facts = source::facts(home, directory).await.ok_or("There's no such project here.")?;
-    let (working, exec) = working(&folder, facts.git).await?;
-    let mut files: BTreeMap<String, Entry> = working.into_iter().map(|(path, digest)| {
-        let entry = Entry { sent: digest != DELETED && ask.files.get(&path) != Some(&digest), exec: exec.contains(&path), env: false, digest };
-        (path, entry)
-    }).collect();
+    let mut files = BTreeMap::new();
+    if !ask.env_only {
+        let (working, exec) = working(&folder, facts.git).await?;
+        for (path, digest) in working {
+            let sent = digest != DELETED && ask.files.get(&path) != Some(&digest);
+            let entry = Entry { sent, exec: exec.contains(&path), env: false, digest };
+            files.insert(path, entry);
+        }
+        // What the other computer has that's no longer changed here: put back as its commit has it.
+        for path in ask.files.keys() {
+            files.entry(path.clone()).or_insert_with(|| Entry { digest: DELETED.into(), sent: false, exec: false, env: false });
+        }
+    }
     if copy_env {
         for path in facts.env.into_iter().filter(|path| safe_path(path)) {
             let at = folder.join(&path);
@@ -241,10 +252,6 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
             }
         }
     }
-    // What the other computer has that's no longer changed here: put back as its commit has it.
-    for path in ask.files.keys() {
-        files.entry(path.clone()).or_insert_with(|| Entry { digest: DELETED.into(), sent: false, exec: false, env: false });
-    }
     std::fs::create_dir_all(packs(home)).map_err(|error| error.to_string())?;
     forget_old(home);
     let mut random = [0u8; 8];
@@ -252,7 +259,7 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
     let making = packs(home).join(format!("making-{}", hex::encode(random)));
     let bundle = making.with_extension("bundle");
     let mut bundled = false;
-    if facts.git && let Some(head) = &facts.head && ask.have.as_ref() != Some(head) {
+    if !ask.env_only && facts.git && let Some(head) = &facts.head && ask.have.as_ref() != Some(head) {
         let known = match &ask.have {
             Some(have) => git(&folder, &["cat-file", "-e", &format!("{have}^{{commit}}")], &[]).await.is_some().then_some(have.as_str()),
             None => None,
@@ -371,7 +378,6 @@ pub fn verified(pack: &Path, id: &str) -> io::Result<bool> {
 pub struct Applied {
     pub placed: super::model::Placed,
     pub env_copied: bool,
-    pub env_kept: bool,
 }
 
 fn cancelled(cancel: &AtomicBool) -> bool {
@@ -548,7 +554,7 @@ pub(super) async fn held(holds: &Holds, folder: &Path) {
 /// changed here since it was placed (while the pack came, say): it's left as it is.
 /// `cancel` stops it before the project itself is written; from then on `writing` is set and it
 /// goes on to the end.
-pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
+pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, placement: Option<&super::model::Placement>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
     // The placement keeps staging reserved until both blocking jobs finish.
@@ -556,21 +562,29 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     let scratch = tempfile::Builder::new().prefix("unpacked-").tempdir_in(staging)
         .map_err(|error| error.to_string())?;
     let unpacked = scratch.path().to_owned();
-    let result = apply_in(pack, unpacked, folder, staged_target, placed, remote, cancel, writing).await;
+    let result = apply_in(pack, unpacked, folder, staged_target, placed, placement, cancel, writing).await;
     // The scratch directory can contain the whole project, even on failure.
     let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
     result
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: bool, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
+async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: bool, placed: Option<&super::model::Placed>, placement: Option<&super::model::Placement>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let (pack_, unpacked_, unpack_cancel) = (pack.to_owned(), unpacked.clone(), cancel.clone());
-    let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
+    let mut manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
     if cancelled(&cancel) {
         return Err("The placement was cancelled.".into());
     }
-    let previous = placed.map(|placed| &placed.files);
+    // Older computers ignore envOnly. Even if the source changed since
+    // we checked it, this download must never touch Git or working files.
+    let configuration = placed.filter(|_| placement.is_some_and(|p| p.env_only));
+    if let Some(base) = configuration {
+        manifest.files.retain(|path, entry| entry.env && entry.sent && source::env_like(path) && entry.digest != DELETED);
+        manifest.git = false;
+        manifest.head.clone_from(&base.head);
+    }
+    let previous = placed.filter(|_| configuration.is_none()).map(|placed| &placed.files);
     let first = previous.is_none() && !folder.join(".git").exists();
     let bundle = unpacked.join("bundle").to_string_lossy().into_owned();
     // The new commits come in first: that only adds to what git keeps, changes no file, and can
@@ -617,7 +631,7 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             let into = folder.to_string_lossy().into_owned();
             git_long(parent, &["clone", "--quiet", "--no-checkout", &bundle, &into]).await?;
-            match manifest.remote.as_deref().or(remote) {
+            match manifest.remote.as_deref().or_else(|| placement.and_then(|p| p.remote.as_deref())) {
                 Some(remote) => git_long(folder, &["remote", "set-url", "origin", remote]).await?,
                 None => git_long(folder, &["remote", "remove", "origin"]).await?,
             };
@@ -655,7 +669,7 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
     let stage_cancel = staged_target.then(|| cancel.clone());
     let mut env_files = placed.map(|p| p.env_files.clone()).unwrap_or_default();
     let (env_files, env_copied, env_kept) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-        let (mut copied, mut kept) = (false, false);
+        let (mut copied, mut kept) = (false, Vec::new());
         for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
             if stage_cancel.as_deref().is_some_and(cancelled) { return Err(stopped()); }
             let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
@@ -665,7 +679,7 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
                     env_files.insert(path.clone(), digest);
                     copied = true;
                 } else {
-                    kept = true;
+                    kept.push(path.clone());
                 }
             } else {
                 env_files.remove(path);
@@ -680,12 +694,15 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
             // The restore loop already put these paths back at HEAD or
             // removed them. Recording those instructions as local differences
             // would block every subsequent refresh, including configuration.
-            files: manifest.files.into_iter().filter(|(_, entry)| !entry.env && entry.digest != DELETED)
-                .map(|(path, entry)| (path, entry.digest)).collect(),
+            files: match configuration {
+                Some(base) => base.files.clone(),
+                None => manifest.files.into_iter().filter(|(_, entry)| !entry.env && entry.digest != DELETED)
+                    .map(|(path, entry)| (path, entry.digest)).collect(),
+            },
             env_files,
+            kept_env: env_kept,
         },
         env_copied,
-        env_kept,
     }))
 }
 
@@ -752,6 +769,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configuration_from_an_older_computer_cannot_replace_project_files() {
+        let test = tempfile::tempdir().unwrap();
+        let home = test.path();
+        let source = home.join("source");
+        let folder = home.join("copy");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let projects = serde_json::json!({"version":1,"projects":[{"directory":source, "name":"app","copyEnv":true}]});
+        std::fs::write(home.join("box/projects.json"), projects.to_string()).unwrap();
+        std::fs::write(source.join(".env"), "shared").unwrap();
+        std::fs::write(source.join("README"), "changed during clone").unwrap();
+        std::fs::write(folder.join("README"), "original").unwrap();
+        let (files, _) = working(&folder, false).await.unwrap();
+        let base = super::super::model::Placed { files, ..Default::default() };
+        let request = serde_json::from_value(serde_json::json!({
+            "id":"p", "from":"mac", "source":source, "name":"app", "state":"copying", "envOnly":true
+        })).unwrap();
+        // Simulate a source that ignored the extra field and sent all its files.
+        let built = build(home, source.to_str().unwrap(), "x", &Ask::default()).await.unwrap();
+        let applied = apply(&pack_path(home, &built.id), &home.join("staging"), &folder,
+            Some(&base), Some(&request), Arc::default(), None).await.unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("README")).unwrap(), "original");
+        assert_eq!(applied.placed.files, base.files);
+        assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "shared");
+        assert_eq!(applied.placed.env_files[".env"], digest_of(&folder.join(".env")).unwrap());
+    }
+
+    #[tokio::test]
     async fn a_refresh_keeps_the_local_env_and_copies_new_files() {
         let test = tempfile::tempdir().unwrap();
         let home = test.path();
@@ -779,7 +825,7 @@ mod tests {
         std::fs::write(source.join("README"), "new").unwrap();
         let refresh = build_copy().await.unwrap();
         let result = apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&placed), None, Arc::default(), None).await.unwrap().unwrap();
-        assert!(result.env_kept);
+        assert_eq!(result.placed.kept_env, [".env"]);
         assert_eq!(result.placed.env_files, placed.env_files);
         assert!(!result.placed.files.contains_key(".env"));
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
@@ -790,7 +836,8 @@ mod tests {
         let mut legacy = result.placed;
         legacy.env_files.clear();
         let kept = apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&legacy), None, Arc::default(), None).await.unwrap().unwrap();
-        assert!(kept.env_kept && kept.placed.env_files.is_empty());
+        assert_eq!(kept.placed.kept_env, [".env"]);
+        assert!(kept.placed.env_files.is_empty());
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
     }
 
@@ -819,7 +866,7 @@ mod tests {
 
         // The Mac edits; a refresh is packed, and meanwhile a session here edits the same file.
         std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
-        let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let ask = Ask { have: placed.head.clone(), files: placed.files.clone(), ..Default::default() };
         let refresh = build(&home, source, "x", &ask).await.unwrap();
         std::fs::write(there.join("README.md"), "the session's edit\n").unwrap();
         let kept = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await.unwrap();
@@ -858,7 +905,7 @@ mod tests {
         // The Mac commits; its refresh comes, and while its commits are fetched a session edits.
         std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
         git(&["commit", "-qam", "second"]);
-        let refresh = build(&home, source, "x", &Ask { have: placed.head.clone(), files: placed.files.clone() }).await.unwrap();
+        let refresh = build(&home, source, "x", &Ask { have: placed.head.clone(), files: placed.files.clone(), ..Default::default() }).await.unwrap();
         let (mut reached, release) = hold_at(&FETCHED_HOLD, &there);
         let applying = {
             let (pack, staging, there, placed) = (pack_path(&home, &refresh.id), test.path().join("staging"), there.clone(), placed.clone());
@@ -928,7 +975,7 @@ mod tests {
         assert!(own_changes(&there, &placed).await, "an edit to a committed file is this computer's own");
         std::fs::write(mac.join("README.md"), "the mac's edit\n").unwrap();
         git(&["commit", "-qam", "second"]);
-        let ask = Ask { have: placed.head.clone(), files: placed.files.clone() };
+        let ask = Ask { have: placed.head.clone(), files: placed.files.clone(), ..Default::default() };
         let refresh = build(&home, source, "x", &ask).await.unwrap();
         let _ = apply(&pack_path(&home, &refresh.id), &test.path().join("staging"), &there, Some(&placed), None, Arc::new(AtomicBool::new(false)), None).await;
         assert_eq!(std::fs::read_to_string(there.join(".env")).unwrap(), "MODE=sandbox\n");

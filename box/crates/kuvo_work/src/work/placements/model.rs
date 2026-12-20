@@ -95,6 +95,9 @@ pub struct Placed {
     /// in a pack request, a bring-back or the regular file deletion set.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_files: std::collections::BTreeMap<String, String>,
+    /// Paths kept on this computer during the last refresh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_env: Vec<String>,
 }
 
 /// A project from another of your computers being put on this one.
