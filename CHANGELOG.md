@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The browser checks local files before a new tab opens them, including popups from another local page.
+
 - Browser history keeps the first page’s title when it sends you straight to another site.
 
 - Forms that open a new browser tab now show the result there without submitting again when the browser restarts.

@@ -57,7 +57,7 @@ impl Pipe {
     // Device metrics emulation replaces Chrome's available rectangle with the
     // whole screen. CDP has no work-area fields. Keep the desktop insets across
     // changes of viewer size and density, including in cross-process frames.
-    pub(super) async fn work_area(&self, session: &str) -> io::Result<()> {
+    pub(in crate::browser::manager) async fn work_area(&self, session: &str) -> io::Result<()> {
         let d = self.desktop.0;
         let source = format!(
             r#"Object.defineProperties(screen, {{

@@ -56,6 +56,7 @@ function answer({id,method,params,sessionId}){
     case "Target.disposeBrowserContext":after=()=>{for(const openTab of [...tabs.values()])if(openTab.context===params.browserContextId)close(openTab);};break;
     case "Target.createTarget":result={targetId:open(params.url,undefined,params.browserContextId).id};break;
     case "Target.closeTarget":result={success:true};after=()=>close(tab);break;
+    case "Fetch.enable":if(tab?.refuseHold)return refuse("Interception unavailable");break;
     case "Fetch.failRequest":fetchOutcomes.push({requestId:params.requestId,blocked:true,reason:params.errorReason});break;
     case "Fetch.continueRequest":fetchOutcomes.push({requestId:params.requestId,blocked:false});break;
     case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
@@ -128,6 +129,7 @@ const steps={
   closes:({id})=>close(tabs.get(id)),
   // Gone from Chrome, with nothing said yet.
   vanishes:({id})=>{const tab=tabs.get(id);tabs.delete(id);return info(tab);},
+  refuseHold:({id})=>{tabs.get(id).refuseHold=true;},
   paused:({id,requestId,url})=>tell("Fetch.requestPaused",{requestId,request:{url}},{id}),
   fetch:()=>fetchOutcomes,
   log:()=>log,

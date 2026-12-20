@@ -87,6 +87,13 @@ struct PreviewTarget {
     context: String,
     folder: PathBuf,
 }
+// The browser can intercept files while a page is still paused. Renderer
+// setup, on the other hand, can wait for the first navigation to proceed.
+#[derive(Default)]
+struct PageSetup {
+    protected: tokio::sync::OnceCell<String>,
+    renderer: AsyncMutex<()>,
+}
 #[derive(Default)]
 struct Tabs {
     targets: Vec<Target>,
@@ -98,7 +105,7 @@ struct Tabs {
     ready: bool,
     active: Option<String>,
     attached: HashMap<String, String>,
-    attaching: HashMap<String, Arc<AsyncMutex<()>>>,
+    attaching: HashMap<String, Arc<PageSetup>>,
     frame_sessions: HashMap<String, String>,
     passkeys: HashMap<String, String>,
     claims: HashMap<String, Claim>,
@@ -503,7 +510,7 @@ impl Living {
             let _ = live.attach(&target.target_id).await;
         }
         // Pause every new page target before it loads so a preview's popups can be refused
-        // whatever their opener; non-preview targets are resumed at once.
+        // whatever their opener, and ordinary tabs start with file interception.
         live.pipe
             .call(
                 "Target.setAutoAttach",
@@ -645,66 +652,100 @@ impl Living {
             .map(drop)
     }
     async fn attach(&self, target: &str) -> io::Result<Page> {
-        // A viewer can ask for the new tab before Chrome tells us it's paused.
-        // Serialize setup per tab, leaving the event handler free to resume it.
-        let gate = {
+        self.attach_page(target, None).await
+    }
+
+    async fn attach_page(&self, target: &str, paused: Option<&str>) -> io::Result<Page> {
+        // A viewer and the auto-attach event can arrive in either order. Both
+        // must use the same protected session, even if the viewer got here first.
+        let (setup, preview) = {
             let mut tabs = self.tabs.lock().await;
-            if let Some(session) = tabs.attached.get(target) {
+            if let Some(id) = tabs.attached.get(target).cloned() {
+                drop(tabs);
+                if let Some(session) = paused {
+                    self.pipe
+                        .call("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
+                        .await?;
+                }
                 return Ok(Page {
                     target: target.into(),
-                    session: session.clone(),
+                    session: id,
                 });
             }
-            tabs.attaching.entry(target.into()).or_default().clone()
+            let setup = tabs.attaching.entry(target.into()).or_default().clone();
+            (setup, tabs.preview_folder_for(target))
         };
-        let _guard = gate.lock().await;
-        let tabs = self.tabs.lock().await;
-        let preview = tabs.preview_folder_for(target);
-        let session = if let Some(id) = tabs.attached.get(target) {
-            id.clone()
-        } else {
-            drop(tabs);
-            let attached = self
-                .pipe
-                .call(
-                    "Target.attachToTarget",
-                    json!({"targetId":target,"flatten":true}),
-                    None,
-                )
-                .await?;
-            let id = attached["sessionId"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
-                .to_owned();
-            self.pipe.call("Page.enable", json!({}), Some(&id)).await?;
-            if preview.is_some() {
-                self.install_preview_script(&id).await?;
+        let id = setup
+            .protected
+            .get_or_try_init(|| async {
+                let id = match paused {
+                    Some(session) => session.to_owned(),
+                    None => self
+                        .pipe
+                        .call(
+                            "Target.attachToTarget",
+                            json!({"targetId":target,"flatten":true}),
+                            None,
+                        )
+                        .await?["sessionId"]
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
+                        .to_owned(),
+                };
+                self.hold_files(&id, preview.as_deref()).await?;
+                Ok::<_, io::Error>(id)
+            })
+            .await;
+        let id = match id {
+            Ok(id) => id,
+            Err(error) => {
+                if paused.is_some() {
+                    // Never run a new page without its file rules.
+                    let _ = self
+                        .pipe
+                        .call("Target.closeTarget", json!({"targetId":target}), None)
+                        .await;
+                }
+                return Err(error);
             }
-            // Before the page loads anything: its requests carry the client hints too. A page that
-            // can't be dressed still works.
-            if let Err(error) = self.pipe.present_as_chrome(&id).await {
+        };
+        if let Some(session) = paused {
+            // Queue the client hints first. On a new form target Chrome
+            // answers the override only once the renderer has been resumed.
+            let (identity, resumed) = tokio::join!(biased;
+                self.pipe.set_page_identity(id),
+                self.pipe.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)),
+            );
+            resumed?;
+            if let Err(error) = identity {
+                eprintln!("Couldn't name a page as Chrome: {error}");
+            }
+        }
+        let _guard = setup.renderer.lock().await;
+        if !self.tabs.lock().await.attached.contains_key(target) {
+            self.pipe.call("Page.enable", json!({}), Some(id)).await?;
+            if preview.is_some() {
+                self.install_preview_script(id).await?;
+            }
+            // A paused page got the client hints with its resume command.
+            let dressed = if paused.is_some() {
+                self.pipe.work_area(id).await
+            } else {
+                self.pipe.present_as_chrome(id).await
+            };
+            if let Err(error) = dressed {
                 eprintln!("Couldn't name a page as Chrome: {error}");
             }
             self.pipe
                 .call(
                     "Page.setInterceptFileChooserDialog",
                     json!({"enabled":true}),
-                    Some(&id),
+                    Some(id),
                 )
                 .await?;
-            // Every file it loads is looked at first (`Fetch.requestPaused`): Kuvo's own secret
-            // files are never opened, by a link or a redirect either (#5588). A tab a page opened
-            // (`target=_blank`) may have loaded a file, or what it frames, before it was attached:
-            // loaded again, each is looked at like any other.
-            self.hold_files(&id, preview.as_deref()).await?;
-            if let Ok(info) = self.pipe.call("Target.getTargetInfo", json!({"targetId":target}), None).await
-                && info["targetInfo"]["url"].as_str().and_then(|url| url::Url::parse(url).ok()).is_some_and(|url| url.scheme() == "file")
-            {
-                self.pipe.call("Page.reload", json!({}), Some(&id)).await?;
-            }
-            self.install_passkeys(&id).await?;
+            self.install_passkeys(id).await?;
             if preview.is_none() {
-                let _ = self.watch_visit_titles(&id).await;
+                let _ = self.watch_visit_titles(id).await;
             }
             let mut tabs = self.tabs.lock().await;
             tabs.attaching.remove(target);
@@ -712,11 +753,10 @@ impl Living {
                 return Err(io::Error::other("That page is closed."));
             }
             tabs.attached.insert(target.to_owned(), id.clone());
-            id
-        };
+        }
         Ok(Page {
             target: target.into(),
-            session,
+            session: id.clone(),
         })
     }
     async fn use_page(&self, target: &str, session: Option<&str>) -> io::Result<Page> {
@@ -1031,7 +1071,7 @@ impl Living {
                 .insert(p.target.clone(), (index > 0, index + 1 < length));
         }
     }
-    async fn event(&self, event: pipe::Event) {
+    async fn event(self: &Arc<Self>, event: pipe::Event) {
         let (target, frame_page) = if let Some(session) = event.session_id.as_ref() {
             let tabs = self.tabs.lock().await;
             (
@@ -1136,16 +1176,22 @@ impl Living {
                         let _ = self.hold_files(session, preview.as_deref()).await;
                     }
                     if event.params["waitingForDebugger"] == true {
+                        if info_type == "page" {
+                            if let Some(child) = child_target {
+                                // A renderer can wait for its first file request. Leave
+                                // this loop free to handle Fetch.requestPaused.
+                                let live = self.clone();
+                                let session = session.to_owned();
+                                tokio::spawn(async move {
+                                    let _ = live.attach_page(&child, Some(&session)).await;
+                                });
+                            }
+                            return;
+                        }
                         let _ = self
                             .pipe
                             .call("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
                             .await;
-                        // A new page may be paused before it even has a renderer.
-                        // Page.enable on a second session then waits for this resume.
-                        // Never await that setup from the earlier targetCreated event.
-                        if info_type == "page" && let Some(child) = child_target {
-                            let _ = self.attach(&child).await;
-                        }
                     }
                 }
             }

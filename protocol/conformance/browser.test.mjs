@@ -1235,6 +1235,67 @@ test("a link followed in a page offers Back, and the page loads until its last f
   }finally{await tabs.close();}
 });
 
+test("a new popup holds local files before its first request",tabCases,async t=>{
+  const {record,chrome}=await tabsBench(t),{until}=await import("./adapter.mjs");
+  const tabs=await watchTabs(record);
+  try{
+    const opener=(await tabs.told(f=>f.active)).active;
+    const id=await chrome.step("open",{url:"",opener});
+    const session="session-"+id;
+    await chrome.step("attached",{id:opener,session,targetId:id,type:"page"});
+    const setup=await until(async()=>{
+      const commands=(await chrome.step("log")).filter(c=>c.sessionId===session);
+      const run=commands.findIndex(c=>c.method==="Runtime.runIfWaitingForDebugger");
+      return run>=0&&commands.slice(0,run);
+    },"The popup never resumed");
+    assert.ok(setup.some(c=>c.method==="Fetch.enable"&&c.params.patterns.some(p=>p.urlPattern==="file://*")));
+    assert.ok(setup.some(c=>c.method==="Emulation.setUserAgentOverride"&&c.params.userAgentMetadata));
+
+    // If Chrome refuses interception, even a new page with no address must stay paused.
+    const denied=await chrome.step("open",{url:"",opener});
+    await chrome.step("refuseHold",{id:denied});
+    await chrome.step("attached",{id:opener,session:"session-"+denied,targetId:denied,type:"page"});
+    await until(async()=>!(await chrome.step("tabs")).some(p=>p.targetId===denied),"Unprotected popup stayed open");
+    assert.ok(!(await chrome.step("log")).some(c=>c.sessionId==="session-"+denied&&c.method==="Runtime.runIfWaitingForDebugger"));
+  }finally{await tabs.close();}
+});
+
+test("a local page can open an allowed file in a new tab but a protected file never runs",{timeout:60000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),{pathToFileURL}=await import("node:url");
+  const {write}=await import("./adapter.mjs");
+  const box=await computer("FilePopup");
+  const work=path.join(box.home,"work"),shop=path.join(work,"index.html");
+  const allowed=pathToFileURL(path.join(work,"allowed.html"));
+  const secret=pathToFileURL(path.join(box.home,"box","vault","fixture.html"));
+  write(path.join(work,"allowed.html"),"<title>Allowed</title>");
+  write(path.join(box.home,"box","vault","fixture.html"),'<title>Protected</title><script>opener.postMessage("ran","*")</script>');
+  write(shop,`<title>Ready</title><script>
+    const files=["${allowed}","${secret}"];
+    addEventListener("message",e=>{if(e.data==="ran")document.title="Unexpected"});
+    </script><button style="position:fixed;inset:0" onclick="window.open(files.shift(), '_blank', files.length ? 'noopener' : '')">Open</button>`);
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready();
+  const tabs=await watchTabs(record);
+  try{
+    const targetId=(await tabs.told(f=>f.active)).active;
+    await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+    await tabs.ask("Kuvo.go",{targetId,input:pathToFileURL(shop).href});
+    await tabs.told(f=>tabs.page(f,targetId)?.title==="Ready"&&!tabs.page(f,targetId).loading);
+    for(const file of [allowed,secret]){
+      await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+      for(const type of ["mousePressed","mouseReleased"])
+        await tabs.ask("Kuvo.input",{targetId,kind:"mouse",type,x:200,y:150,button:"left",clickCount:1});
+      const opened=await tabs.told(f=>f.pages.some(p=>p.url===file.href&&p.title&&!p.title.endsWith(".html")&&!p.loading));
+      const popup=opened.pages.find(p=>p.url===file.href);
+      if(file===allowed)assert.equal(popup.title,"Allowed");
+      else assert.notEqual(popup.title,"Protected");
+      await tabs.ask("Kuvo.closeTab",{targetId:popup.targetId});
+    }
+    assert.equal(tabs.page(await tabs.ask("Kuvo.pages"),targetId).title,"Ready");
+  }finally{await tabs.close();}
+});
+
 test("a local HTML preview opens in an isolated browser context and blocks loopback and files outside its folder",tabCases,async t=>{
   const {box,record,chrome}=await tabsBench(t);
   const fs=await import("node:fs"),{write,until}=await import("./adapter.mjs"),{pathToFileURL}=await import("node:url");
