@@ -40,8 +40,20 @@ fn write(home: &Path, path: &str, value: Value) {
     fs::write(file, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
+#[track_caller]
 fn read(home: &Path, path: &str) -> Value {
-    serde_json::from_slice(&fs::read(home.join(path)).unwrap()).unwrap()
+    let bytes = fs::read(home.join(path)).unwrap_or_else(|error| panic!("reading {path}: {error}"));
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Check the condition again each time the file changes. The peers' view
+/// doesn't report every write, such as a work receipt or a replayed journal.
+async fn until_file(file: std::path::PathBuf, mut ready: impl AsyncFnMut() -> bool) {
+    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    files.set_files(vec![file]);
+    while !ready().await {
+        files.changed().await;
+    }
 }
 
 fn public(key: u8) -> [u8; 32] {
@@ -3263,17 +3275,6 @@ mod work {
         }
     }
 
-    /// Waits until `ready` holds, looking again each time `file` changes: what the work task
-    /// keeps (receipts, rows from another computer) isn't in the peers' view, which is told
-    /// again only when it changes (#5276).
-    async fn until_file(file: std::path::PathBuf, mut ready: impl AsyncFnMut() -> bool) {
-        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-        files.set_files(vec![file]);
-        while !ready().await {
-            files.changed().await;
-        }
-    }
-
     fn rows_file(home: &Path, from: u8) -> std::path::PathBuf {
         home.join("run/work/elsewhere").join(format!("{}.json", encode(&key(from))))
     }
@@ -5232,6 +5233,14 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
     }).await.expect("linked work on a member reached its main computer");
 }
 
+/// Call after the member shows the expected edit. Reads can already show it from
+/// the journal, which is removed only after the item files and position are saved.
+async fn committed_copy_mark(member: &Path) -> Value {
+    let transition = member.join("run/work-queue/copy-transition.json");
+    until_file(transition.clone(), async || !transition.try_exists().unwrap()).await;
+    read(member, "run/work-queue/copy/state.json")
+}
+
 // A real main and member, with a loopback relay. Hold the queue writer lock
 // across a restart to model a durable copy commit whose recovery is still busy.
 #[tokio::test]
@@ -5277,7 +5286,7 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             if code == 200 && shown["item"]["title"] == "Settled other queue" { break; }
             tokio::task::yield_now().await;
         }
-        let before = read(&member, "run/work-queue/copy/state.json")["seq"].as_u64().unwrap();
+        let before = committed_copy_mark(&member).await["seq"].as_u64().unwrap();
         let owner_file = format!("run/work-queue/queues/usr_you~{}.json", hex_of(id.as_bytes()));
         let row = read(&main, &owner_file)["items"][0].clone();
         let other_copy = member.join(format!("run/work-queue/copy/queues/ses_other~{}.json", hex_of(other_id.as_bytes())));
@@ -5357,6 +5366,7 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             tokio::task::yield_now().await;
         }
         assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 2);
+        assert_eq!(committed_copy_mark(&member).await["seq"], before + 2);
         assert_eq!(kuvo_store::files::file_stamp(&other_copy).unwrap(), Some(unchanged));
 
         // An interrupted copy on the member is replayed on startup before
@@ -5372,15 +5382,7 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             if code == 200 && shown["item"]["status"] == "in-progress" { break; }
             tokio::task::yield_now().await;
         }
-        // A read can already present the journal's complete logical copy; that
-        // is not evidence that the background writer has replayed it to disk.
-        let transition = member.join("run/work-queue/copy-transition.json");
-        let mut recovery = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-        recovery.set_files(vec![transition.clone()]);
-        while transition.exists() {
-            recovery.changed().await;
-        }
-        assert!(!transition.exists());
+        assert_eq!(committed_copy_mark(&member).await, mark);
         let (code, shown) = request(&b, "PATCH", &item,
             Some(json!({"status":"in-review"})), true).await;
         assert_eq!(code, 200, "{shown}");
@@ -5434,7 +5436,7 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
             shown_on(b.clone(), title).await;
         }
         let counted = read(&main, "run/work-queue/main.json");
-        let held = read(&member, "run/work-queue/copy/state.json");
+        let held = committed_copy_mark(&member).await;
         assert_eq!((&held["term"], &held["seq"]), (&counted["term"], &counted["seq"]));
         let before = counted["seq"].as_u64().unwrap();
         assert!(before >= 3, "{counted}");
@@ -5506,10 +5508,10 @@ async fn a_main_counting_on_from_an_earlier_release_sends_its_members_the_whole_
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"On the main"})), true).await;
         assert_eq!(code, 200, "{edited}");
         shown_on(b.clone(), "On the main").await;
+        let before = read(&main, "run/work-queue/main.json")["seq"].as_u64().unwrap();
+        assert_eq!(committed_copy_mark(&member).await["seq"], before);
         a_process.kill().await.unwrap();
         b_process.kill().await.unwrap();
-        let before = read(&main, "run/work-queue/main.json")["seq"].as_u64().unwrap();
-        assert_eq!(read(&member, "run/work-queue/copy/state.json")["seq"].as_u64(), Some(before));
         // The member holds the main's position with a row the main doesn't have, and the main's
         // count is as the earlier release kept it.
         let copied = format!("run/work-queue/copy/queues/usr_you~{}.json", hex_of(id.as_bytes()));
@@ -5576,23 +5578,11 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
                 }
             }
         };
-        // (A copy is shown from its journal a moment before its position is written.)
-        let member_at = |seq: u64| {
-            let queue = member.join("run/work-queue");
-            async move {
-                loop {
-                    let mark = fs::read(queue.join("copy/state.json")).ok()
-                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-                    if mark.is_some_and(|mark| mark["seq"] == seq) && !queue.join("copy-transition.json").exists() { break; }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-        };
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"On the main"})), true).await;
         assert_eq!(code, 200, "{edited}");
         shown_on(b.clone(), "On the main").await;
         let before = read(&main, "run/work-queue/main.json")["seq"].as_u64().unwrap();
-        member_at(before).await;
+        assert_eq!(committed_copy_mark(&member).await["seq"], before);
         a_process.kill().await.unwrap();
         b_process.kill().await.unwrap();
         assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before);
@@ -5637,7 +5627,7 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
         shown_on(b.clone(), expected).await;
         // Past the member's position, once.
         assert_eq!(read(&main, "run/work-queue/main.json")["seq"], left_at + 1);
-        member_at(left_at + 1).await;
+        assert_eq!(committed_copy_mark(&member).await["seq"], left_at + 1);
         // The main's saved count names it now, so its next start has nothing to send again.
         assert_eq!(read(&main, "run/work-queue/main-counted.json")["known"], json!([encode(&public(2))]));
         // And the changes after go on as ever.
@@ -5940,6 +5930,7 @@ async fn generated_pair_from(scratch: &Path, ids: Vec<String>) -> Pair {
         if code == 200 && shown["item"]["title"] == "Ready" && whole == 200 { break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    committed_copy_mark(&member).await;
     (ids, relay, [a, b], logs)
 }
 
