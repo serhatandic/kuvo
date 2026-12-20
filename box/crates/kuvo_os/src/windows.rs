@@ -68,7 +68,7 @@ pub(crate) fn user_sid_of(pid: u32) -> io::Result<String> {
 }
 
 /// The caller supplies a live process handle with query access.
-unsafe fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<String> {
+pub(crate) unsafe fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<String> {
     let mut token = null_mut();
     // SAFETY: token is a writable handle output, and the caller's process handle is valid.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {

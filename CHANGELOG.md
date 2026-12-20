@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Windows, stopping a command with many child processes takes less time.
 - A side chat stays in its original tab if you switch conversations while it starts.
 - If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
 - Vault closes a visible integration token when a refresh finds that the token was replaced, even if it’s still saved under the same name.
