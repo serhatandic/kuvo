@@ -25,6 +25,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Unsaved edits to each bot memory file come back after a restart. If the file changed in the meantime, saving still checks the version you started from.
 
 - After a restart, Kuvo keeps bot profile edits that are waiting for another computer. Pressing Return or Escape keeps the waiting text until the computer answers.
+- A computer that rejoins your setup can share its Library again after its saved copy was removed.
+
+- Older computers get updated usage price estimates when the computer sharing them restarts.
+
+- Work Queue edits made in quick succession keep changes from another writer, even when the computer gives both saves the same timestamp.
+
+- When another computer takes over the Work Queue, it checks for newer edits even if the saved copies report the same number of changes.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.
 

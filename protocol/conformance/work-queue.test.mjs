@@ -46,14 +46,38 @@ const byId = rows => [...rows].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1
 // (Converting it is left to the queue's writer, which reads don't wait for.)
 const keptAsWritten = (queues, owner, original) =>
   assert.deepEqual(byId(savedRows(queues, owner)), byId(JSON.parse(original).items));
-// Changes a saved item in its own file, as another writer would.
-const editItem = (queues, owner, id, change) => {
-  const file = itemFile(queues, owner, id);
-  const saved = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(saved.items.length, 1, "one item in its own file");
-  change(saved.items[0]);
-  write(file, JSON.stringify(saved));
-};
+// Publish like a queue writer. An in-place rewrite leaves the directory
+// stamp unchanged and a warm resident can keep the previous row.
+function replaceQueueFile(queue, file, data) {
+  if (process.platform === "win32") {
+    // Node's rename uses the legacy Windows replace operation, which can
+    // refuse an open destination. Another Rust writer uses the store's
+    // actual POSIX rename seam; exercise that same writer here.
+    const home = path.dirname(path.dirname(queue));
+    const writer = spawnSync(boxBinary().file, ["fixture-write", path.relative(home, file)], {
+      cwd: home, env: { ...isolatedEnv(path.dirname(home)), KUVO_HOME: home },
+      input: data, encoding: "utf8",
+    });
+    assert.equal(writer.status, 0, writer.error?.message ?? writer.stderr);
+  } else {
+    write(file + ".stage", data);
+    renameSync(file + ".stage", file);
+  }
+}
+
+async function editItem(queues, owner, id, change) {
+  const queue = path.dirname(queues);
+  const release = await placeMarker(path.join(queue, ".lock"), process.pid);
+  try {
+    const file = itemFile(queues, owner, id);
+    const saved = readJSON(file);
+    assert.equal(saved.items.length, 1, "one item in its own file");
+    change(saved.items[0]);
+    replaceQueueFile(queue, file, JSON.stringify(saved));
+  } finally {
+    release();
+  }
+}
 // Every queue file in a folder, with its bytes.
 const folderBytes = folder => Object.fromEntries(readdirSync(folder).filter(name => name.endsWith(".json") && !name.startsWith("."))
   .sort().map(name => [name, readFileSync(path.join(folder, name), "utf8")]));
@@ -462,20 +486,7 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
       const lock = path.join(queue, ".lock");
       const release = await placeMarker(lock, process.pid);
       try {
-        if (process.platform === "win32") {
-          // Node's rename uses the legacy Windows replace operation, which can
-          // refuse an open destination. Another Rust writer uses the store's
-          // actual POSIX rename seam; exercise that same writer here.
-          const home = path.dirname(path.dirname(queue));
-          const writer = spawnSync(boxBinary().file, ["fixture-write", path.relative(home, file)], {
-            cwd: home, env: { ...isolatedEnv(path.dirname(home)), KUVO_HOME: home },
-            input: record("Changed title"), encoding: "utf8",
-          });
-          assert.equal(writer.status, 0, writer.error?.message ?? writer.stderr);
-        } else {
-          write(file + ".stage", record("Changed title"));
-          renameSync(file + ".stage", file);
-        }
+        replaceQueueFile(queue, file, record("Changed title"));
       } finally {
         release();
       }
@@ -541,7 +552,7 @@ test("a label removal cut short before its items is finished by the next start",
     assert.equal(removed.status, 200, removed.text);
     await box.stop();
     // What a kill after the commit, before the last two item files, leaves.
-    for (const id of ids.slice(1)) editItem(queues, "usr_you", id, item => { item.labels = [bug, kept]; });
+    for (const id of ids.slice(1)) await editItem(queues, "usr_you", id, item => { item.labels = [bug, kept]; });
     ask = await start();
     await until(() => savedRows(queues, "usr_you").every(item => !item.labels.includes(bug)),
       () => `The cut-short label removal was not finished at the next start: ${JSON.stringify(savedRows(queues, "usr_you").map(item => item.labels))}`, 20000);
@@ -1847,6 +1858,40 @@ test("a new item made on a member while the main is away waits for it and lands 
   }, "Lab never listed the item as Studio numbered it.", 45000, 250);
   assert.deepEqual([shown.number, shown.computer], [landed.number, undefined]);
   assert.equal(queueRows(ownQueues(lab)).some(row => row.id === id), false);
+});
+
+test("a new main keeps a confirmed edit from another copy at the same count", { timeout: 120000 }, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const lab = await computer("Lab"), spare = await computer("Spare");
+  // Studio is gone. Both surviving computers have a real copy at 7 in
+  // Studio's term, one from before an older release restarted its count.
+  const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);
+  seedPeerSetup(spare.home, relay.url, 3, 3);
+  const { setup } = readJSON(path.join(lab.home, "run/link.json"));
+  leases.seed(setup, Object.fromEntries([main, member, other].map(row => [row.key, row.sign])), 500);
+  leases.disconnect(other.key); // Only Lab can claim the lease. Both can exchange mail.
+  const id = "wqi_abcdefghijklmnopqrst";
+  const stamp = at => ({ at, by: { user: true } });
+  for (const [peer, title, at] of [[lab, "Original", 8], [spare, "Confirmed", 9]]) {
+    const row = { id, owner: "usr_you", number: 1, title, status: "todo", order: 1, created: stamp(8), updated: stamp(at) };
+    write(path.join(queueRoot(peer), "model.json"), JSON.stringify({ formatVersion: 1, model: 2 }));
+    write(path.join(copyQueues(peer), "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [row] }));
+    write(path.join(queueRoot(peer), "copy/state.json"), JSON.stringify({
+      formatVersion: 1, setup: setup.id, main: main.key, term: 1, seq: 7,
+    }));
+  }
+  const [local, remote] = await Promise.all([lab, spare].map(async peer => connectQueue(peer, await peer.start().ready())));
+  for (const [ask, key] of [[local, other.key], [remote, member.key]]) {
+    await until(async () => (await ask("GET", "kuvo/computers")).json.computers
+      .some(row => row.key === key && row.features?.includes("work-queue.main")), "The two copies did not connect.", 30000);
+  }
+  leases.advance(125000);
+  await until(() => readIf(path.join(queueRoot(lab), "main.json"))?.ready
+    && !existsSync(path.join(queueRoot(lab), "copy-transition.json")), "Lab did not take over.", 75000, 50);
+  assert.equal(queueRows(ownQueues(lab)).find(row => row.id === id)?.title, "Confirmed");
+  const changed = await local("PATCH", "kuvo/work-queue/items/" + id, { priority: "high" }, { "x-kuvo-from": "app" });
+  assert.equal(changed.status, 200, changed.text);
+  assert.deepEqual([changed.json.item.title, changed.json.item.priority], ["Confirmed", "high"]);
 });
 
 test("the main changing hands loses no confirmed Work Queue change, and the old main writes on the new one", {
@@ -5026,7 +5071,7 @@ test("work starts again after reopening and its history never folds across notes
   await update({ working: true });
   assert.deepEqual((await detail()).events.map(event => event.kind), ["moved", "started", "stopped", "started"]);
   await update({ working: false });
-  editItem(path.dirname(file), owner, id, item => { item.events.at(-1).at += 3600000; });
+  await editItem(path.dirname(file), owner, id, item => { item.events.at(-1).at += 3600000; });
   await update({ working: true });
   assert.deepEqual((await detail()).events.slice(-3).map(event => event.kind), ["started", "stopped", "started"]);
   await update({ status: "done" });
@@ -6497,7 +6542,7 @@ test("a saved mention index survives unrelated edits, and a soft-deleted manual 
   assert.deepEqual(index.targets,[target]);
   await patch(unrelated,{priority:"high"});
   assert.deepEqual(rows().find(row=>row.id===source).mentionIndex,index);
-  editItem(path.dirname(file),"usr_you",source,row=>{delete row.mentionIndex;});
+  await editItem(path.dirname(file),"usr_you",source,row=>{delete row.mentionIndex;});
   assert.deepEqual((await detail(source)).bodyMentions.map(range=>range.item),[target]);
   // (An item saved without its index is left as it is by another item's write, #5605: the index is
   // made as it's read, and saved with the item's own next change.)
@@ -6513,7 +6558,7 @@ test("a saved mention index survives unrelated edits, and a soft-deleted manual 
   const restored=await ask("POST",route+source+"/restore",{},app);assert.equal(restored.status,200,restored.text);
   assert.ok((await detail(target)).itemRelations.some(link=>link.id===source&&link.kind==="blocked-by"));
   const removed=await ask("DELETE",route+target,undefined,app);assert.equal(removed.status,200,removed.text);
-  editItem(path.dirname(file),"usr_you",target,row=>{row.removed.at=Date.now()-31*86400000;});
+  await editItem(path.dirname(file),"usr_you",target,row=>{row.removed.at=Date.now()-31*86400000;});
   await patch(unrelated,{priority:"normal"});
   assert.equal(rows().find(row=>row.id===source).relations,undefined);
   assert.equal(rows().some(row=>row.id===target),false);
@@ -6645,11 +6690,13 @@ test("saved oversized passage hunks refine after an upgrade, including insertion
     const first=words.with(0,"first"), ends=first.with(600,"last");
     const changed=variant==="ends"?ends.join(" "):first.join(" ")+" Zulu Beta";
     const edit=await ask("PATCH",route+id,{body:changed},app);assert.equal(edit.status,200,edit.text);
+    // The current revision may already be cached when the saved layout changes.
+    assert.equal((await ask("GET",route+id)).json.item.body,changed);
     // Model a saved queue from an earlier resident whose diff did not split a large replacement.
     const layout=variant==="ends"?[{start:0,end:1201,text:changed.split(/( )/)}]:[
       {start:0,end:1201,text:(first.join(" ")+" Zulu").split(/( )/)},
       {start:1201,end:1201,text:[" ","Beta"],pieces:[{text:" Beta",operation:"beta"}]}];
-    editItem(path.dirname(file),"usr_you",id,row=>{row.offlineEdits.versions.at(-1).passages={base:original.revision,fields:{body:layout}};});
+    await editItem(path.dirname(file),"usr_you",id,row=>{row.offlineEdits.versions.at(-1).passages={base:original.revision,fields:{body:layout}};});
     const draft=variant==="ends"?words.with(300,"middle").join(" "):base+" Alpha";
     const result=await submit(id,{operation:"legacy-merge-"+variant,baseRevision:original.revision,fields:{body:draft}});
     assert.equal(result.status,"committed");assert.deepEqual(result.choices,[]);

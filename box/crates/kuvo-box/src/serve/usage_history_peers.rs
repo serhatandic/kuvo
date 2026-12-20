@@ -59,7 +59,7 @@ fn probe(sent: &Sent, snapshot: &Snapshot, now: i64, missing: bool, refresh: boo
     let mut mail = if sent
         .fallback_revision
         .as_ref()
-        .is_some_and(|old| old != &snapshot.fallback_revision)
+        .is_none_or(|old| old != &snapshot.fallback_revision)
     {
         snapshot.full(now, false, false)
     } else if sent.digest.as_ref().is_some_and(|old| old != &snapshot.digest) {
@@ -295,9 +295,8 @@ pub async fn follow(
             if let Some(snapshot) = &cached {
                 for (id, host) in &hosts {
                     let sent = told.entry(id.clone()).or_default();
-                    // Offer the digest first. A receiver with that copy
-                    // needs only the freshness stamp. A missing digest
-                    // triggers the existing whole-history request.
+                    // A fresh sender has no baseline for the flags omitted
+                    // by older digests. Reconnects keep the last sent revision.
                     let mail = if sent.at == 0 {
                         Some(probe(sent, snapshot, now, !service.has_history(id), force))
                     } else if sent.fallback_revision.as_ref() != Some(&snapshot.fallback_revision)
@@ -497,6 +496,32 @@ mod tests {
     use tokio::sync::broadcast::{channel, error::TryRecvError};
 
     #[test]
+    fn the_first_offer_after_restart_updates_an_older_receivers_fallback_prices() {
+        let now = 1_794_916_800_000i64;
+        let slot = now / 900_000;
+        let account: Told = serde_json::from_value(json!({
+            "provider":"fixture", "service":"fixture",
+            "slots":{"models":["a"],"used":[[slot,0,100,0.5]],"fallback":[[slot,0]]}
+        })).unwrap();
+        let accounts = bounded(vec![account], now);
+        let snapshot = Snapshot {
+            digest: digest(&accounts),
+            fallback_revision: fallback_revision(&accounts),
+            accounts,
+        };
+        let mut old = snapshot.full(now, false, false);
+        old["accounts"][0]["slots"].as_object_mut().unwrap().remove("fallback");
+        let mut receiver = Book::default();
+        receiver.roster(&BTreeMap::from([("worker".into(), "Worker".into())]));
+        assert_eq!(receiver.take("worker", &old, now), Some(false));
+        // A receiver before fallbackRevision understands flags only in a copy.
+        let mut offer = probe(&Sent::default(), &snapshot, now, false, false);
+        offer.as_object_mut().unwrap().remove("fallbackRevision");
+        assert_eq!(receiver.take("worker", &offer, now), Some(false));
+        assert_eq!(receiver.take("worker", &snapshot.probe(now), now), Some(false));
+    }
+
+    #[test]
     fn a_reconnect_with_a_full_inbox_settles_without_replaying_the_same_six_parts() {
         // A busy minute had 604 pulls for four computers, about six
         // parts per pull. Use 35 days of real slot encoding and a relay
@@ -531,8 +556,14 @@ mod tests {
         let full = snapshot.full(now, true, false);
         let (parts, bytes) = measure(full.clone());
         assert_eq!(parts, 6);
+        // Reconnect after a successful send. The receiver may have missed it.
+        let sent = Sent {
+            digest: Some(snapshot.digest.clone()),
+            fallback_revision: Some(snapshot.fallback_revision.clone()),
+            ..Default::default()
+        };
         assert_eq!(
-            receiver.take("worker", &probe(&Sent::default(), &snapshot, now, true, false), now),
+            receiver.take("worker", &probe(&sent, &snapshot, now, true, false), now),
             Some(true)
         );
         assert_eq!(receiver.take("worker", &full, now), Some(false));
@@ -561,7 +592,7 @@ mod tests {
         assert!(repair.due(now + 60_000));
         assert!(!repair.due(now + 120_000));
         assert_eq!(probes, 4);
-        let check = probe(&Sent::default(), &snapshot, now, false, false);
+        let check = probe(&sent, &snapshot, now, false, false);
         assert_ne!(check["ask"], true);
         assert_eq!(receiver.take("worker", &check, now), Some(false));
         let (frames, size) = measure(check);

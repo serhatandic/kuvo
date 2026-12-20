@@ -794,11 +794,7 @@ async fn sync_peer_snapshots(
                                     continue;
                                 }
                                 if library {
-                                    // Match Stream::prepare, without the two clocks.
-                                    doc.shift_remove("at");
-                                    doc.shift_remove("seen");
-                                    let digest = Sha256::digest(serde_json::to_vec(&doc).expect("Library copy"));
-                                    copies.kept.insert(*key, encode(&digest));
+                                    copies.remember(*key, path, doc);
                                     news.receiving.lock().unwrap().remove(key);
                                     news.library_came();
                                 } else {
@@ -934,7 +930,7 @@ impl Stream {
 struct Copies {
     sent: HashMap<([u8; 32], &'static str), SentCopy>,
     /// Only copies that were fully assembled and saved during this run.
-    kept: HashMap<[u8; 32], String>,
+    kept: HashMap<[u8; 32], (PathBuf, String)>,
     // A peer can announce agents before its Library receiver is installed. Modern
     // recipients explicitly say they are ready, so an initial copy cannot be lost.
     requested: HashSet<[u8; 32]>,
@@ -950,13 +946,25 @@ struct Copies {
 }
 
 impl Copies {
+    fn remember(&mut self, key: [u8; 32], path: PathBuf, mut doc: Map<String, Value>) {
+        // Match Stream::prepare, without the two clocks.
+        doc.shift_remove("at");
+        doc.shift_remove("seen");
+        let digest = Sha256::digest(serde_json::to_vec(&doc).expect("Library copy"));
+        self.kept.insert(key, (path, encode(&digest)));
+    }
+
     fn ready_mail(&self, key: &[u8; 32], request: bool) -> Envelope {
         let mut payload = if request {
             Map::from_iter([("ask".into(), json!("library-copy"))])
         } else {
             Map::from_iter([("libraryReady".into(), json!(true))])
         };
-        if let Some(digest) = self.kept.get(key) {
+        // A remove and rejoin may occur between snapshots of the roster.
+        // Never acknowledge the old copy after its file was removed.
+        if let Some((path, digest)) = self.kept.get(key)
+            && path.is_file()
+        {
             payload.insert("libraryDigest".into(), json!(digest));
         }
         Envelope(payload)
@@ -1193,6 +1201,22 @@ fn keep_copy(path: &std::path::Path, doc: &mut Map<String, Value>, now: i64) -> 
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_rejoined_peer_is_asked_for_its_removed_library() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("library.json");
+        let mut copies = Copies::new();
+        let key = [1; 32];
+        let mut doc = Map::from_iter([("at".into(), json!(10)), ("items".into(), json!([]))]);
+        assert!(keep_copy(&path, &mut doc, 20));
+        copies.remember(key, path.clone(), doc);
+        assert!(copies.ready_mail(&key, true).0.contains_key("libraryDigest"));
+        std::fs::remove_file(path).unwrap();
+        for request in [true, false] {
+            assert!(!copies.ready_mail(&key, request).0.contains_key("libraryDigest"));
+        }
+    }
 
     #[test]
     fn older_copy_cannot_replace_newer_copy() {

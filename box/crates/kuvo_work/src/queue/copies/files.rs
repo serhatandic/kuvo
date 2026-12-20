@@ -615,11 +615,32 @@ fn apply_transition(store: &Store, transition: Transition) -> Result<(), Error> 
     Ok(())
 }
 
-/// A computer taking over as main: the furthest copy it caught up from another computer (or, with
-/// none further, its own copy), merged into its own queue, each item as it changed last. Its copy
-/// is then gone. (A copy given takes the place of its own older one: an item the main dropped since
-/// isn't brought back from it.)
-pub fn take_over(store: &Store, main: &MainMark, given: Option<Vec<Row>>) -> Result<(), Error> {
+/// A complete copy received during takeover. A higher position supersedes
+/// a lower one (including removals). At the same position use the same
+/// per-item rule as changes sent back to a new main.
+pub(super) struct Replica {
+    at: (u64, u64),
+    rows: Vec<Row>,
+}
+
+impl Replica {
+    pub(super) fn new(at: (u64, u64), rows: Vec<Row>) -> Result<Self, Error> {
+        validate_rows(&rows)?;
+        Ok(Self { at, rows })
+    }
+
+    pub(super) fn combine(self, other: Self) -> Self {
+        match other.at.cmp(&self.at) {
+            std::cmp::Ordering::Greater => other,
+            std::cmp::Ordering::Less => self,
+            std::cmp::Ordering::Equal => Self { at: self.at, rows: merged_rows(self.rows, other.rows) },
+        }
+    }
+}
+
+/// Merge the furthest copies into this computer's queue before retiring
+/// its read copy. A strictly older copy must not bring back dropped items.
+pub(super) fn take_over(store: &Store, main: &MainMark, given: Option<Replica>) -> Result<(), Error> {
     recover_transition(store)?;
     let kept = checked_mark(store)?;
     checked_main(store)?;
@@ -648,10 +669,13 @@ pub fn take_over(store: &Store, main: &MainMark, given: Option<Vec<Row>>) -> Res
             }
         }
     } else { None };
-    let base = match given {
-        Some(rows) => { validate_rows(&rows)?; rows },
-        None if kept.is_some_and(|mark| mark.setup == main.setup) => copy_rows(store)?,
-        None => Vec::new(),
+    let base = match (kept.filter(|mark| mark.setup == main.setup), given) {
+        (Some(local), Some(other)) if local.position() >= other.at => {
+            Replica::new(local.position(), copy_rows(store)?)?.combine(other).rows
+        }
+        (_, Some(other)) => other.rows,
+        (Some(_), None) => copy_rows(store)?,
+        (None, None) => Vec::new(),
     };
     let rows = merged_rows(
         if aside.is_some() { Vec::new() } else { own },
@@ -1488,6 +1512,61 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_keeps_another_writers_confirmed_title_after_equal_count_takeover() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let next = Store::new(a.path());
+        let peer = Store::new(b.path());
+        let old = Mark { setup: "lab".into(), main: "lost".into(), term: 1, seq: 7 };
+        let stale = row("usr_you", "a", 8, "Stale");
+        let confirmed = row("usr_you", "a", 9, "Confirmed");
+        replace_marked(&next, old.clone(), vec![stale]).unwrap();
+        replace_marked(&peer, old, vec![confirmed]).unwrap();
+        let own = super::super::Copies::held_position(&next, "lab");
+        let other = super::super::Copies::held_position(&peer, "lab");
+        assert_eq!(own, other);
+        let key = [2; 32];
+        let mut catching = super::super::CatchUp::new(2, [key].into_iter());
+        catching.answers.insert(key, other);
+        if let Some(giver) = catching.next_giver(own) {
+            catching.receive(giver, other, copy_rows(&peer).unwrap()).unwrap();
+        }
+        assert_eq!(catching.next_giver(own), None);
+        let given = catching.given;
+        take_over(&next, &MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true }, given).unwrap();
+        // The next main accepts an unrelated priority edit before its first whole copy arrives.
+        let mut edit = own_rows(&next).unwrap();
+        edit[0].item["updated"]["at"] = json!(10);
+        edit[0].item["priority"] = json!("high");
+        replace_own(&next, edit).unwrap();
+        let whole = own_rows(&next).unwrap();
+        let later = newer_than(copy_rows(&peer).unwrap(), &whole);
+        keep_merges(&peer, "lab", later).unwrap();
+        replace_marked(&peer, Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 2 }, whole).unwrap();
+        merge_own(&next, pending_merges(&peer, "lab").unwrap()).unwrap();
+        assert_eq!(own_rows(&next).unwrap()[0].item["title"], "Confirmed");
+    }
+
+    #[test]
+    fn every_peer_tied_for_furthest_contributes_its_latest_items() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mut catching = super::super::CatchUp::new(3, [[1; 32], [2; 32], [3; 32]].into_iter());
+        let at = (2, 7);
+        catching.answers.extend([([1; 32], at), ([2; 32], at), ([3; 32], (2, 6))]);
+        while let Some(giver) = catching.next_giver((1, 9)) {
+            let rows = match giver[0] {
+                1 => vec![row("usr_you", "a", 3, "First"), row("usr_you", "b", 1, "Old")],
+                2 => vec![row("usr_you", "a", 1, "Old"), row("usr_you", "b", 4, "Second")],
+                _ => panic!("an older copy could bring back deleted items"),
+            };
+            catching.receive(giver, at, rows).unwrap();
+        }
+        take_over(&store, &MainMark { setup: "lab".into(), term: 3, seq: 0, ready: true }, catching.given).unwrap();
+        assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "First".into()), ("usr_you".into(), "Second".into())]);
+    }
+
+    #[test]
     fn a_confirmed_later_row_is_held_until_the_new_main_copies_it_back() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
@@ -1588,7 +1667,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         apply(&store, vec![row("usr_you", "a", 1, "Dropped by the main since")], &[]).unwrap();
-        take_over(&store, &MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() }, Some(vec![row("usr_you", "b", 2, "Given")])).unwrap();
+        take_over(&store, &MainMark { setup: "lab".into(), term: 2, ready: true, ..Default::default() }, Some(Replica::new((1, 7), vec![row("usr_you", "b", 2, "Given")]).unwrap())).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Given".into())]);
         let mine = vec![row("usr_you", "a", 5, "Changed later here"), row("usr_you", "b", 1, "Older here"), row("usr_you", "c", 1, "Only here")];
         let theirs = vec![row("usr_you", "a", 4, "Main's"), row("usr_you", "b", 3, "Main's newer")];

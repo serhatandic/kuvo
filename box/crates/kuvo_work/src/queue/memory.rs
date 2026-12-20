@@ -18,11 +18,34 @@ use std::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static DIRECTORY_CLOCK: std::cell::Cell<Option<i128>> = const { std::cell::Cell::new(None) };
     pub(super) static STAMPS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_start() -> SystemTime {
+    #[cfg(test)]
+    if DIRECTORY_CLOCK.get().is_some() {
+        return SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    }
+    SystemTime::now()
+}
+
+fn directory_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    let stamp = files::file_stamp(path)?;
+    #[cfg(test)]
+    if let Some(now) = DIRECTORY_CLOCK.get() {
+        return Ok(stamp.map(|mut stamp| {
+            stamp.modified_ns = now;
+            stamp.changed_ns = now;
+            stamp
+        }));
+    }
+    Ok(stamp)
 }
 
 fn item_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
@@ -41,11 +64,11 @@ pub(super) type Read = Arc<dyn Any + Send + Sync>;
 struct Folder {
     /// Its `.json` files, as listed, with what was read from each.
     files: BTreeMap<OsString, Kept>,
-    /// When it was last listed and each file's stamp checked: the hold of the queue's lock it was
-    /// in and the unnamed writes made by then. Trusted, but for `written`, until either moves on.
-    checked: Option<(u64, u64)>,
-    /// A scan made before a writer took its turn, valid until the next atomic replacement.
-    prepared: Option<(FileStamp, u64)>,
+    /// The writer hold that checked this folder, cleared by unnamed writes.
+    checked: Option<u64>,
+    /// Only a listing made after the directory stamp's clock tick can be
+    /// reused across writer holds. Aging a suspect listing cannot repair it.
+    prepared: Option<FileStamp>,
     identity: Option<(u64, u128)>,
     /// Files this program wrote or removed since it was checked.
     written: BTreeSet<OsString>,
@@ -68,9 +91,6 @@ struct Hold {
 }
 static HOLDS: LazyLock<Mutex<HashMap<PathBuf, Hold>>> = LazyLock::new(Default::default);
 static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
-
-/// Writes to queue folders that didn't say which files they changed.
-static UNNAMED: AtomicU64 = AtomicU64::new(0);
 
 fn folder(path: &Path) -> Arc<Mutex<Folder>> {
     FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(path.to_owned()).or_default().clone()
@@ -128,34 +148,26 @@ pub(super) fn written<'a>(paths: impl IntoIterator<Item = &'a Path>) {
         if trusted(parent, &kept) {
             // Record the new directory stamp before releasing the writer
             // lock. The next reader need only reopen the named files.
-            kept.prepared = files::file_stamp(parent).ok().flatten()
-                .filter(|stamp| Some((stamp.device, stamp.file)) == kept.identity)
-                .map(|stamp| (stamp, UNNAMED.load(Ordering::Acquire)));
+            let start = scan_start();
+            kept.prepared = directory_stamp(parent).ok().flatten()
+                .filter(|stamp| stamp.predates_scan(start))
+                .filter(|stamp| Some((stamp.device, stamp.file)) == kept.identity);
         }
         kept.written.extend(names.into_iter().map(OsStr::to_owned));
         kept.version += 1;
     }
 }
 
-/// Queue files were written without saying which: each is checked again.
-pub(super) fn unnamed() {
-    UNNAMED.fetch_add(1, Ordering::AcqRel);
-}
-
-/// Validate a prepared listing after taking the writer lock. Never scan
-/// here. A competing writer means dropping the lock and preparing again.
-pub(super) fn prepared(path: &Path, version: u64) -> Result<bool, Error> {
-    let kept = folder(path);
-    let kept = lock(&kept);
-    if kept.version != version || !kept.written.is_empty() {
-        return Ok(false);
+/// Invalidate this queue's listings under the same mutex as a scan.
+pub(super) fn unnamed(root: &Path) {
+    let affected: Vec<_> = FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter().filter(|(path, _)| path.starts_with(root))
+        .map(|(_, kept)| kept.clone()).collect();
+    for kept in affected {
+        let mut folder = lock(&kept);
+        folder.checked = None;
+        folder.prepared = None;
     }
-    let directory = files::file_stamp(path)?;
-    Ok(match &kept.prepared {
-        Some((stamp, generation)) => Some(stamp) == directory.as_ref()
-            && *generation == UNNAMED.load(Ordering::Acquire),
-        None => directory.is_none() && kept.files.is_empty(),
-    })
 }
 
 pub(super) fn version(path: &Path) -> Result<u64, Error> {
@@ -228,22 +240,20 @@ pub(super) fn read<T: Any + Send + Sync>(
 }
 
 fn trusted(path: &Path, folder: &Folder) -> bool {
-    folder.checked.is_some_and(|(hold, unnamed)| {
-        Some(hold) == held(path) && unnamed == UNNAMED.load(Ordering::Acquire)
-    })
+    folder.checked.is_some() && folder.checked == held(path)
 }
 
 /// Brings `folder`'s list up to date: the whole of it, unless it's trusted, then only what this
 /// program wrote there.
 fn check(path: &Path, folder: &mut Folder) -> Result<(), Error> {
-    let directory = files::file_stamp(path)?;
-    let identity = directory.as_ref().map(|stamp| (stamp.device, stamp.file));
+    // A reader can cross a writer acquiring the lock. Never associate a
+    // directory stamp from before acquisition with the new writer's hold.
     let hold = held(path);
-    let unnamed = UNNAMED.load(Ordering::Acquire);
-    let prepared = folder.prepared.as_ref().is_some_and(|(stamp, generation)| {
-        Some(stamp) == directory.as_ref() && unnamed == *generation
-    });
-    if prepared || (trusted(path, folder) && identity == folder.identity) {
+    let start = scan_start();
+    let directory = directory_stamp(path)?;
+    let identity = directory.as_ref().map(|stamp| (stamp.device, stamp.file));
+    let prepared = directory.is_some() && folder.prepared == directory;
+    if prepared || (hold.is_some() && folder.checked == hold && identity == folder.identity) {
         while let Some(name) = folder.written.first().cloned() {
             let stamp = item_stamp(&path.join(&name))?;
             folder.written.remove(&name);
@@ -258,8 +268,8 @@ fn check(path: &Path, folder: &mut Folder) -> Result<(), Error> {
             }
             folder.version += 1;
         }
-        folder.checked = hold.map(|hold| (hold, unnamed));
-        folder.prepared = directory.map(|stamp| (stamp, unnamed));
+        folder.checked = hold;
+        folder.prepared = directory.filter(|stamp| stamp.predates_scan(start));
         return Ok(());
     }
     folder.prepared = None;
@@ -283,7 +293,7 @@ fn check(path: &Path, folder: &mut Folder) -> Result<(), Error> {
     folder.files = files;
     folder.written.clear();
     folder.identity = identity;
-    folder.prepared = directory.map(|stamp| (stamp, unnamed));
-    folder.checked = hold.map(|hold| (hold, unnamed));
+    folder.prepared = directory.filter(|stamp| stamp.predates_scan(start));
+    folder.checked = hold;
     Ok(())
 }

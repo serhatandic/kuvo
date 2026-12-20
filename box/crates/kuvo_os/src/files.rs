@@ -73,6 +73,16 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
+    /// Whether a directory scan starting at this time can distinguish a
+    /// later rename by its timestamp. Allow for a coarse kernel clock tick
+    /// (up to 10 ms on Linux and 15.625 ms on Windows).
+    pub fn predates_scan(&self, start: std::time::SystemTime) -> bool {
+        let tick_ns = if cfg!(target_os = "macos") { 1_000 } else { 20_000_000 };
+        start.duration_since(std::time::UNIX_EPOCH).is_ok_and(|elapsed| {
+            self.modified_ns.max(self.changed_ns) < elapsed.as_nanos() as i128 - tick_ns
+        })
+    }
+
     /// When the file last changed in a way a retained-work stamp tracks. Unix keeps
     /// the inode change time. Windows moves its change time for metadata the box
     /// itself touches on every start, so there the last write time stands for it.
