@@ -355,12 +355,21 @@ fn connection(connection: &Value, name: &str, computer: &str, ended: bool) -> Sa
     } else {
         "Signed in".into()
     };
-    let trouble = if status["status"] == "failed" { plain(&status["message"]) } else { String::new() };
+    // An external connection points at a program's own login. OpenCode also
+    // reports needs_auth when it cannot find or probe that program.
+    let external_check = connection["method"] == "external" && status["status"] == "needs_auth";
+    let trouble = if external_check {
+        "Couldn’t check the sign-in just now".to_owned()
+    } else if status["status"] == "failed" {
+        plain(&status["message"])
+    } else {
+        String::new()
+    };
     let id = connection["id"]
         .as_str()
         .filter(|id| connection["type"] == "credential" && !id.is_empty())
         .map(str::to_owned);
-    let standing = if ended || status["status"] == "needs_auth" {
+    let standing = if ended || (status["status"] == "needs_auth" && !external_check) {
         Standing::Ended
     } else if !trouble.is_empty() {
         Standing::Problem
@@ -641,6 +650,20 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_setup_an_external_login_probe_is_not_evidence_of_an_ended_sign_in() {
+        let providers = [json!({"id":"claude-agent", "name":"Claude Agent",
+            "methods":[{"id":"claude-login","type":"external"}],
+            "connections":[{"id":"cred_one","type":"credential","method":"external",
+                "status":{"status":"needs_auth","message":"CLI unavailable"}}]})];
+        let read = |ended| describe(&providers, false, &ended, "PC", &BTreeSet::new()).remove(0).1;
+        let facts = read(Map::new());
+        assert_eq!(facts["state"], "problem");
+        assert_eq!(facts["connections"][0]["state"], "problem");
+        assert!(facts["actions"].as_array().unwrap().iter().any(|action| action["id"] == "disconnect"));
+        assert_eq!(read(Map::from_iter([("claude-agent".into(), json!("cred_one"))]))["state"], "ended");
+    }
 
     fn vectors() -> Value {
         serde_json::from_str(include_str!("../../../../../protocol/vectors/sign-in.json")).unwrap()

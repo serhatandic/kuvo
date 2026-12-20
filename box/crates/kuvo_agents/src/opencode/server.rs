@@ -629,7 +629,8 @@ impl Server {
     pub fn legacy_auth(&self) -> io::Result<PathBuf> {
         let env = crate::login_path::opencode_environment(self.0.program.env.clone());
         let home = &self.0.root;
-        if kuvo_store::opencode::native_database(home, &env)? != kuvo_store::home::opencode_database(home) {
+        let database = kuvo_store::opencode::native_database(home, &env)?;
+        if super::migration::resolved_database(database) != kuvo_store::home::opencode_database(home) {
             return Err(io::Error::other("OpenCode’s data folder changed."));
         }
         kuvo_store::opencode::native_auth(home, &env)

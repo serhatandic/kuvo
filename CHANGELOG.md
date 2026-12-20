@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Accounts can check older OpenCode sign-ins on Windows. A failed check of an external connection no longer says the sign-in ended.
+
 - Idle computers use less relay traffic when both run the latest Kuvo.
 
 - In narrow conversations, the usage limit reset time moves below the account so both stay clear of the arrow.
