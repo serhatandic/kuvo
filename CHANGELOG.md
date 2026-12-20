@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault hides values in requests even when the spacing changes to nonbreaking spaces or other Unicode whitespace.
+
 - Updates no longer list a sandbox on standby as unreachable.
 
 - Sandboxes stay awake during project transfers and for wake-ups due in the next two minutes.
