@@ -5,6 +5,7 @@ use super::*;
 use lists::{BotActivity, Catalog, Project, Queued, Session, Waiting};
 
 pub const FEATURE: &str = "line.setup-list-deltas";
+pub(super) const REVISION: &str = "line.setup-lists-revision";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Delta {
@@ -204,6 +205,7 @@ impl SendState {
         }
     }
 
+    /// Return a revision the activity heartbeat can confirm without advancing the list.
     pub async fn publish(
         &mut self,
         relay: &relay::Sender,
@@ -211,7 +213,8 @@ impl SendState {
         current: Arc<Lists>,
         now: Millis,
         forced: bool,
-    ) {
+        peer: &Announcement,
+    ) -> Option<Millis> {
         self.legacy = None;
         // Avoid an unbounded inflight queue when the recipient is away.
         // A missing acknowledgement is repaired by the next heartbeat.
@@ -226,10 +229,9 @@ impl SendState {
             self.acknowledged = None;
         }
         if !forced && self.pending.is_some() {
-            return;
+            return None;
         }
-        // Refresh even an unchanged copy so the receiver knows it is live. If the
-        // acknowledgement was lost, repeat the same delta. Either the receiver
+        // If the acknowledgement was lost, repeat the same delta. Either the receiver
         // still has its base or it can acknowledge the duplicate. Newer edits
         // follow as soon as this revision is acknowledged.
         let retry = self.pending.as_ref().filter(|_| self.acknowledged.is_some());
@@ -238,13 +240,16 @@ impl SendState {
             None => (now.max(self.latest_revision.saturating_add(1)), now, current),
         };
         let (field, content) = if let Some((base, old)) = self.acknowledged.as_ref() {
-            let fresh = !forced && now.saturating_sub(*base) < 60_000;
-            if fresh && Arc::ptr_eq(old, &current) {
-                return;
+            // Older readers age out the copy by its own receipt time, even while
+            // receiving activity. Only they still need a periodic list revision.
+            let confirm = peer.supports(REVISION);
+            let refresh = !confirm && (forced || now.saturating_sub(*base) >= 60_000);
+            if !refresh && Arc::ptr_eq(old, &current) {
+                return confirm.then_some(*base);
             }
             let delta = Delta::between(old, &current, *base, at);
-            if fresh && delta.empty() {
-                return;
+            if !refresh && delta.empty() {
+                return confirm.then_some(*base);
             }
             (
                 "setupListsDelta",
@@ -265,6 +270,7 @@ impl SendState {
             self.pending = None;
             self.acknowledged = None;
         }
+        None
     }
 }
 
@@ -431,6 +437,38 @@ mod tests {
         Journals::default().replay(scratch.path(), &mut restarted);
         assert_eq!(restarted[&key].value.sessions[7].agent.as_deref(), Some("claude-code"));
         assert_eq!(restarted[&key].value.sessions[8].agent, None);
+    }
+
+    #[test]
+    fn a_megabyte_of_edits_is_checkpointed_and_later_edits_survive_restart() {
+        let scratch = tempfile::tempdir().unwrap();
+        let run = scratch.path();
+        let key = [1; 32];
+        let seed = copy_path(run, &key, LIST_FILE);
+        let journal = copy_path(run, &key, JOURNAL_FILE);
+        let mut rows = inventory();
+        let mut full = serde_json::to_value(&rows).unwrap();
+        full["at"] = json!(1);
+        let (mut parts, mut copies) = (BTreeMap::new(), BTreeMap::new());
+        take_copy(run, key, LIST_FILE, Some(full), 1, &mut parts, &mut copies).unwrap();
+        let mut journals = Journals::default();
+        for at in 2..=5 {
+            // A batch of 2,000 title edits spans the checkpoint boundary.
+            let mut next = rows.clone();
+            for row in &mut next.sessions {
+                Arc::make_mut(row).facts.title = Some(format!("Revision {at} {}", "x".repeat(100)));
+            }
+            let delta = serde_json::to_value(Delta::between(&rows, &next, at - 1, at)).unwrap();
+            assert_eq!(take(run, key, delta, at, &mut parts, &mut copies, &mut journals).unwrap(), Some(at));
+            assert!(fs::metadata(&journal).map_or(!journal.exists(), |m| m.len() < 1024 * 1024));
+            copies = BTreeMap::from([(key, Arc::new(kept::read::<Copy<Lists>>(&seed).unwrap()))]);
+            journals = Journals::default();
+            journals.replay(run, &mut copies);
+            assert_eq!(copies[&key].at, at);
+            assert_eq!(copies[&key].value, next);
+            rows = next;
+        }
+        assert!(kept::read::<Copy<Lists>>(&seed).unwrap().at > 1);
     }
 
     #[test]

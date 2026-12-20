@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Idle computers use less relay traffic when both run the latest Kuvo.
+
 - In narrow conversations, the usage limit reset time moves below the account so both stay clear of the arrow.
 
 - In Bot Settings, collapsed memory files show “Draft” beside the name when they have unsaved edits.

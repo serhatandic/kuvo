@@ -605,6 +605,7 @@ impl View {
         features.push("box.atWork");
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
+        features.push(delta::REVISION);
         features.push(AGENTS_REVISION);
         features.push(ARCHIVE_REVISION);
         features.push(USAGE_FALLBACK_REVISION);

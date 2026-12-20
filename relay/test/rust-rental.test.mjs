@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
+import { thinClient } from '../../protocol/conformance/thin-client.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
 import { standInEngine } from '../../protocol/conformance/engine.mjs';
@@ -724,6 +725,31 @@ test('a sandbox sleeps with the Mac connected and following Work Queue copies af
     await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
       'the sandbox slept with the subscriptions still open',35000,500);
   } finally { line?.close(); await pair.cleanup(); }
+});
+
+test('a sandbox drains after a minute idle while another computer follows its sessions', {timeout:180000}, async t => {
+  const beats={seconds:60}, broker=await brokerSaying(beats);
+  t.after(broker.close);
+  const session='ses_idleGuest', started=Date.now();
+  const pair=await grantedPair('following-sessions',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'broker'},
+    undefined,guest=>guest.agents.seed(session,{directory:guest.home,title:'On the sandbox'}));
+  const {main,guest,machine}=pair;
+  t.after(pair.cleanup);
+  const sidebar=await thinClient(main.running().record).follow({sessions:'kuvo/setup/sessions/list/events'});
+  t.after(sidebar.close);
+  const glance=await thinClient(guest.running().record).follow({queue:'kuvo/work-queue/events?owner=all&glance=1'});
+  t.after(glance.close);
+  await until(()=>sidebar.state.sessions?.sessions?.[session] && glance.state.queue?.items,
+    'the main received the rented session over the relay and the guest opened its queue',30000);
+  assert.equal(beats.accepted.drained,false);
+  await until(()=>{
+    clock.at=Date.now();
+    return beats.accepted?.drained;
+  },'the broker accepted the idle guest’s drain request',90000,250);
+  assert.ok(beats.accepted.at>=started+60000);
+  assert.equal(beats.accepted.deadline,null);
+  await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
+    'the provider stopped the guest with both subscriptions open',15000,250);
 });
 
 test('a sandbox sleeps after the idle time its broker gives: never while it says null, after a minute when it says 60', {timeout:300000}, async () => {

@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 
 let cleanup;
 const { computer, relay } = await bench({ after: fn => cleanup = fn }, { agents: true, presenceEvents: true });
-let frames = {};
+let frames = {}, sent = {};
 const stamp = { at: Date.now(), by: { user: true } };
 const items = Array.from({ length: 300 }, (_, i) => ({
   id: "wqi_" + createHash("sha256").update(String(i)).digest("hex").slice(0, 20),
@@ -46,6 +46,7 @@ try {
       const entry = frames[match[1]] ??= [0, 0];
       entry[0]++;
       entry[1] += Number(match[2]);
+      sent[name] = (sent[name] ?? 0) + Number(match[2]);
     });
     return box.connect(await resident.ready());
   }));
@@ -62,10 +63,11 @@ try {
   console.log("startup", JSON.stringify(frames));
   async function measure(name, action, ms) {
     frames = {};
+    sent = {};
     const start = relay.delivered.length;
     await action();
     await delay(ms);
-    console.log(name, JSON.stringify(frames), "delivered", relay.delivered.length - start);
+    console.log(name, JSON.stringify(frames), "bytes sent", sent, "delivered", relay.delivered.length - start);
     await connected();
   }
   await measure("idle", () => {}, 180000);
