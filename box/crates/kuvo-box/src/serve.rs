@@ -169,7 +169,7 @@ pub async fn run(
             eprintln!("Kuvo could not import subagents: {error}");
         }
     }
-    let setup = prepared.start(relay.as_ref().map(Relay::handle))?;
+    let setup = prepared.start_resident(relay.as_ref().map(Relay::handle))?;
     let rental_runtime = if account_plans::is_rental(home) {
         let key = rental_identity.ok_or_else(|| std::io::Error::other("Rental setup identity is not available"))?;
         Some(rental::authorize(home, key, &setup.handle()).await.ok_or_else(|| std::io::Error::other("Rental entitlement could not be verified"))?)

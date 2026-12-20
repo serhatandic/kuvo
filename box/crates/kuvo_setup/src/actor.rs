@@ -189,7 +189,10 @@ impl SetupHandle {
                         .map(|member| {
                             (
                                 member.key,
-                                view.advertises(&member.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT),
+                                (
+                                    view.advertises(&member.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT),
+                                    view.roster.main == Some(member.key) && view.away(&member.key),
+                                ),
                             )
                         })
                         .collect();
@@ -749,6 +752,7 @@ struct Rotation {
 }
 
 struct Owner {
+    directory_expected: bool,
     joining: installer::desktop::Desktop,
     handle: SetupHandle,
     files: Files,
@@ -1410,7 +1414,7 @@ impl Owner {
                 self.save_marketplace_installations(expected, value).await
             }
             Command::PeersHeard => {
-                if let Err(error) = self.offer_inventory(false).await {
+                if let Err(error) = self.peers_changed().await {
                     eprintln!("Sharing the setup document inventory: {error}");
                 }
                 self.next = Some(Instant::now());

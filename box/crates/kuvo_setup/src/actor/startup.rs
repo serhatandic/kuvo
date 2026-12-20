@@ -140,7 +140,18 @@ impl PreparedSetup {
     }
 
     pub fn start(self, relay: Option<relay::RelayHandle>) -> Result<SetupRuntime, Error> {
-        let (actor, activity_task) = self.owner(relay)?;
+        self.spawn(relay, false)
+    }
+
+    /// The resident attaches its peer directory after opening the setup.
+    /// Standalone setup tools have no directory and use legacy publications.
+    pub fn start_resident(self, relay: Option<relay::RelayHandle>) -> Result<SetupRuntime, Error> {
+        self.spawn(relay, true)
+    }
+
+    fn spawn(self, relay: Option<relay::RelayHandle>, directory_expected: bool) -> Result<SetupRuntime, Error> {
+        let (mut actor, activity_task) = self.owner(relay)?;
+        actor.directory_expected = directory_expected;
         let handle = actor.handle.clone();
         let task = tokio::spawn(actor.run());
         Ok(SetupRuntime { handle, task, activity_task })
@@ -239,6 +250,7 @@ impl PreparedSetup {
             next: Some(Instant::now()),
             next_edits: Some(Instant::now()),
             next_digest: Instant::now(),
+            directory_expected: false,
             member_documents: HashMap::new(),
             inventories: HashMap::new(),
             activity: activity.clone(),
