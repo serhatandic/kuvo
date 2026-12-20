@@ -91,6 +91,7 @@ pub struct Notice {
     below: Vec<AnyElement>,
     at: Option<SharedString>,
     form: Form,
+    selectable: Option<crate::markdown::Selectable>,
 }
 
 /// A listed row's icon slot: as tall as its two lines, beside both.
@@ -129,7 +130,21 @@ impl Notice {
     }
 
     fn new(id: SharedString, tone: Tone, title: SharedString, form: Form) -> Self {
-        Self { id, tone, icon: None, leading: None, mark: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form }
+        Self { id, tone, icon: None, leading: None, mark: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form, selectable: None }
+    }
+
+    /// Include both lines in a transcript's selection, after the words they describe.
+    pub fn selectable(mut self, base: crate::markdown::Selectable) -> Self {
+        self.selectable = Some(base);
+        self
+    }
+
+    pub fn units(base: &[u32], title: &str, detail: &str) -> Vec<crate::selection::Unit> {
+        use crate::selection::{Lead, Unit};
+        vec![
+            Unit::new(&[base, &[0]].concat(), title, Lead::Paragraph),
+            Unit::new(&[base, &[1]].concat(), detail, Lead::Line),
+        ]
     }
 
     /// When it happened, in the box's words ("2m ago"), at its line's end (a listed row): never
@@ -238,7 +253,12 @@ impl RenderOnce for Notice {
             ),
             (None, None) => None,
         };
-        let title = div().text_ui(TypeSize::Small).medium().text_color(c.text).child(self.title);
+        let words = |part: u32, text: SharedString| match &self.selectable {
+            Some(base) => crate::selection::SelectableText::new((self.id.clone(), part as usize), text)
+                .selectable(Some(base.unit(&[part]))).into_any_element(),
+            None => text.into_any_element(),
+        };
+        let title = div().text_ui(TypeSize::Small).medium().text_color(c.text).child(words(0, self.title));
         let root = self.id.clone();
         let root_at = self.id.clone();
         let form = self.form;
@@ -272,7 +292,7 @@ impl RenderOnce for Notice {
                                 .flex_col()
                                 .gap(px(2.))
                                 .child(title.w_full().min_w_0())
-                                .children(self.detail.map(|detail| div().w_full().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
+                                .children(self.detail.map(|detail| div().w_full().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(words(1, detail)))),
                             _ => div()
                                 .w_full()
                                 .min_w_0()
@@ -282,7 +302,7 @@ impl RenderOnce for Notice {
                                 .items_baseline()
                                 .gap_x(px(6.))
                                 .child(title.flex_none().max_w_full())
-                                .children(self.detail.map(|detail| div().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
+                                .children(self.detail.map(|detail| div().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(words(1, detail)))),
                         })
                         .children(self.below),
                 )

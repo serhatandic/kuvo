@@ -509,3 +509,18 @@ fn selection_markdown_keeps_links_lists_and_fences_across_messages(cx: &mut Test
     assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(markdown));
     assert_eq!(copied(cx), markdown);
 }
+
+#[gpui::test]
+fn selection_in_a_stopped_notice_copies_the_reason(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ses_signup");
+    show(&view, json!([{
+        "type":"assistant","id":"reply","time":{"created":1000},
+        "content":[{"type":"text","text":"Trying"}],
+        "error":{"name":"APIError","data":{"message":"Connection lost"}},
+        "metadata":{"kuvo":{"stopped":{"title":"Stopped","line":"Connection lost"}}}
+    }]), cx);
+    let path = view.read_with(cx, |view, _| view.units().into_iter().flat_map(|(_, units)| units)
+        .find(|unit| unit.text == "Connection lost").expect("selectable reason").path);
+    drag(at(&view, "reply", &path, "Connection", false, cx), at(&view, "reply", &path, "lost", true, cx), cx);
+    assert_eq!(copied(cx), "Connection lost");
+}
