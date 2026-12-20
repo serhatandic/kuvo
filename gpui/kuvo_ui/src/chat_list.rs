@@ -299,17 +299,24 @@ pub fn chat_list(
     state: &ChatListState,
     render: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> ChatList {
-    ChatList { state: state.clone(), render: Box::new(render), bottom_space: px(0.) }
+    ChatList { state: state.clone(), render: Box::new(render), top_space: px(0.), bottom_space: px(0.) }
 }
 
 #[derive(IntoElement)]
 pub struct ChatList {
     state: ChatListState,
     render: RenderItem,
+    top_space: Pixels,
     bottom_space: Pixels,
 }
 
 impl ChatList {
+    /// Leave room above the first row for controls floating over the transcript.
+    pub fn top_space(mut self, space: Pixels) -> Self {
+        self.top_space = space;
+        self
+    }
+
     /// Room below the last row, included in the scrollable content.
     pub fn bottom_space(mut self, space: Pixels) -> Self {
         self.bottom_space = space;
@@ -359,7 +366,7 @@ impl RenderOnce for ChatList {
         div()
             .relative()
             .size_full()
-            .child(list(self.state.list.clone(), self.render).size_full().pb(inset + self.bottom_space))
+            .child(list(self.state.list.clone(), self.render).size_full().pt(self.top_space).pb(inset + self.bottom_space))
             .children(jump)
     }
 }

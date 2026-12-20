@@ -26,6 +26,7 @@ base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 csv = "1"
+regex = "1"
 url = "2"
 sha2 = "0.10"
 tempfile = "3"

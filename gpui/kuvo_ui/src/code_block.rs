@@ -233,7 +233,8 @@ pub fn runs(code: &str, language: &str, syntax: &Syntax) -> Vec<TextRun> {
 
 /// Whether a code block's Copy button has just been used. Each click counts, so only the
 /// latest click's timer turns "Copied" back into "Copy".
-struct Copied {
+struct CodeState {
+    scroll: gpui::ScrollHandle,
     shown: bool,
     clicks: u64,
 }
@@ -313,7 +314,8 @@ impl RenderOnce for CodeBlock {
         let runs = runs_on(&code, &language, &c.syntax, bg);
         let line_count = code.split('\n').count().max(1);
 
-        let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| Copied { shown: false, clicks: 0 });
+        let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| CodeState { scroll: gpui::ScrollHandle::new(), shown: false, clicks: 0 });
+        let scroll = copied.read(cx).scroll.clone();
         let is_copied = copied.read(cx).shown || self.shown_copied;
         let copy_text = code.clone();
         let copy_state = copied.clone();
@@ -390,7 +392,7 @@ impl RenderOnce for CodeBlock {
                     .id(self.id.clone())
                     .flex()
                     .w_full()
-                    .when(!wrap, |d| d.overflow_x_scroll().restrict_scroll_to_axis().whitespace_nowrap())
+                    .when(!wrap, |d| d.overflow_x_scroll().track_scroll(&scroll).restrict_scroll_to_axis().whitespace_nowrap())
                     .text_mono(TypeSize::Body)
                     .child(
                         div()
@@ -400,7 +402,7 @@ impl RenderOnce for CodeBlock {
                             .px(space::S4)
                             .py(space::S3)
                             .children(gutter)
-                            .child(div().when(wrap, |d| d.flex_1().min_w_0()).when(!wrap, |d| d.flex_none()).child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit))),
+                            .child(div().when(wrap, |d| d.flex_1().min_w_0()).when(!wrap, |d| d.flex_none()).child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit).horizontal_scroll((!wrap).then_some(scroll)))),
                     ),
             )
     }

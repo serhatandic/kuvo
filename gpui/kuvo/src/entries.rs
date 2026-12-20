@@ -762,6 +762,69 @@ fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Item
     units
 }
 
+/// Read the full text without expanding the transcript. When visiting a hit, open only
+/// the part that contains its unit, leaving unrelated steps collapsed.
+pub fn search_folds(entry: &Entry, path: Option<&[u32]>) -> HashSet<Fold> {
+    let mut folds = HashSet::new();
+    let row = entry.key();
+    let includes = |part: usize| path.is_none_or(|path| path.first().copied() == Some(part as u32));
+    let mut step_part = |step: &Step, n: usize, at: usize| {
+        if !includes(at) { return }
+        match &step.content[n] {
+            Content::Reasoning { .. } => { folds.insert(Fold::Thinking(step.id.clone(), n)); }
+            content @ Content::Tool { .. } if sends(content) => {
+                for i in 0..sent_letters(step, n).len() {
+                    folds.insert(Fold::Card(format!("{}:{n}", step.id), i));
+                }
+            }
+            Content::Tool { name, state, .. } => {
+                folds.insert(Fold::Step(step.id.clone(), n));
+                let parts = match details(name, state) {
+                    Some(Details::Changes(files)) => files.len(),
+                    _ => 1,
+                };
+                for i in 0..parts {
+                    folds.insert(Fold::Whole(step.id.clone(), n, i));
+                }
+            }
+            _ => {}
+        }
+    };
+    match entry {
+        Entry::Steps { key, items, .. } => {
+            for (at, (step, n)) in items.iter().enumerate() { step_part(step, *n, at); }
+            folds.insert(Fold::Group(key.clone()));
+        }
+        Entry::Words { step, parts, .. } if posted_letter(step, parts).is_some() => {
+            folds.insert(Fold::Card(row.to_owned(), 0));
+        }
+        Entry::Sent { step, part, .. } => {
+            for i in (0..sent_letters(step, *part).len()).filter(|i| includes(*i)) {
+                folds.insert(Fold::Card(row.to_owned(), i));
+            }
+        }
+        Entry::Message(message) => match &**message {
+            Message::User(user) if user.is_letter() => {
+                for i in (0..letters(user).len()).filter(|i| includes(*i)) {
+                    folds.insert(Fold::Card(row.to_owned(), i));
+                }
+            }
+            Message::User(user) if path.is_some() => {
+                let parts = user.parts();
+                if words_fold(&parts.words) { folds.insert(Fold::Said(row.to_owned(), WHOLE_WORDS)); }
+                for i in 0..parts.pasted.len() { folds.insert(Fold::Said(row.to_owned(), i)); }
+            }
+            Message::Assistant(step) => {
+                for n in 0..step.content.len() { step_part(step, n, n); }
+            }
+            Message::Shell(run) => { folds.insert(Fold::Whole(run.id.clone(), 0, 0)); }
+            _ => {}
+        },
+        _ => {}
+    }
+    folds
+}
+
 /// The selectable text of a message, as [`message_body`] draws it.
 pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<Unit> {
     match message {

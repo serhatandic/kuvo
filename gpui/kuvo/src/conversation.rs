@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod edit_sent;
+mod find;
 mod queue_removal;
 mod sign_ins;
 pub(crate) use sign_ins::OpenIntegration;
@@ -201,6 +202,7 @@ pub struct ConversationView {
     focus: FocusHandle,
     /// What's selected in its messages, and the keyboard for it (⌘C, ⌘A) once you select there.
     selection: SelectionState,
+    search: Option<find::Search>,
     transcript: FocusHandle,
     /// The row whose Copy was just used (it shows a check for a moment), and how many times Copy
     /// has been used, so only the last one's timer takes the check away.
@@ -281,6 +283,7 @@ pub struct ConversationView {
 /// The conversation's keys: an edited message's ⌘Return.
 pub fn bind_keys(cx: &mut App) {
     edit_sent::bind_keys(cx);
+    cx.bind_keys([gpui::KeyBinding::new("cmd-f", find::Find, Some("ConversationPage"))]);
 }
 
 impl Focusable for ConversationView {
@@ -376,6 +379,7 @@ impl ConversationView {
             card_took_keys: false,
             focus: cx.focus_handle(),
             selection: SelectionState::new(),
+            search: None,
             transcript: cx.focus_handle(),
             copied: None,
             client: client.clone(),
@@ -1810,6 +1814,7 @@ impl ConversationView {
     fn show_rows(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
+        if let Some(search) = &mut self.search { search.invalidate(); }
         self.selection.set_rows(self.entries.iter().map(Entry::key));
         // The paging control belongs to the page it precedes. When that page
         // changes, leave the reader on the first message under the old control.
@@ -2663,6 +2668,7 @@ impl Render for ConversationView {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
         self.keep_focus(window, cx);
         self.give_back_keys(window, cx);
+        let find = self.find_bar(cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
@@ -2842,6 +2848,7 @@ impl Render for ConversationView {
             };
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
+            let list = if find.is_some() { list.top_space(find::inset()) } else { list };
             let scroller = self.list.clone();
             let transcript = self.transcript.clone();
             crate::composer::dock::transcript("transcript-menu", &self.selection, &transcript, list, move |by| scroller.scroll_by(by), cx)
@@ -2863,6 +2870,8 @@ impl Render for ConversationView {
         div()
             .debug_selector(|| "conversation-page".into())
             .key_context("ConversationPage")
+            .on_action(cx.listener(Self::find))
+            .on_key_down(cx.listener(Self::transcript_keys))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.queue_dragging.is_some() && cx.has_active_drag() {
@@ -2878,7 +2887,7 @@ impl Render for ConversationView {
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .children(self.ended_banner())
-            .child(div().relative().flex_1().min_h_0().child(chat))
+            .child(div().relative().flex_1().min_h_0().child(chat).children(find))
             .children(self.account_sheet.as_ref().map(|(sheet, _)| {
                 let close = sheet.clone();
                 crate::settings::page::sheet(sheet.clone().into_any_element(), move |_, cx| close.update(cx, |sheet, cx| sheet.close(cx)), cx)

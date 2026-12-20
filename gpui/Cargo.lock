@@ -3163,6 +3163,7 @@ dependencies = [
  "objc2-user-notifications",
  "oo7",
  "raw-window-handle",
+ "regex",
  "security-framework",
  "serde",
  "serde_json",

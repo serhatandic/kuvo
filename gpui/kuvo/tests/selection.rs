@@ -511,6 +511,22 @@ fn selection_markdown_keeps_links_lists_and_fences_across_messages(cx: &mut Test
 }
 
 #[gpui::test]
+fn selection_shift_arrows_keep_the_anchor_across_graphemes_and_rows(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ses_signup");
+    show(&view, json!([
+        {"type":"user","id":"one","time":{"created":1000},"text":"Start e\u{301}"},
+        {"type":"user","id":"two","time":{"created":2000},"text":"Next message"}
+    ]), cx);
+    clicks(at(&view, "one", &[0], "Start ", true, cx), 1, cx);
+    cx.simulate_keystrokes("shift-right");
+    assert_eq!(copied(cx), "e\u{301}");
+    cx.simulate_keystrokes("shift-down");
+    assert!(copied(cx).starts_with("e\u{301}\n\nNext"));
+    cx.simulate_keystrokes("shift-up shift-left shift-left");
+    assert_eq!(copied(cx), " ");
+}
+
+#[gpui::test]
 fn selection_in_a_stopped_notice_copies_the_reason(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "ses_signup");
     show(&view, json!([{
@@ -523,4 +539,107 @@ fn selection_in_a_stopped_notice_copies_the_reason(cx: &mut TestAppContext) {
         .find(|unit| unit.text == "Connection lost").expect("selectable reason").path);
     drag(at(&view, "reply", &path, "Connection", false, cx), at(&view, "reply", &path, "lost", true, cx), cx);
     assert_eq!(copied(cx), "Connection lost");
+}
+
+#[gpui::test]
+fn selection_find_counts_each_hit_wraps_and_closes(cx: &mut TestAppContext) {
+    let (view, cx) = open_at(cx, "ses_signup", 600.);
+    let rows = (0..80).map(|i| json!({"type":"user","id":format!("r{i}"),"time":{"created":1000+i},
+        "text":match i {0=>"First hit HIT",79=>"Last hit",_=>"Other words"}})).collect();
+    show(&view, Value::Array(rows), cx);
+    let first = || UnitId::new("r0", &[0]);
+    assert!(view.read_with(cx, |view, _| view.selection().point_for(&first(), 6).is_none()));
+    clicks(at(&view, "r79", &[0], "Last", false, cx), 1, cx);
+    cx.simulate_keystrokes("cmd-f h i t");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("find-1-of-3").is_some());
+    let top = at(&view, "r0", &[0], "hit", false, cx);
+    assert!(top.y >= cx.debug_bounds("conversation-find").unwrap().bottom());
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("find-2-of-3").is_some());
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("find-3-of-3").is_some());
+    assert!(at(&view, "r79", &[0], "hit", false, cx).y < px(600.));
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("find-1-of-3").is_some());
+    cx.simulate_keystrokes("shift-enter");
+    assert!(cx.debug_bounds("find-3-of-3").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("conversation-find").is_none());
+}
+
+#[gpui::test]
+fn selection_scrolls_wide_code_while_dragging_and_finding(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ses_signup");
+    let code = format!("start {} finish", "wide ".repeat(50));
+    show(&view, json!([{"type":"assistant","id":"wide","time":{"created":1000},"content":[{"type":"text","text":format!("```\n{code}\n```")}]}]), cx);
+    let start = at(&view, "wide", &[0, 0], "start", false, cx);
+    let edge = gpui::point(cx.debug_bounds("conversation-page").unwrap().right() - px(1.), start.y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    for _ in 0..80 {
+        cx.simulate_mouse_move(edge, MouseButton::Left, Modifiers::default());
+    }
+    cx.simulate_mouse_up(edge, MouseButton::Left, Modifiers::default());
+    assert_eq!(copied(cx), code);
+    cx.simulate_keystrokes("cmd-f s t a r t");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(at(&view, "wide", &[0, 0], "start", false, cx).x >= start.x);
+}
+
+#[gpui::test]
+fn selection_find_unfolds_and_reaches_the_matching_line_in_a_tall_message(cx: &mut TestAppContext) {
+    let (view, cx) = open_at(cx, "ses_signup", 620.);
+    let words = format!("{}target\n{}", "before\n".repeat(80), "after\n".repeat(60));
+    show(&view, json!([{"type":"user","id":"long","time":{"created":1000},"text":words}]), cx);
+    clicks(at(&view, "long", &[0], "before", false, cx), 1, cx);
+    cx.simulate_keystrokes("cmd-f t a r g e t");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let y = at(&view, "long", &[0], "target", false, cx).y;
+    let start = cx.debug_bounds("conversation-find").unwrap().bottom();
+    let end = view.read_with(cx, |view, _| {
+        let list = view.list();
+        list.list_state().viewport_bounds().bottom() - list.bottom_inset()
+    });
+    assert!(start < y && y < end, "expected {y:?} between {start:?} and {end:?}");
+}
+
+#[gpui::test]
+fn selection_releases_a_drag_when_the_window_deactivates(cx: &mut TestAppContext) {
+    let (view, cx) = open_at(cx, "ses_signup", 700.);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let start = at(&view, "msg_s5#5", &[5, 0], "Moved", false, cx);
+    let list = view.read_with(cx, |view, _| view.list().list_state().clone());
+    let above = gpui::point(start.x, list.viewport_bounds().top() - px(80.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::default());
+    assert!(view.read_with(cx, |view, _| view.selection().is_dragging()));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.selection().is_dragging()));
+}
+
+#[gpui::test]
+fn selection_find_reveals_a_folded_commands_earlier_lines_and_clears_on_escape(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ses_signup");
+    cx.update(|_, cx| Theme::init(Appearance::Dark, cx));
+    clicks(at(&view, "msg_s1", &[0], "completely", false, cx), 1, cx);
+    let id = UnitId::new("msg_s5", &[4, 1]);
+    assert!(view.read_with(cx, |view, _| view.selection().point_for(&id, 0).is_none()));
+    cx.simulate_keystrokes("cmd-f v i t e s t");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("find-1-of-1").is_some());
+    let y = at(&view, "msg_s5", &[4, 1], "vitest", false, cx).y;
+    assert!(y > cx.debug_bounds("conversation-find").unwrap().bottom());
+    cx.simulate_keystrokes("cmd-f z z z z z");
+    assert!(cx.debug_bounds("find-0-of-0").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("conversation-find").is_none());
+    cx.simulate_keystrokes("cmd-a");
+    assert!(!copied(cx).is_empty());
 }
