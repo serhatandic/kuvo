@@ -76,9 +76,9 @@ impl BotsView {
                 .flex()
                 .flex_col()
                 .gap(space::S4)
-                .when(editable, |d| d.child(self.profile_fields(Some(self.avatar(&key, look.as_ref(), true, px(ELSEWHERE_AVATAR_SIZE), false, cx)), false, cx)))
+                .when(editable, |d| d.child(self.profile_fields(Some(self.avatar(&key, look.as_ref(), true, px(ELSEWHERE_AVATAR_SIZE), cx)), false, cx)))
                 .when(!editable, |d| d
-                    .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, px(ELSEWHERE_AVATAR_SIZE), false, cx)))
+                    .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, px(ELSEWHERE_AVATAR_SIZE), cx)))
                     .child(div().text_ui(TypeSize::Title).medium().child(name)))
                 .child(moving.unwrap_or_else(|| {
                     // (What it says, for tests: "bot-line-Unfinished · Lives on lab".)
@@ -223,11 +223,8 @@ impl BotsView {
             .into_any_element()
     }
 
-    fn avatar(&self, id: &str, look: Option<&Look>, editable: bool, size: gpui::Pixels, steady: bool, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = match (steady, look) {
-            (true, Some(look)) => profile_face(id, look, size),
-            _ => face_or_blank(id, look, size),
-        };
+    fn avatar(&self, id: &str, look: Option<&Look>, editable: bool, size: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let avatar = face_or_blank(id, look, size);
         let ready = self.templates().is_some();
         let can_edit = editable && ready && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
         let c = cx.theme().colors.clone();

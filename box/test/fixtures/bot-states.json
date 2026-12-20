@@ -14,6 +14,34 @@
  ],
  "cases": [
   {
+   "name": "the bot's turn is waiting on a question",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "running": true, "atWork": true, "asked": 900}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 0, "asking": 1, "state": "needsYou", "since": 1000},
+    "turns": null
+   }
+  },
+  {
+   "name": "the bot's only running turn is reasoning",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "running": true, "atWork": true, "thinking": true}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 1, "asking": 0, "thinking": 1, "state": "thinking", "since": 1000},
+    "turns": null
+   }
+  },
+  {
    "name": "nothing at work, waiting, blocked or unread, no wake-up: idle",
    "counts": {
     "working": 0,

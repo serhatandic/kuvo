@@ -10,10 +10,8 @@
 //! creature that's on screen then plays the change; one first drawn later starts settled in it,
 //! so nothing replays as a list scrolls, the app starts or a client reconnects.
 //!
-//! Frames: a copy asks for the next one only while something moves by a quarter point or more at
-//! its size, and at most 60 a second (on a 120 Hz display too). Otherwise it waits on one timer
-//! per view for its next blink, glance or gesture, and an idle bot schedules nothing in between.
-//! With macOS's Reduce Motion on, each state shows its still pose and nothing is scheduled.
+//! Moving faces share one display callback per view. Resting faces wake on the earliest
+//! gesture in that view. Reduce Motion shows a still pose without scheduling either.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -28,13 +26,14 @@ use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledT
 use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
 use crate::dots::Dot;
 
-/// The shortest time between two frames a view asks for: 60 a second, with a little slack so a
-/// 60 Hz display never skips one.
-const FRAME: Duration = Duration::from_micros(14_000);
-
-/// Done shows at least through its celebration, even when it's seen at once (you were watching):
-/// a dwell on the drawing, not a rule about the state.
-const DONE_DWELL: f32 = 1.3;
+/// Only a read acknowledgement may wait for a reaction, never new work or a question.
+fn reaction_duration(state: State) -> f32 {
+    match state {
+        State::Done => kuvo_ui::bot::motion::CELEBRATION,
+        State::Blocked => kuvo_ui::bot::motion::ALERT_PERIOD,
+        _ => 0.,
+    }
+}
 
 /// How a bot is drawn for what the box says of it.
 pub fn state_of(now: &BotNow) -> State {
@@ -266,8 +265,7 @@ pub(crate) fn sidebar_avatar(id: &str, name: &str, face: AnyElement, mark: Optio
         .child(face).into_any_element()
 }
 
-/// One bot's creature: its motion, when it was last stepped, and a state waiting for Done's
-/// celebration to finish.
+/// One bot's motion and any read acknowledgement waiting for its reaction to finish.
 struct Creature {
     motion: Motion,
     /// The saved face it moves with (its temperament).
@@ -289,11 +287,12 @@ impl Creature {
         self.last = Some(now);
         self.motion.reduced = reduced;
         self.motion.step(dt);
-        if self.pending.is_some() && (reduced || self.motion.since() >= DONE_DWELL) {
+        let dwell = reaction_duration(self.motion.state);
+        if self.pending.is_some() && (reduced || self.motion.since() >= dwell) {
             let state = self.pending.take().unwrap_or(State::Idle);
             // Drawn as the celebration ended: the change plays. Not drawn then (no copy was on
             // screen), it's settled into, so nothing replays when one next is.
-            if self.motion.since() - DONE_DWELL < 0.25 { self.motion.set_state(state) } else { self.motion.settle(state) }
+            if self.motion.since() - dwell < 0.25 { self.motion.set_state(state) } else { self.motion.settle(state) }
         }
     }
 
@@ -305,7 +304,7 @@ impl Creature {
             self.motion.settle(state);
             return;
         }
-        if self.motion.state == State::Done && state != State::Done && !self.motion.reduced && self.motion.since() < DONE_DWELL {
+        if matches!(state, State::Idle | State::Asleep) && !self.motion.reduced && self.motion.since() < reaction_duration(self.motion.state) {
             self.pending = Some(state);
             return;
         }
@@ -317,12 +316,12 @@ impl Creature {
     fn wait(&self, size: f32) -> f32 {
         let wait = self.motion.next_frame_in(size);
         match self.pending {
-            Some(_) => wait.min((DONE_DWELL - self.motion.since()).max(0.)),
+            Some(_) => wait.min((reaction_duration(self.motion.state) - self.motion.since()).max(0.)),
             None => wait,
         }
     }
 
-    /// The state it's drawn in (Done, while a state waits on its celebration).
+    /// The state actually on screen.
     fn shown(&self) -> State {
         self.motion.state
     }
@@ -334,13 +333,10 @@ impl Creature {
 pub struct Faces {
     creatures: HashMap<String, Rc<RefCell<Creature>>>,
     told: HashMap<String, State>,
-    /// When each view was last asked to draw for its bots, and those asked for a frame now.
-    drawn: HashMap<EntityId, Instant>,
+    /// Views already scheduled on the display's next frame.
     asked: HashSet<EntityId>,
     /// One timer per view, for its copies' next event: when it's due, and the timer.
     timers: HashMap<EntityId, (Instant, Task<()>)>,
-    /// What timers are lined up on, so copies in different views wake on the same frame.
-    epoch: Option<Instant>,
     /// Frames drawn for bots and timers that woke, counted for the cost's measure and the tests.
     pub frames: u64,
     pub wakes: u64,
@@ -359,7 +355,7 @@ pub fn faces(cx: &mut App) -> Rc<RefCell<Faces>> {
 }
 
 impl Faces {
-    /// The state a bot is drawn in now: the one told, held through Done's celebration.
+    /// The state a bot is drawn in now: including a reaction still playing.
     pub fn shown(&self, id: &str) -> Option<State> {
         match self.creatures.get(id) {
             Some(creature) => Some(creature.borrow().shown()),
@@ -431,7 +427,7 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                     };
                     let (pose, wait) = {
                         let mut creature = creature.borrow_mut();
-                        if creature.last != Some(now) {
+                        if creature.last != Some(now) || creature.motion.reduced != reduced {
                             creature.catch_up(now, reduced);
                         }
                         if creature.face != look.face {
@@ -445,7 +441,7 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                     if wait == 0. {
                         ask_frame(view, window, cx);
                     } else if wait.is_finite() {
-                        wake_at(view, aligned(now, wait, cx), cx);
+                        wake_at(view, now + Duration::from_secs_f32(wait), cx);
                     }
                 },
             )
@@ -459,9 +455,10 @@ pub fn still_bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
     still_avatar(id, look, State::Idle, size)
 }
 
-/// A settled avatar for the compact sidebar, with no frame or motion scheduling.
+/// A settled avatar with no frame or motion scheduling.
 pub fn still_avatar(id: &str, look: &Look, state: State, size: Pixels) -> AnyElement {
-    let pose = Motion::settled_in(seed_of(id), &look.face, state).pose(f32::from(size));
+    let mut pose = Motion::settled_in(seed_of(id), &look.face, state).pose(f32::from(size));
+    pose.still = true;
     let shape = Shape::of(&look.shape);
     let color = look.color.clone();
     canvas(
@@ -475,40 +472,19 @@ pub fn still_avatar(id: &str, look: &Look, state: State, size: Pixels) -> AnyEle
     .into_any_element()
 }
 
-/// The next frame for `view`'s bots, at most 60 a second: on a faster display, frames come and go
-/// without drawing until a 60th of a second has passed.
+/// Like Window::request_animation_frame, coalesced across the faces in a view.
 fn ask_frame(view: EntityId, window: &mut Window, cx: &mut App) {
     if !faces(cx).borrow_mut().asked.insert(view) {
         return;
     }
-    window.on_next_frame(move |window, cx| next_frame(view, window, cx));
-}
-
-fn next_frame(view: EntityId, window: &mut Window, cx: &mut App) {
-    let now = cx.background_executor().now();
-    {
+    window.on_next_frame(move |_, cx| {
         let faces = faces(cx);
         let mut faces = faces.borrow_mut();
-        if faces.drawn.get(&view).is_some_and(|drawn| now.saturating_duration_since(*drawn) < FRAME) {
-            drop(faces);
-            window.on_next_frame(move |window, cx| next_frame(view, window, cx));
-            return;
-        }
         faces.asked.remove(&view);
-        faces.drawn.insert(view, now);
         faces.frames += 1;
-    }
-    cx.notify(view);
-}
-
-/// When to wake for something `wait` seconds from `now`, lined up on a shared grid of frames (a
-/// 30th of a second for a slow loop's steps, a 60th otherwise), so copies of bots in different
-/// views wake together and draw one frame.
-fn aligned(now: Instant, wait: f32, cx: &mut App) -> Instant {
-    let epoch = *faces(cx).borrow_mut().epoch.get_or_insert(now);
-    let grid = if wait < 0.1 { 1. / 30. } else { 1. / 60. };
-    let at = now.saturating_duration_since(epoch).as_secs_f64() + wait as f64;
-    epoch + Duration::from_secs_f64((at / grid).ceil() * grid)
+        drop(faces);
+        cx.notify(view);
+    });
 }
 
 /// `view` drawn again at `due` (one timer per view: the earliest its bots need).

@@ -46,7 +46,7 @@ impl BotsView {
                     .flex_wrap()
                     .items_center()
                     .gap(space::S4)
-                    .child(self.avatar(&bot.id, Some(&bot.look), !offline, face, true, cx))
+                    .child(self.avatar(&bot.id, Some(&bot.look), !offline, face, cx))
                     .child(
                         div()
                             .flex_1()

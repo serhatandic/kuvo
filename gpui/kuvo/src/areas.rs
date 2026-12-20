@@ -1118,11 +1118,10 @@ impl AreaView {
         let mut rows = vec![search.into_any_element()];
         let Some(bots) = ready(&self.bots) else { return rows };
         for bot in bots.chief_first() {
-            let state = self.bot_state(bot);
             let mark = SidebarMark::of(bot, self.has_fresh_bots());
             let tooltip = mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name));
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
-            let face = crate::bot_face::still_avatar(&bot.id, &bot.look, state, COMPACT_FACE);
+            let face = bot_face(&bot.id, &bot.look, COMPACT_FACE);
             rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
         }
         for listed in bots.elsewhere_chief_first() {
@@ -1130,7 +1129,7 @@ impl AreaView {
             let state = self.elsewhere_state(listed);
             let face = there.look.as_ref().map_or_else(
                 || crate::bot_face::still_avatar(&there.id, &unknown_bot_look(), state, COMPACT_FACE),
-                |look| crate::bot_face::still_avatar(&there.id, look, state, COMPACT_FACE),
+                |look| bot_face(&there.id, look, COMPACT_FACE),
             );
             let mark = SidebarMark::elsewhere(listed);
             let tooltip = if there.waiting && state == State::Offline {

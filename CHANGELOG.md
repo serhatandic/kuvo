@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bot faces move more smoothly, keep their eyes inside the outline and show when they’re thinking, waiting for you, blocked or done.
+
 - You can add a computer you previously removed using the code in Settings › Add a Computer. Its conversations, projects and files stay on it.
 
 - Welcome lists your accounts in one place. Choose **Sign in** and Kuvo installs what it needs. You can **Skip for now** even while it’s installing or waiting for sign-in.
