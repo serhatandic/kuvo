@@ -760,17 +760,11 @@ pub mod desk {
         done: crate::notifications::PostDone,
         cx: &mut gpui::App,
     ) {
-        let crate::notifications::Post { tag, title, body, sound } = post;
         #[cfg(target_os = "macos")]
-        {
-            use gpui::AppContext as _;
-            cx.background_spawn(async move {
-                done(super::mac::post(&tag, &title, &body, sound).await);
-            })
-            .detach();
-        }
+        super::mac::post(post, done, cx);
         #[cfg(not(target_os = "macos"))]
         {
+            let crate::notifications::Post { tag, title, body, sound } = post;
             let _ = sound;
             cx.show_system_notification(gpui::SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions: Vec::new() });
             done(crate::notifications::Delivery::UNCONFIRMED);

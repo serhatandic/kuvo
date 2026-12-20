@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- On Mac, taking more than ten seconds to allow notifications no longer skips the first notification.
+- On Mac, only the first notification waits for you to choose Allow, however long you take. Other banners no longer arrive in a burst afterward.
 
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
