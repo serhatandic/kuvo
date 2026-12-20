@@ -330,7 +330,10 @@ impl Entry {
             return Some(now);
         }
         let exhausted: Vec<_> = windows.into_iter().filter(|window| {
-            window.used >= 0.995 && window.read.abs_diff(stopped_at) <= 5 * 60_000
+            // Idle accounts are read less often than every five minutes. A fresh,
+            // full window still covering the failure can name its reset too.
+            let current = window.fresh(now) && window.resets_at.is_some() && self.counts(window, &model);
+            window.used >= 0.995 && (window.read.abs_diff(stopped_at) <= 5 * 60_000 || current)
                 && window.resets_at.is_none_or(|reset| reset >= stopped_at && reset >= window.read)
         }).collect();
         if exhausted.is_empty()

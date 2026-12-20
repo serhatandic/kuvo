@@ -57,7 +57,6 @@ pub(crate) struct QueueStore {
     limit_changes: watch::Sender<u64>,
     /// Conversations whose turn failed at a limit that their queue kept no stop for.
     limits_unkept: broadcast::Sender<String>,
-    limits: limit::Classifier,
     cap_checks: limit::CapChecks,
     views: views::Views,
 }
@@ -132,8 +131,7 @@ struct LimitStop {
     model_scoped: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     releasing: bool,
-    /// The conversation's account (`providerID`) and model when it stopped: another account, or
-    /// another model for a model's own limit, isn't held by it.
+    /// Account and model at the stop. Selecting a different one continues the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,7 +333,6 @@ impl QueueStore {
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
             limits_unkept: broadcast::channel(256).0,
-            limits: limit::Classifier::new(),
             cap_checks: Default::default(),
             views: views::Views::new(),
         }
@@ -2990,7 +2987,7 @@ impl QueueEvents {
                 _ => QueueEvent::Hold(None),
             },
             "session.execution.failed" => {
-                QueueEvent::Failed(engine.queues.limits.classify(&data["error"], at))
+                QueueEvent::Failed(limit::classify(&data["error"], at))
             }
             "session.inbox.delivered" | "session.inbox.cancelled" => QueueEvent::Prune,
             "session.deleted" => QueueEvent::Discard,
