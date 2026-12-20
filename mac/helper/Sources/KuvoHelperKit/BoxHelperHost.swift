@@ -266,9 +266,14 @@ public final class BoxHelperHost {
         case "/link/identity":
             return identity()
         case "/link/rotate":
-            guard let attempt = given["attempt"] as? String, let previous = given["previous"] as? String,
+            // Staging omits "attempt" so an older helper refuses it
+            // before replacing any keys.
+            let stage = given["stage"] != nil
+            guard !(stage && given["attempt"] != nil),
+                  let attempt = given[stage ? "stage" : "attempt"] as? String,
+                  let previous = given["previous"] as? String,
                   LinkIdentityRotation.validText(attempt), LinkIdentityRotation.validText(previous) else { return HTTPResponse(status: 400) }
-            return rotateIdentity(attempt: attempt, previous: previous)
+            return rotateIdentity(attempt: attempt, previous: previous, stage: stage)
         case "/app/open":
             guard let bundle = given["bundle"] as? String, bundle.hasPrefix("/") else { return HTTPResponse(status: 400) }
             return await openApp(URL(filePath: bundle))
@@ -295,10 +300,38 @@ public final class BoxHelperHost {
         said(503, "This Mac’s link keys are missing from your Keychain, so its link stays off rather than be another Mac to your phones and computers. Move the box back, or see Troubleshooting.")
     }
 
-    /// Ordinary reads keep this Mac's keys. Only an explicit enrollment rotation replaces them.
+    // The box commits the public key with its signed membership in one link write.
+    // Until then even a restart must open the old keys. Promotion only compacts
+    // an already committed pair, so an interrupted promotion can be repeated.
+    private struct LinkSelection: Decodable {
+        let formatVersion: Int
+        let keyNow: String
+        let departedKey: String?
+    }
+
+    private func selection() -> LinkSelection? {
+        guard let data = try? Data(contentsOf: run.appending(path: "link.json")) else { return nil }
+        guard let link = try? JSONDecoder().decode(LinkSelection.self, from: data), link.formatVersion == 1 else { return nil }
+        return link
+    }
+
+    private func selectedIdentity(_ current: Data) -> HTTPResponse? {
+        guard case .found(let data) = keychain.read(linkService, "pending"),
+              let staged = LinkIdentityRotation.read(data),
+              let selected = selection(), LinkIdentityRotation.publicKey(of: staged.key) == selected.keyNow else { return nil }
+        let active = LinkIdentityRotation.read(current)?.key ?? current
+        guard let key = LinkIdentityRotation.publicKey(of: active),
+              key == staged.previous || key == selected.keyNow else { return Self.failed }
+        if key == selected.keyNow || keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label) == errSecSuccess {
+            keychain.delete(linkService, "pending")
+        }
+        return staged.answer
+    }
+
     func identity() -> HTTPResponse {
         switch keychain.read(linkService, "key") {
         case .found(let data):
+            if let selected = selectedIdentity(data) { return selected }
             if let rotated = LinkIdentityRotation.read(data) { return rotated.answer }
             guard LinkIdentityRotation.isLegacy(data, in: keychain, service: linkService) else { return Self.failed }
             return legacyIdentity()
@@ -309,7 +342,7 @@ public final class BoxHelperHost {
         }
     }
 
-    private func rotateIdentity(attempt: String, previous: String) -> HTTPResponse {
+    private func rotateIdentity(attempt: String, previous: String, stage: Bool) -> HTTPResponse {
         let staticKey: Data
         switch keychain.read(linkService, "key") {
         case .found(let data): staticKey = data
@@ -322,16 +355,26 @@ public final class BoxHelperHost {
             current = LinkIdentityRotation.publicKey(of: staticKey)
         } else {
             guard let kept = LinkIdentityRotation.read(staticKey) else { return Self.failed }
-            if kept.attempt == attempt { return kept.previous == previous ? kept.answer : changed }
+            if !stage && kept.attempt == attempt { return kept.previous == previous ? kept.answer : changed }
             current = LinkIdentityRotation.publicKey(of: kept.key)
         }
         guard current == previous else { return changed }
+        if stage {
+            guard let link = selection(), link.keyNow == previous, link.departedKey == previous else { return changed }
+            if case .found(let data) = keychain.read(linkService, "pending"),
+               let pending = LinkIdentityRotation.read(data), pending.previous == previous {
+                return pending.answer
+            }
+        }
         // Even if the Keychain item goes missing after this write, the helper must not make one
         // quietly on the next ordinary read.
         guard note(["phone-link/key"]) else { return Self.failed }
         let replacement = LinkIdentityRotation.make(attempt: attempt, previous: previous)
-        guard let data = try? JSONEncoder().encode(replacement),
-              keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label) == errSecSuccess else { return Self.failed }
+        guard let data = try? JSONEncoder().encode(replacement) else { return Self.failed }
+        let status = stage
+            ? keychain.set(linkService, "pending", data, label: LinkIdentityRotation.label)
+            : keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label)
+        guard status == errSecSuccess else { return Self.failed }
         return replacement.answer
     }
 

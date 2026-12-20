@@ -614,6 +614,36 @@ private final class InTheTests {}
         #expect(keychain.items("\(Self.helperID).vault") == [])
     }
 
+    @Test @MainActor func stagedLinkUsesOnlyTheIdentityCommittedByTheBox() async throws {
+        let helper = BoxHelperHost(home: box, keychain: keychain, prefix: Self.helperID, app: Self.app)
+        defer { helper.stop(); cleanUp() }
+        try await helper.start()
+        let host = json(helper.file)
+        let first = try await post(host, "/link/identity", [:])
+        let service = "\(Self.helperID).phone-link"
+        let firstKey = try #require(keychain.read(service, "key").data)
+        let original = try #require(LinkIdentityRotation.publicKey(of: firstKey))
+        let link = run.appending(path: "link.json")
+        try write(link, #"{"formatVersion":1,"keyNow":"\#(original)","departedKey":"\#(original)"}"#)
+        let stage = ["stage": Data(repeating: 13, count: 32).base64URLText, "previous": original]
+        #expect(try await post(host, "/link/rotate", stage, authorized: false).status == 401)
+        let candidate = try await post(host, "/link/rotate", stage)
+        #expect(candidate.status == 200)
+        #expect(linkKeys(first.json) != linkKeys(candidate.json))
+        #expect(linkKeys(try await post(host, "/link/rotate", stage).json) == linkKeys(candidate.json))
+        #expect(linkKeys(try await post(host, "/link/identity", [:]).json) == linkKeys(first.json))
+        let bytes = try #require(keychain.read(service, "pending").data)
+        let replacement = try #require(LinkIdentityRotation.read(bytes))
+        let renewed = try #require(LinkIdentityRotation.publicKey(of: replacement.key))
+        helper.stop()
+        try write(link, #"{"formatVersion":1,"keyNow":"\#(renewed)","departedKey":"\#(original)"}"#)
+        try await helper.start()
+        let restarted = json(helper.file)
+        #expect(linkKeys(try await post(restarted, "/link/identity", [:]).json) == linkKeys(candidate.json))
+        #expect(keychain.read(service, "pending") == .missing)
+        #expect(try await post(restarted, "/link/rotate", stage).status == 409)
+    }
+
     @Test @MainActor func linkRotationIsAtomicAndRetriesTheSameIdentity() async throws {
         let helper = BoxHelperHost(home: box, keychain: keychain, prefix: Self.helperID, app: Self.app)
         defer { helper.stop(); cleanUp() }
