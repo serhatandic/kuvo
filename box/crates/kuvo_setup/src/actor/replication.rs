@@ -2,7 +2,7 @@ use std::{collections::HashMap, time::Duration};
 
 use sha2::{Digest, Sha256};
 
-use kuvo_peers::relay;
+use kuvo_peers::{copy_delta, relay};
 use kuvo_wire::{
     documents::{self, Document, Kind},
     keys::{Host, decode_exact, encode},
@@ -26,7 +26,9 @@ use crate::{
 // authorizes a document or advances the setup. Expire reports if a member
 // stops sending digests, e.g. after rolling back to an older release.
 pub(super) struct HeldDocuments {
-    received: Instant,
+    received: Option<Instant>,
+    // The exact signed bytes confirmed in the member's last inventory.
+    replica: Option<Vec<u8>>,
     hashes: HashMap<Kind, [u8; 8]>,
     // An authenticated availability report predating Marketplace revisions.
     legacy_marketplace: Option<Instant>,
@@ -38,7 +40,7 @@ fn inventory_revision(have: &[document::DigestEntry]) -> String {
 
 impl HeldDocuments {
     fn empty() -> Self {
-        Self { received: Instant::now(), hashes: HashMap::new(), legacy_marketplace: None }
+        Self { received: None, replica: None, hashes: HashMap::new(), legacy_marketplace: None }
     }
 
     fn needs_inline(&self) -> bool {
@@ -46,7 +48,7 @@ impl HeldDocuments {
     }
 
     fn recent(&self) -> bool {
-        self.received.elapsed() < Duration::from_secs(120)
+        self.received.is_some_and(|at| at.elapsed() < Duration::from_secs(120))
     }
 
     fn contains(&self, kind: Kind, envelope: &documents::Envelope) -> bool {
@@ -492,7 +494,16 @@ impl Owner {
                 }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
-                self.publish(true).await?;
+                // A socket opening tells us nothing about the remote disk.
+                // Ask for inventories before sending checkpoints or replicas.
+                if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) && self.identity.is_some() {
+                    self.refresh_exports().await?;
+                    for peer in self.roster()?.hosts(&self.own()?.public) {
+                        self.send(&peer, json!({"docs":{"ask":true},"at":lease::wall()})).await;
+                    }
+                } else {
+                    self.publish(true).await?;
+                }
             }
             relay::RelayEvent::Mail { key, envelope, .. }
                 if [
@@ -607,8 +618,9 @@ impl Owner {
             #[serde(default)]
             give: Vec<documents::Envelope>,
             part: Option<documents::Part>,
-            #[serde(default)]
-            have: Vec<document::DigestEntry>,
+            have: Option<Vec<document::DigestEntry>>,
+            #[serde(rename = "replicaDelta")]
+            replica_delta: Option<Value>,
             same: Option<String>,
             #[serde(default)]
             ask: bool,
@@ -633,8 +645,27 @@ impl Owner {
                 eprintln!("receiving setup document: {error}");
             }
         }
-        if !given.have.is_empty() {
-            let mut have = given.have;
+        if let Some(delta) = given.replica_delta
+            && self.link.setup()?.position.primary == from
+        {
+            // Rebuild the original signed document. Neither a digest nor a
+            // delta authorizes a change. The normal signature and replica
+            // checks still apply before anything can be saved or forwarded.
+            let doc = document::cached(&self.link, Kind::SetupShared)
+                .and_then(|base| kuvo_wire::keys::decode(&base.envelope.d))
+                .and_then(|bytes| copy_delta::apply(&bytes, delta["delta"].clone()))
+                .and_then(|bytes| documents::verify(documents::Envelope {
+                    d: encode(&bytes), s: delta["s"].as_str()?.to_owned(),
+                }).ok())
+                .filter(|doc| doc.kind == Kind::SetupShared);
+            if let Some(doc) = doc {
+                self.take_replica(doc).await?;
+            } else if let Some(peer) = self.host(from) {
+                let have = document::header(&self.link, &self.exports);
+                self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
+            }
+        }
+        if let Some(mut have) = given.have {
             have.truncate(512);
             self.receive_digest(from, &have, given.reply).await?;
             if !given.reply {
@@ -698,7 +729,7 @@ impl Owner {
                 self.refresh_exports().await?;
             }
         }
-        let setup = self.link.setup()?;
+        let setup = self.link.setup()?.clone();
         let remote = given.iter().find(|entry| entry.1 == Kind::Leadership);
         let behind = remote.is_none_or(|entry| entry.2 < setup.position.epoch)
             || (!self.link.leadership.contains_key(&setup.position.epoch)
@@ -714,14 +745,23 @@ impl Owner {
                 .filter_map(|entry| Some((entry.1, decode_exact(&entry.3)?)))
                 .collect();
             let held = self.member_documents.entry(peer.key).or_insert_with(HeldDocuments::empty);
-            held.received = Instant::now();
+            held.received = Some(Instant::now());
             held.hashes = hashes;
+            if held.replica.as_ref().is_some_and(|bytes| {
+                held.hashes.get(&Kind::SetupShared).is_none_or(|hash| Sha256::digest(bytes)[..8] != hash[..])
+            }) {
+                held.replica = None;
+            }
             self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
             // A member cannot filter a signed body. Withhold a copy the main
             // would filter for this peer, or the two hashes keep alternating.
-            let cached = document::cached(&self.link, Kind::SetupShared).filter(|doc| {
+            // The main never accepts its own replica back. While it's
+            // available, let it supply the recipient-specific signed copy
+            // instead of racing it with every other member's older copy.
+            let forward = from != setup.position.primary && !self.main_available();
+            let cached = forward.then(|| document::cached(&self.link, Kind::SetupShared)).flatten().filter(|doc| {
                 doc.body.get("replica").and_then(Value::as_object).is_some_and(|entries| {
                     entries.keys().all(|name| {
                         SharedKind::deserialize(Value::String(name.clone()))
@@ -929,6 +969,31 @@ impl Owner {
         Ok(())
     }
 
+    /// Inventories can arrive before the announcement that tells us which
+    /// signed values a peer understands, or before the relay reports the
+    /// main away. Revisit the comparison when either fact changes.
+    pub(super) async fn peers_changed(&mut self) -> Result<(), Error> {
+        if !self.link.setup().is_ok_and(|setup| setup.role == Role::Member) {
+            return Ok(());
+        }
+        self.offer_inventory(true).await?;
+        if !self.main_available() {
+            for (key, (_, have)) in self.inventories.clone() {
+                self.receive_digest(&encode(&key), &have, true).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn main_available(&self) -> bool {
+        self.lease.holds(&self.link) && self.link.setup().ok()
+            .and_then(|setup| self.host(&setup.position.primary))
+            .is_some_and(|main| self.handle.heard.get().is_some_and(|peers| {
+                let view = peers.view();
+                !view.away(&main.key) && view.confirmed_announcement(&encode(&main.key)).is_some()
+            }))
+    }
+
     /// Report a changed inventory promptly to the main, which otherwise
     /// resends signed bodies on every lease. Keep comparisons between members
     /// periodic. Two valid replicas of the same settings can differ on the
@@ -975,13 +1040,19 @@ impl Owner {
             peers.confirm_documents(None);
         }
         let have = document::header(&self.link, &self.exports);
-        for peer in self.roster()?.hosts(&self.own()?.public) {
+        let epoch = setup.position.epoch;
+        let roster = self.roster()?;
+        let own = self.own()?.public.clone();
+        for peer in roster.hosts(&own) {
+            if self.handle.heard.get().is_some_and(|peers| peers.view().away(&peer.key)) {
+                continue;
+            }
             if tip {
                 self.send(&peer, json!({"docs": {"have": have}, "at": lease::wall()}))
                     .await;
             }
             let known_tip = self.member_documents.get(&peer.key).is_some_and(|held| {
-                held.recent() && self.link.leadership.get(&setup.position.epoch)
+                held.recent() && self.link.leadership.get(&epoch)
                     .is_some_and(|doc| held.contains(Kind::Leadership, doc))
             });
             self.publish_to(peer, tip && !known_tip, None).await?;
@@ -990,7 +1061,7 @@ impl Owner {
     }
 
     pub(super) async fn publish_to(
-        &self,
+        &mut self,
         peer: Host,
         tip: bool,
         marketplace_sequence: Option<u64>,
@@ -1003,6 +1074,12 @@ impl Owner {
         }
         if self.can_write().is_ok() {
             let held = self.member_documents.get(&peer.key).filter(|held| !tip && held.recent());
+            // After a long absence or a restart, lease renewal and
+            // availability can precede the first fresh inventory.
+            if !tip && held.is_none() && self.knows_feature(&peer.key, "line.activity-revisions") {
+                self.send(&peer, json!({"docs":{"ask":true},"at":lease::wall()})).await;
+                return Ok(());
+            }
             let missing = |kind, doc: &documents::Envelope| {
                 !held.is_some_and(|held| held.contains(kind, doc))
             };
@@ -1011,16 +1088,37 @@ impl Owner {
                     self.send_doc(&peer, export.clone()).await;
                 }
             }
-            let doc = self.signed_replica(&peer, marketplace_sequence)?;
-            if missing(Kind::SetupShared, &doc) {
-                self.send_doc(&peer, doc).await;
+            // The set of signed values depends on the reader's features.
+            // Signing before the resident attaches its directory creates a
+            // different (legacy) replica, even on a completely idle setup.
+            // PeersHeard schedules publication as soon as the view is ready.
+            if self.directory_expected && self.handle.heard.get().is_none() {
+                return Ok(());
             }
-            if self.link.marketplace_copy_is_large(marketplace_sequence) {
+            let doc = self.signed_replica(&peer, marketplace_sequence)?;
+            let large = self.link.marketplace_copy_is_large(marketplace_sequence);
+            let deltas = !large && self.knows_feature(&peer.key, copy_delta::FEATURE);
+            let mut confirmed = None;
+            if missing(Kind::SetupShared, &doc) {
+                let patch = held.filter(|_| deltas).and_then(|held| held.replica.as_deref())
+                    .and_then(|old| copy_delta::between(old, &kuvo_wire::keys::decode(&doc.d)?));
+                if let Some(delta) = patch {
+                    self.send(&peer, json!({"docs":{"replicaDelta":{"delta":delta,"s":doc.s}},"at":lease::wall()})).await;
+                } else {
+                    self.send_doc(&peer, doc).await;
+                }
+            } else if deltas && held.is_some_and(|held| held.replica.is_none()) {
+                confirmed = kuvo_wire::keys::decode(&doc.d);
+            }
+            if large {
                 // This one it can pass on to any computer while the main is away.
                 let ordinary = self.signed_replica(&peer, None)?;
                 if missing(Kind::SetupShared, &ordinary) {
                     self.send_doc(&peer, ordinary).await;
                 }
+            }
+            if let Some(bytes) = confirmed && let Some(held) = self.member_documents.get_mut(&peer.key) {
+                held.replica = Some(bytes);
             }
         }
         Ok(())

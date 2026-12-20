@@ -138,6 +138,8 @@ impl Marks {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct MarkPublication {
     pub marks: Marks,
+    #[serde(rename = "marksBase", skip_serializing_if = "Option::is_none")]
+    pub base: Option<Millis>,
 }
 
 pub(crate) enum Action {

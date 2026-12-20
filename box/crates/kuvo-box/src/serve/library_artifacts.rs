@@ -13,6 +13,7 @@ use std::{
 use kuvo_os::watch::{WatchHub, FileSet};
 use sha2::{Digest, Sha256};
 use kuvo_peers::{
+    copy_delta,
     memory_read::{Answer, Handle as MemoryReads, Kind as ReadKind, Read},
     relay::{RelayEvent, RelayHandle},
     setup_lists::Reader,
@@ -727,7 +728,7 @@ async fn sync_peer_snapshots(
     let mut seq = 0u64;
     let mut art_rx = match &artifacts { ArtifactHandle::Ready(s) => Some(s.subscribe()), _ => None };
     let mut lib_rx = match &library { LibraryHandle::Ready(s) => Some(s.store().subscribe()), _ => None };
-    let mut copies = Copies::new();
+    let mut copies = Copies::new(&run);
     // Copies on their way in parts, by computer and stream.
     let mut arriving = HashMap::<([u8; 32], &'static str), kuvo_peers::parts::Parts>::new();
     let mut telling = Telling::default();
@@ -746,11 +747,15 @@ async fn sync_peer_snapshots(
                             // A single computer can lose its subscription. If its digest
                             // matches, no copy will arrive to tell it we're ready too.
                             let stream = (*key, "libraryCopy");
+                            let deltas = envelope.0.get("libraryDeltas") == Some(&Value::Bool(true));
+                            if deltas { copies.deltas.insert(*key); } else { copies.deltas.remove(key); }
                             if request { copies.sent.remove(&stream); }
                             if let Some(digest) = envelope.0.get("libraryDigest")
                                 .and_then(Value::as_str).and_then(decode_exact)
                             {
-                                copies.sent.insert(stream, SentCopy { digest, at: tokio::time::Instant::now() });
+                                // A simultaneous readiness reply can describe the
+                                // same old base after we already sent its delta.
+                                copies.sent.entry(stream).or_insert_with(|| SentCopy { digest, at: tokio::time::Instant::now() });
                                 if request && let Some(host) = peers.view().roster.member(key).and_then(|m| m.host()) {
                                     let _ = relay.sender.mail(host, copies.ready_mail(key, false)).await;
                                 }
@@ -787,6 +792,27 @@ async fn sync_peer_snapshots(
                             };
                             if let Some(mut doc) = whole {
                                 let path = run.join("peers").join(&key_str).join(file);
+                                if library && let Some(delta) = doc.shift_remove("delta") {
+                                    let Some(at) = doc.get("at").and_then(Value::as_i64) else { continue };
+                                    let base = saved_library(&path);
+                                    if base.as_ref().is_some_and(|copy| copy["at"].as_i64() >= Some(at)) {
+                                        continue;
+                                    }
+                                    let updated = base.and_then(|base| copy_delta::apply(&library_bytes(base), delta))
+                                        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok());
+                                    let Some(mut updated) = updated else {
+                                        // No matching base. Ask for the complete copy.
+                                        copies.kept.remove(key);
+                                        if let Some(host) = peers.view().roster.member(key).and_then(|m| m.host()) {
+                                            let _ = relay.sender.mail(host, Envelope(Map::from_iter([
+                                                ("ask".into(), json!("library-copy")), ("libraryDeltas".into(), json!(true)),
+                                            ]))).await;
+                                        }
+                                        continue;
+                                    };
+                                    updated.insert("at".into(), json!(at));
+                                    doc = updated;
+                                }
                                 if !keep_copy(&path, &mut doc, now) {
                                     if library {
                                         updated |= news.receiving.lock().unwrap().remove(key).is_some();
@@ -804,7 +830,11 @@ async fn sync_peer_snapshots(
                             }
                         }
                         if updated {
-                            copies.ready.insert(*key);
+                            // Modern senders announce readiness with their digest.
+                            // A copy arriving first says nothing about our own stream.
+                            if !peers.view().advertises(key, copy_delta::FEATURE) {
+                                copies.ready.insert(*key);
+                            }
                             seq = seq.wrapping_add(1); let _ = notify.send(seq);
                         }
                     }
@@ -878,7 +908,7 @@ struct Stream {
     field: &'static str,
     /// The copy as written out: an object, without its clock. (Kept as text, not a tree of values,
     /// #5234.)
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     digest: [u8; 32],
     in_parts: bool,
 }
@@ -893,7 +923,7 @@ impl Stream {
         let digest = Sha256::digest(&bytes).into();
         // (Measured with the widest clock a mail could carry.)
         let room = bytes.len() + ",\"at\":".len() + i64::MAX.to_string().len();
-        let mut stream = Self { field, bytes, digest, in_parts: false };
+        let mut stream = Self { field, bytes: bytes.into(), digest, in_parts: false };
         if stream.bytes.len() <= kuvo_wire::mail::MAX_PLAINTEXT
             && stream.mails(i64::MAX).is_some_and(|mails| mails[0].encode().len() <= kuvo_wire::mail::MAX_PLAINTEXT)
         {
@@ -927,9 +957,27 @@ impl Stream {
     }
 }
 
+fn saved_library(path: &Path) -> Option<Map<String, Value>> {
+    let doc: Map<String, Value> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    doc.get("items")?.as_array()?;
+    doc.get("at")?.as_i64()?;
+    Some(doc)
+}
+
+fn library_bytes(mut doc: Map<String, Value>) -> Vec<u8> {
+    doc.shift_remove("at");
+    doc.shift_remove("seen");
+    serde_json::to_vec(&doc).expect("Library copy")
+}
+
 struct Copies {
+    run: PathBuf,
+    deltas: HashSet<[u8; 32]>,
+    // Share the serialized baseline across recipients. Keep it over a
+    // disconnect, but use it only if the receiver confirms its digest.
+    bases: HashMap<[u8; 32], ([u8; 32], Arc<[u8]>)>,
     sent: HashMap<([u8; 32], &'static str), SentCopy>,
-    /// Only copies that were fully assembled and saved during this run.
+    /// Digests of complete saved publications.
     kept: HashMap<[u8; 32], (PathBuf, String)>,
     // A peer can announce agents before its Library receiver is installed. Modern
     // recipients explicitly say they are ready, so an initial copy cannot be lost.
@@ -946,20 +994,22 @@ struct Copies {
 }
 
 impl Copies {
-    fn remember(&mut self, key: [u8; 32], path: PathBuf, mut doc: Map<String, Value>) {
-        // Match Stream::prepare, without the two clocks.
-        doc.shift_remove("at");
-        doc.shift_remove("seen");
-        let digest = Sha256::digest(serde_json::to_vec(&doc).expect("Library copy"));
+    fn remember(&mut self, key: [u8; 32], path: PathBuf, doc: Map<String, Value>) {
+        let digest = Sha256::digest(library_bytes(doc));
         self.kept.insert(key, (path, encode(&digest)));
     }
 
-    fn ready_mail(&self, key: &[u8; 32], request: bool) -> Envelope {
+    fn ready_mail(&mut self, key: &[u8; 32], request: bool) -> Envelope {
         let mut payload = if request {
             Map::from_iter([("ask".into(), json!("library-copy"))])
         } else {
             Map::from_iter([("libraryReady".into(), json!(true))])
         };
+        payload.insert("libraryDeltas".into(), json!(true));
+        if !self.kept.contains_key(key) {
+            let path = self.run.join("peers").join(encode(key)).join(LIBRARY_FILE);
+            if let Some(doc) = saved_library(&path) { self.remember(*key, path, doc); }
+        }
         // A remove and rejoin may occur between snapshots of the roster.
         // Never acknowledge the old copy after its file was removed.
         if let Some((path, digest)) = self.kept.get(key)
@@ -970,8 +1020,9 @@ impl Copies {
         Envelope(payload)
     }
 
-    fn new() -> Self {
+    fn new(run: &Path) -> Self {
         Self {
+            run: run.to_owned(), deltas: HashSet::new(), bases: HashMap::new(),
             sent: HashMap::new(), kept: HashMap::new(), requested: HashSet::new(), ready: HashSet::new(),
             built: None, stale: false, too_large: HashSet::new(),
             source_watches: FileSet::new(WatchHub::default()),
@@ -1060,7 +1111,11 @@ async fn push_snapshot(
     let view = peers.view();
     let recipients = view.roster.members.iter().filter(|member| member.address.is_some() && !view.away(&member.key)).collect::<Vec<_>>();
     copies.kept.retain(|key, _| view.roster.member(key).is_some());
-    copies.sent.retain(|(key, _), _| recipients.iter().any(|member| member.key == *key));
+    copies.bases.retain(|key, _| view.roster.member(key).is_some());
+    copies.deltas.retain(|key| view.roster.member(key).is_some());
+    // The relay events invalidate sent and ready together. An older
+    // projection of reach must not discard just the digest.
+    copies.sent.retain(|(key, _), _| view.roster.member(key).is_some());
     copies.requested.retain(|key| recipients.iter().any(|member| member.key == *key));
     // Relay mail and the peer projection are independently scheduled. A ready
     // request may precede the new roster or Connected view; keep it until a
@@ -1100,7 +1155,7 @@ async fn push_snapshot(
     }).collect::<Vec<_>>();
     if recipients.is_empty() { return None; }
     let mut next = copies.refresh(library);
-    let Copies { built, sent, .. } = copies;
+    let Copies { built, sent, bases, deltas, .. } = copies;
     let streams = built.as_ref().map_or(&[][..], |(streams, _, _)| streams.as_slice());
     let now = tokio::time::Instant::now();
     for member in recipients {
@@ -1112,13 +1167,24 @@ async fn push_snapshot(
             if previous.is_none_or(|copy| copy.digest != stream.digest) || legacy && due.is_some_and(|at| at <= now) {
                 let host = Host { address: member.address.expect("filtered"), key: member.key };
                 let mut told = false;
-                for mail in stream.mails(peers.now()).unwrap_or_default() {
+                let at = peers.now();
+                let patch = bases.get(&member.key)
+                    .filter(|(hash, _)| deltas.contains(&member.key) && previous.is_some_and(|copy| copy.digest == *hash))
+                    .and_then(|(_, bytes)| copy_delta::between(bytes, &stream.bytes));
+                let mails = match patch {
+                    Some(delta) => vec![Envelope(Map::from_iter([(stream.field.into(), json!({"at":at,"delta":delta}))]))],
+                    None => stream.mails(at).unwrap_or_default(),
+                };
+                for mail in mails {
                     told = relay.sender.mail(host.clone(), mail).await.is_ok();
                     if !told { break; }
                 }
                 if told {
                     sent.insert(key, SentCopy { digest: stream.digest, at: now });
                 }
+            }
+            if deltas.contains(&member.key) && sent.get(&key).is_some_and(|copy| copy.digest == stream.digest) {
+                bases.insert(member.key, (stream.digest, stream.bytes.clone()));
             }
             if legacy {
                 let at = sent.get(&key).map_or(now, |copy| copy.at) + Duration::from_secs(60);
@@ -1206,7 +1272,7 @@ mod copy_tests {
     async fn a_rejoined_peer_is_asked_for_its_removed_library() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("library.json");
-        let mut copies = Copies::new();
+        let mut copies = Copies::new(home.path());
         let key = [1; 32];
         let mut doc = Map::from_iter([("at".into(), json!(10)), ("items".into(), json!([]))]);
         assert!(keep_copy(&path, &mut doc, 20));

@@ -15,6 +15,7 @@ pub(super) struct Received {
     pub(super) bell_changed: bool,
     pub(super) ask: bool,
     pub(super) full_directory: bool,
+    pub(super) missing: Vec<&'static str>,
     pub(super) reply: Option<(Host, Envelope)>,
     pub(super) list_reply: Option<(Host, Envelope)>,
     pub(super) list_ack: Option<(ComputerKey, Millis)>,
@@ -26,7 +27,7 @@ pub(super) enum Refresh {
     Ack,
     Moves,
     All,
-    Peer { key: ComputerKey, ask: bool, full_directory: bool },
+    Peer { key: ComputerKey, ask: bool, full_directory: bool, missing: Vec<&'static str> },
     /// Connect: tell this peer alone, and ask for its agents.
     Reach { key: ComputerKey },
 }
@@ -44,6 +45,7 @@ pub(super) struct RefreshBatch {
     pub(super) peers: BTreeMap<ComputerKey, bool>,
     pub(super) reach: BTreeSet<ComputerKey>,
     full_directories: BTreeSet<ComputerKey>,
+    missing: BTreeSet<(ComputerKey, &'static str)>,
 }
 
 impl RefreshBatch {
@@ -57,7 +59,8 @@ impl RefreshBatch {
             Refresh::Ack => {},
             Refresh::Moves => self.moves = true,
             Refresh::All => self.all = true,
-            Refresh::Peer { key, ask, full_directory } => {
+            Refresh::Peer { key, ask, full_directory, missing } => {
+                self.missing.extend(missing.into_iter().map(|field| (key, field)));
                 if full_directory { self.full_directories.insert(key); }
                 self.peers.entry(key).and_modify(|before| *before |= ask).or_insert(ask);
             }
@@ -110,7 +113,7 @@ impl Publisher {
         let acknowledgements = Arc::new(Mutex::new(BTreeMap::<ComputerKey, Millis>::new()));
         let acks = acknowledgements.clone();
         let task = tokio::spawn(async move {
-            let mut previous = BTreeMap::new();
+            let mut previous = Sent::default();
             let mut deltas = BTreeMap::<ComputerKey, delta::SendState>::new();
             let mut digests = HashMap::new();
             let mut announcements = BTreeMap::new();
@@ -265,13 +268,16 @@ async fn publish_round(
     // COMPAT(2027-03-11): The frozen reference validates the entire old shape, including each session row.
     // Goes when all supported peers, clients and rollback releases use the replacement.
     let mut without_primary_facts = None;
+    previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
+    previous.activity.retain(|key, _| view.roster.member(key).is_some());
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&activity).expect("activity serializes")).into();
-    let notice = serde_json::to_value(view.notices(now)).expect("notice history serializes");
+    let archives = view.local_archives.as_deref().map(Publication::new);
+    let notice = Publication::new(&view.notices(now));
     let mut marks = (*view.bell_marks).clone();
     marks.expire(now);
-    let bell = json!({ "marks": marks });
+    let bell = Publication::new(&json!({ "marks": marks }));
     let owns_here = |record: &(RecordScope, String)| {
         !view.local.ownership.frozen.contains(&record.1)
             && view
@@ -515,42 +521,49 @@ async fn publish_round(
         if let Some(at) = lists_at {
             fields["setupListsAt"] = json!(at);
         }
-        let activity_key = (peer.key, "activity");
-        let before = previous.get(&activity_key).copied();
-        let changed = forced || before.is_none_or(|(hash, _)| hash != activity_digest);
-        let due = changed || if revisions {
+        // Reconnection calls for an immediate check. Only a negative
+        // receipt (or a legacy reader) calls for an identical body.
+        let needs = |field| refresh.missing.contains(&(peer.key, field));
+        let before = previous.activity.get(&peer.key).copied();
+        // An activity sent before we learned the receiver's capabilities
+        // isn't a revisioned base. Start that exchange with a full activity.
+        let changed = needs("activity") || before.is_none_or(|(hash, _, checked)| {
+            hash != activity_digest || revisions && !checked
+        });
+        let due = forced || changed || if revisions {
             refresh.heartbeat
         } else {
-            before.is_some_and(|(_, at)| now.saturating_sub(at) >= 60_000)
+            before.is_some_and(|(_, at, _)| now.saturating_sub(at) >= 60_000)
         };
         // Keep the original publication order for older readers. New readers
         // can check all complete copies in the first activity part.
         if !revisions && due {
-            send_activity(relay, &host, &activity, activity_digest, now, fields.clone(), previous).await;
+            send_activity(relay, &host, &activity, activity_digest, revisions, now, fields.clone(), previous).await;
         }
         let Some(known) = known else { continue };
+        let deltas = known.supports(crate::copy_delta::FEATURE);
+        let archives_checked = revisions || known.supports(ARCHIVE_REVISION);
         if known.supports(ARCHIVE_FEATURE)
-            && let Some(archives) = &view.local_archives
-            && let Some(at) = publish_copy(relay, &host, "archiveCopy",
-                serde_json::to_value(archives.as_ref()).expect("archives serialize"),
-                now, forced, revisions || known.supports(ARCHIVE_REVISION), previous).await
+            && let Some(archives) = &archives
+            && let Some(at) = publish_copy(relay, &host, "archiveCopy", archives,
+                now, needs("archiveCopy") || forced && !archives_checked, archives_checked, deltas, previous).await
         {
             if revisions {
                 fields["archiveAt"] = json!(at);
-            } else if refresh.heartbeat {
+            } else if refresh.heartbeat || forced {
                 let _ = relay.mail(host.clone(), envelope(json!({"at":now,"archiveAt":at}))).await;
             }
         }
         // Never confirm a history from before live requests have been restored.
         if known.supports(notices::FEATURE) && !view.awaiting_live_requests
-            && let Some(at) = publish_copy(relay, &host, "noticeCopy", notice.clone(),
-                now, forced, revisions, previous).await
+            && let Some(at) = publish_copy(relay, &host, "noticeCopy", &notice,
+                now, needs("noticeCopy") || forced && !revisions, revisions, deltas, previous).await
         {
             fields["noticeAt"] = json!(at);
         }
         if known.supports("notices.retained")
-            && let Some(at) = publish_copy(relay, &host, "noticeMarks", bell.clone(),
-                now, forced, revisions, previous).await
+            && let Some(at) = publish_copy(relay, &host, "noticeMarks", &bell,
+                now, needs("noticeMarks") || forced && !revisions, revisions, deltas, previous).await
         {
             fields["noticeMarksAt"] = json!(at);
         }
@@ -566,11 +579,11 @@ async fn publish_round(
                     }});
                 }
             }
-            if let Some((_, at)) = before.filter(|_| !changed) {
+            if let Some((_, at, _)) = before.filter(|_| !changed) {
                 fields["activity"] = json!({"same":at});
                 let _ = relay.mail(host, envelope(fields)).await;
             } else {
-                send_activity(relay, &host, &activity, activity_digest, now, fields, previous).await;
+                send_activity(relay, &host, &activity, activity_digest, revisions, now, fields, previous).await;
             }
         }
     }
@@ -654,14 +667,29 @@ pub(super) fn fit_announcement(mut state: Value) -> Value {
     state
 }
 
-type Sent = BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>;
+// A single serialized baseline shared by everyone sent this revision.
+struct Publication {
+    bytes: Arc<[u8]>,
+}
+
+impl Publication {
+    fn new(copy: &impl Serialize) -> Self {
+        let bytes = serde_json::to_vec(copy).expect("peer copy serializes");
+        Self { bytes: bytes.into() }
+    }
+}
+
+#[derive(Default)]
+struct Sent {
+    activity: BTreeMap<ComputerKey, ([u8; 32], Millis, bool)>,
+    copies: BTreeMap<(ComputerKey, &'static str), (Arc<[u8]>, Millis)>,
+}
 
 async fn send_activity(
-    relay: &relay::Sender, host: &Host, rows: &[activity::Fact], digest: [u8; 32],
+    relay: &relay::Sender, host: &Host, rows: &[activity::Fact], digest: [u8; 32], revisions: bool,
     now: Millis, mut fields: Value, previous: &mut Sent,
 ) {
-    let key = (host.key, "activity");
-    let at = previous.get(&key).map_or(now, |(_, at)| now.max(at.saturating_add(1)));
+    let at = previous.activity.get(&host.key).map_or(now, |(_, at, _)| now.max(at.saturating_add(1)));
     let mut parts = activity::split(rows, at);
     // The other owners still need their periodic checks when activity
     // exceeds its part limit or cannot share the first mail.
@@ -682,27 +710,57 @@ async fn send_activity(
         let mail = envelope(json!({"at":now,"activity":part}));
         if relay.mail(host.clone(), mail).await.is_err() { return; }
     }
-    previous.insert(key, (digest, at));
+    previous.activity.insert(host.key, (digest, at, revisions));
 }
 
-/// Return only a revision of identical content sent in full. A failed or
-/// interrupted publication stays eligible for retry on the next round.
+/// Reuse the revision only for identical content. The receiver
+/// requests a full copy when a revision or delta doesn't match.
 async fn publish_copy(
-    relay: &relay::Sender, host: &Host, field: &'static str, mut content: Value,
-    now: Millis, forced: bool, revisions: bool, previous: &mut Sent,
+    relay: &relay::Sender, host: &Host, field: &'static str, copy: &Publication,
+    now: Millis, full: bool, revisions: bool, deltas: bool, previous: &mut Sent,
 ) -> Option<Millis> {
     let key = (host.key, field);
-    let digest: [u8; 32] = Sha256::digest(content.to_string()).into();
-    if !forced && let Some((old, at)) = previous.get(&key) && old == &digest {
+    let before = previous.copies.get(&key);
+    if !full && let Some((old, at)) = before && old == &copy.bytes {
         if revisions { return Some(*at); }
         if now.saturating_sub(*at) < 60_000 { return None; }
     }
-    let at = previous
-        .get(&key)
-        .map_or(now, |(_, at)| now.max(at.saturating_add(1)));
+    // After a publisher restart the other computer may still have
+    // the whole file. Offer its content hash with the new revision.
+    if !full && deltas && before.is_none() && copy.bytes.len() > 4096
+        && matches!(field, "archiveCopy" | "noticeCopy")
+    {
+        let revision = if field == "archiveCopy" { "archiveAt" } else { "noticeAt" };
+        let hash = encode(&Sha256::digest(&copy.bytes));
+        let check = envelope(json!({"at":now, revision:now, "copyDigest":hash}));
+        if relay.mail(host.clone(), check).await.is_ok() {
+            previous.copies.insert(key, (copy.bytes.clone(), now));
+        }
+        return None;
+    }
+    let mut content = None;
+    let whole = || serde_json::from_slice::<Value>(&copy.bytes).expect("serialized copy");
+    if !full && deltas && let Some((old, at)) = before {
+        if field == "noticeMarks" {
+            let mut marks_copy = whole();
+            // Marks join monotonically. A recipient retains the merged
+            // decisions and the revision, not this sender's original set.
+            if let Ok(prior) = serde_json::from_slice::<Value>(old)
+                && let Some(marks) = marks_copy["marks"].as_object_mut()
+            {
+                marks.retain(|id, decision| prior["marks"][id] != *decision);
+                marks_copy["marksBase"] = json!(at);
+                content = Some(marks_copy);
+            }
+        } else if let Some(delta) = crate::copy_delta::between(old, &copy.bytes) {
+            content = Some(json!({"delta":delta}));
+        }
+    }
+    let mut content = content.unwrap_or_else(whole);
+    let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
     content["at"] = json!(at);
     if send_content(relay, host, field, &content, now).await {
-        previous.insert(key, (digest, at));
+        previous.copies.insert(key, (copy.bytes.clone(), at));
     }
     None
 }

@@ -614,6 +614,7 @@ impl View {
         features.push(AGENTS_REVISION);
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
+        features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
