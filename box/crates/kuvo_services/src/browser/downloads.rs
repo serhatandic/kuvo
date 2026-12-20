@@ -44,7 +44,8 @@ pub fn staging(home: &Path) -> io::Result<PathBuf> {
 /// Prepare both folders before Chrome starts and return the staging folder it
 /// downloads into. A finished download is never removed here: one Chrome
 /// completed while the last run was ending is moved into `downloads`, and one
-/// that can't be moved stays where it is. Only unfinished partials are cleared.
+/// that can't be moved stays where it is. Even after cancellation, Chrome can
+/// resume a partial. Leave those files to Chrome across restarts too.
 pub fn prepare(home: &Path) -> io::Result<PathBuf> {
     let downloads = folder(home)?;
     let staging = staging(home)?;
@@ -61,14 +62,10 @@ pub fn prepare(home: &Path) -> io::Result<PathBuf> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if valid_guid(&name) {
-            if let Err(error) = rescue(home, &staging, &downloads, &name) {
-                eprintln!("Couldn't keep a completed browser download from the last run: {error}");
-            }
-        } else if name.ends_with(".crdownload")
-            && let Err(error) = kuvo_os::files::remove_tree(&entry.path())
+        if valid_guid(&name)
+            && let Err(error) = rescue(home, &staging, &downloads, &name)
         {
-            eprintln!("Couldn't clear an unfinished browser download: {error}");
+            eprintln!("Couldn't keep a completed browser download from the last run: {error}");
         }
     }
     Ok(staging)
@@ -354,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_keeps_every_finished_download_and_clears_only_partials() {
+    fn prepare_moves_finished_downloads_and_leaves_chromes_partials() {
         let (home, staging, downloads) = home();
         fs::write(staging.join(GUID), "finished").unwrap();
         fs::write(staging.join(format!("{GUID}.crdownload")), "partial").unwrap();
@@ -363,8 +360,8 @@ mod tests {
         prepare(home.path()).unwrap();
         assert_eq!(fs::read_to_string(downloads.join(GUID)).unwrap(), "finished");
         assert!(!staging.join(GUID).exists());
-        assert!(!staging.join(format!("{GUID}.crdownload")).exists());
-        assert!(!staging.join("Unconfirmed 1.crdownload").exists());
+        assert_eq!(fs::read(staging.join(format!("{GUID}.crdownload"))).unwrap(), b"partial");
+        assert_eq!(fs::read(staging.join("Unconfirmed 1.crdownload")).unwrap(), b"partial");
         assert_eq!(fs::read_to_string(staging.join("unknown")).unwrap(), "kept");
         // A second completed file under the same GUID gets a distinct name,
         // and the first is untouched.

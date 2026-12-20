@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Interrupted browser downloads can resume after a restart. Kuvo moves the finished file into Downloads even if it missed the start.
+
 - Saving a bot memory file preserves its UTF-8 byte-order mark, even when you replace the whole text.
 
 - Unsaved edits to each bot memory file come back after a restart. If the file changed in the meantime, saving still checks the version you started from.

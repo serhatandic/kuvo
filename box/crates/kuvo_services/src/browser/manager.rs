@@ -1607,7 +1607,15 @@ impl Living {
                     }
                     // A canceled progress event does not prove Chrome has abandoned
                     // a closed partial. Only Chrome can safely discard its temporary file.
-                    if let Some(Download { name, session }) = tabs.downloads.remove(guid) {
+                    // A resumed download may finish without another begin event.
+                    // Its staging file is still identifiable, its conversation isn't.
+                    let download = tabs.downloads.remove(guid).or_else(|| {
+                        (event.params["state"] == "completed").then(|| Download {
+                            name: guid.into(),
+                            session: None,
+                        })
+                    });
+                    if let Some(Download { name, session }) = download {
                         let file = (event.params["state"] == "completed")
                             .then(|| finish_download(
                                 &self.home, guid, &name,
