@@ -338,7 +338,7 @@ copy on, and no clock decides anything.
   past it.
 - **Kinds** (`box/crates/kuvo_setup/src/document.rs`): `peers` (the main's roster, with `setup {id, epoch, primary}`),
   `phones` (device grants, "Pairing"), `personalities`, `setup-shared`, `setup-checkpoint` and
-  `leadership` (legacy). A member takes `peers` only from its setup's main, and never at a lower
+  `leadership`. A member takes `peers` only from its setup's main, and never at a lower
   epoch.
 - **Exchange** (`docs` mail): a box sends `{give}`, or a big document in parts (40,000 characters
   each). It also sends a digest, `{have: [[origin, kind, n, h]]}`, when it connects to the relay and
@@ -360,6 +360,15 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
   the old main can't make setup-wide writes. A computer that's alone in its setup can save offline.
+- **Leadership checkpoints.** The signed `leadership` certificate binds a signed
+  `setup-checkpoint` manifest to the main, setup and epoch. The manifest carries `shared`
+  and references the pages of earlier operation outcomes. A new shared kind uses the same
+  entry and outcome fields. Readers validate revisions, operation IDs and epochs even for
+  unfamiliar kinds. They keep the entire JSON record without applying it or reusing its ID.
+  This also applies to ordinary `setup-shared` replicas. A member forwards the original signed
+  bytes, even when the recipient hasn't advertised the feature. On takeover it includes those
+  values and outcomes in the new signed checkpoint. A feature flag controls use of a kind,
+  and does not determine whether a computer can keep it.
 - **Handover** (`setup.handover`). Any member forwards it to the main. The main asks the target, by
   peer mail, to confirm the same setup and epoch. If the target can't confirm, the old main stays.
   To unlink the main while members remain, hand over first.

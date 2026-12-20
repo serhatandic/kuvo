@@ -54,7 +54,6 @@ mod released {
         struct Replica {
             id: String,
             epoch: u64,
-            #[serde(deserialize_with = "crate::model::known_shared")]
             replica: Shared,
         }
         let doc = verify(envelope)?;
@@ -415,4 +414,122 @@ async fn skills_kept_under_an_older_main_are_the_setups_once_their_computer_lead
         "members with the same list without it take the new one"
     );
     assert!(!link.share_kept_skills(own).unwrap());
+}
+
+// An installer has the signed roster and tip hash, but no pages yet. Its first
+// ordinary replica is already newer than the checkpoint and lacks old outcomes.
+#[tokio::test]
+async fn an_enrolling_computer_keeps_unfamiliar_setup_history_and_the_latest_value() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, mut member) = pair(root.path()).await;
+    let signer = main.identity.as_ref().unwrap();
+    let mut position = main.link.setup().unwrap().position.clone();
+    position.epoch = 2;
+    let signed = |kind, n, body| {
+        let envelope = documents::sign(&signer.seed, kind, n, object(body)).unwrap();
+        documents::verify(envelope).unwrap()
+    };
+    let operation = "x".repeat(22);
+    let outcome = json!({
+        "kind": "setupMergeDenials", "epoch": 1, "sequence": 1, "baseRevision": 0,
+        "proposal": "original", "status": "committed", "later": [true, null, {"id": 3}]
+    });
+    let page = signed(
+        Kind::SetupCheckpoint,
+        1,
+        json!({
+            "archive": true, "id": position.id, "outcomes": {(operation.clone()): outcome}
+        }),
+    );
+    let mut shared = json!(main.link.shared);
+    shared["setupMergeDenials"] = json!({"sequence": 1, "value": "old"});
+    shared["setupMergeAuthorities"] = json!({"sequence": 1, "value": 42, "added": null});
+    let manifest = signed(
+        Kind::SetupCheckpoint,
+        2,
+        json!({
+            "id": position.id, "shared": shared, "archives": [checkpoint::reference(&page)]
+        }),
+    );
+    let tip = signed(
+        Kind::Leadership,
+        2,
+        json!({
+            "setup": position, "relayTerm": 2, "checkpoint": checkpoint::reference(&manifest)
+        }),
+    );
+    let setup = member.link.setup.as_mut().unwrap();
+    setup.position = position.clone();
+    setup
+        .extra
+        .insert("leadershipHash".into(), json!(tip.digest()));
+    write_link(&member.files, &member.link, member.kind).unwrap();
+    let (mut member, task) = member.owner(None).unwrap();
+    let latest = json!({"sequence": 2, "value": "new", "added": {"x": [1, 2]}});
+    let mut replica = json!(main.link.shared);
+    replica["setupMergeDenials"] = latest.clone();
+    let replica = signed(
+        Kind::SetupShared,
+        2,
+        json!({
+            "id": position.id, "epoch": 2, "replica": replica
+        }),
+    );
+    member
+        .receive_docs(
+            signer.key,
+            &signer.public,
+            &json!({
+                "give": [replica.envelope, manifest.envelope, page.envelope, tip.envelope]
+            }),
+        )
+        .await
+        .unwrap();
+    drop(member);
+    task.abort();
+
+    let reopened =
+        crate::SetupRuntime::prepare(&root.path().join("member"), "Desk".into(), false, None)
+            .await
+            .unwrap();
+    let cached = document::cached(&reopened.link, Kind::SetupShared).unwrap();
+    assert_eq!(cached.envelope, replica.envelope);
+    let forwarded = checkpoint::packet(&reopened.files, &reopened.link.leadership[&2]).unwrap();
+    assert_eq!(forwarded, [manifest.envelope, page.envelope, tip.envelope]);
+    let own = reopened.identity.as_ref().unwrap();
+    position.epoch = 3;
+    position.primary = own.public.clone();
+    let next = checkpoint::build(
+        &reopened.files,
+        own,
+        position.clone(),
+        Some(signer.public.clone()),
+        3,
+        &reopened.link,
+    )
+    .unwrap();
+    let (values, outcomes) = checkpoint::resolve(
+        &reopened.files,
+        &next,
+        &checkpoint::certificate(&next).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json!(values)["setupMergeDenials"], latest);
+    assert_eq!(
+        json!(values)["setupMergeAuthorities"],
+        shared["setupMergeAuthorities"]
+    );
+    assert_eq!(json!(outcomes)[&operation], outcome);
+    let mut promoted = reopened.link;
+    promoted.setup = Some(new_setup(position, own.sign.clone(), Role::Primary));
+    assert!(matches!(
+        promoted.put(
+            own,
+            SharedKind::SetupTimeZone,
+            json!("UTC"),
+            None,
+            Some(operation)
+        ),
+        Err(Error::Conflict)
+    ));
 }

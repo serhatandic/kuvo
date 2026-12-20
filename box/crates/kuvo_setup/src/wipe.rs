@@ -56,7 +56,7 @@ impl LocalWipe {
         let wipe: Self = serde_json::from_value(kept.clone()).ok()?;
         let setup = link.setup().ok()?;
         let roster = link.member_list().ok()?;
-        let decision = link.shared_outcomes.get(&wipe.operation)?;
+        let decision = link.shared_outcomes.get(&wipe.operation)?.known()?;
         let accepted = link.shared.get(&SharedKind::MembershipAndAccess)?;
         let saved = roster.extra.get("removals")?.get(key)?;
         (setup.role == Role::Primary

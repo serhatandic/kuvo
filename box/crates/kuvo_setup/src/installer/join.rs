@@ -489,7 +489,7 @@ async fn join_at(
                     bootstrap(&files, &mut link, &own, KIND)?;
                     // A released computer may have made new additions while alone. Its
                     // candidate setup must retain these even if enrollment is interrupted.
-                    for (kind, entry) in previous_shared {
+                    for (kind, entry) in previous_shared.known {
                         if matches!(
                             kind,
                             SharedKind::QueueLabels

@@ -354,7 +354,9 @@ pub(super) fn bootstrap_only(link: &Link) -> bool {
         .get(&reports)
         .is_some_and(|entry| crate::actor::primary_bot::traceless(&entry.value));
     setup.role == Role::Primary
-        && link.shared_outcomes.values().all(|outcome| own_reports && outcome.kind == reports)
+        && link.shared_outcomes.values().all(|outcome| {
+            own_reports && outcome.known().is_some_and(|o| o.kind == reports)
+        })
         && link.shared.len() == 1 + usize::from(own_reports)
         && link
             .shared

@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_a_newer_computer_added_is_skipped_not_refused() {
+    fn a_kind_a_newer_computer_added_is_kept_but_not_applied() {
         let link: crate::model::Link = serde_json::from_value(json!({
             "shared": {
                 "setupTimeZone": {"sequence": 2, "value": {"zone": "Europe/Istanbul"}},
@@ -358,7 +358,9 @@ mod tests {
             },
         }))
         .unwrap();
-        assert_eq!(link.shared.keys().collect::<Vec<_>>(), [&SharedKind::SetupTimeZone]);
-        assert_eq!(link.shared_outcomes.keys().collect::<Vec<_>>(), ["op_b"]);
+        assert_eq!(link.shared.known.keys().collect::<Vec<_>>(), [&SharedKind::SetupTimeZone]);
+        assert_eq!(link.shared_outcomes.keys().collect::<Vec<_>>(), ["op_a", "op_b"]);
+        assert!(link.shared_outcomes["op_a"].known().is_none());
+        assert_eq!(json!(link)["shared"]["setupSomethingLater"]["sequence"], 1);
     }
 }

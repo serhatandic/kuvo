@@ -418,7 +418,6 @@ impl Owner {
             if let Some(kept) = kept {
                 next.note_kept_skills(kept);
             }
-            next.shared_outcomes.extend(outcomes);
             if role == Role::Primary
                 && let Some(claim) = next
                     .extra
@@ -431,7 +430,12 @@ impl Owner {
             for field in ["leadershipPending", "peerNames", "pairing", "appPairing"] {
                 next.extra.shift_remove(field);
             }
+        } else {
+            // On enrollment the signed roster can arrive before the tip. A replica
+            // may already have advanced a value past this epoch's starting point.
+            next.shared.merge_unknown(shared.unknown);
         }
+        next.shared_outcomes.extend(outcomes);
         next.leadership.insert(doc.n, doc.envelope);
         self.commit(next).await
     }
@@ -664,21 +668,12 @@ impl Owner {
             self.publish_to(peer.clone(), false, None).await?;
         }
         if setup.role == Role::Member {
+            // A reader can carry a kind before it implements the feature.
+            // Forward the main's exact signature. cached() still excludes
+            // Marketplace copies that older computers could misinterpret.
             for doc in document::stored(&self.link)
                 .chain(document::cached(&self.link, Kind::SetupShared))
                 .filter(|doc| document::missing(given, doc))
-                .filter(|doc| {
-                    // (Only the setup's shared document carries a replica: the others have none.)
-                    let carries = |value: &str| doc.body.get("replica").and_then(|replica| replica.get(value)).is_some();
-                    (!carries("setupAnalytics") || self.knows_analytics(&peer.key))
-                        && (!carries("setupInstructions") || self.knows_feature(&peer.key, super::instructions::FEATURE))
-                        && (!carries("setupQueueUse") || self.knows_feature(&peer.key, super::queue_use::FEATURE))
-                        && (!carries("setupUsageNotices") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_USAGE_NOTICES))
-                        && (!carries("setupSubagents") || self.knows_feature(&peer.key, super::subagents::FEATURE))
-                        && (!carries("setupWhatsNewSeen") || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
-                        && (!carries("setupPrimaryBot") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
-                        && (!carries("setupPrimaryBotReports") || self.knows_feature(&peer.key, kuvo_peers::setup_lists::SETUP_PRIMARY_BOT))
-                })
             {
                 self.send_doc(&peer, doc.envelope).await;
             }
@@ -789,9 +784,8 @@ impl Owner {
         struct Replica {
             id: String,
             epoch: u64,
-            #[serde(deserialize_with = "crate::model::known_shared")]
             replica: Shared,
-            #[serde(default, deserialize_with = "crate::model::known_outcomes")]
+            #[serde(default)]
             outcomes: Outcomes,
         }
         let setup = self.link.setup()?;
@@ -821,8 +815,8 @@ impl Owner {
         }
         // Settled apart: an older main's list can be behind or disagree for as long as it leads.
         let kept = self.link.take_marketplace(&mut replica.replica, false);
-        if replica.replica.keys().any(|kind| !kind.published())
-            || replica.replica.iter().any(|(kind, entry)| {
+        if replica.replica.known.keys().any(|kind| !kind.published())
+            || replica.replica.known.iter().any(|(kind, entry)| {
                 *kind != SharedKind::MarketplaceInstallations
                     && self.link.shared.get(kind).is_some_and(|old| {
                         old.sequence > entry.sequence
@@ -843,22 +837,23 @@ impl Owner {
         }
         for (operation, outcome) in replica.outcomes.into_iter().take(256) {
             if safe_token(&operation, 22, 43)
-                && outcome.epoch <= setup.position.epoch
+                && outcome.valid_through(setup.position.epoch)
                 && !next.shared_outcomes.contains_key(&operation)
             {
                 next.shared_outcomes.insert(operation, outcome);
                 changed = true;
             }
         }
+        changed |= next.shared.merge_unknown(replica.replica.unknown);
         if kept.is_some()
-            || replica.replica.iter().any(|(kind, entry)| {
+            || replica.replica.known.iter().any(|(kind, entry)| {
                 self.link
                     .shared
                     .get(kind)
                     .is_none_or(|old| old.sequence < entry.sequence)
             })
         {
-            next.shared.extend(replica.replica);
+            next.shared.known.extend(replica.replica.known);
             changed = true;
         }
         if let Some(kept) = kept {
@@ -981,9 +976,10 @@ impl Owner {
         // an older one that takes over starts from the current integrations and skills.
         let library = copy
             .map(|entry| (SharedKind::MarketplaceInstallations, entry));
-        let replica: Shared = self
+        let known = self
             .link
             .shared
+            .known
             .iter()
             .filter(|(kind, _)| kind.published() && **kind != SharedKind::MarketplaceInstallations)
             .filter(|(kind, _)| **kind != SharedKind::VaultCatalog || self.knows_feature(&peer.key, "vault.copies"))
@@ -998,8 +994,9 @@ impl Owner {
             .map(|(kind, value)| (*kind, value.clone()))
             .chain(library)
             .collect();
+        let replica = Shared { known, unknown: self.link.shared.unknown.clone() };
         let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
-        outcomes.sort_by_key(|(_, outcome)| (outcome.epoch, outcome.sequence));
+        outcomes.sort_by_key(|(_, outcome)| outcome.position());
         let outcomes: Outcomes = outcomes
             .into_iter()
             .rev()

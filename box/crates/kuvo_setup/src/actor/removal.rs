@@ -356,6 +356,7 @@ impl Owner {
                 .link
                 .shared_outcomes
                 .get(&record.operation)
+                .and_then(|o| o.known())
                 .filter(|outcome| {
                     outcome.epoch == setup.position.epoch
                         && outcome.kind == SharedKind::MembershipAndAccess
@@ -548,7 +549,9 @@ impl Owner {
                     self.own()?,
                     &setup.position,
                     kept.operation.clone(),
-                    &self.link.shared_outcomes[&kept.operation],
+                    self.link.shared_outcomes.get(&kept.operation)
+                        .and_then(|outcome| outcome.known())
+                        .ok_or(Error::Conflict)?,
                 )?;
                 Ok(local_wipe_reply(&kept.operation, saved))
             };

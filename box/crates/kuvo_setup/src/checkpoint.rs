@@ -31,7 +31,6 @@ pub(crate) struct Certificate {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Manifest {
     pub id: String,
-    #[serde(deserialize_with = "crate::model::known_shared")]
     pub shared: Shared,
     pub archives: Vec<String>,
 }
@@ -124,10 +123,7 @@ pub(crate) fn outcomes(doc: &Document, setup: &str, epoch: u64) -> Result<Outcom
         || page.id != setup
         || page.outcomes.iter().any(|(operation, outcome)| {
             !safe_token(operation, 22, 43)
-                || outcome.epoch == 0
-                || outcome.epoch >= epoch
-                || outcome.sequence == 0
-                || outcome.base_revision != outcome.sequence - 1
+                || !outcome.valid_through(epoch.saturating_sub(1))
         })
     {
         return Err(Error::Invalid("setup outcome archive"));
@@ -148,9 +144,9 @@ pub(crate) fn build(
     membership(&link.shared, &next, &identity.sign)?;
     let mut entries: Vec<_> = link.shared_outcomes.iter().collect();
     entries.sort_by(|(ka, a), (kb, b)| {
-        (a.epoch, a.sequence)
-            .cmp(&(b.epoch, b.sequence))
-            .then_with(|| json!(a.kind).as_str().cmp(&json!(b.kind).as_str()))
+        a.position()
+            .cmp(&b.position())
+            .then_with(|| a.kind().as_str().cmp(&b.kind().as_str()))
             .then_with(|| ka.cmp(kb))
     });
     let mut archives = Vec::new();
@@ -182,17 +178,15 @@ pub(crate) fn build(
         }
         _ => link.marketplace_for_older_computers(),
     };
-    let shared: std::collections::BTreeMap<_, _> = link.shared.iter()
-        .map(|(kind, entry)| (kind, match &library {
-            Some(copy) if *kind == crate::SharedKind::MarketplaceInstallations => copy,
-            _ => entry,
-        }))
-        .collect();
+    let mut body = json!({"id": next.id, "shared": link.shared, "archives": archives});
+    if let Some(copy) = library {
+        body["shared"]["marketplaceInstallations"] = json!(copy);
+    }
     let checkpoint = documents::verify(documents::sign(
         &identity.seed,
         Kind::SetupCheckpoint,
         next.epoch,
-        object(json!({"id": next.id, "shared": shared, "archives": archives})),
+        object(body),
     )?)?;
     let certificate = Certificate {
         setup: next,

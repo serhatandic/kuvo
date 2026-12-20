@@ -10,8 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{Error, object, random};
 
-pub(crate) type Shared = BTreeMap<SharedKind, Entry>;
-pub(crate) type Outcomes = BTreeMap<String, Outcome>;
+pub(crate) type Outcomes = BTreeMap<String, StoredOutcome>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,34 +65,102 @@ impl SharedKind {
     }
 }
 
-/// Shared values as a newer computer may have written them: a kind this one doesn't know is
-/// left out, so a value added later never stops a setup being read.
-pub(crate) fn known_shared<'de, D: serde::Deserializer<'de>>(given: D) -> Result<Shared, D::Error> {
-    let given = BTreeMap::<String, Value>::deserialize(given)?;
-    let mut shared = Shared::new();
-    for (kind, entry) in given {
-        if let Ok(kind) = serde_json::from_value(Value::String(kind)) {
-            shared.insert(kind, serde_json::from_value(entry).map_err(serde::de::Error::custom)?);
-        }
-    }
-    Ok(shared)
+/// The two maps share one namespace on disk and on the wire. Only the first is
+/// available to settings code. Keep the complete JSON for everything else,
+/// including fields this reader would omit on a typed round trip.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(try_from = "BTreeMap<String, Value>")]
+pub(crate) struct Shared {
+    #[serde(flatten)]
+    pub known: BTreeMap<SharedKind, Entry>,
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, UnknownEntry>,
 }
 
-/// Outcomes the same way: one for a kind this computer doesn't know is left out.
-pub(crate) fn known_outcomes<'de, D: serde::Deserializer<'de>>(
-    given: D,
-) -> Result<Outcomes, D::Error> {
-    let given = BTreeMap::<String, Value>::deserialize(given)?;
-    let known = |outcome: &Value| {
-        serde_json::from_value::<SharedKind>(outcome.get("kind").cloned().unwrap_or_default()).is_ok()
-    };
-    given
-        .into_iter()
-        .filter(|(_, outcome)| known(outcome))
-        .map(|(operation, outcome)| {
-            Ok((operation, serde_json::from_value(outcome).map_err(serde::de::Error::custom)?))
-        })
-        .collect()
+/// Only the common envelope is interpreted. Keep every field alongside it,
+/// including an explicit null in an optional field.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct UnknownEntry {
+    pub sequence: u64,
+    value: Value,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl TryFrom<BTreeMap<String, Value>> for Shared {
+    type Error = serde_json::Error;
+
+    fn try_from(entries: BTreeMap<String, Value>) -> Result<Self, Self::Error> {
+        let mut shared = Self::default();
+        for (name, entry) in entries {
+            match serde_json::from_value(Value::String(name.clone())) {
+                Ok(kind) => {
+                    shared.known.insert(kind, serde_json::from_value(entry)?);
+                }
+                Err(_) => {
+                    shared.unknown.insert(name, serde_json::from_value(entry)?);
+                }
+            }
+        }
+        Ok(shared)
+    }
+}
+
+impl Shared {
+    pub fn len(&self) -> usize {
+        self.known.len() + self.unknown.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.known.clear();
+        self.unknown.clear();
+    }
+
+    pub fn merge_unknown(&mut self, entries: BTreeMap<String, UnknownEntry>) -> bool {
+        let mut changed = false;
+        for (name, entry) in entries {
+            if self
+                .unknown
+                .get(&name)
+                .is_none_or(|old| old.sequence < entry.sequence)
+            {
+                self.unknown.insert(name, entry);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.known.extend(other.known);
+        self.unknown.extend(other.unknown);
+    }
+}
+
+impl std::ops::Deref for Shared {
+    type Target = BTreeMap<SharedKind, Entry>;
+    fn deref(&self) -> &Self::Target {
+        &self.known
+    }
+}
+
+impl std::ops::DerefMut for Shared {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.known
+    }
+}
+
+impl<const N: usize> From<[(SharedKind, Entry); N]> for Shared {
+    fn from(entries: [(SharedKind, Entry); N]) -> Self {
+        Self {
+            known: entries.into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,8 +181,8 @@ pub(crate) enum Status {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Outcome {
-    pub kind: SharedKind,
+pub(crate) struct Outcome<K = SharedKind> {
+    pub kind: K,
     pub epoch: u64,
     pub sequence: u64,
     pub base_revision: u64,
@@ -125,6 +192,74 @@ pub(crate) struct Outcome {
     pub offline_edit: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_digest: Option<String>,
+}
+
+/// All operations reserve their ID. Only understood ones can authorize a
+/// retry. Decode common fields once, but sign the original unfamiliar record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged, try_from = "Value")]
+pub(crate) enum StoredOutcome {
+    Known(Outcome),
+    Unknown {
+        #[serde(skip)]
+        fields: Outcome<String>,
+        #[serde(flatten)]
+        raw: Map<String, Value>,
+    },
+}
+
+impl TryFrom<Value> for StoredOutcome {
+    type Error = serde_json::Error;
+
+    fn try_from(raw: Value) -> Result<Self, Self::Error> {
+        if SharedKind::deserialize(&raw["kind"]).is_ok() {
+            return serde_json::from_value(raw).map(Self::Known);
+        }
+        let fields = Outcome::<String>::deserialize(&raw)?;
+        Ok(Self::Unknown {
+            fields,
+            raw: serde_json::from_value(raw)?,
+        })
+    }
+}
+
+impl StoredOutcome {
+    pub fn known(&self) -> Option<&Outcome> {
+        match self {
+            Self::Known(outcome) => Some(outcome),
+            Self::Unknown { .. } => None,
+        }
+    }
+
+    pub fn known_mut(&mut self) -> Option<&mut Outcome> {
+        match self {
+            Self::Known(outcome) => Some(outcome),
+            Self::Unknown { .. } => None,
+        }
+    }
+
+    pub fn position(&self) -> (u64, u64) {
+        match self {
+            Self::Known(o) => (o.epoch, o.sequence),
+            Self::Unknown { fields, .. } => (fields.epoch, fields.sequence),
+        }
+    }
+
+    pub fn kind(&self) -> Value {
+        match self {
+            Self::Known(o) => json!(o.kind),
+            Self::Unknown { fields, .. } => json!(fields.kind),
+        }
+    }
+
+    pub fn valid_through(&self, epoch: u64) -> bool {
+        let (at, sequence) = self.position();
+        let base = match self {
+            Self::Known(o) => o.base_revision,
+            Self::Unknown { fields, .. } => fields.base_revision,
+        };
+        (1..=epoch).contains(&at) && (1..=MAX_SEQUENCE).contains(&sequence) && base == sequence - 1
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,9 +420,9 @@ impl std::ops::DerefMut for Link {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuthorityFields {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_shared")]
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
     pub shared: Shared,
-    #[serde(default, deserialize_with = "known_outcomes")]
+    #[serde(default)]
     pub shared_outcomes: Outcomes,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "leadership_by_epoch")]
     pub leadership: BTreeMap<u64, Envelope>,
@@ -363,8 +498,11 @@ pub(crate) fn validate_position(position: &Position) -> Result<(), Error> {
 
 pub(crate) fn validate_shared(values: &Shared) -> Result<(), Error> {
     if values
+        .known
         .values()
-        .any(|entry| !(1..=MAX_SEQUENCE).contains(&entry.sequence))
+        .map(|entry| entry.sequence)
+        .chain(values.unknown.values().map(|entry| entry.sequence))
+        .any(|sequence| !(1..=MAX_SEQUENCE).contains(&sequence))
     {
         return Err(Error::Invalid("shared revision"));
     }
@@ -568,6 +706,7 @@ impl Link {
         let Some(previous) = self.shared_outcomes.get(operation) else {
             return Ok(None);
         };
+        let previous = previous.known().ok_or(Error::Conflict)?;
         let setup = self.setup()?;
         if setup.role == Role::Primary
             && setup.sign == identity.sign
@@ -648,7 +787,7 @@ impl Link {
         );
         self.check_capacity()?;
         let proof = receipt(identity, &setup.position, operation.clone(), &outcome)?;
-        self.shared_outcomes.insert(operation, outcome);
+        self.shared_outcomes.insert(operation, StoredOutcome::Known(outcome));
         Ok(proof)
     }
 
