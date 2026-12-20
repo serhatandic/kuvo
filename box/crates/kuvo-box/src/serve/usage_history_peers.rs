@@ -4,8 +4,9 @@
 use kuvo_os::timer_fires::Timer;
 use kuvo_peers::{
     PeerMailParts,
+    directory::Announcement,
     relay::{RelayEvent, RelayHandle},
-    setup_lists::{Reader, View},
+    setup_lists::{Reader, View, USAGE_FALLBACK_REVISION},
     usage_peer_mails,
 };
 use kuvo_services::usage::{
@@ -53,14 +54,20 @@ impl Repair {
     }
 }
 
-fn probe(sent: &Sent, snapshot: &Snapshot, now: i64, missing: bool, refresh: bool) -> Value {
+fn probe(
+    sent: &Sent,
+    snapshot: &Snapshot,
+    now: i64,
+    missing: bool,
+    refresh: bool,
+    peer: &Announcement,
+) -> Value {
     // Resume with a delta if the local copy changed while offline.
     // Older readers only know fallback flags from a whole copy.
-    let mut mail = if sent
-        .fallback_revision
-        .as_ref()
-        .is_none_or(|old| old != &snapshot.fallback_revision)
-    {
+    let flags_changed = sent.fallback_revision.as_ref() != Some(&snapshot.fallback_revision);
+    let mut mail = if flags_changed && peer.supports(USAGE_FALLBACK_REVISION) {
+        snapshot.probe(now)
+    } else if flags_changed {
         snapshot.full(now, false, false)
     } else if sent.digest.as_ref().is_some_and(|old| old != &snapshot.digest) {
         snapshot.recent(now)
@@ -295,10 +302,12 @@ pub async fn follow(
             if let Some(snapshot) = &cached {
                 for (id, host) in &hosts {
                     let sent = told.entry(id.clone()).or_default();
-                    // A fresh sender has no baseline for the flags omitted
-                    // by older digests. Reconnects keep the last sent revision.
                     let mail = if sent.at == 0 {
-                        Some(probe(sent, snapshot, now, !service.has_history(id), force))
+                        // The directory wakes us on first announcement. Until
+                        // then we can still answer explicit requests below.
+                        let Some(peer) = view.confirmed_announcement(id) else { continue };
+                        if view.away(&host.key) { continue; }
+                        Some(probe(sent, snapshot, now, !service.has_history(id), force, peer))
                     } else if sent.fallback_revision.as_ref() != Some(&snapshot.fallback_revision)
                         || force && sent.digest.as_ref() != Some(&snapshot.digest)
                     {
@@ -495,6 +504,13 @@ mod tests {
     use kuvo_services::usage::history_peers::{Book, Told, bounded, digest, fallback_revision};
     use tokio::sync::broadcast::{channel, error::TryRecvError};
 
+    fn current_peer() -> Announcement {
+        Announcement {
+            features: Some(vec![USAGE_FALLBACK_REVISION.into()]),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn the_first_offer_after_restart_updates_an_older_receivers_fallback_prices() {
         let now = 1_794_916_800_000i64;
@@ -514,8 +530,11 @@ mod tests {
         let mut receiver = Book::default();
         receiver.roster(&BTreeMap::from([("worker".into(), "Worker".into())]));
         assert_eq!(receiver.take("worker", &old, now), Some(false));
+        let check = probe(&Sent::default(), &snapshot, now, false, false, &current_peer());
+        assert!(check.get("accounts").is_none());
+        assert_eq!(receiver.take("worker", &check, now), Some(true));
         // A receiver before fallbackRevision understands flags only in a copy.
-        let mut offer = probe(&Sent::default(), &snapshot, now, false, false);
+        let mut offer = probe(&Sent::default(), &snapshot, now, false, false, &Announcement::default());
         offer.as_object_mut().unwrap().remove("fallbackRevision");
         assert_eq!(receiver.take("worker", &offer, now), Some(false));
         assert_eq!(receiver.take("worker", &snapshot.probe(now), now), Some(false));
@@ -556,6 +575,9 @@ mod tests {
         let full = snapshot.full(now, true, false);
         let (parts, bytes) = measure(full.clone());
         assert_eq!(parts, 6);
+        let startup = probe(&Sent::default(), &snapshot, now, false, false, &current_peer());
+        assert_eq!(measure(startup.clone()).0, 1);
+        assert_eq!(receiver.take("worker", &startup, now), Some(true));
         // Reconnect after a successful send. The receiver may have missed it.
         let sent = Sent {
             digest: Some(snapshot.digest.clone()),
@@ -563,10 +585,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            receiver.take("worker", &probe(&sent, &snapshot, now, true, false), now),
+            receiver.take("worker", &probe(&sent, &snapshot, now, true, false, &current_peer()), now),
             Some(true)
         );
         assert_eq!(receiver.take("worker", &full, now), Some(false));
+        assert_eq!(receiver.take("worker", &startup, now), Some(false));
 
         let (relay, mut inbox) = channel(128);
         for _ in 0..129 {
@@ -592,7 +615,7 @@ mod tests {
         assert!(repair.due(now + 60_000));
         assert!(!repair.due(now + 120_000));
         assert_eq!(probes, 4);
-        let check = probe(&sent, &snapshot, now, false, false);
+        let check = probe(&sent, &snapshot, now, false, false, &Announcement::default());
         assert_ne!(check["ask"], true);
         assert_eq!(receiver.take("worker", &check, now), Some(false));
         let (frames, size) = measure(check);

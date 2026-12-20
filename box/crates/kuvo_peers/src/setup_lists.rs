@@ -1165,6 +1165,7 @@ impl Resident {
                     }
                     Some(Announcement {
                         heard: Some(now),
+                        confirmed_this_run: confirmed || before.confirmed_this_run,
                         received_at: if confirmed { Some(now) } else { before.received_at },
                         ..before.clone()
                     })
@@ -1796,6 +1797,26 @@ mod announced_tests {
         assert_eq!(away.away_since(&encode(&[7; 32])), Some(1_000));
         resident.receive(relay::Event::Unreachable([8; 16]), 2_000).unwrap();
         assert!(Arc::ptr_eq(&away, &resident.view.reach), "the same reach");
+    }
+
+    #[test]
+    fn a_restart_waits_for_current_usage_capabilities_before_offering_history() {
+        let run = tempfile::tempdir().unwrap();
+        let start = || Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail {
+            from: [8; 16], key: [7; 32], envelope: envelope(value),
+        };
+        let id = encode(&[7; 32]);
+        let mut resident = start();
+        resident.receive(mail(json!({"agents":{"at":10,"list":[],"features":[]}})), 10).unwrap();
+        assert!(!resident.view.confirmed_announcement(&id).unwrap().supports(USAGE_FALLBACK_REVISION));
+        let mut restarted = start();
+        assert!(restarted.view.confirmed_announcement(&id).is_none());
+        restarted.receive(mail(json!({"agentsAt":10})), 11).unwrap();
+        assert!(!restarted.view.confirmed_announcement(&id).unwrap().supports(USAGE_FALLBACK_REVISION));
+        let features = resident.view.features();
+        restarted.receive(mail(json!({"agents":{"at":12,"list":[],"features":features}})), 12).unwrap();
+        assert!(restarted.view.confirmed_announcement(&id).unwrap().supports(USAGE_FALLBACK_REVISION));
     }
 
     #[test]

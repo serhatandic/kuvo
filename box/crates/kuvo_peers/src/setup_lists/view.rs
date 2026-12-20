@@ -3,6 +3,8 @@ use super::*;
 
 /// This computer answers checks for queued bot deletions before scheduled work.
 pub const BOT_DELETE_CHECK: &str = "bots.held.check";
+/// This computer requests history when a probe's fallback price flags differ.
+pub const USAGE_FALLBACK_REVISION: &str = "line.usage-fallback-revision";
 
 /// What a computer says it reads of the setup's values: the analytics switch, and your
 /// instructions for every session.
@@ -557,6 +559,10 @@ impl View {
         self.announced.get(key)
     }
 
+    pub fn confirmed_announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {
+        self.announcement(key).filter(|entry| entry.confirmed_this_run)
+    }
+
     pub(crate) fn agent_moves_starting(&self) -> bool {
         self.served.contains(&"moves.agents") && !self.agent_moves
     }
@@ -601,6 +607,7 @@ impl View {
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         features.push(AGENTS_REVISION);
         features.push(ARCHIVE_REVISION);
+        features.push(USAGE_FALLBACK_REVISION);
         features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the

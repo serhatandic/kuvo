@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- After a restart, updated computers check whether usage history has changed before sending it again.
+
 - When the main computer changes, Kuvo skips duplicate Work Queue downloads and keeps the copies it received if it needs to retry saving them.
 
 - A side chat stays in its original tab if you switch conversations while it starts.

@@ -688,6 +688,10 @@ pub struct Announcement {
     /// Local receipt time of the directory itself, not of other peer mail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub received_at: Option<Millis>,
+    /// A saved directory can predate the peer's update. Only a fresh
+    /// announcement or its matching revision confirms these capabilities.
+    #[serde(skip)]
+    pub confirmed_this_run: bool,
     pub list: Vec<AnnouncedAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
@@ -859,6 +863,7 @@ impl Announcement {
         let mut announcement: Self = serde_json::from_value(given).ok()?;
         announcement.heard = Some(now);
         announcement.received_at = Some(now);
+        announcement.confirmed_this_run = true;
         announcement.moved = moved;
         announcement.kind = Some(peer.kind);
         if let Some((names, cut)) = features {
