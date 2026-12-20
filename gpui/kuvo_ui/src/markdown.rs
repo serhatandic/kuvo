@@ -650,6 +650,70 @@ pub fn block_units(blocks: &[Block], base: &[u32]) -> Vec<Unit> {
     out
 }
 
+/// Formatting travels with the displayed bytes. Selection offsets never index the source
+/// (which includes invisible delimiters and link destinations).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Markup {
+    language: Option<String>,
+    heading: u8,
+    spans: Vec<(Range<usize>, Style)>,
+    links: Vec<(Range<usize>, String)>,
+}
+
+impl Markup {
+    fn inline(path: &[u32], inline: &Inline, lead: Lead, heading: u8) -> Unit {
+        let mut unit = Unit::new(path, inline.text.clone(), lead);
+        unit.markup = Self { heading, spans: inline.spans.clone(), links: inline.links.clone(), language: None };
+        unit
+    }
+
+    pub(crate) fn write(&self, text: &str, range: Range<usize>, out: &mut String) {
+        let ticks = |body: &str, min: usize| {
+            let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            "`".repeat(min.max(longest + 1))
+        };
+        if let Some(language) = &self.language {
+            let body = &text[range];
+            let fence = ticks(body, 3);
+            out.push_str(&format!("{fence}{language}\n{body}\n{fence}"));
+            return;
+        }
+        if range.start == 0 && self.heading > 0 {
+            out.push_str(&"#".repeat(self.heading.into()));
+            out.push(' ');
+        }
+        let mut at = range.start;
+        let mut links = self.links.iter().filter(|(span, _)| span.end > range.start).peekable();
+        for (span, style) in &self.spans {
+            let (left, right) = (span.start.max(range.start), span.end.min(range.end));
+            if left >= right { continue }
+            out.push_str(&text[at..left]);
+            let body = &text[left..right];
+            let link = links.peek().filter(|(span, _)| span.contains(&left));
+            if link.is_some_and(|(span, _)| left == span.start.max(range.start)) {
+                out.push('[');
+            }
+            let mut marker = String::new();
+            if style.strike { marker.push_str("~~"); }
+            if style.bold { marker.push_str("**"); }
+            if style.italic { marker.push('*'); }
+            if style.code {
+                marker.push_str(&ticks(body, 1));
+                if body.starts_with('`') || body.ends_with('`') { marker.push(' '); }
+            }
+            out.push_str(&marker);
+            out.push_str(body);
+            out.extend(marker.chars().rev());
+            if let Some((span, url)) = link && right == span.end.min(range.end) {
+                out.push_str(&format!("]({url})"));
+                links.next();
+            }
+            at = right;
+        }
+        out.push_str(&text[at..range.end]);
+    }
+}
+
 /// `blocks`' units: the first block joins with `first`, the rest with `rest`; lists in them are
 /// nested `depth` deep.
 fn collect(blocks: &[Block], path: &mut Vec<u32>, first: Lead, rest: Lead, depth: usize, out: &mut Vec<Unit>) {
@@ -657,8 +721,13 @@ fn collect(blocks: &[Block], path: &mut Vec<u32>, first: Lead, rest: Lead, depth
         path.push(ix as u32);
         let lead = if ix == 0 { first.clone() } else { rest.clone() };
         match block {
-            Block::Paragraph(inline) | Block::Heading(_, inline) => out.push(Unit::new(path, inline.text.clone(), lead)),
-            Block::Code { code, .. } => out.push(Unit::new(path, code.trim_end_matches('\n'), lead)),
+            Block::Paragraph(inline) => out.push(Markup::inline(path, inline, lead, 0)),
+            Block::Heading(level, inline) => out.push(Markup::inline(path, inline, lead, *level)),
+            Block::Code { code, language } => {
+                let mut unit = Unit::new(path, code.trim_end_matches('\n'), lead);
+                unit.markup.language = Some(language.clone());
+                out.push(unit);
+            }
             Block::Quote(inner) => collect(inner, path, lead, Lead::Paragraph, depth, out),
             Block::List { start, items } => {
                 for (n, item) in items.iter().enumerate() {
@@ -683,7 +752,7 @@ fn collect(blocks: &[Block], path: &mut Vec<u32>, first: Lead, rest: Lead, depth
                             (_, 0) => Lead::Line,
                             _ => Lead::Cell,
                         };
-                        out.push(Unit::new(path, cell.text.clone(), lead));
+                        out.push(Markup::inline(path, cell, lead, 0));
                         path.pop();
                     }
                     path.pop();

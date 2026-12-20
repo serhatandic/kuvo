@@ -449,7 +449,7 @@ pub fn render(
                     let body = letter.opens(open, key, 0).then(|| words(step, parts, false, &sel, looks));
                     let line = from_agents_with(key, &[letter], body, step.time.created, open, toggle, around, &sel, looks, cx);
                     match step.error.as_ref().filter(|_| *error) {
-                        Some(_) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).child(callout(step)).into_any_element(),
+                        Some(_) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).child(callout(step, sel(&[NOTICE]))).into_any_element(),
                         None => line,
                     }
                 }
@@ -694,13 +694,12 @@ pub(crate) fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -
 /// `items`: the Work Queue items the conversation names, drawn (and so selected) as their chips'
 /// labels.
 pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<Unit> {
-    match entry {
+    let mut result = match entry {
         Entry::Message(message) => match &**message {
             Message::User(user) if user.is_letter() => letters(user)
                 .iter()
                 .enumerate()
-                .filter(|(n, letter)| letter.opens(open, &user.id, *n))
-                .flat_map(|(n, letter)| markdown::units(&labeled(items, &letter.said, true), &[n as u32]))
+                .flat_map(|(n, letter)| letter_units(letter, &[n as u32], letter.opens(open, &user.id, n), items))
                 .collect(),
             message => message_units(message, open, items),
         },
@@ -729,8 +728,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
         Entry::Sent { key, step, part, .. } => sent_letters(step, *part)
             .iter()
             .enumerate()
-            .filter(|(n, letter)| letter.opens(open, key, *n))
-            .flat_map(|(n, letter)| markdown::units(&labeled(items, &letter.said, true), &[n as u32]))
+            .flat_map(|(n, letter)| letter_units(letter, &[n as u32], letter.opens(open, key, n), items))
             .collect(),
         // (As the box's copy will be: what you wrote, its files' names where they were written.)
         Entry::Outgoing { words, pasted, files, .. } => {
@@ -738,7 +736,93 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             said_units(&parts.words, &parts.pasted, None)
         }
         _ => Vec::new(),
+    };
+    match entry {
+        Entry::Outgoing { failed: Some(why), .. } => result.extend(Notice::units(&[NOTICE], "Not sent", why)),
+        Entry::Words { step, error: true, .. } => stopped_units(step, &mut result),
+        _ => {}
     }
+    result
+}
+
+// After every block of words, before the row-end sentinel.
+const NOTICE: u32 = u32::MAX - 1;
+
+fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
+    if step.error.is_some() && let Some(stopped) = step.stopped() {
+        units.extend(Notice::units(&[NOTICE], &stopped.title, &stopped.line));
+    }
+}
+
+fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Items>) -> Vec<Unit> {
+    let mut units = if opened { markdown::units(&labeled(items, &letter.said, true), base) } else { Vec::new() };
+    if let Some(error) = &letter.error {
+        units.extend(Notice::units(&[base, &[NOTICE]].concat(), "Not delivered", error));
+    }
+    units
+}
+
+/// Read the full text without expanding the transcript. When visiting a hit, open only
+/// the part that contains its unit, leaving unrelated steps collapsed.
+pub fn search_folds(entry: &Entry, path: Option<&[u32]>) -> HashSet<Fold> {
+    let mut folds = HashSet::new();
+    let row = entry.key();
+    let includes = |part: usize| path.is_none_or(|path| path.first().copied() == Some(part as u32));
+    let mut step_part = |step: &Step, n: usize, at: usize| {
+        if !includes(at) { return }
+        match &step.content[n] {
+            Content::Reasoning { .. } => { folds.insert(Fold::Thinking(step.id.clone(), n)); }
+            content @ Content::Tool { .. } if sends(content) => {
+                for i in 0..sent_letters(step, n).len() {
+                    folds.insert(Fold::Card(format!("{}:{n}", step.id), i));
+                }
+            }
+            Content::Tool { name, state, .. } => {
+                folds.insert(Fold::Step(step.id.clone(), n));
+                let parts = match details(name, state) {
+                    Some(Details::Changes(files)) => files.len(),
+                    _ => 1,
+                };
+                for i in 0..parts {
+                    folds.insert(Fold::Whole(step.id.clone(), n, i));
+                }
+            }
+            _ => {}
+        }
+    };
+    match entry {
+        Entry::Steps { key, items, .. } => {
+            for (at, (step, n)) in items.iter().enumerate() { step_part(step, *n, at); }
+            folds.insert(Fold::Group(key.clone()));
+        }
+        Entry::Words { step, parts, .. } if posted_letter(step, parts).is_some() => {
+            folds.insert(Fold::Card(row.to_owned(), 0));
+        }
+        Entry::Sent { step, part, .. } => {
+            for i in (0..sent_letters(step, *part).len()).filter(|i| includes(*i)) {
+                folds.insert(Fold::Card(row.to_owned(), i));
+            }
+        }
+        Entry::Message(message) => match &**message {
+            Message::User(user) if user.is_letter() => {
+                for i in (0..letters(user).len()).filter(|i| includes(*i)) {
+                    folds.insert(Fold::Card(row.to_owned(), i));
+                }
+            }
+            Message::User(user) if path.is_some() => {
+                let parts = user.parts();
+                if words_fold(&parts.words) { folds.insert(Fold::Said(row.to_owned(), WHOLE_WORDS)); }
+                for i in 0..parts.pasted.len() { folds.insert(Fold::Said(row.to_owned(), i)); }
+            }
+            Message::Assistant(step) => {
+                for n in 0..step.content.len() { step_part(step, n, n); }
+            }
+            Message::Shell(run) => { folds.insert(Fold::Whole(run.id.clone(), 0, 0)); }
+            _ => {}
+        },
+        _ => {}
+    }
+    folds
 }
 
 /// The selectable text of a message, as [`message_body`] draws it.
@@ -757,14 +841,13 @@ pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Ite
                     Content::Tool { .. } if sends(content) => {
                         let card_key = format!("{}:{n}", step.id);
                         for (c_ix, letter) in sent_letters(step, n).iter().enumerate() {
-                            if letter.opens(open, &card_key, c_ix) {
-                                units.extend(markdown::units(&labeled(items, &letter.said, true), &[n as u32, c_ix as u32]));
-                            }
+                            units.extend(letter_units(letter, &[n as u32, c_ix as u32], letter.opens(open, &card_key, c_ix), items));
                         }
                     }
                     _ => units.extend(content_units(step, n, n as u32, open)),
                 }
             }
+            stopped_units(step, &mut units);
             units
         }
         _ => Vec::new(),
@@ -854,7 +937,7 @@ fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: 
         // takes its place.
         None => None,
         // Its box won't take it: the one notice under it, the box's why as its line, Edit at its end.
-        Some(why) => Some(Notice::inline("not-sent", Tone::Error, "Not sent").detail(SharedString::from(why.to_owned())).trailing(actions).into_any_element()),
+        Some(why) => Some(Notice::inline("not-sent", Tone::Error, "Not sent").detail(SharedString::from(why.to_owned())).selectable(Selectable::new(sel.state.clone(), sel.row.clone(), &[NOTICE])).trailing(actions).into_any_element()),
     };
     div()
         .when(sending, |d| d.debug_selector(|| "sending".into()))
@@ -1253,7 +1336,7 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
             }
             Content::Tool { .. } if sends(content) => {
                 let card_key = format!("{}:{n}", step.id);
-                let nested_sel = |base: &[u32]| sel(&[n as u32, base.first().copied().unwrap_or(0)]);
+                let nested_sel = |base: &[u32]| sel(&[&[n as u32][..], base].concat());
                 blocks.push(from_agents(&card_key, &sent_letters(step, n), step.time.created, open, toggle.clone(), &Around::none(), &nested_sel, looks, cx));
             }
             _ => blocks.extend(content_blocks(step, n, n as u32, open, toggle.clone(), false, &Around::none(), sel, looks, cx)),
@@ -1261,7 +1344,7 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
     }
     flush_files(&mut pending_files, &mut blocks);
     if step.error.is_some() {
-        blocks.push(callout(step));
+        blocks.push(callout(step, sel(&[NOTICE])));
     }
     div().w_full().min_w_0().flex().flex_col().gap(GAP).children(blocks).into_any_element()
 }
@@ -1290,7 +1373,7 @@ fn words(step: &Step, parts: &[usize], error: bool, sel: &dyn Fn(&[u32]) -> Sele
         .flex_col()
         .gap(GAP)
         .children(blocks)
-        .when_some(step.error.as_ref().filter(|_| error), |d, _| d.child(callout(step)))
+        .when_some(step.error.as_ref().filter(|_| error), |d, _| d.child(callout(step, sel(&[NOTICE]))))
         .into_any_element()
 }
 
@@ -2052,7 +2135,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
             let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks).into_any_element());
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
-        let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error)));
+        let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error).selectable(sel(&[n as u32, NOTICE]))));
         // (Where it was sent, how it went as its box says it: one quiet line, only shown whole.)
         let note = letter.note.clone().filter(|_| whole).map(|note| {
             let selector = format!("{id}-note");
@@ -2383,9 +2466,9 @@ fn first_line(text: &str) -> String {
 }
 
 /// Why the agent stopped, in its computer's words.
-fn callout(step: &Step) -> AnyElement {
+fn callout(step: &Step, sel: Selectable) -> AnyElement {
     let Some(kuvo_box::messages::Stopped { title, line }) = step.stopped() else { return div().into_any_element() };
-    Notice::inline(SharedString::from(format!("stopped-{}", step.id)), Tone::Error, title).detail(line).into_any_element()
+    Notice::inline(SharedString::from(format!("stopped-{}", step.id)), Tone::Error, title).detail(line).selectable(sel).into_any_element()
 }
 
 fn shell_run(run: &kuvo_box::messages::ShellRun, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, sel: &dyn Fn(&[u32]) -> Selectable, cx: &App) -> AnyElement {

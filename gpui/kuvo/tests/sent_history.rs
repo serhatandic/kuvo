@@ -518,11 +518,7 @@ fn a_file_its_box_keeps_nowhere_is_said_and_isnt_sent_without(cx: &mut TestAppCo
 
 // MARK: Past the oldest read (#838)
 
-/// ↑ past the oldest of yours the conversation has read asks its box for the page before, as
-/// scrolling back to the top does, and goes on into it once it's here. Followed live, as the app
-/// follows it.
-#[gpui::test]
-fn up_past_the_oldest_read_asks_for_the_page_before_and_goes_on_into_it(cx: &mut TestAppContext) {
+fn live_history(cx: &mut TestAppContext) -> (Entity<kuvo::conversation::ConversationView>, StandIn, &mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -542,6 +538,16 @@ fn up_past_the_oldest_read_asks_for_the_page_before_and_goes_on_into_it(cx: &mut
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.run_until_parked();
+    (view, stand_in, cx)
+}
+
+/// ↑ past the oldest of yours the conversation has read asks its box for the page before, as
+/// scrolling back to the top does, and goes on into it once it's here. Followed live, as the app
+/// follows it.
+#[gpui::test]
+fn up_past_the_oldest_read_asks_for_the_page_before_and_goes_on_into_it(cx: &mut TestAppContext) {
+    let (view, stand_in, cx) = live_history(cx);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
     let earlier = || stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().filter(|seen| seen.path.contains("cursor=")).count();
     assert_eq!(earlier(), 0, "its newest page only, so far");
     let read = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_h036a"));
@@ -584,4 +590,19 @@ fn until_told<T: 'static>(cx: &mut VisualTestContext, entity: &Entity<T>, done: 
         }
         cx.foreground_executor().block_test(told.next());
     }
+}
+
+#[gpui::test]
+fn selection_find_reads_every_page_and_reaches_the_oldest_message(cx: &mut TestAppContext) {
+    let (view, stand_in, cx) = live_history(cx);
+    let earlier = || stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().filter(|seen| seen.path.contains("cursor=")).count();
+    assert_eq!(earlier(), 0, "its newest page only, so far");
+    let read = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_h036a"));
+    assert!(!read(cx), "the one before the oldest read isn't");
+    cx.simulate_keystrokes("cmd-f i m a g e s");
+    assert!(cx.debug_bounds("conversation-find").is_some());
+    until_told(cx, &view, |cx| cx.debug_bounds("find-1-of-24").is_some());
+    assert!(read(cx));
+    assert!(earlier() >= 2);
+    assert!(view.read_with(cx, |view, _| view.selection().point_for(&kuvo_ui::selection::UnitId::new("msg_h000a", &[0]), 12).is_some()));
 }

@@ -265,6 +265,7 @@ pub fn well_units_shaped(text: &str, command: Option<&str>, whole: bool, shape: 
 
 impl RenderOnce for OutputWell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window.use_keyed_state((self.id.clone(), "horizontal"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let c = &cx.theme().colors;
         // (Wrapped: the rows drawn are folded, and the button counts the lines it has.)
         let columns = self.wrap.as_ref().map(|width| width.get()).filter(|width| *width > px(0.)).map(|width| {
@@ -286,9 +287,9 @@ impl RenderOnce for OutputWell {
         }
         let unit = |n: u32| self.selectable.as_ref().map(|sel| sel.unit(&[n]));
         let id = self.id.clone();
-        let command = self.command.map(|command| div().text_color(c.text_muted).child(SelectableText::new((id.clone(), "command"), format!("$ {command}")).selectable(unit(0))));
+        let command = self.command.map(|command| div().text_color(c.text_muted).child(SelectableText::new((id.clone(), "command"), format!("$ {command}")).selectable(unit(0)).horizontal_scroll(Some(scroll.clone()))));
         let empty = body.is_none();
-        let body = body.map(|body| div().text_color(c.text).child(SelectableText::new((id.clone(), "body"), body).selectable(unit(1))));
+        let body = body.map(|body| div().text_color(c.text).child(SelectableText::new((id.clone(), "body"), body).selectable(unit(1)).horizontal_scroll(Some(scroll.clone()))));
         let empty = empty.then(|| div().text_color(c.text_faint).child("No output"));
         let more = (self.whole && after > 0).then(|| div().text_color(c.text_faint).child(format!("… and {after} more lines")));
         let selector = self.id.to_string();
@@ -313,7 +314,7 @@ impl RenderOnce for OutputWell {
                     .id(self.id.clone())
                     .flex()
                     .w_full()
-                    .overflow_x_scroll()
+                    .overflow_x_scroll().track_scroll(&scroll)
                     .restrict_scroll_to_axis()
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
@@ -565,7 +566,8 @@ pub fn diff_units(lines: &[DiffLine], whole: bool, base: &[u32]) -> Vec<Unit> {
 }
 
 impl RenderOnce for DiffView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window.use_keyed_state((self.id.clone(), "horizontal"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let c = cx.theme().colors.clone();
         // Folded by its unchanged stretches, or to its first lines.
         let (shown, button, unshown): (Vec<Shown>, Option<String>, usize) = match &self.folding {
@@ -645,11 +647,10 @@ impl RenderOnce for DiffView {
                 .child(number(line.old, line_number_color))
                 .child(number(line.new, line_number_color))
                 .child(div().w(px(16.)).flex_none().text_center().text_color(sign_color).child(sign));
-            let code = div().w_full().pr(space::S3).when_some(wash, |d, wash| d.bg(wash)).text_color(plain_color).child({
-                // (An empty line is drawn as a space, to keep its height; it copies as nothing.)
-                let text = if line.text.is_empty() { " ".to_owned() } else { capped(&line.text).into_owned() };
+            let code = div().w_full().min_h(TypeSize::Small.line_height()).pr(space::S3).when_some(wash, |d, wash| d.bg(wash)).text_color(plain_color).child({
+                let text = capped(&line.text).into_owned();
                 let text_runs = language.as_ref().map(|language| crate::code_block::runs_on(&text, language, &c.syntax, row_bg));
-                let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32])));
+                let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32]))).horizontal_scroll(Some(scroll.clone()));
                 match text_runs {
                     Some(text_runs) => text.runs(text_runs),
                     None => text,
@@ -699,7 +700,7 @@ impl RenderOnce for DiffView {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .overflow_x_scroll()
+                            .overflow_x_scroll().track_scroll(&scroll)
                             .restrict_scroll_to_axis()
                             .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
                     ),

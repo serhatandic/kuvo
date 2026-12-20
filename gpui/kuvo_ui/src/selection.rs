@@ -111,11 +111,12 @@ pub struct Unit {
     pub path: Path,
     pub text: String,
     pub lead: Lead,
+    pub(crate) markup: crate::markdown::Markup,
 }
 
 impl Unit {
     pub fn new(path: &[u32], text: impl Into<String>, lead: Lead) -> Self {
-        Self { path: Path::from_slice(path), text: text.into(), lead }
+        Self { path: Path::from_slice(path), text: text.into(), lead, markup: Default::default() }
     }
 }
 
@@ -162,6 +163,14 @@ pub fn range_in(order: &Order, unit: &UnitId, len: usize, start: &Spot, end: &Sp
 /// The text between `start` and `end` (in order), from the rows' units (each row's in reading
 /// order), as it's copied: blocks joined as their leads say, rows by a blank line.
 pub fn copy_text(order: &Order, rows: impl IntoIterator<Item = (SharedString, Vec<Unit>)>, start: &Spot, end: &Spot) -> String {
+    copy_range(order, rows, start, end, false)
+}
+
+pub fn copy_markdown(order: &Order, rows: impl IntoIterator<Item = (SharedString, Vec<Unit>)>, start: &Spot, end: &Spot) -> String {
+    copy_range(order, rows, start, end, true)
+}
+
+fn copy_range(order: &Order, rows: impl IntoIterator<Item = (SharedString, Vec<Unit>)>, start: &Spot, end: &Spot, markdown: bool) -> String {
     let mut out = String::new();
     for (row, units) in rows {
         let mut row_text = String::new();
@@ -191,7 +200,11 @@ pub fn copy_text(order: &Order, rows: impl IntoIterator<Item = (SharedString, Ve
                 row_text.push_str(&"  ".repeat(*depth));
                 row_text.push_str(marker);
             }
-            row_text.push_str(&unit.text[range]);
+            if markdown {
+                unit.markup.write(&unit.text, range, &mut row_text);
+            } else {
+                row_text.push_str(&unit.text[range]);
+            }
             in_list = match unit.lead {
                 Lead::Item { .. } => true,
                 Lead::Line => in_list,
@@ -266,6 +279,7 @@ struct Selection {
 /// A unit laid out in this frame: where, and how to find a character in it.
 #[derive(Clone)]
 struct Laid {
+    scroll: Option<gpui::ScrollHandle>,
     unit: UnitId,
     layout: TextLayout,
     /// Where it shows (the part of it not scrolled out of its block).
@@ -279,6 +293,7 @@ struct Inner {
     selection: Option<Selection>,
     /// The button's down and dragging.
     pending: bool,
+    was_active: bool,
     /// The pointer while dragging, for scrolling past an edge.
     pointer: Option<Point<Pixels>>,
     /// Whether this press selected anything (a drag, a double click): a link pressed then doesn't
@@ -297,8 +312,12 @@ struct Inner {
     began_off_text: bool,
     order: Order,
     laid: Vec<Laid>,
+    matches: HashMap<UnitId, Vec<Range<usize>>>,
+    active: Option<Spot>,
+    reveal: Option<(Spot, Pixels, Pixels)>,
     /// Whether the selection is the one in use (its transcript has the keyboard).
     emphasized: bool,
+    menu: crate::menu::PopoverMenuHandle,
     /// Whether the button came up on a selection (a drag, a double or triple click, a shift-click)
     /// and nothing since has pressed, cleared or replaced it: the moment "Add to Chat" shows near
     /// its end.
@@ -381,6 +400,11 @@ impl SelectionState {
         self.0.borrow().press_selected
     }
 
+    /// Only a context menu opened over this transcript keeps its selection emphasized.
+    pub fn menu_handle(&self) -> crate::menu::PopoverMenuHandle {
+        self.0.borrow().menu.clone()
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.0.borrow().pending
     }
@@ -428,6 +452,77 @@ impl SelectionState {
         let laid = inner.laid.iter().find(|laid| laid.unit == *unit)?;
         let at = laid.layout.position_for_index(offset.min(laid.text.len()))?;
         Some(point(at.x + px(1.), at.y + laid.layout.line_height() / 2.))
+    }
+
+    /// Find paints independently of the mouse selection, including on rows drawn later.
+    pub fn highlight_matches(&self, matches: HashMap<UnitId, Vec<Range<usize>>>) {
+        let mut inner = self.0.borrow_mut();
+        inner.matches = matches;
+        inner.active = None;
+        inner.reveal = None;
+    }
+
+    pub fn activate_match(&self, spot: Spot) {
+        self.0.borrow_mut().active = Some(spot);
+    }
+
+    /// Once the list brings the row in, use the actual line layout to reach a spot even in
+    /// a block taller than the viewport. Keep clear of floating controls at either edge.
+    pub fn reveal(&self, spot: Spot, top: Pixels, bottom: Pixels) {
+        self.0.borrow_mut().reveal = Some((spot, top, bottom));
+    }
+
+    /// Shift-arrows move the head only. A vertical step uses the wrapped line under the
+    /// caret, falling through to the next unit at an edge (including an undrawn row).
+    pub fn extend(&self, key: &str, rows: &[(SharedString, Vec<Unit>)]) -> Option<Spot> {
+        let inner = self.0.borrow();
+        let Selection { anchor, head, .. } = inner.selection.as_ref()?;
+        let forward = matches!(key, "down" | "right");
+        let vertical = matches!(key, "down" | "up");
+        let units: Vec<_> = rows.iter().flat_map(|(row, units)| units.iter().map(move |unit| (row, unit))).collect();
+        let ix = units.iter().position(|(row, unit)| **row == head.unit.row && unit.path == head.unit.path)?;
+        let text = &units[ix].1.text;
+        let at = text.floor_char_boundary(head.offset.min(text.len()));
+        let laid = inner.laid.iter().find(|line| line.unit == head.unit);
+        let caret = laid.and_then(|line| line.layout.position_for_index(at));
+        let offset = if vertical {
+            laid.zip(caret).and_then(|(line, at)| {
+                let height = line.layout.line_height();
+                let y = at.y + if forward { height + height / 2. } else { -height / 2. };
+                let bounds = line.layout.bounds();
+                if y < bounds.top() || y >= bounds.bottom() { return None }
+                index_at(&line.layout, point(at.x, y))
+            })
+        } else if forward {
+            text[at..].graphemes(true).next().map(|s| at + s.len())
+        } else {
+            text[..at].grapheme_indices(true).next_back().map(|(start, _)| start)
+        };
+        let next = if let Some(offset) = offset {
+            Spot::new(head.unit.clone(), offset)
+        } else {
+            let (row, unit) = units.get(if forward { ix + 1 } else { ix.checked_sub(1)? })?;
+            let id = UnitId::new((*row).clone(), &unit.path);
+            let mut offset = if forward { 0 } else { unit.text.len() };
+            if vertical {
+                let line = inner.laid.iter().find(|line| line.unit == id);
+                if let Some((line, at)) = line.zip(caret) {
+                    let bounds = line.layout.bounds();
+                    let half = line.layout.line_height() / 2.;
+                    let y = if forward { bounds.top() + half } else { bounds.bottom() - half };
+                    offset = index_at(&line.layout, point(at.x, y))?;
+                } else {
+                    offset = unit.text.floor_char_boundary(at.min(unit.text.len()));
+                }
+            }
+            Spot::new(id, offset)
+        };
+        let anchor = anchor.clone();
+        drop(inner);
+        self.select(anchor, next.clone());
+        let finished = !self.is_empty();
+        self.0.borrow_mut().finished = finished;
+        Some(next)
     }
 
     /// The link at `position`, among the text laid out in this frame.
@@ -724,6 +819,7 @@ const ITEM_BREAK_PAD: Pixels = px(3.);
 /// selection under its glyphs. Inline code's fill is painted here too, as a chip under the
 /// selection.
 pub struct SelectableText {
+    scroll: Option<gpui::ScrollHandle>,
     id: ElementId,
     text: SharedString,
     runs: Option<Vec<TextRun>>,
@@ -741,7 +837,12 @@ pub struct SelectableText {
 
 impl SelectableText {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), runs: None, unit: None, chips: Vec::new(), links: Rc::default(), on_link: None, link_title: None, items: Vec::new(), overlays: Vec::new(), inner: None }
+        Self { scroll: None, id: id.into(), text: text.into(), runs: None, unit: None, chips: Vec::new(), links: Rc::default(), on_link: None, link_title: None, items: Vec::new(), overlays: Vec::new(), inner: None }
+    }
+
+    pub fn horizontal_scroll(mut self, scroll: Option<gpui::ScrollHandle>) -> Self {
+        self.scroll = scroll;
+        self
     }
 
     pub fn runs(mut self, runs: Vec<TextRun>) -> Self {
@@ -869,8 +970,9 @@ impl Element for SelectableText {
         }
         if let Some((state, unit)) = &self.unit {
             let visible = bounds.intersect(&window.content_mask().bounds);
-            if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                state.0.borrow_mut().laid.push(Laid { unit: unit.clone(), layout, visible, text: self.text.clone(), links: self.links.clone() });
+            let target = state.0.borrow().reveal.as_ref().is_some_and(|(spot, _, _)| spot.unit == *unit);
+            if target || visible.size.width > px(0.) && visible.size.height > px(0.) {
+                state.0.borrow_mut().laid.push(Laid { scroll: self.scroll.clone(), unit: unit.clone(), layout, visible, text: self.text.clone(), links: self.links.clone() });
             }
         }
         hitbox
@@ -897,6 +999,17 @@ impl Element for SelectableText {
         if let Some((state, unit)) = &self.unit {
             let (range, emphasized) = {
                 let inner = state.0.borrow();
+                if let Some(hits) = inner.matches.get(unit) {
+                    for hit in hits {
+                        let active = inner.active.as_ref().is_some_and(|spot| spot.unit == *unit && spot.offset == hit.start);
+                        for rect in range_rects(&layout, hit.clone(), false) {
+                            window.paint_quad(gpui::fill(rect, colors.selection));
+                            if active {
+                                window.paint_quad(gpui::fill(rect, colors.selection));
+                            }
+                        }
+                    }
+                }
                 let range = inner.selection.as_ref().and_then(|selection| {
                     let (start, end) = match inner.order.cmp(&selection.anchor, &selection.head)? {
                         Ordering::Greater => (&selection.head, &selection.anchor),
@@ -989,6 +1102,12 @@ impl Element for SelectionArea {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Hitbox {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        // Focus may leave the app before it sees the mouse-up.
+        let active = window.is_window_active();
+        let was_active = std::mem::replace(&mut self.state.0.borrow_mut().was_active, active);
+        if was_active && !active && self.state.is_dragging() {
+            self.state.release();
+        }
         // A drag held past an edge scrolls, faster the further out it is.
         let (pending, pointer) = {
             let inner = self.state.0.borrow();
@@ -1002,10 +1121,45 @@ impl Element for SelectionArea {
         {
             let mut inner = self.state.0.borrow_mut();
             inner.laid.clear();
-            inner.emphasized = self.in_use.unwrap_or_else(|| self.focus.contains_focused(window, cx) || crate::menu::is_menu_focused(window, cx));
+            inner.emphasized = self.in_use.unwrap_or_else(|| self.focus.contains_focused(window, cx) || inner.menu.is_open());
         }
         self.child.prepaint(window, cx);
-        if let Some((pointer, _)) = past {
+        let reveal = self.state.0.borrow_mut().reveal.take();
+        let side = {
+            let inner = self.state.0.borrow();
+            inner.laid.iter().find_map(|laid| {
+                let scroll = laid.scroll.as_ref()?;
+                let area = scroll.bounds();
+                let delta = if let Some((spot, _, _)) = &reveal {
+                    if spot.unit != laid.unit { return None }
+                    let x = laid.layout.position_for_index(spot.offset)?.x;
+                    if x >= area.left() && x < area.right() { return None }
+                    x - area.center().x
+                } else {
+                    let at = pointer.filter(|_| pending)?;
+                    if at.y < laid.visible.top() || at.y >= laid.visible.bottom() { return None }
+                    let over = at.x - at.x.clamp(area.left(), area.right());
+                    (over / 3.).clamp(-crate::theme::space::S10, crate::theme::space::S10)
+                };
+                let old = scroll.offset();
+                let x = (old.x - delta).clamp(-scroll.max_offset().x, px(0.));
+                if x == old.x { return None }
+                scroll.set_offset(point(x, old.y));
+                Some(())
+            })
+        };
+        if let Some((spot, top, bottom)) = reveal
+            && let Some(at) = self.state.point_for(&spot.unit, spot.offset)
+            && let Some(scroll) = &self.scroll
+        {
+            let (start, end) = (bounds.top() + top, bounds.bottom() - bottom);
+            let line = crate::TypeSize::Body.line_height();
+            if at.y < start + line || at.y > end - line {
+                scroll(at.y - (start + end) / 2., window, cx);
+                window.request_animation_frame();
+            }
+        }
+        if let Some(pointer) = pointer.filter(|_| past.is_some() || side.is_some()) {
             if let Some(spot) = self.state.spot_at(inside(&bounds, pointer)) {
                 self.state.drag_to(spot);
             }

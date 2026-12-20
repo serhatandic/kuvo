@@ -77,6 +77,6 @@ pub fn transcript<V: Transcript>(menu_id: &'static str, selection: &SelectionSta
             }
         }))
         .size_full()
-        .child(ContextMenuArea::new(menu_id, area, move |window, cx| V::menu(&view, window, cx)).fill())
+        .child(ContextMenuArea::new(menu_id, area, move |window, cx| V::menu(&view, window, cx)).with_handle(selection.menu_handle()).fill())
         .into_any_element()
 }

@@ -21,7 +21,9 @@ const REPLY: &str = "Found it. When the server answers **409**, the error path c
 
 /// The exchange's text, as copying sees it.
 fn units() -> Vec<(SharedString, Vec<Unit>)> {
-    vec![("asked".into(), vec![Unit::new(&[0], ASKED, Lead::Paragraph)]), ("reply".into(), markdown::units(REPLY, &[0]))]
+    let mut reply = markdown::units(REPLY, &[0]);
+    reply.extend(kuvo_ui::Notice::units(&[1], "Stopped", "The connection was lost."));
+    vec![("asked".into(), vec![Unit::new(&[0], ASKED, Lead::Paragraph)]), ("reply".into(), reply)]
 }
 
 /// One exchange with its own selection.
@@ -36,6 +38,12 @@ impl Demo {
         let state = SelectionState::new();
         state.set_rows(["asked", "reply"]);
         state.select_text(&units(), from, to);
+        if !in_use {
+            let id = selection::UnitId::new("asked", &[0]);
+            let at = ASKED.find("email").unwrap();
+            state.highlight_matches([(id.clone(), vec![at..at + "email".len()])].into());
+            state.activate_match(selection::Spot::new(id, at));
+        }
         Self { state, focus: cx.focus_handle(), in_use }
     }
 }
@@ -56,7 +64,9 @@ impl Render for Demo {
                 .child(SelectableText::new("asked", ASKED).selectable(Some((state.clone(), selection::UnitId::new("asked", &[0]))))),
         );
         let reply = Markdown::new("reply", REPLY).selectable(Selectable::new(state.clone(), "reply", &[0]));
-        let column = div().flex().flex_col().gap(space::S5).p(space::S4).child(asked).child(reply);
+        let stopped = kuvo_ui::Notice::inline("stopped", kuvo_ui::Tone::Error, "Stopped")
+            .detail("The connection was lost.").selectable(Selectable::new(state.clone(), "reply", &[1]));
+        let column = div().flex().flex_col().gap(space::S5).p(space::S4).child(asked).child(reply).child(stopped);
         div()
             .key_context(selection::CONTEXT)
             .track_focus(&self.focus)
@@ -115,7 +125,7 @@ pub fn page(demos: &Demos, _window: &mut Window, cx: &mut Context<Gallery>) -> A
                     .flex_col()
                     .gap(space::S5)
                     .child(div().flex().gap(space::S5).child(pane("Across a paragraph", &demos.paragraph)).child(pane("Inside a code block", &demos.code)))
-                    .child(div().flex().gap(space::S5).child(pane("Across two messages", &demos.across)).child(pane("Set aside: another field has the keyboard", &demos.aside))),
+                    .child(div().flex().gap(space::S5).child(pane("Across two messages", &demos.across)).child(pane("Find highlights a match beside the selection", &demos.aside))),
                 cx,
             ),
             section("Files named in words sent (`name_chip`): as the composer drew them", named_sent(cx), cx),
