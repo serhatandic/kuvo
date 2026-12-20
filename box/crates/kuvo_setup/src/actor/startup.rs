@@ -202,6 +202,7 @@ impl PreparedSetup {
         };
         let pending_whats_new = whats_new::read_pending(&files);
         let actor = Owner {
+            joining: Default::default(),
             handle,
             files,
             link,

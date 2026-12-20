@@ -5,6 +5,7 @@ pub(crate) mod credentials;
 pub(crate) mod carried;
 pub mod brought;
 mod join;
+pub(crate) use join::desktop;
 pub(crate) mod short;
 pub use short::{ResolvedCode, resolve_join_code};
 mod queue_work;

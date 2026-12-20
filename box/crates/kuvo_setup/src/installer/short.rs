@@ -332,6 +332,34 @@ impl From<String> for ResolvedCode {
 /// Resolve typed input before a fresh or kept install changes anything.
 pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode, Error> {
     let code = parse(&input)?;
+    request(code, name, random::<32>()?, None).await
+}
+
+pub(crate) fn desktop_code(text: &str) -> Option<String> {
+    parse(text).ok()
+}
+
+pub(crate) fn failure(error: &Error) -> Value {
+    match error {
+        Error::Installer(message) if message == DENIED => json!({"state":"denied"}),
+        Error::Installer(message) if [EXPIRED, USED, INVALID].contains(&message.as_str()) => {
+            json!({"state":"expired"})
+        }
+        Error::Installer(message) if message == LIMITED => {
+            json!({"state":"blocked","message":LIMITED})
+        }
+        _ => json!({"state":"offline"}),
+    }
+}
+
+/// Both clients make the same claim. A running box keeps its reader across
+/// transient disconnects, even when the window watching it has closed.
+pub(crate) async fn request(
+    code: String,
+    name: &str,
+    local: [u8; 32],
+    progress: Option<&tokio::sync::watch::Sender<Value>>,
+) -> Result<ResolvedCode, Error> {
     let relay = Relay::new(&endpoint())?;
     let code = code.as_str();
     let name: String = name
@@ -352,29 +380,57 @@ pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode
         os => os,
     };
     let id = index(code);
-    let local = random::<32>()?;
     let key = encode(&public(local));
     let reader = encode(&random::<32>()?);
     let tag = encode(&proof(code, &key, &name, system).finalize().into_bytes());
-    let claim = relay.send(json!({"action":"claim","id":id,"reader":reader,"key":key,"name":name,"system":system,"proof":tag})).await?;
-    if claim["state"] != "waiting" {
-        return Err(problem(INVALID));
+    let claim = relay.send(json!({"action":"claim","id":id,"reader":reader,"key":key,"name":name,"system":system,"proof":tag})).await;
+    let waiting = json!({"state":"waiting","name":name,"number":number(&key)});
+    match claim {
+        Ok(reply) if reply["state"] == "waiting" => {
+            if let Some(tx) = progress {
+                tx.send_replace(waiting.clone());
+            } else {
+                eprintln!(
+                    "Check that Add a Computer shows {name} and {}. Approve there only if both match.",
+                    number(&key)
+                );
+            }
+        }
+        // A lost response can still mean the claim reached the relay.
+        // Collect with the original reader instead of spending the code twice.
+        Err(Error::Installer(message)) if message == OFFLINE && progress.is_some() => {
+            if let Some(tx) = progress {
+                tx.send_replace(json!({"state":"offline"}));
+            }
+        }
+        Err(error) => return Err(error),
+        _ => return Err(problem(INVALID)),
     }
-    eprintln!(
-        "Check that Add a Computer shows {name} and {}. Approve there only if both match.",
-        number(&key)
-    );
     let end = tokio::time::Instant::now() + Duration::from_millis(INVITE_LIFETIME);
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
         if tokio::time::Instant::now() >= end {
             return Err(problem(EXPIRED));
         }
-        let answer = relay
+        let answer = match relay
             .send(json!({"action":"collect","id":id,"reader":reader}))
-            .await?;
+            .await
+        {
+            Err(Error::Installer(message)) if message == OFFLINE && progress.is_some() => {
+                if let Some(tx) = progress {
+                    tx.send_replace(json!({"state":"offline"}));
+                }
+                continue;
+            }
+            answer => answer?,
+        };
         match field(&answer, "state")? {
-            "waiting" => continue,
+            "waiting" => {
+                if let Some(tx) = progress {
+                    tx.send_replace(waiting.clone());
+                }
+                continue;
+            }
             "denied" => return Err(problem(DENIED)),
             "approved" => (),
             _ => return Err(problem(INVALID)),

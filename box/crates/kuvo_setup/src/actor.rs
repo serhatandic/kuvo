@@ -626,6 +626,8 @@ pub(crate) enum Command {
     #[cfg(test)]
     Panic,
     MaySwitchFleet,
+    JoinDesktop(installer::desktop::Action),
+    JoinChange(Box<installer::desktop::Change>),
     Welcome(bool),
     /// A peer's roster entry or the setup values it reads changed.
     PeersHeard,
@@ -739,6 +741,7 @@ pub struct PreparedSetup {
 }
 
 struct Owner {
+    joining: installer::desktop::Desktop,
     handle: SetupHandle,
     files: Files,
     link: Link,
@@ -1035,6 +1038,29 @@ impl Owner {
             Command::MaySwitchFleet => {
                 self.can_write()?;
                 Ok(Response::ok(Value::Null))
+            }
+            Command::JoinDesktop(action) => {
+                self.joining.act(action, &self.handle, &self.link, &self.name).map(Response::ok)
+            }
+            Command::JoinChange(change) => {
+                let mut next = self.link.clone();
+                change.apply(&self.files, &mut next, self.kind)?;
+                let moving = self.link.setup()?.position.id != next.setup()?.position.id;
+                self.commit(next).await?;
+                if moving {
+                    self.lease.forget_setup();
+                    *self.handle.lease_holder.lock().unwrap() = None;
+                    *self.handle.main_lapsed_elsewhere.lock().unwrap() = None;
+                    self.exports.clear();
+                    self.parts = Parts::default();
+                    self.manifests.clear();
+                    self.pending_tips.clear();
+                    self.inventories.clear();
+                    self.member_documents.clear();
+                    self.primary_report_base = None;
+                    self.refresh();
+                }
+                Ok(Response::ok(json!({})))
             }
             Command::InstallerCode(credentials, by) => {
                 self.issue_installer_code(credentials, by).await

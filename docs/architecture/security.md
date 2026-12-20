@@ -103,14 +103,21 @@ and a separate random owner token. Eleven independent symbols from 31 possibilit
 bits. A twelfth checks the weighted sum modulo 31. A single changed symbol or a transposition
 of two different symbols fails locally. More than one error can pass the check.
 
-The first claim fixes the applicant key. The installer authenticates its key, computer name and
+The first claim fixes the applicant key. The joining computer authenticates its key, name and
 system with HMAC-SHA256 keyed by the code. The relay supplies the source IP. Names and systems
 are self-reported, and an address can belong to a whole network. Compare the six digits derived
 from the applicant key on both screens. Approval checks the same request facts again and sends
-the invite via Noise K to that key, using the short code as prologue. The installer checks
+the invite via Noise K to that key, using the short code as prologue. The joining computer checks
 the invite and proceeds through the existing main’s membership checks. The relay can refuse
 service. A compromised endpoint, deliberately approving a stranger, entering a code from a
 stranger or exposing the private invitation can still grant access.
+
+The desktop asks its local box to join. The box keeps the poll secret and the decrypted
+invitation in memory. It uses its current public key, so the comparison number can repeat
+on that computer. It checks standalone membership again after approval and before adopting
+the signed roster. The setup owner writes the claim, roster and activation through the same
+storage path as other setup changes, including the Mac’s Keychain overlay. Closing the window
+leaves the request running. A box restart loses the in-memory request.
 
 ## The relay names
 

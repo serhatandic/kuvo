@@ -213,6 +213,10 @@
       "area": "box",
       "description": "The desktop gets a single-use, 12-symbol setup code and a private ticket. The code expires after 15 minutes. Keep the page open to approve or deny the request."
     },
+    "POST kuvo/computers/join": {
+      "area": "box",
+      "description": "Local app only. Check eligibility or resume a request (status), submit a short setup code (request), or dismiss a finished result (reset). Compare the waiting number on the issuing computer. Only joined confirms membership."
+    },
     "POST kuvo/computers/add/pairing": {
       "area": "box",
       "description": "With the private ticket, poll for the joining computer, then approve or deny that exact request."
