@@ -111,11 +111,12 @@ pub struct Unit {
     pub path: Path,
     pub text: String,
     pub lead: Lead,
+    pub(crate) markup: crate::markdown::Markup,
 }
 
 impl Unit {
     pub fn new(path: &[u32], text: impl Into<String>, lead: Lead) -> Self {
-        Self { path: Path::from_slice(path), text: text.into(), lead }
+        Self { path: Path::from_slice(path), text: text.into(), lead, markup: Default::default() }
     }
 }
 
@@ -162,6 +163,14 @@ pub fn range_in(order: &Order, unit: &UnitId, len: usize, start: &Spot, end: &Sp
 /// The text between `start` and `end` (in order), from the rows' units (each row's in reading
 /// order), as it's copied: blocks joined as their leads say, rows by a blank line.
 pub fn copy_text(order: &Order, rows: impl IntoIterator<Item = (SharedString, Vec<Unit>)>, start: &Spot, end: &Spot) -> String {
+    copy_range(order, rows, start, end, false)
+}
+
+pub fn copy_markdown(order: &Order, rows: impl IntoIterator<Item = (SharedString, Vec<Unit>)>, start: &Spot, end: &Spot) -> String {
+    copy_range(order, rows, start, end, true)
+}
+
+fn copy_range(order: &Order, rows: impl IntoIterator<Item = (SharedString, Vec<Unit>)>, start: &Spot, end: &Spot, markdown: bool) -> String {
     let mut out = String::new();
     for (row, units) in rows {
         let mut row_text = String::new();
@@ -191,7 +200,11 @@ pub fn copy_text(order: &Order, rows: impl IntoIterator<Item = (SharedString, Ve
                 row_text.push_str(&"  ".repeat(*depth));
                 row_text.push_str(marker);
             }
-            row_text.push_str(&unit.text[range]);
+            if markdown {
+                unit.markup.write(&unit.text, range, &mut row_text);
+            } else {
+                row_text.push_str(&unit.text[range]);
+            }
             in_list = match unit.lead {
                 Lead::Item { .. } => true,
                 Lead::Line => in_list,

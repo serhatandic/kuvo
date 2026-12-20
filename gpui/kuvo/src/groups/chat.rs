@@ -999,7 +999,7 @@ impl Render for GroupChatView {
                 let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                 crate::composer::dock::dock("group-composer-stack", &self.list, over, crate::composer::dock::with_row(self.composer.clone(), row), cx)
             }))
-            .children(self.quoting.bar(&self.selection, &self.composer, None, std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx))
+            .children(self.quoting.bar(&self.selection, &self.composer, None, std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), None, cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }

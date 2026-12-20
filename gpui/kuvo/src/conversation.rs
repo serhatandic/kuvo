@@ -817,6 +817,14 @@ impl ConversationView {
 
     /// What's selected, as it's copied (empty: nothing is).
     pub fn selected_text(&self) -> String {
+        self.selection_text(false)
+    }
+
+    fn clipboard_text(&self) -> String {
+        self.selection_text(self.selection.range().is_some_and(|(a, b)| a.unit.row != b.unit.row))
+    }
+
+    fn selection_text(&self, markdown: bool) -> String {
         let Some((start, end)) = self.selection.range() else { return String::new() };
         let order = self.selection.order();
         let rows = self.entries.iter().filter(|entry| {
@@ -825,7 +833,12 @@ impl ConversationView {
                 && order.cmp(&at, &selection::Spot::row_start(end.unit.row.clone())) != Some(std::cmp::Ordering::Greater)
         });
         let items = self.chat_references.items();
-        let text = selection::copy_text(&order, rows.map(|entry| (SharedString::from(entry.key().to_owned()), entries::units(entry, &self.open, items.as_deref()))), &start, &end);
+        let rows = rows.map(|entry| (SharedString::from(entry.key().to_owned()), entries::units(entry, &self.open, items.as_deref())));
+        let text = if markdown {
+            selection::copy_markdown(&order, rows, &start, &end)
+        } else {
+            selection::copy_text(&order, rows, &start, &end)
+        };
         kuvo_ui::markdown::plain_items(&text)
     }
 
@@ -918,11 +931,15 @@ impl ConversationView {
     /// and Quote).
     fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let aside: Option<crate::quote_reply::OnBar<Self>> = self.ask_aside.is_some().then(|| Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.ask_selection_aside(window, cx)) as crate::quote_reply::OnBar<Self>);
-        self.quoting.bar(&self.selection, &self.composer, aside, Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx)
+        self.quoting.bar(&self.selection, &self.composer, aside, Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), Some(Rc::new(|this, _, cx| {
+            selection::copy_to_clipboard(this.selection_text(true), cx);
+            this.selection.put_card_away();
+            cx.notify();
+        })), cx)
     }
 
     fn copy(&mut self, _: &selection::Copy, _: &mut Window, cx: &mut Context<Self>) {
-        selection::copy_to_clipboard(self.selected_text(), cx);
+        selection::copy_to_clipboard(self.clipboard_text(), cx);
     }
 
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -950,7 +967,7 @@ impl ConversationView {
                 menu = menu.entry(MenuEntry::new("Copy Link").on_select(move |_, cx| selection::copy_to_clipboard(link.clone(), cx))).separator();
             }
             let menu = menu.entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
-                let text = copy_view.read(cx).selected_text();
+                let text = copy_view.read(cx).clipboard_text();
                 selection::copy_to_clipboard(text, cx);
             }))
             .entry(MenuEntry::new(if has_selection { "Quote" } else { "Reply" }).disabled(!quotes).on_select(move |window, cx| match under {

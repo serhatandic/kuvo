@@ -493,3 +493,19 @@ fn a_message_shows_its_time_copy_and_quote_under_the_pointer_without_moving_anyt
     let quoted = composer.read_with(cx, |composer, _| composer.quotes().first().map(|quote| quote.text.clone()));
     assert!(quoted.is_some_and(|text| text.contains("When the server answers 409")));
 }
+
+#[gpui::test]
+fn selection_markdown_keeps_links_lists_and_fences_across_messages(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "ses_signup");
+    show(&view, json!([
+        {"type":"user","id":"ask","time":{"created":1000},"text":"Please fix this"},
+        {"type":"assistant","id":"reply","time":{"created":2000},"content":[{"type":"text","text":"- [Guide](https://example.org)\n- Then **run**\n\n```rust\nreset();\n```\n\nDone"}]}
+    ]), cx);
+    drag(at(&view, "ask", &[0], "fix", false, cx), at(&view, "reply", &[0, 1], "reset();", true, cx), cx);
+    cx.run_until_parked();
+    let markdown = "fix this\n\n- [Guide](https://example.org)\n- Then **run**\n\n```rust\nreset();\n```";
+    let button = cx.debug_bounds("selection-markdown").expect("Copy as Markdown on the selection");
+    cx.simulate_click(button.center(), Modifiers::default());
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(markdown));
+    assert_eq!(copied(cx), markdown);
+}
