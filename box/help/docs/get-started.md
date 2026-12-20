@@ -29,9 +29,9 @@ If macOS needs to allow something first, Kuvo shows it next, with a button that 
 
 To change sign-ins later, open **Settings**, pick the computer, then **Accounts**. See [Agents](/docs/agents/).
 
-## Pick where to work
+## Meet Chief
 
-**Where to work** asks for a computer and a folder on it. Pick one of the projects Kuvo found, **Choose a Folder…**, or **No project** to chat without a folder. Click **Continue** to start your first session. See [Sessions](/docs/sessions/).
+After setup, Kuvo opens your conversation with Chief. You can use bots without a project. To work in a folder later, open [Sessions](/docs/sessions/).
 
 ## Add your other computers
 

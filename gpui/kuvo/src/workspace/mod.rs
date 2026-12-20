@@ -260,7 +260,7 @@ enum Welcome {
     Unknown,
     Asking,
     /// Not had yet: the window shows it, and nothing else.
-    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _switch: Subscription, _again: Subscription },
+    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _again: Subscription },
     Had,
 }
 
@@ -992,9 +992,6 @@ impl Workspace {
         }
         self.rings.update(cx, |rings, _| rings.set_now(now));
         self.insights.update(cx, |insights, _| insights.set_now(now));
-        if let Some(run) = self.first_run().cloned() {
-            run.update(cx, |run, _| run.set_now(now));
-        }
         for (_, view) in self.areas.clone() {
             view.update(cx, |view, cx| view.set_now(now, cx));
         }

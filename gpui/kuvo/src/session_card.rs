@@ -75,7 +75,7 @@ impl Card {
     /// A folder as it reads from its computer's home, once that's known.
     pub fn folder(&self, owner: Option<&str>, path: &str) -> String {
         match self.homes.get(&owner.map(str::to_owned)) {
-            Some(home) => crate::first_run::from_home(path, home),
+            Some(home) => from_home(path, home),
             None => path.to_owned(),
         }
     }
@@ -544,4 +544,29 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
 /// Puts the card beside its row, to its right and top-aligned with it.
 pub fn beside(session: &str, card: AnyElement) -> AnyElement {
     Popover::new(gpui::SharedString::from(format!("session-card-{session}-motion")), Placement::beside(), card).into_any_element()
+}
+
+/// A path as it reads from the computer's home folder (`~/Projects/api`), where it's in it.
+fn from_home(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some("") if !home.is_empty() => "~".into(),
+        Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_reads_from_the_home_folder() {
+        assert_eq!(from_home("/Users/sam/Projects/api", "/Users/sam"), "~/Projects/api");
+        assert_eq!(from_home("/Users/sam", "/Users/sam/"), "~");
+        // (Another folder that only starts the same, and one outside it, read whole.)
+        assert_eq!(from_home("/Users/samantha/api", "/Users/sam"), "/Users/samantha/api");
+        assert_eq!(from_home("/srv/api", "/home/sam"), "/srv/api");
+        assert_eq!(from_home("/srv/api", ""), "/srv/api");
+    }
 }

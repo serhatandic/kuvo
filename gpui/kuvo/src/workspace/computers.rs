@@ -573,10 +573,6 @@ impl Workspace {
         let computers = areas::reading(read, &self.computers);
         if self.computers != computers {
             self.computers = computers.clone();
-            if let Some(run) = self.first_run().cloned() {
-                let computers = computers.clone();
-                run.update(cx, |run, cx| run.set_computers(computers, cx));
-            }
             // (Bots: a bot on a computer that's away is drawn offline.)
             for area in [Area::Settings, Area::Bots] {
                 if let Some(view) = self.area_view(area).cloned() {

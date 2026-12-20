@@ -10,7 +10,7 @@ use kuvo::area::Area;
 use kuvo::panel::Kind;
 use kuvo_box::git::Group;
 use kuvo::agent_rows::Pressed;
-use kuvo::first_run::{FirstRun, Step};
+use kuvo::first_run::FirstRun;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::moves::Scenario as MoveScenario;
@@ -5315,9 +5315,6 @@ fn nothing_then(_: &mut FirstRun, _: &mut Context<FirstRun>) {}
 
 fn to_agents(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
     run.go_on(cx);
-    if run.step() == Step::Where {
-        run.go_back(cx);
-    }
 }
 
 /// A stand-in helper for the tile to offer, in a folder of the pictures' own (taken away after).
@@ -5333,21 +5330,13 @@ fn nothing_allowed(stand_in: &StandIn) {
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { bundle, ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
 }
 
-fn to_allow(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
+fn past_agents(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
     run.go_on(cx);
-    if run.step() == Step::Agents {
-        run.go_on(cx);
-    }
-}
-
-fn to_where(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
-    to_agents(run, cx);
     run.go_on(cx);
 }
 
 const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-welcome", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // A model runs already and nothing needs you: Get Started goes straight to where to work.
     // Other bot apps found here (#831): offer, choose, bringing over, and done inside the Welcome card.
     FirstRunScreen { slug: "first-run-import-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
     FirstRunScreen { slug: "first-run-09a-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
@@ -5371,21 +5360,14 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-sign-in-failed", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.act("account-poe", cx); if let Some((_, sheet)) = run.sign_in() { sheet.clone().update(cx, |sheet, cx| sheet.ask_now(cx)); } }, after: nothing_before },
     FirstRunScreen { slug: "first-run-keys", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.show_keys(cx); }, after: nothing_before },
     FirstRunScreen { slug: "first-run-key-entry", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.show_keys(cx); run.act("account-openai", cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-where", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: to_where, after: nothing_before },
-    FirstRunScreen { slug: "first-run-where-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: to_where, after: nothing_before },
-    FirstRunScreen { slug: "first-run-where-machine", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { to_where(run, cx); run.pick_computer("key_devbox", cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-where-failed", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| stand_in.set_first_run(|first_run| first_run.folders_fail = true), then: to_where, after: nothing_before },
-    FirstRunScreen { slug: "first-run-where-many-computers", scenario: Scenario::Crowded, size: (1280., 820.), before: |stand_in| stand_in.more_computers(12), then: to_where, after: nothing_before },
-    FirstRunScreen { slug: "first-run-browse", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_where(run, cx); run.browse(None, cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-browse-unreadable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_where(run, cx); run.browse(Some("/Users/sam/Desktop".into()), cx); }, after: nothing_before },
     // The box turns out older than this app needs, mid-way.
     FirstRunScreen { slug: "first-run-held", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: to_agents, after: |stand_in| stand_in.set_older(true) },
     FirstRunScreen { slug: "first-run-narrow", scenario: Scenario::Crowded, size: (720., 480.), before: nothing_before, then: to_agents, after: nothing_before },
     // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper either yet: a step of its own after the
     // agents; and with System Settings opened on one added by hand (its tile isn't in the picture).
-    FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: to_allow, after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_agents, after: nothing_before },
     FirstRunScreen { slug: "first-run-allow-asking", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| { permissions.accessibility = true; permissions.screen_recording = true; }); }, then: |run, cx| {
-        to_allow(run, cx);
+        past_agents(run, cx);
         if let Some(permissions) = run.permissions().cloned() {
             permissions.update(cx, |permissions, cx| {
                 permissions.open_settings("fullDiskAccess", cx);
@@ -5414,9 +5396,9 @@ const FIRST_RUN: &[FirstRunScreen] = &[
             run.press(Pressed::Act(row.id, row.action.expect("Sign In")), cx);
         }
     }, after: nothing_before },
-    // Done: the window's own landing view, set to start where you picked.
-    FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_where(run, cx); run.go_on(cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_where(run, cx); run.pick_place(kuvo_box::models::StartIn::Chat, cx); run.go_on(cx); }, after: nothing_before },
+    // Done: the window's own landing view, with its usual session default.
+    FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_agents, after: nothing_before },
+    FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_agents, after: nothing_before },
 ];
 
 /// Renders the first run's screens (`screens-first-run-*`).

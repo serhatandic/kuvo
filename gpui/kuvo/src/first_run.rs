@@ -1,15 +1,13 @@
 //! The first run: what the window shows until the box says you've had it (`welcomed` in
 //! `kuvo/setup`). One step at a time in a card on the dotted backdrop: a welcome, the coding agents
 //! and plans to sign in to, what macOS must allow the program agents run under (only on a Mac
-//! whose Kuvo says one isn't allowed yet: [`crate::permissions`]), and where to work (a computer,
-//! and a folder on it); then the window opens on its landing view, set to start where you picked.
+//! whose Kuvo says one isn't allowed yet: [`crate::permissions`]). The workspace opens Chief afterwards.
 //!
 //! Every fact is the box's: the accounts, how each stands and what can be done with it, in its
 //! words (`kuvo/sign-in/accounts`: `plan` keeps the plans in the list and the keys apart, `added`
 //! leaves out an account you added beside an agent's own); the models that need no account and
-//! whether there's anything to ask about them at all (`kuvo/models/offered`'s `free`; `kuvo/setup/ready`); your computers
-//! (`kuvo/computers`); and the folders worth starting in (`kuvo/folders/suggested`, browsed with
-//! `kuvo/folders`). Signing in happens in place, under the account's row, with Settings' own
+//! whether there's anything to ask about them at all (`kuvo/models/offered`'s `free`, `kuvo/setup/ready`).
+//! Signing in happens in place, under the account's row, with Settings' own
 //! sign-in ([`SignIn`]); nothing here opens Settings or leaves the flow.
 //!
 //! The welcome lists the coding agents as the box words them (`kuvo/setup/ready`'s `welcome`,
@@ -24,13 +22,11 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::{AccountEntry, Accounts, Side, State, said};
-use kuvo_box::areas::Computer;
 use kuvo_box::bot_import::{Asked, Choice, Preview, Run, RunBotState, RunFrame, RunState, Standing};
 use kuvo_box::follow::{Follow, Followed};
-use kuvo_box::folders::{Folder, SuggestedFolders, Unreadable};
-use kuvo_box::models::{Offered, OfferedModel, StartIn};
+use kuvo_box::models::{Offered, OfferedModel};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, PickerItem, PickerList, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     backdrop::backdrop,
     small::{Switch, spinner},
     theme::{radius, space},
@@ -38,10 +34,9 @@ use kuvo_ui::{
 
 use crate::agent_rows::{self, Pressed};
 use crate::areas::Reading;
-use crate::new_folder::{MakesFolders, NewFolder};
 use crate::settings::sign_in::{self, SignIn};
 use crate::workspace::{BoxState, held_words};
-use crate::{ToggleAppearance, computers, time, title_bar};
+use crate::{ToggleAppearance, title_bar};
 
 /// How many times, and how long apart, the box is asked again whether there's anything to ask
 /// about your accounts, while it says a side can't tell yet.
@@ -63,20 +58,15 @@ pub enum Step {
     /// What macOS must allow the program this Mac's agents run under, each with its own Open
     /// System Settings; only where this Mac's Kuvo says one isn't allowed yet.
     Allow,
-    /// A computer, and a folder on it.
-    Where,
-    /// A folder chosen by looking through the computer's folders (part of Where).
-    Browse,
 }
 
 impl Step {
-    /// Which of the dots it's at (`allow`: whether the permissions' step is among them).
-    fn dot(self, allow: bool) -> usize {
+    /// Which of the dots it's at.
+    fn dot(self) -> usize {
         match self {
             Step::Welcome | Step::Import => 0,
             Step::Agents | Step::Keys => 1,
             Step::Allow => 2,
-            Step::Where | Step::Browse => 2 + usize::from(allow),
         }
     }
 }
@@ -95,20 +85,8 @@ pub enum ComputerRow {
     Held(SharedString),
 }
 
-/// The first run is done: the window opens on its landing view, to start in `place`.
-pub struct Finished {
-    pub place: StartIn,
-}
-
-/// A folder being looked through, as the box lists it.
-#[derive(Clone, Debug, PartialEq)]
-enum Listed {
-    Reading,
-    Ready(Folder),
-    /// The computer wouldn't let it be read, in the box's words.
-    Unreadable(Unreadable),
-    Failed(String),
-}
+/// The workspace can open once the last step finishes.
+pub struct Finished;
 
 pub struct FirstRun {
     client: BoxClient,
@@ -136,20 +114,6 @@ pub struct FirstRun {
     ready_again: u32,
     /// The box said a side can't tell yet, and it's being asked again.
     waits_for_ready: bool,
-    computers: Reading<Vec<Computer>>,
-    folders: Reading<SuggestedFolders>,
-    /// The computer picked, by its key (none: the box's own).
-    computer: Option<String>,
-    /// Where the first session starts (none: not picked yet).
-    place: Option<StartIn>,
-    /// A folder chosen by looking through the computer's, listed with the suggested ones.
-    chosen: Option<String>,
-    /// The folder being looked through, and what the box says is in it; and the folder it was
-    /// opened from, to go back up to where the box couldn't list this one.
-    browsing: Option<(String, Listed)>,
-    browsed_from: Option<String>,
-    /// New Folder… open in the folder being looked through.
-    new_folder: Option<NewFolder>,
     /// Which read of the accounts is the latest asked for: an older one's answer is dropped.
     accounts_asked: u64,
     /// How many times in a row the box said it's still reading its providers.
@@ -164,8 +128,6 @@ pub struct FirstRun {
     /// The accounts whose agent is being installed, and what last went wrong with one, by key.
     installing: HashSet<String>,
     problems: HashMap<String, String>,
-    /// Now, as the folders' times count from it (fixed for shots).
-    now: Option<f64>,
     /// What macOS allows this Mac's agents, as the window's own reads it (none: not asked).
     permissions: Option<Entity<crate::permissions::HeadsUp>>,
     /// Whether the permissions' step has been shown: it stays one of the steps, back and forth,
@@ -192,27 +154,10 @@ pub struct FirstRun {
 
 impl EventEmitter<Finished> for FirstRun {}
 impl EventEmitter<TryAgain> for FirstRun {}
-impl EventEmitter<crate::workspace::Switch> for FirstRun {}
 
 /// An account's key in this view: which side it's on, and its id.
 fn key_of(entry: &AccountEntry) -> String {
     format!("{}-{}", if entry.side == Side::Agents { "agent" } else { "account" }, entry.integration.id)
-}
-
-/// A path as it reads from the computer's home folder (`~/Projects/api`), where it's in it.
-pub(crate) fn from_home(path: &str, home: &str) -> String {
-    let home = home.trim_end_matches('/');
-    match path.strip_prefix(home) {
-        Some("") if !home.is_empty() => "~".into(),
-        Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
-        _ => path.to_owned(),
-    }
-}
-
-/// A folder's name: the last part of its path.
-fn name_of(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    trimmed.rsplit('/').next().filter(|last| !last.is_empty()).unwrap_or(path).to_owned()
 }
 
 impl FirstRun {
@@ -233,14 +178,6 @@ impl FirstRun {
             ready_asked: 0,
             ready_again: 0,
             waits_for_ready: false,
-            computers: Reading::NotYet,
-            folders: Reading::NotYet,
-            computer: None,
-            place: None,
-            chosen: None,
-            browsing: None,
-            browsed_from: None,
-            new_folder: None,
             accounts_asked: 0,
             providers_tries: 0,
             starting_agents: false,
@@ -249,7 +186,6 @@ impl FirstRun {
             sign_in_watch: Vec::new(),
             installing: HashSet::new(),
             problems: HashMap::new(),
-            now: None,
             permissions: None,
             allow_shown: false,
             found: Vec::new(),
@@ -271,8 +207,7 @@ impl FirstRun {
         run
     }
 
-    /// What macOS allows this Mac's agents: where it says one isn't allowed yet, a step of its
-    /// own before where to work.
+    /// A final step when this Mac needs permissions.
     pub fn set_permissions(&mut self, permissions: Entity<crate::permissions::HeadsUp>, cx: &mut Context<Self>) {
         self._permissions = Some(cx.observe(&permissions, |_, _, cx| cx.notify()));
         self.permissions = Some(permissions);
@@ -284,11 +219,6 @@ impl FirstRun {
         self.allow_shown || self.permissions.as_ref().is_some_and(|permissions| permissions.read(cx).asks())
     }
 
-    /// The step after the agents: the permissions', where it's one of them, else where to work.
-    fn after_agents(&self, cx: &App) -> Step {
-        if self.allows(cx) { Step::Allow } else { Step::Where }
-    }
-
     /// What macOS allows this Mac's agents, as the step reads it.
     pub fn permissions(&self) -> Option<&Entity<crate::permissions::HeadsUp>> {
         self.permissions.as_ref()
@@ -298,11 +228,6 @@ impl FirstRun {
 
     pub fn step(&self) -> Step {
         self.step
-    }
-
-    /// Where the first session starts, as picked so far.
-    pub fn place(&self) -> Option<&StartIn> {
-        self.place.as_ref()
     }
 
     /// This computer's row on the welcome: none once its Kuvo is ready (the card opens on the
@@ -322,10 +247,6 @@ impl FirstRun {
         self.sign_in.as_ref().map(|(key, sheet)| (key.as_str(), sheet))
     }
 
-    pub fn set_now(&mut self, now: f64) {
-        self.now = Some(now);
-    }
-
     /// How the box stands with this window, and its name, as the window says them.
     pub fn set_box(&mut self, state: BoxState, name: SharedString, this_computer: Option<kuvo_box::info::ThisComputer>, cx: &mut Context<Self>) {
         let reached = self.box_state != BoxState::Connected && state == BoxState::Connected;
@@ -336,16 +257,8 @@ impl FirstRun {
             cx.notify();
         }
         // Reached (again, or let go by its update): what it couldn't say before is asked now.
-        if reached && (!matches!(self.accounts, Reading::Ready(_)) || !matches!(self.offered, Reading::Ready(_)) || !matches!(self.ready, Reading::Ready(_)) || !matches!(self.folders, Reading::Ready(_))) {
+        if reached && (!matches!(self.accounts, Reading::Ready(_)) || !matches!(self.offered, Reading::Ready(_)) || !matches!(self.ready, Reading::Ready(_))) {
             self.read(cx);
-        }
-    }
-
-    /// Your computers, as the box lists them (the window reads and follows them).
-    pub fn set_computers(&mut self, computers: Reading<Vec<Computer>>, cx: &mut Context<Self>) {
-        if self.computers != computers {
-            self.computers = computers;
-            cx.notify();
         }
     }
 
@@ -372,7 +285,6 @@ impl FirstRun {
     /// Reads everything the steps draw from the box.
     fn read(&mut self, cx: &mut Context<Self>) {
         self.read_accounts(cx);
-        self.read_folders(cx);
         // (Known places only, once: nothing here looks through the disk.)
         if self.found.is_empty() {
             self.run(|client| client.bot_import_offer(), |this, read, _| this.found = read.unwrap_or_default(), cx);
@@ -697,24 +609,6 @@ impl FirstRun {
         );
     }
 
-    fn read_folders(&mut self, cx: &mut Context<Self>) {
-        self.run(
-            |client| client.suggested_folders(),
-            |this, read, _| {
-                this.folders = keeping(read, &this.folders);
-                // The folder worked in latest is picked to begin with; with none suggested, the
-                // choice is left to make.
-                if this.place.is_none()
-                    && let Reading::Ready(suggested) = &this.folders
-                    && let Some(first) = suggested.folders.first()
-                {
-                    this.place = Some(StartIn::Project(first.path.clone()));
-                }
-            },
-            cx,
-        );
-    }
-
     // MARK: The box's facts, as the steps list them
 
     /// The plans the first run lists: the coding agents' accounts, then the engine's plans, each
@@ -739,33 +633,9 @@ impl FirstRun {
         }
     }
 
-    /// Whether the box says a first run has nothing to ask about your accounts (`kuvo/setup/ready`:
-    /// a model on one of them runs already and no plan needs you). Then the welcome goes straight
-    /// on to where to work. The box decides; one that couldn't say isn't taken as ready.
+    /// Whether the box says a model runs already and no plan needs attention.
     pub fn ready(&self) -> bool {
         matches!(self.ready, Reading::Ready(true))
-    }
-
-    /// Your own computers, the box's first (one that isn't yours is left out).
-    fn own_computers(&self) -> Vec<&Computer> {
-        match &self.computers {
-            Reading::Ready(computers) => computers.iter().collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The computer picked, where it isn't the box's own.
-    fn elsewhere(&self) -> Option<&Computer> {
-        let key = self.computer.as_ref()?;
-        self.own_computers().into_iter().find(|computer| &computer.key == key && !computer.here)
-    }
-
-    /// The computer's name as the steps say it: "This Mac" for this Mac's own.
-    fn computer_name(&self) -> SharedString {
-        match self.elsewhere() {
-            Some(computer) => computer.name.clone().into(),
-            None => self.box_name.clone(),
-        }
     }
 
     /// The same in a sentence: a Mac's says its title ("on This Mac"), as it always has; elsewhere
@@ -780,8 +650,6 @@ impl FirstRun {
             return false;
         }
         match self.step {
-            // (Once the box has said its accounts and models, or that it can't: whether the next
-            // step is passed over goes by them.)
             Step::Welcome => self.box_state == BoxState::Connected && !self.settling(),
             Step::Import => match &self.import_run {
                 Some(run) => run.state != RunState::Running,
@@ -790,8 +658,6 @@ impl FirstRun {
             Step::Agents | Step::Keys => true,
             // (Once nothing is asked about: else Not Now is the way on.)
             Step::Allow => !self.permissions.as_ref().is_some_and(|permissions| permissions.read(cx).asks()),
-            Step::Where => self.place.is_some() && self.elsewhere().is_none(),
-            Step::Browse => matches!(self.browsing, Some((_, Listed::Ready(_)))),
         }
     }
 
@@ -799,7 +665,6 @@ impl FirstRun {
 
     fn show(&mut self, step: Step, cx: &mut Context<Self>) {
         self.step = step;
-        self.new_folder = None;
         self.allow_shown |= step == Step::Allow;
         self.wants_focus = true;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -824,21 +689,17 @@ impl FirstRun {
             },
             Step::Agents => {
                 self.close_sign_in(cx);
-                let next = self.after_agents(cx);
-                self.show(next, cx);
+                if self.allows(cx) {
+                    self.show(Step::Allow, cx);
+                } else {
+                    cx.emit(Finished);
+                }
             }
-            Step::Allow => self.show(Step::Where, cx),
+            Step::Allow => cx.emit(Finished),
             Step::Keys => {
                 self.close_sign_in(cx);
                 self.show(Step::Agents, cx);
             }
-            Step::Where => {
-                if let Some(place) = self.place.clone() {
-                    self.close_sign_in(cx);
-                    cx.emit(Finished { place });
-                }
-            }
-            Step::Browse => self.use_browsed(cx),
         }
     }
 
@@ -863,20 +724,10 @@ impl FirstRun {
                 self.show(Step::Agents, cx);
             }
             Step::Allow => self.show(Step::Agents, cx),
-            Step::Where => {
-                let back = if self.allow_shown { Step::Allow } else { Step::Agents };
-                self.show(back, cx)
-            }
-            Step::Browse => {
-                self.browsing = None;
-                self.show(Step::Where, cx);
-            }
         }
     }
 
-    /// The accounts a key is entered for, in the plans' place.
-    /// Not Now on the permissions' step: what it asked about is put off (the box keeps that), and
-    /// on to where to work.
+    /// Put off the outstanding permissions and finish setup.
     pub fn not_now(&mut self, cx: &mut Context<Self>) {
         if self.step != Step::Allow {
             return;
@@ -884,7 +735,7 @@ impl FirstRun {
         if let Some(permissions) = self.permissions.clone() {
             permissions.update(cx, |permissions, cx| permissions.not_now(cx));
         }
-        self.show(Step::Where, cx);
+        cx.emit(Finished);
     }
 
     pub fn show_keys(&mut self, cx: &mut Context<Self>) {
@@ -1068,117 +919,6 @@ impl FirstRun {
             .into_any_element();
         vec![heading(&title, Some(&line), cx), self.body(vec![permissions.into_any_element()]), foot]
     }
-
-    // MARK: Where to work
-
-    pub fn pick_computer(&mut self, key: &str, cx: &mut Context<Self>) {
-        let here = self.own_computers().into_iter().any(|computer| computer.key == key && computer.here);
-        if !here && self.own_computers().iter().any(|computer| computer.key == key) {
-            cx.emit(crate::workspace::Switch::To(key.to_owned()));
-            return;
-        }
-        self.computer = None;
-        cx.notify();
-    }
-
-    pub fn pick_place(&mut self, place: StartIn, cx: &mut Context<Self>) {
-        self.place = Some(place);
-        cx.notify();
-    }
-
-    /// Looks through the computer's folders, from `path` (none: its home folder).
-    pub fn browse(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        self.close_new_folder(cx);
-        let path = path.unwrap_or_else(|| match &self.folders {
-            Reading::Ready(suggested) if !suggested.home.is_empty() => suggested.home.clone(),
-            _ => "~/".into(),
-        });
-        // (The folder this one is opened from, by the box's own name for it.)
-        self.browsed_from = match &self.browsing {
-            Some((_, Listed::Ready(folder))) if folder.path != path => Some(folder.path.clone()),
-            Some((at, _)) if *at == path => self.browsed_from.clone(),
-            _ => None,
-        };
-        self.browsing = Some((path.clone(), Listed::Reading));
-        if self.step != Step::Browse {
-            self.show(Step::Browse, cx);
-        }
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        let asked = path.clone();
-        self.run(
-            move |client| client.folders_in(&asked),
-            move |this, read, _| {
-                // (Unless another folder's been opened meanwhile.)
-                let Some((at, listed)) = &mut this.browsing else { return };
-                if *at != path {
-                    return;
-                }
-                *listed = match read {
-                    Ok(folder) => {
-                        // As the box names it (`~/` read as the home folder's own path).
-                        if !folder.path.is_empty() {
-                            *at = folder.path.clone();
-                        }
-                        Listed::Ready(folder)
-                    }
-                    Err(Ok(unreadable)) => Listed::Unreadable(unreadable),
-                    Err(Err(error)) => Listed::Failed(said(&error)),
-                };
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
-    /// New Folder…, in the folder looked at: a name typed in place.
-    pub fn open_new_folder(&mut self, cx: &mut Context<Self>) {
-        self.new_folder = Some(NewFolder::new(cx));
-        // (It's over the folders, in view however far down they were scrolled.)
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        cx.notify();
-    }
-
-    /// The folder looked at is the one to start in.
-    fn use_browsed(&mut self, cx: &mut Context<Self>) {
-        let Some((path, Listed::Ready(_))) = self.browsing.clone() else { return };
-        self.browsing = None;
-        let suggested = matches!(&self.folders, Reading::Ready(suggested) if suggested.folders.iter().any(|folder| folder.path == path));
-        self.chosen = (!suggested).then(|| path.clone());
-        self.place = Some(StartIn::Project(path));
-        self.show(Step::Where, cx);
-    }
-}
-
-impl MakesFolders for FirstRun {
-    fn new_folder(&mut self) -> &mut Option<NewFolder> {
-        &mut self.new_folder
-    }
-
-    /// Made, the folder is opened, ready for Use This Folder.
-    fn make_new_folder(&mut self, cx: &mut Context<Self>) {
-        let Some((_, Listed::Ready(folder))) = &self.browsing else { return };
-        let folder = folder.path.clone();
-        let Some((asked, name)) = self.new_folder.as_mut().and_then(|new| Some((new.id(), new.ask(cx)?))) else { return };
-        self.run(
-            move |client| client.make_folder(&folder, &name),
-            move |this, made, cx| {
-                // (Given up, or another folder opened meanwhile: nothing to open.)
-                let Some(new) = this.new_folder.as_mut().filter(|new| new.id() == asked) else { return };
-                match made {
-                    Ok(path) => this.browse(Some(path), cx),
-                    Err(error) => new.refused(said(&error)),
-                }
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn close_new_folder(&mut self, cx: &mut Context<Self>) {
-        // (The keyboard goes back to the card: Return uses the folder shown, Escape goes back.)
-        self.wants_focus |= self.new_folder.take().is_some();
-        cx.notify();
-    }
 }
 
 /// What a read makes of what's shown: what it read, or (failing) what was there, else why.
@@ -1231,11 +971,6 @@ pub(crate) fn heading(title: &str, line: Option<&str>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A group's heading, over its list.
-fn label(id: &'static str, text: impl Into<SharedString>, _cx: &App) -> AnyElement {
-    kuvo_ui::ListHeader::new(id, text).into_any_element()
-}
-
 /// A line saying what's being waited for.
 fn waiting(id: &'static str, words: &str, _cx: &App) -> AnyElement {
     kuvo_ui::LoadingLabel::new(id, words.to_owned()).compact().into_any_element()
@@ -1266,11 +1001,6 @@ impl FirstRun {
 
     /// The same, the way on in the box's words (`quiet`: a quiet button, as Skip for now is).
     fn foot_as(&self, back: bool, next: SharedString, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
-        self.foot_with(back, None, next, quiet, cx)
-    }
-
-    /// The same, with something more (`start`) after Back.
-    fn foot_with(&self, back: bool, start: Option<AnyElement>, next: SharedString, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new("first-run-next", next).size(ButtonSize::Medium).loading(self.settling()).disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.go_on(cx)));
         div()
             .flex()
@@ -1278,7 +1008,6 @@ impl FirstRun {
             .items_center()
             .pt(space::S1)
             .when(back, |d| d.child(Button::new("first-run-back", "Back").icon(IconName::ArrowLeft).ghost().on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))))
-            .children(start)
             .child(div().flex_1())
             .child(div().debug_selector(move || format!("first-run-next-{}", if quiet { "quiet" } else { "primary" })).child(if quiet { button.ghost().quiet() } else { button.primary().shortcut("↵") }))
             .into_any_element()
@@ -1756,172 +1485,6 @@ impl FirstRun {
         vec![heading("API keys", Some(&format!("A key stays on {}.", Self::in_a_sentence(&self.box_name))), cx), self.body(body), self.foot(true, "Done", cx)]
     }
 
-    // MARK: Where to work
-
-    /// A computer to work on, to pick: selected is the theme's own wash.
-    fn computer_tile(&self, computer: &Computer, cx: &mut Context<Self>) -> AnyElement {
-        let selected = if computer.here { self.elsewhere().is_none() } else { self.computer.as_deref() == Some(computer.key.as_str()) };
-        let name: SharedString = if computer.here { self.box_name.clone() } else { computer.name.clone().into() };
-        let line = if computer.here { computer.system.clone().unwrap_or_else(|| computer.name.clone()) } else { crate::areas::computer_line(computer) };
-        let key = computer.key.clone();
-        let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
-        // The check sits after the name, as it always has here: a mark in
-        // front would leave an empty slot on every tile but the picked one.
-        let check = selected.then(|| Icon::new(IconName::Check).size(IconSize::XSmall).color(cx.theme().colors.accent_text));
-        let card = kuvo_ui::OptionCard::new(format!("first-run-computer-{id}"), name).mark(kuvo_ui::OptionMark::None);
-        let card = match check {
-            Some(check) => card.title_end(check),
-            None => card,
-        };
-        div()
-            // Two to a row, where there's more than one.
-            .w(gpui::relative(0.5))
-            .p(space::S1)
-            .child(
-                card
-                    .leading(computers::tile(computer, px(32.), cx))
-                    .description(line)
-                    .selected(selected)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_computer(&key, cx))),
-            )
-            .into_any_element()
-    }
-
-    /// A place to start in, to pick: a folder, or no project at all.
-    fn place_row(&self, id: String, icon: IconName, title: String, detail: String, place: StartIn, cx: &mut Context<Self>) -> PickerItem {
-        let selected = self.place.as_ref() == Some(&place);
-        PickerItem::new(id, title)
-            .leading_icon(icon)
-            .line(detail)
-            .checked(selected)
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_place(place.clone(), cx)))
-    }
-
-    fn where_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let mut body = Vec::new();
-        // The computers, where there's more than this one to pick from.
-        let own: Vec<Computer> = self.own_computers().into_iter().cloned().collect();
-        if own.len() > 1 {
-            body.push(div().flex().flex_none().flex_wrap().m(-space::S1).children(own.iter().map(|computer| self.computer_tile(computer, cx))).into_any_element());
-        }
-        if let Some(computer) = self.elsewhere().cloned() {
-            // Said plainly: this app shows one computer's box, and switching isn't built yet.
-            body.push(
-                div()
-                    .flex_none()
-                    .child(
-                        kuvo_ui::Notice::inline("first-run-elsewhere", kuvo_ui::Tone::Info, format!("Working on {} isn’t in the desktop app yet", computer.name))
-                            .leading(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_muted))
-                            .detail(format!("It stays in your computers, and its sessions keep running there. Pick {} to go on.", self.box_name))
-                            .callout(),
-                    )
-                    .into_any_element(),
-            );
-        } else {
-            body.push(label("first-run-folders-heading", format!("Folders on {}", Self::in_a_sentence(&self.computer_name())), cx));
-            match &self.folders {
-                Reading::NotYet => body.push(waiting("first-run-folders-reading", "Looking for your projects…", cx)),
-                Reading::Failed(why) => body.push(self.failed("first-run-folders-failed", &why.clone(), cx)),
-                Reading::Ready(_) => {}
-            }
-            let (home, suggested) = match &self.folders {
-                Reading::Ready(suggested) => (suggested.home.clone(), suggested.folders.clone()),
-                _ => (String::new(), Vec::new()),
-            };
-            let now = self.now.unwrap_or_else(time::now_ms);
-            let mut rows = Vec::new();
-            // A folder you chose yourself, first.
-            if let Some(path) = self.chosen.clone() {
-                rows.push(self.place_row("first-run-folder-chosen".into(), IconName::Folder, name_of(&path), from_home(&path, &home), StartIn::Project(path), cx));
-            }
-            for (ix, folder) in suggested.iter().enumerate() {
-                let path = from_home(&folder.path, &home);
-                let detail = match folder.seen {
-                    Some(seen) => match time::relative(seen as f64, now, time::Direction::Past).short.as_str() {
-                        "now" => format!("{path} · just now"),
-                        ago => format!("{path} · {ago} ago"),
-                    },
-                    None => path,
-                };
-                rows.push(self.place_row(format!("first-run-folder-{ix}"), if folder.repository { IconName::Branch } else { IconName::Folder }, folder.name.clone(), detail, StartIn::Project(folder.path.clone()), cx));
-            }
-            if matches!(self.folders, Reading::Ready(_)) && rows.is_empty() {
-                body.push(kuvo_ui::Empty::new("first-run-no-folders", "No projects found here yet.").then("Choose a folder to work in, or start with no project.").line().into_any_element());
-            }
-            rows.push(self.place_row("first-run-no-project".into(), IconName::Message, "No project".into(), "Just chat, in no folder".into(), StartIn::Chat, cx));
-            body.push(PickerList::new("first-run-places").inline().max_height(px(f32::MAX)).items(rows).into_any_element());
-            body.push(div().flex().flex_none().ml(-space::S2).child(Button::new("first-run-choose", "Choose a Folder…").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.browse(None, cx)))).into_any_element());
-        }
-        vec![heading("Where to work", None, cx), self.body(body), self.foot(true, "Continue", cx)]
-    }
-
-    fn browse_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let Some((path, listed)) = self.browsing.clone() else { return Vec::new() };
-        let home = match &self.folders {
-            Reading::Ready(suggested) => suggested.home.clone(),
-            _ => String::new(),
-        };
-        // Up: the folder the box says this one is in; for one it couldn't list, back to where
-        // it was opened from.
-        let up = match &listed {
-            Listed::Ready(folder) => folder.parent.clone().filter(|parent| *parent != folder.path),
-            _ => self.browsed_from.clone(),
-        };
-        let mut body = vec![
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S2)
-                .child(
-                    Button::icon_only("first-run-up", IconName::ArrowUp, "The folder this is in")
-                        .ghost()
-                        .size(ButtonSize::Small)
-                        .tooltip("The folder this is in")
-                        .disabled(up.is_none())
-                        .on_click(cx.listener(move |this, _, _, cx| this.browse(up.clone(), cx))),
-                )
-                .child(Icon::new(IconName::Folder).color(c.icon))
-                .child(div().debug_selector(|| "first-run-browse-path".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(from_home(&path, &home)))
-                .into_any_element(),
-        ];
-        // New Folder…: where the computer makes one by its name, once the folder's read.
-        let offers_new = matches!(listed, Listed::Ready(_)) && self.client.makes_folders();
-        body.extend(self.new_folder.as_mut().filter(|_| offers_new).map(|new| new.row("first-run-new-folder", window, cx)));
-        // The folders in it, a pick list in the card: each opens the next folder down. (The list
-        // is "first-run-browse", so its empty line is "first-run-browse-empty".)
-        let folders = PickerList::new("first-run-browse").inline().max_height(px(f32::MAX));
-        match listed {
-            Listed::Reading => body.push(folders.loading("Reading this folder…").into_any_element()),
-            Listed::Failed(why) => body.push(kuvo_ui::CouldntLoad::new("first-run-browse-failed", why)
-                .on_retry(cx.listener(move |this, _, _, cx| this.browse(Some(path.clone()), cx))).dense().into_any_element()),
-            Listed::Unreadable(unreadable) => body.push(
-                kuvo_ui::CouldntLoad::new("first-run-browse-unreadable", unreadable.message)
-                    .then(unreadable.reason.unwrap_or_default())
-                    .on_retry(cx.listener(move |this, _, _, cx| this.browse(Some(path.clone()), cx)))
-                    .line()
-                    .into_any_element(),
-            ),
-            Listed::Ready(folder) => body.push(
-                folders
-                    .items(folder.folders.iter().map(|named| {
-                        let inside = named.path.clone();
-                        PickerItem::new(format!("first-run-browse-{}", named.name), named.name.clone())
-                            .leading_icon(if named.repository { IconName::Branch } else { IconName::Folder })
-                            .trailing(kuvo_ui::OpensMark::new())
-                            .on_click(cx.listener(move |this, _, _, cx| this.browse(Some(inside.clone()), cx)))
-                    }))
-                    .empty("No folders in here.")
-                    .into_any_element(),
-            ),
-        }
-        let new_button = (offers_new && self.new_folder.is_none())
-            .then(|| Button::new("first-run-folder-new", "New Folder…").ghost().on_click(cx.listener(|this, _, _, cx| this.open_new_folder(cx))).into_any_element());
-        vec![heading("Choose a folder", Some(&format!("On {}.", Self::in_a_sentence(&self.computer_name()))), cx), self.body(body), self.foot_with(true, new_button, "Use This Folder".into(), false, cx)]
-    }
-
     /// The box is older than this app needs: said in the window's own words, with nothing to go
     /// on to until it has updated.
     fn held(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1961,13 +1524,11 @@ impl Render for FirstRun {
                 Step::Agents => self.agents(cx),
                 Step::Keys => self.keys_step(cx),
                 Step::Allow => self.allow_step(cx),
-                Step::Where => self.where_step(cx),
-                Step::Browse => self.browse_step(window, cx),
             }
         };
         let allows = self.allows(cx);
-        let dot = if held { 0 } else { self.step.dot(allows) };
-        framed(card, Some((dot, if allows { 4 } else { 3 })), cx)
+        let dot = if held { 0 } else { self.step.dot() };
+        framed(card, Some((dot, if allows { 3 } else { 2 })), cx)
             .id("first-run")
             .debug_selector(|| "first-run".into())
             .key_context("FirstRun")
@@ -1996,7 +1557,7 @@ impl Render for FirstRun {
 /// window moved by it), one card in the middle, and the steps' dots under it. Setting up this
 /// Mac draws in it too ([`crate::launch`]), so the welcome that follows is the same card.
 pub(crate) fn card_frame(card: Vec<AnyElement>, dot: usize, cx: &App) -> gpui::Div {
-    framed(card, Some((dot, 3)), cx)
+    framed(card, Some((dot, 2)), cx)
 }
 
 /// The same frame for a card that isn't one of the first run's steps (a move from an earlier
@@ -2049,24 +1610,4 @@ fn framed(card: Vec<AnyElement>, dot: Option<(usize, usize)>, cx: &App) -> gpui:
                 )
                 .children(dot.map(|(at, of)| step_dots(at, of, cx))),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_path_reads_from_the_home_folder() {
-        assert_eq!(from_home("/Users/sam/Projects/api", "/Users/sam"), "~/Projects/api");
-        assert_eq!(from_home("/Users/sam", "/Users/sam/"), "~");
-        // (Another folder that only starts the same, and one outside it, read whole.)
-        assert_eq!(from_home("/Users/samantha/api", "/Users/sam"), "/Users/samantha/api");
-        assert_eq!(from_home("/srv/api", "/home/sam"), "/srv/api");
-        assert_eq!(from_home("/srv/api", ""), "/srv/api");
-    }
-
-    #[test]
-    fn a_folders_name_is_the_last_part_of_its_path() {
-        assert_eq!(name_of("/Users/sam/Projects/"), "Projects");
-    }
 }

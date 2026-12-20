@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo opens Chief after setup without asking you to choose a project or folder.
+
 - Idle computers use less relay traffic when both run the latest Kuvo.
 
 - In narrow conversations, the usage limit reset time moves below the account so both stay clear of the arrow.

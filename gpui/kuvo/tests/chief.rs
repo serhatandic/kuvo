@@ -81,15 +81,15 @@ fn marks(cx: &mut VisualTestContext) -> Vec<&'static str> {
 }
 
 #[gpui::test]
-fn the_first_run_lands_in_chiefs_conversation(cx: &mut TestAppContext) {
+fn the_first_run_lands_in_chiefs_conversation_without_a_folder_step(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
     stand_in.with_chief(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "first-run-next");
     click(cx, "first-run-next");
-    click(cx, "first-run-no-project");
-    click(cx, "first-run-next");
     assert!(stand_in.welcomed());
+    assert!(!shown(cx, "first-run-card"));
+    assert!(stand_in.seen_at("GET", "kuvo/folders/suggested").is_empty());
     // Not an empty landing view: Chief's greeting without an avatar or name header, its words in
     // the composer's column, the checklist right under it, and what you might ask it first.
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
@@ -106,6 +106,19 @@ fn the_first_run_lands_in_chiefs_conversation(cx: &mut TestAppContext) {
     // Its title is just its name: what it's for is on its page.
     let title = workspace.read_with(cx, |workspace, cx| workspace.title(cx));
     assert_eq!(title, (Some("Chief".into()), None));
+}
+
+#[gpui::test]
+fn skipping_sign_in_opens_chief_without_a_project(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    stand_in.with_chief(false);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "first-run-next");
+    click(cx, "first-run-next");
+    assert!(stand_in.welcomed());
+    assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
+    assert!(shown(cx, "chief-sign-in") && shown(cx, "rail-settings"));
+    assert!(stand_in.seen_at("POST", "kuvo/sessions").is_empty());
 }
 
 #[gpui::test]
