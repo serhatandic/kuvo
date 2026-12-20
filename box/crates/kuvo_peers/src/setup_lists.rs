@@ -1029,7 +1029,7 @@ impl Resident {
                                         }
                                         if let Some(publisher) = &mut publisher {
                                             if let Some(key) = received.refresh {
-                                                publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask, full_directory: received.full_directory });
+                                                publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask, full_directory: received.full_directory, missing: received.missing });
                                             } else if received.bot_names_changed || received.bell_changed {
                                                 publisher.request(self.view.clone(), now, Refresh::None);
                                             }
@@ -1243,6 +1243,13 @@ impl Resident {
                 }
                 let list_ack = payload.remove("setupListsAck").and_then(|value| value.as_i64()).map(|at| (key, at));
                 let list_reply = list_reply.and_then(|at| peer.host().map(|host| (host, envelope(json!({"at":now,"setupListsAck":at})))));
+                let mut missing = Vec::new();
+                if !expand(payload.get_mut("archiveCopy"), self.view.archive_copies.get(&key)) {
+                    missing.push("archiveCopy");
+                }
+                if !expand(payload.get_mut("noticeCopy"), self.view.notice_copies.get(&key)) {
+                    missing.push("noticeCopy");
+                }
                 let _ = take_copy(
                     &self.run,
                     key,
@@ -1255,11 +1262,16 @@ impl Resident {
                 let bell_changed = if let Some(given) = decode_told::<notices::MarkPublication>(
                     key, payload.remove("noticeMarks"), &mut self.bell_parts
                 ) {
-                    let mut marks = (*self.view.bell_marks).clone();
-                    marks.merge(&given.value.marks, now);
-                    let changed = keep_bell(&self.run, &mut self.view.bell_marks, marks)?;
-                    self.bell_revisions.insert(key, given.at);
-                    changed
+                    if given.value.base.is_some() && given.value.base != self.bell_revisions.get(&key).copied() {
+                        missing.push("noticeMarks");
+                        false
+                    } else {
+                        let mut marks = (*self.view.bell_marks).clone();
+                        marks.merge(&given.value.marks, now);
+                        let changed = keep_bell(&self.run, &mut self.view.bell_marks, marks)?;
+                        self.bell_revisions.insert(key, given.at);
+                        changed
+                    }
                 } else { false };
                 let _ = take_copy(
                     &self.run,
@@ -1270,22 +1282,24 @@ impl Resident {
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
                 )?;
-                let mut missing = payload.get("noticeMarksAt").and_then(Value::as_i64)
-                    .is_some_and(|at| self.bell_revisions.get(&key) != Some(&at));
+                if payload.get("noticeMarksAt").and_then(Value::as_i64)
+                    .is_some_and(|at| self.bell_revisions.get(&key) != Some(&at)) {
+                    missing.push("noticeMarks");
+                }
                 if let Some(at) = payload.get("noticeAt").and_then(Value::as_i64) {
-                    if let Some(copy) = self.view.notice_copies.get_mut(&key).filter(|copy| copy.at == at) {
-                        Arc::make_mut(copy).seen = now;
+                    if let Some(copy) = self.view.notice_copies.get_mut(&key)
+                        && confirm_copy(copy, at, now, payload.get("copyDigest"))
+                    {
                         kept::write(&copy_path(&self.run, &key, NOTICE_FILE), copy.as_ref())?;
                     } else {
-                        missing = true;
+                        missing.push("noticeCopy");
                     }
                 }
-                let mut missing_archive = false;
                 if let Some(at) = payload.get("archiveAt").and_then(Value::as_i64) {
-                    if let Some(copy) = self.view.archive_copies.get_mut(&key).filter(|copy| copy.at == at) {
-                        Arc::make_mut(copy).seen = now;
-                    } else {
-                        missing_archive = true;
+                    if !self.view.archive_copies.get_mut(&key)
+                        .is_some_and(|copy| confirm_copy(copy, at, now, payload.get("copyDigest")))
+                    {
+                        missing.push("archiveCopy");
                     }
                 }
                 if let Some(at) = payload.get("activity").and_then(|v| v.get("same")).and_then(Value::as_i64) {
@@ -1293,7 +1307,7 @@ impl Resident {
                         Arc::make_mut(copy).heard = now;
                         activity::save(&self.run, &key, copy)?;
                     } else {
-                        missing = true;
+                        missing.push("activity");
                     }
                 } else if let Some(value) = payload.remove("activity") {
                     activity::take(
@@ -1316,11 +1330,10 @@ impl Resident {
                 }
                 let full_directory = payload.get("ask").and_then(Value::as_str) == Some("agentsFull");
                 let ask = full_directory || payload.get("ask").and_then(Value::as_str) == Some("agents");
-                let reply = if missing {
-                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"copies"}))))
-                } else if missing_archive {
-                    peer.host()
-                        .map(|host| (host, envelope(json!({"at":now,"ask":"archive"}))))
+                let reply = if missing == ["archiveCopy"] {
+                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"archive"}))))
+                } else if !missing.is_empty() {
+                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"copies","missing":missing}))))
                 } else if agents_at.is_some() && !confirmed {
                     peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"agentsFull"}))))
                 } else if !self.view.transfers
@@ -1340,6 +1353,13 @@ impl Resident {
                     refresh: (back || was_quiet || ask || payload.get("ask").is_some_and(|ask| ask == "archive" || ask == "copies"))
                         .then_some(key),
                     full_directory,
+                    missing: match payload.get("ask").and_then(Value::as_str) {
+                        Some("archive") => vec!["archiveCopy"],
+                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks"]
+                            .into_iter().filter(|field| payload.get("missing").and_then(Value::as_array)
+                                .is_none_or(|fields| fields.iter().any(|name| name == *field))).collect(),
+                        _ => Vec::new(),
+                    },
                     bot_names_changed,
                     bell_changed,
                     ask,
@@ -1500,6 +1520,41 @@ fn decode_told<T: DeserializeOwned>(
     }
 }
 
+fn confirm_copy<T: Clone + Serialize>(copy: &mut Arc<Copy<T>>, at: Millis, now: Millis, digest: Option<&Value>) -> bool {
+    if let Some(hash) = digest {
+        let Ok(bytes) = serde_json::to_vec(&copy.value) else { return false };
+        if hash != &encode(&Sha256::digest(bytes)) || at < copy.at { return false; }
+    } else if copy.at != at {
+        return false;
+    }
+    let copy = Arc::make_mut(copy);
+    copy.at = at;
+    copy.seen = now;
+    true
+}
+
+/// A delta fits one mail. A missing or different base asks for
+/// this stream alone, leaving the last complete publication untouched.
+fn expand<T: Serialize>(value: Option<&mut Value>, base: Option<&Arc<Copy<T>>>) -> bool {
+    let Some(value) = value else { return true };
+    let Some(delta) = value.get_mut("delta").map(Value::take) else { return true };
+    if base.is_some_and(|copy| Some(copy.at) >= value["at"].as_i64()) {
+        *value = Value::Null;
+        return true;
+    }
+    let whole = base.and_then(|copy| serde_json::to_vec(&copy.value).ok())
+        .and_then(|bytes| crate::copy_delta::apply(&bytes, delta))
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if let Some(Value::Object(mut doc)) = whole {
+        doc.insert("at".into(), value["at"].take());
+        *value = Value::Object(doc);
+        true
+    } else {
+        *value = Value::Null;
+        false
+    }
+}
+
 fn take_copy<T: DeserializeOwned + Serialize + PartialEq>(
     run: &Path,
     key: ComputerKey,
@@ -1551,11 +1606,11 @@ mod refresh_batch_tests {
         let asking = [1; 32];
         let reaching = [2; 32];
         let other = [3; 32];
-        batch.merge(Refresh::Peer { key: asking, ask: true, full_directory: false });
+        batch.merge(Refresh::Peer { key: asking, ask: true, full_directory: false, missing: vec![] });
         batch.merge(Refresh::Reach { key: reaching });
         for _ in 0..100 {
             batch.merge(Refresh::None);
-            batch.merge(Refresh::Peer { key: asking, ask: false, full_directory: false });
+            batch.merge(Refresh::Peer { key: asking, ask: false, full_directory: false, missing: vec![] });
         }
         batch.merge(Refresh::Moves);
         assert!(batch.forced(&asking));

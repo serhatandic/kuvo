@@ -2956,6 +2956,67 @@ mod reconnect {
         }).await.unwrap();
     }
 
+    // The copy protocol is shared by Library, archives and signed replicas.
+    // Exercise disjoint edits, removal, reorder and the missing-base path.
+    #[test]
+    fn three_edits_to_a_large_copy_require_only_the_changed_rows() {
+        use kuvo_peers::copy_delta;
+        let mut rows: Vec<_> = (0..600).map(|i| json!({
+            "id":i, "title":format!("File {i} }} 📖"), "menu":{"name":"open","details":"A".repeat(300)}
+        })).collect();
+        let before = serde_json::to_vec(&rows).unwrap();
+        rows[100]["title"] = json!("Revised title");
+        rows.remove(300);
+        rows.swap(15, 500);
+        let after = serde_json::to_vec(&rows).unwrap();
+        let patch = copy_delta::between(&before, &after).unwrap();
+        assert!(serde_json::to_vec(&patch).unwrap().len() < 2000);
+        assert_eq!(copy_delta::apply(&before, patch.clone()).unwrap(), after);
+        assert!(copy_delta::apply(&after, patch.clone()).is_none());
+        let mut damaged = patch;
+        damaged["pieces"][0] = json!([0, 1]);
+        assert!(copy_delta::apply(&before, damaged).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_returning_peer_checks_its_copies_and_recovers_only_the_missing_archive() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+            wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
+                "features":["line.merged-archives","line.merged-notices",
+                            "notices.retained","line.activity-revisions"]}}))).await;
+            let archive = wire.mailed("archiveCopy").await;
+            let notices = wire.mailed("noticeCopy").await;
+            let marks = wire.mailed("noticeMarks").await;
+            wire.mailed("activity").await;
+            let mut reader = resident.reader();
+            wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
+            while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
+            clock.fetch_add(1000, Ordering::SeqCst);
+            for ask in ["agents", "archive"] {
+                wire.send(mail(json!({"ask":ask}))).await;
+                let mut received = json!({});
+                while received["activity"].is_null() {
+                    let (_, _, body) = wire.frame().await;
+                    received.as_object_mut().unwrap().extend(
+                        Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap().0);
+                }
+                if ask == "agents" {
+                    assert!(received["archiveCopy"].is_null(), "{received}");
+                    assert_eq!(received["archiveAt"], archive["at"]);
+                } else {
+                    assert_eq!(received["archiveCopy"]["groups"], json!([]));
+                }
+                assert!(received["noticeCopy"].is_null() && received["noticeMarks"].is_null());
+                assert_eq!(received["noticeAt"], notices["at"]);
+                assert_eq!(received["noticeMarksAt"], marks["at"]);
+            }
+        }).await.unwrap();
+    }
+
     #[tokio::test]
     async fn idle_activity_confirms_copies_and_a_missing_revision_recovers() {
         tokio::time::timeout(Duration::from_secs(200), async {
