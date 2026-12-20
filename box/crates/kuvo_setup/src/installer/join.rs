@@ -184,7 +184,6 @@ struct Docs {
     part: Option<Part>,
 }
 
-#[derive(Clone, Copy)]
 enum Exchange {
     Enroll,
     Cancel,

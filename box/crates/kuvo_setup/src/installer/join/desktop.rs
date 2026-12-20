@@ -25,6 +25,16 @@ pub(crate) enum Action {
 fn eligible(link: &Link) -> Result<(), Error> {
     check_change(link)?;
     check_standalone(link)?;
+    // The live relay and custody client still own this identity. Replacing
+    // only the link would leave them using the retired keys. On a Mac the
+    // helper also owns the Keychain identity. Refuse before claiming a code.
+    if let Some(key) = link.extra.get("departedKey")
+        && key == &link.setup()?.position.primary
+    {
+        return Err(refused(
+            "This computer was removed from a setup. It needs a new identity before it can join again. Kuvo can’t make one in the app.",
+        ));
+    }
     let roster = link.member_list()?;
     if roster.devices().next().is_some()
         || !roster.left.is_empty()
@@ -88,7 +98,17 @@ impl Desktop {
     ) -> Result<Value, Error> {
         if let Some(rx) = &self.current {
             let status = rx.borrow().clone();
-            if rx.has_changed().is_ok() || matches!(action, Action::Status) {
+            if rx.has_changed().is_ok() {
+                return Ok(status);
+            }
+            // A dismissed or failed request must not shadow eligibility on
+            // the next visit. Never replay a previous setup’s success.
+            if matches!(action, Action::Status)
+                && (status["state"] != "joined" || link.setup()?.role == Role::Member)
+            {
+                if matches!(status["state"].as_str(), Some("blocked" | "offline")) {
+                    self.current = None;
+                }
                 return Ok(status);
             }
             self.current = None;
@@ -142,6 +162,7 @@ pub(crate) struct Change {
 
 enum Step {
     Reserve(oneshot::Sender<(Applicant, relay::Relay, String)>),
+    Release,
     Adopt(Accepted),
     Activate(carried::JoinedWork),
 }
@@ -161,7 +182,7 @@ impl Change {
         }
         let mut held = local_claim(link)?;
         let position = &link.setup()?.position;
-        if !matches!(self.step, Step::Activate(_)) {
+        if matches!(self.step, Step::Reserve(_) | Step::Adopt(_)) {
             if position != &self.origin {
                 return Err(Error::Conflict);
             }
@@ -183,6 +204,25 @@ impl Change {
                     .send((given, relay, commitment))
                     .map_err(|_| Error::Conflict)?;
                 claim
+            }
+            Step::Release => {
+                // Only release this exact unadopted reservation. A response
+                // can be lost after the main provisionally accepted us, so
+                // keep the recovery receipt just as the installer does.
+                let claim = held
+                    .filter(|c| c.setup == code.setup && c.invite == id && !c.adopted)
+                    .ok_or(Error::Conflict)?;
+                if let Some(receipt) = claim.cancellation() {
+                    link.extra
+                        .entry("installerCancellations")
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .ok_or(Error::Conflict)?
+                        .push(json!(receipt));
+                }
+                link.extra.shift_remove("installerClaim");
+                link.extra.shift_remove("joinWork");
+                return Ok(());
             }
             Step::Adopt(accepted) => {
                 let mut claim = held
@@ -241,13 +281,41 @@ async fn enroll(
     };
     let (tx, rx) = oneshot::channel();
     setup.request_command(change(Step::Reserve(tx))).await?;
-    let (mut given, mut relay, commitment) = rx.await.map_err(|_| Error::Conflict)?;
-    let mut mode = Exchange::Enroll;
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(CLAIM_LIFETIME);
-    loop {
-        let result = exchange(&mut relay, &primary, &mut given, mode, |_| {
+    // Only the interval between these two durable owner commits can
+    // leave a standalone computer fenced. All errors here take the same
+    // release path. Activation after adoption must never roll back a join.
+    let provisional = async {
+        let (mut given, mut relay, commitment) = rx.await.map_err(|_| Error::Conflict)?;
+        let accepted = exchange(&mut relay, &primary, &mut given, Exchange::Enroll, |_| {
             Ok(Some(commitment.clone()))
         })
+        .await?
+        .ok_or(Error::Conflict)?;
+        let portable = accepted.portable;
+        setup.request_command(change(Step::Adopt(accepted))).await?;
+        Ok::<_, Error>((given, relay, portable))
+    }
+    .await;
+    let (mut given, mut relay, portable) = match provisional {
+        Ok(accepted) => accepted,
+        Err(problem) => {
+            setup.request_command(change(Step::Release)).await?;
+            if matches!(&problem, Error::Installer(message) if [RETRY,OFFLINE].contains(&message.as_str()))
+            {
+                return Ok(json!({"state":"offline"}));
+            }
+            return Err(problem);
+        }
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(CLAIM_LIFETIME);
+    loop {
+        let result = exchange(
+            &mut relay,
+            &primary,
+            &mut given,
+            Exchange::Activate { portable },
+            |_| Ok(None),
+        )
         .await;
         match result {
             Err(Error::Installer(message)) if [RETRY, OFFLINE].contains(&message.as_str()) => {
@@ -258,12 +326,7 @@ async fn enroll(
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             Err(error) => return Err(error),
-            Ok(Some(accepted)) => {
-                let portable = accepted.portable;
-                setup.request_command(change(Step::Adopt(accepted))).await?;
-                mode = Exchange::Activate { portable };
-                progress.send_replace(json!({"state":"approved","name":name}));
-            }
+            Ok(Some(_)) => return Err(Error::Conflict),
             Ok(None) => {
                 let work = given.joined.take().ok_or(Error::Conflict)?;
                 setup.request_command(change(Step::Activate(work))).await?;

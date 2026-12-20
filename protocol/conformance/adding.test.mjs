@@ -102,13 +102,16 @@ test("a desktop joins through approval without replacing another setup", { timeo
   t.after(() => server.close());
   const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) });
   const { computer, leases } = await bench(t);
-  const homes = {};
+  const homes = {}, residents = {};
   const desktop = async name => {
     const box = await computer(name, undefined, configure);
     homes[name] = box.home;
-    return box.connect(await box.start().ready());
+    const resident = box.start();
+    residents[name] = { box, resident };
+    return box.connect(await resident.ready());
   };
-  const main = await desktop("Studio"), app = await desktop("Workshop");
+  const main = await desktop("Studio");
+  let app = await desktop("Workshop");
   const setup = async ask => (await ask("GET", "kuvo/setup")).json;
   const original = await setup(main), before = await setup(app);
   const route = "kuvo/computers/join";
@@ -125,6 +128,8 @@ test("a desktop joins through approval without replacing another setup", { timeo
   const issue = () => post(main, "kuvo/computers/add/code", {short: true});
   const ready = await join();
   assert.equal(ready.state, "ready", ready.message);
+  const link = path.join(homes.Workshop, "run", "link.json");
+  const standalone = readJSON(link);
   const kept = path.join(homes.Workshop, "attachments", "local.txt");
   write(kept, "already here");
   assert.equal((await app("POST", route, {action: "status"})).status, 403);
@@ -174,6 +179,52 @@ test("a desktop joins through approval without replacing another setup", { timeo
     }
     assert.equal(fs.readFileSync(kept, "utf8"), "already here");
   }
+
+  const key = before.you.key;
+  const removed = await main("POST", `kuvo/computers/${key}/unlink`,
+    { operation: Buffer.alloc(16, 43).toString("base64url") }, { "x-kuvo-from": "app" });
+  assert.equal(removed.status, 200, removed.text);
+  await until(() => {
+    const state = readJSON(link);
+    return state.departedKey === key && state.setup?.role === "primary" && !state.localUnlink;
+  }, "Workshop did not finish unlinking", 30000);
+  const next = await issue();
+  const count = requests;
+  const again = await join("status");
+  assert.equal(again.state, "blocked", JSON.stringify(again));
+  assert.match(again.message, /removed/);
+  assert.equal((await join("request", next.code)).state, "blocked");
+  assert.equal(requests, count, "The new code must still be available");
+
+  // A restored standalone copy predating removal cannot know its key was
+  // retired. The main rejects that key after the local reservation.
+  const { box, resident } = residents.Workshop;
+  await resident.stop();
+  write(link, JSON.stringify(standalone));
+  app = box.connect(await box.start().ready());
+  await join("request", next.code);
+  await waitFor("waiting");
+  const pair = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: next.ticket, action, request});
+  const pending = await pair("poll");
+  await pair("approve", pending.request);
+  const rejection = await waitFor("blocked");
+  assert.match(rejection.message, /new identity/);
+  const after = readJSON(link);
+  assert.equal(after.setup.id, standalone.setup.id);
+  assert.ok(!after.installerClaim && !after.joinWork, "An unsuccessful enrollment must release the reservation");
+  assert.equal((await join("reset")).state, "ready");
+  const other = await desktop("Spare");
+  const target = await setup(other);
+  const retry = await post(other, "kuvo/computers/add/code", {short: true});
+  await until(() => leases.leaseFor(target.setup), "Waiting for Spare’s lease");
+  await join("request", retry.code);
+  await waitFor("waiting");
+  const decide = (action, request) => post(other, "kuvo/computers/add/pairing", {ticket: retry.ticket, action, request});
+  const second = await decide("poll");
+  await decide("approve", second.request);
+  assert.equal((await waitFor("joined")).primary, "Spare");
+  assert.equal((await setup(app)).setup, target.setup);
+  assert.equal(fs.readFileSync(kept, "utf8"), "already here");
 });
 
 test("an installer code binds one computer, survives a retry, and keeps its identity", { timeout: 90000 }, async t => {
