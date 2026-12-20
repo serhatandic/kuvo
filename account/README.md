@@ -621,7 +621,7 @@ rental is `failed`, its owner sees it couldn't be made, and the admin is mailed.
 first boot) and retry a mirror's file.
 
 The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
-`GET /v1/rental-pack/<name>.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
+`GET /v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
 access log, cached for good, at most 20 open connections per address). The service never sees
 those requests. A name is never reused for other bytes: a new release is a new file.
 

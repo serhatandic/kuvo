@@ -169,7 +169,8 @@ it("the broker host serves a published pack from disk, GET only, cached for good
   assert.match(quoted!, /^"\^.*\$"$/, "quoted, as nginx needs a pattern with braces");
   const route = new RegExp(quoted!.slice(1, -1));
   assert.equal(route.exec("/v1/rental-pack/box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz")?.groups?.kuvo_pack, "box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz");
-  for (const path of ["/v1/rental-pack/", "/v1/rental-pack/a/b.tar.gz", "/v1/rental-pack/../boxes.tar.gz", "/v1/rental-pack/x.tar.gz/", "/v1/rental-pack/boxes.json",
+  assert.ok(route.test("/v1/rental-pack/box-0.8.0-x86_64-unknown-linux-musl.tar.gz"));
+  for (const path of ["/v1/rental-pack/private.tar.gz", "/v1/rental-pack/box-0.8.0-darwin.tar.gz", "/v1/rental-pack/", "/v1/rental-pack/a/b.tar.gz", "/v1/rental-pack/../boxes.tar.gz", "/v1/rental-pack/x.tar.gz/", "/v1/rental-pack/boxes.json",
     "/v1/rental-pack/x.tar.gz?x", "/v1/rental-pack/%2e%2e.tar.gz", `/v1/rental-pack/${"a".repeat(101)}.tar.gz`, "/v1/rentals/sbx_1/claim"]) assert.equal(route.test(path), false, path);
   assert.match(pack.body, /^\s*alias \/opt\/edge\/nginx\/rental-pack\/\$kuvo_pack;$/m);
   assert.match(pack.body, /limit_except GET \{\s*deny all;\s*\}/);
