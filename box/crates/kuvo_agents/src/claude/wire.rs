@@ -47,7 +47,17 @@ pub(super) fn control_request(id: &str, request: Value) -> Value {
 }
 
 pub(super) async fn request(input: &mut Writer, id: &str, request: Value) -> io::Result<()> {
-    input.write(control_request(id, request).to_string()).await
+    input
+        .write(control_request(id, request).to_string())
+        .await?;
+    // As for a prompt, a fresh value after the line proves the holder took it
+    // even if the connection drops before its answer. Never repeat the request.
+    input
+        .note(crate::hold::Metadata::from_iter([(
+            "claudeSaid".into(),
+            json!(id),
+        )]))
+        .await
 }
 
 pub(super) async fn reply(

@@ -372,7 +372,13 @@ struct ControlHead {
     #[serde(rename = "type")]
     kind: String,
     request_id: Option<Value>,
+    request: Option<ControlRequest>,
     response: Option<ControlReply>,
+}
+
+#[derive(Deserialize)]
+struct ControlRequest {
+    subtype: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -391,6 +397,7 @@ struct Listed {
 enum Kind {
     /// A request, by its number.
     Request(Value),
+    Initialize(Value),
     /// The answer to the request with this number, and what the agent says it's still asking, if
     /// it says.
     Answer(Value, Option<Vec<Value>>),
@@ -420,6 +427,12 @@ impl Dialect {
                     return Kind::Other;
                 };
                 match (head.kind.as_str(), head.request_id, head.response) {
+                    ("control_request", Some(id), _)
+                        if head.request.and_then(|request| request.subtype).as_deref()
+                            == Some("initialize") =>
+                    {
+                        Kind::Initialize(id)
+                    }
                     ("control_request", Some(id), _) => Kind::Request(id),
                     (
                         "control_response",
@@ -500,6 +513,9 @@ struct Sent {
     /// How many writes went, to order `entries` and `replies`.
     count: u64,
     entries: VecDeque<(u64, Entry)>,
+    /// Only the current connection's last initialize can establish which asks
+    /// are open. Its position survives a later write being acknowledged first.
+    listing: Option<(Value, u64)>,
     replies: Vec<Reply>,
     /// Each noted key's value in the holder's record before `entries`.
     base: HashMap<String, Digest>,
@@ -536,6 +552,7 @@ impl Sent {
             waiting: VecDeque::new(),
             count: 0,
             entries: VecDeque::new(),
+            listing: None,
             replies: Vec::new(),
             base: digests(meta).into_iter().collect(),
             noted: Metadata::new(),
@@ -632,6 +649,10 @@ impl Sent {
                         });
                     }
                 }
+                Kind::Initialize(id) => {
+                    self.listing = Some((id.clone(), at));
+                    self.entries.push_back((at, Entry::Request(id)));
+                }
                 Kind::Request(id) => self.entries.push_back((at, Entry::Request(id))),
                 Kind::Other => self.entries.push_back((at, Entry::Told)),
             },
@@ -669,13 +690,18 @@ impl Sent {
         }
         self.moved |= !again;
         match self.dialect.kind(line) {
-            Kind::Request(id) => self.asked(sequence, line, id),
+            Kind::Request(id) | Kind::Initialize(id) => self.asked(sequence, line, id),
             Kind::Answer(id, listed) => {
                 let at = self.entries.iter().find_map(|(at, entry)| {
                     matches!(entry, Entry::Request(own) if *own == id).then_some(*at)
                 });
-                if let Some(listed) = listed {
-                    self.listed(sequence, at, listed);
+                if let Some((own, before)) = &self.listing
+                    && *own == id
+                {
+                    if let Some(listed) = listed {
+                        self.listed(sequence, *before, listed);
+                    }
+                    self.listing = None;
                 }
                 if let Some(at) = at {
                     // The holder takes lines in order: everything before this one too.
@@ -709,18 +735,15 @@ impl Sent {
     }
 
     /// On line `sequence` the agent listed what it's still asking (Claude Code, answering the
-    /// request that went at `before`, if over this connection). Those requests are open, heard or
+    /// request that went at `before` over this connection). Those requests are open, heard or
     /// not: an answer kept for one goes now, and one an earlier connection may have lost goes
     /// again. An answer for any other never goes: its request is settled or withdrawn.
-    fn listed(&mut self, sequence: u64, before: Option<u64>, listed: Vec<Value>) {
+    fn listed(&mut self, sequence: u64, before: u64, listed: Vec<Value>) {
         let listed: HashSet<String> = listed.iter().map(Value::to_string).collect();
         let mut replied = HashSet::new();
         for reply in std::mem::take(&mut self.replies) {
             replied.insert(reply.id.clone());
-            if reply
-                .at
-                .is_some_and(|sent| before.is_none_or(|before| sent > before))
-            {
+            if reply.at.is_some_and(|sent| sent > before) {
                 // It went after that was asked: still on its way.
                 self.replies.push(reply);
             } else if listed.contains(&reply.id) {
@@ -780,6 +803,7 @@ impl Sent {
     /// answer doesn't until its request is known to be open: the agent had until line `through`
     /// to withdraw that and give its number to another.
     fn resumed(&mut self, meta: &Metadata, through: u64) {
+        self.listing = None;
         self.gap = Some((self.heard, through));
         for ask in self.unanswered.values_mut() {
             ask.open = false;

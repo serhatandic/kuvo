@@ -6,6 +6,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A background subagent can still ask for permission to use Kuvo tools after its parent finishes a turn.
+
+- Claude Code can keep working through a second connection drop while Kuvo checks which permissions still need an answer.
+
+- A subagent can resume after a gap in its output even when another process is writing to its conversation.
+
+- After an update, Claude Code can still follow up on a background task that started before it appeared in the list of running tasks.
+
 - If part of a command needs higher permissions, Kuvo still stops the processes it can and reports any it couldn’t stop.
 - Kuvo checks that a stuck command still owns the same processes before stopping it. Long tool calls stay visible to the stall check even if it missed an update.
 - On Windows, stopping a command with many child processes takes less time.

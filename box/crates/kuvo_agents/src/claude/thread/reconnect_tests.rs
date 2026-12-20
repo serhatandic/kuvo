@@ -203,9 +203,14 @@ async fn turn_under_way(
 }
 
 /// The holder has the conversation's last note: nothing it wrote is in doubt.
-async fn noted(claude: &Claude, key: &str) {
+async fn noted(claude: &Claude, key: &str, previous: Option<Value>) {
     until("the conversation's note", || {
-        claude.0.record().meta.contains_key(key)
+        claude
+            .0
+            .record()
+            .meta
+            .get(key)
+            .is_some_and(|value| Some(value) != previous.as_ref())
     })
     .await;
 }
@@ -231,6 +236,47 @@ async fn a_claude_turn_goes_on_when_only_its_connection_drops_and_finishes_once(
         "{finished:?}"
     );
     assert_eq!(claude.unread(), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn a_second_drop_before_initialize_answers_preserves_the_turn_and_current_ask() {
+    let shown = Arc::new(Shown::default());
+    let (wire, mut claude, _turn, _scratch) = turn_under_way(shown.clone()).await;
+    claude.speaks(&shown).await;
+    wire.cut(0);
+    let first = claude.hear().await;
+    assert_eq!(first["request"]["subtype"], "initialize");
+    until("the holder recorded the request", || {
+        claude.0.record().meta.get("claudeSaid") == Some(&first["request_id"])
+    })
+    .await;
+    wire.cut(wire.connected() - 1);
+    let second = claude.hear().await;
+    assert_eq!(second["request"]["subtype"], "initialize");
+    assert_ne!(first["request_id"], second["request_id"]);
+    for (request, asks) in [
+        (first, vec![ask("old", "old_tool", "pwd")]),
+        (second, vec![ask("current", "current_tool", "ls")]),
+    ] {
+        claude
+            .say(json!({"type":"control_response","response":{
+                "subtype":"success","request_id":request["request_id"],
+                "pending_permission_requests":asks
+            }}))
+            .await;
+    }
+    assert_eq!(claude.hear().await["response"]["request_id"], "current");
+    claude.say(result()).await;
+    until("the turn's end", || {
+        !shown.finished.lock().unwrap().is_empty()
+    })
+    .await;
+    assert!(matches!(
+        shown.finished.lock().unwrap().as_slice(),
+        [Outcome::Succeeded]
+    ));
+    assert_eq!(shown.asks.lock().unwrap().len(), 1);
+    assert!(claude.unread().is_empty());
 }
 
 #[tokio::test]
@@ -331,7 +377,10 @@ async fn an_ask_made_while_the_connection_was_down_is_shown_once_and_answered_on
     assert_eq!(
         *shown.asks.lock().unwrap(),
         // (Named by their holder, the same as each is listed again.)
-        ["claude-0123456789ab-toolu_before", "claude-0123456789ab-toolu_during"],
+        [
+            "claude-0123456789ab-toolu_before",
+            "claude-0123456789ab-toolu_during"
+        ],
         "each shown once"
     );
     assert!(matches!(
@@ -355,13 +404,14 @@ async fn a_message_nothing_shows_arrived_is_never_sent_again_and_the_turn_ends_a
 
     claude.speaks(&shown).await;
     // One that arrived, with the note after it: the turn goes on after the drop.
+    let previous = claude.0.record().meta.get("claudeSaid").cloned();
     assert!(matches!(
         turn.steer(steer("msg_first", "Use tabs.")).await.unwrap(),
         Steer::Accepted
     ));
     let heard = claude.hear().await;
     assert_eq!(heard["message"]["content"][0]["text"], "Use tabs.");
-    noted(&claude, "claudeSaid").await;
+    noted(&claude, "claudeSaid", previous).await;
     wire.cut(0);
     claude.initialized(&[]).await;
     claude.speaks(&shown).await;

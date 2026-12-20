@@ -472,6 +472,64 @@ test("Claude Code's native child keeps its own role's permission on an indirect 
   await until(async () => (await transcript(box.listener, box.route)).some(row => row.type === "idle"), "The turn never ended.", 30000);
 });
 
+test("a background child can ask for an indirect tool after the parent goes idle", { timeout: 90000 }, async t => {
+  const box = await onBox(t,
+    (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
+    (home, id, directory) => {
+      seedSession(home, id, { directory, model: "default", ...allowed });
+      write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({
+        agents: { reviewer: { mode: "subagent", description: "Review", system: "Review.", permissions: [
+          { action: "kuvo_list_projects", resource: "*", effect: "ask" },
+        ] } },
+      }));
+    });
+  const parent = "toolu_review", child = "toolu_list";
+  const input = { name: "list_projects", arguments: {} };
+  const task = { type: "system", task_id: "bg-review", tool_use_id: parent };
+  write(path.join(box.env.HOME, "claude-script.json"), JSON.stringify({
+    review: [
+      ...streams("$UUID", [{ type: "tool_use", id: parent, name: "Agent", input: {
+        subagent_type: "reviewer", description: "Review", prompt: "Review.", run_in_background: true,
+      } }]),
+      { ...task, subtype: "task_started", task_type: "local_agent", is_backgrounded: true },
+      toolResult(parent, "Async agent launched successfully."),
+      { afterFile: "ask-after-idle", background: streams("$UUID", [
+        { type: "tool_use", id: child, name: "mcp__kuvo__call_tool", input },
+      ]).map(frame => ({ ...frame, parent_tool_use_id: parent })) },
+      { afterFile: "end-child", background: [
+        { ...toolResult(child, "Done."), parent_tool_use_id: parent },
+        { ...task, subtype: "task_notification", status: "completed" },
+      ] },
+      result(["$UUID"]),
+    ],
+  }));
+  const sent = await request(box.listener, "POST", box.route + "/prompt", { id: "msg_bg_review", text: "review" }, headers, 45000);
+  assert.equal(sent.status, 200, sent.text);
+  const childId = await until(async () => {
+    const rows = await transcript(box.listener, box.route);
+    return rows.at(-1)?.outcome === "succeeded" && toolCalls(rows).find(call => call.name === "subagent")?.state?.metadata?.sessionID;
+  }, () => box.box.log(), 30000);
+  const server = heard(path.join(box.env.HOME, "claude-heard.jsonl")).findLast(line => line.request?.servers?.kuvo).request.servers.kuvo;
+  const tools = new Tools(server, box.env);
+  t.after(() => tools.close());
+  await tools.open();
+  write(path.join(box.env.HOME, "ask-after-idle"), "");
+  const childRoute = `kuvo/agents/api/session/${childId}`;
+  await until(async () => toolCalls(await transcript(box.listener, childRoute)).some(call =>
+    call.name === "kuvo_list_projects" && call.state?.status === "running"), () => box.box.log(), 30000);
+  const pending = tools.call("call_tool", input);
+  const card = await Promise.race([pending, until(async () => {
+    const response = await request(box.listener, "GET", box.route + "/permission", undefined, headers);
+    return (response.json.data ?? response.json)[0];
+  }, () => box.box.log(), 30000)]);
+  assert.equal(card.action, "kuvo_list_projects", JSON.stringify(card));
+  const reply = await request(box.listener, "POST", `${box.route}/permission/${card.id}/reply`, { decision: "once" }, headers);
+  assert.ok(reply.status < 300, reply.text);
+  assert.equal((await pending).isError, false);
+  write(path.join(box.env.HOME, "end-child"), "");
+  await until(async () => (await transcript(box.listener, childRoute)).at(-1)?.outcome === "succeeded", () => box.box.log(), 30000);
+});
+
 test("a long conversation gives its latest message and a file with the middle too", { timeout: 90000 }, async t => {
   const of = "ses_history";
   const messages = Array.from({ length: 180 }, (_, i) => ({

@@ -766,6 +766,32 @@ fn allowed(id: &str) -> String {
 }
 
 #[test]
+fn a_late_listing_after_two_drops_cannot_discard_a_newer_answer() {
+    let mut sent = Sent::new(&Metadata::new(), 0, Dialect::Claude);
+    sent.resumed(&Metadata::new(), 0);
+    sent.queue(Write::Line(control("first", "initialize")));
+    sent.wrote();
+    assert!(sent.heard(1, &control("a", "can_use_tool"), false));
+    let meta = note(&mut sent, json!("received"));
+    assert_eq!(sent.certain(&meta), Some(1));
+    sent.resumed(&meta, 1);
+    sent.queue(Write::Line(allowed("a")));
+    sent.queue(Write::Line(control("second", "initialize")));
+    sent.wrote();
+    let listing = |id: &str, requests: Value| {
+        json!({"type":"control_response",
+        "response":{"subtype":"success","request_id":id,
+            "pending_permission_requests":requests}})
+        .to_string()
+    };
+    assert!(sent.heard(2, &listing("first", json!([])), false));
+    assert!(sent.waiting.is_empty());
+    assert!(sent.heard(3, &listing("second", json!([{"request_id":"a"}])), false));
+    assert_eq!(sent.waiting.len(), 1);
+    assert_eq!(sent.waiting[0].1, Write::Line(allowed("a")));
+}
+
+#[test]
 fn claude_code_listing_what_it_asks_sends_a_lost_answer_again_and_no_other() {
     let mut sent = Sent::new(&Metadata::new(), 0, Dialect::Claude);
     assert!(sent.heard(1, &control("a", "can_use_tool"), false));
