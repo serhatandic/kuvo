@@ -499,14 +499,16 @@ fn process_group_gets_term_before_a_forced_stop() {
     spec.cwd = Some(temp.path().canonicalize().unwrap());
     spec.args = [
         "-c",
-        "trap 'printf graceful > stopped; exit 42' TERM; printf 'READY=1\\n'; while :; do :; done",
+        "trap 'printf graceful > stopped; exit 42' TERM; printf 'READY=1\\n'; read -r line",
     ]
     .into_iter()
     .map(Into::into)
     .collect();
+    spec.stdin = Stdio::Pipe;
     spec.stdout = Stdio::Pipe;
     let mut child = spec.spawn().unwrap();
     assert_eq!(read_field(&mut child, "READY="), "1");
+    let _writer = child.stdin.take().unwrap();
     assert_eq!(child.stop(LIMIT, |_| {}).unwrap().code(), Some(42));
     assert_eq!(
         fs::read_to_string(temp.path().join("stopped")).unwrap(),
@@ -1072,27 +1074,54 @@ fn windows_terminates_a_job_that_ignores_graceful_shutdown() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a_descendant_has_time_to_finish_after_the_group_leader_exits() {
-    let temp = scratch();
-    let root = temp.path().canonicalize().unwrap();
+fn waiting_descendant(root: &Path) -> ChildGroup {
+    // The test owns the only writer. Even if it is killed after TERM, EOF
+    // releases the descendant. Preserve stdin explicitly for the async shell.
     let mut spec = Spawn::new("/bin/sh", Environment::new());
-    spec.cwd = Some(root.clone());
+    spec.cwd = Some(root.to_owned());
     spec.args = [
         "-c",
         r#"
         trap 'exit 42' TERM
-        /bin/sh -c 'trap "while [ ! -e release ]; do :; done; printf done > descendant; exit 0" TERM
-          printf "READY=1\n"; while :; do :; done' &
+        exec 3<&0
+        /bin/sh -c 'trap "" TERM
+          printf "READY=%s\n" "$$"
+          if read -r release; then printf done > descendant; fi' <&3 &
         wait
     "#,
     ]
     .into_iter()
     .map(Into::into)
     .collect();
+    spec.stdin = Stdio::Pipe;
     spec.stdout = Stdio::Pipe;
-    let mut child = spec.spawn().unwrap();
-    assert_eq!(read_field(&mut child, "READY="), "1");
+    spec.spawn().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_descendant_fixture_exits_on_pipe_close() {
+    let temp = scratch();
+    let mut child = waiting_descendant(&temp.path().canonicalize().unwrap());
+    let pid = read_field(&mut child, "READY=").parse().unwrap();
+    let descendant = ProcessIdentity::read(pid).unwrap().unwrap();
+    child.signal(kuvo_os::process::GroupSignal::Terminate).unwrap();
+    bounded(|| child.has_exited().unwrap(), "leader did not exit");
+    assert_eq!(descendant.state(), ProcessState::Live);
+    drop(child.stdin.take());
+    bounded(|| descendant.state() == ProcessState::Stale, "descendant survived EOF");
+    child.wait().unwrap();
+    assert!(!temp.path().join("descendant").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_descendant_has_time_to_finish_after_the_group_leader_exits() {
+    let temp = scratch();
+    let root = temp.path().canonicalize().unwrap();
+    let mut child = waiting_descendant(&root);
+    let _ = read_field(&mut child, "READY=");
+    let mut release = child.stdin.take().unwrap();
     let leader = child.identity().clone();
     let (send, done) = std::sync::mpsc::sync_channel(1);
     let stop = std::thread::spawn(move || {
@@ -1103,7 +1132,7 @@ fn a_descendant_has_time_to_finish_after_the_group_leader_exits() {
         "leader did not handle TERM",
     );
     let premature = done.recv_timeout(Duration::from_millis(100));
-    fs::write(root.join("release"), "").unwrap();
+    release.write_all(b"finish\n").unwrap();
     assert!(
         matches!(premature, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
         "stop returned before the descendant had a chance to finish"
