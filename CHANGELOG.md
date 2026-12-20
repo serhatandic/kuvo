@@ -42,6 +42,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If part of a command needs higher permissions, Kuvo still stops the processes it can and reports any it couldn’t stop.
 - Kuvo checks that a stuck command still owns the same processes before stopping it. Long tool calls stay visible to the stall check even if it missed an update.
 - On Windows, stopping a command with many child processes takes less time.
+- Vault requests are ready to answer as soon as the conversation shows that it’s waiting.
 - Vault hides values in requests even when the spacing changes to nonbreaking spaces or other Unicode whitespace.
 
 - Updates no longer list a sandbox on standby as unreachable.

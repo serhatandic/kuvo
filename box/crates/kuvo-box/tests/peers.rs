@@ -340,7 +340,7 @@ async fn stand_in() -> (String, JoinSet<io::Result<()>>) {
     (relay_url(&listener), run_relay(listener))
 }
 
-async fn leased_relay(socket: TcpStream, peers: Destinations) -> io::Result<()> {
+async fn leased_relay(socket: TcpStream, peers: Destinations, high: u64) -> io::Result<()> {
     let mut first = [0];
     if socket.peek(&mut first).await? == 0 {
         return Ok(());
@@ -364,7 +364,7 @@ async fn leased_relay(socket: TcpStream, peers: Destinations) -> io::Result<()> 
     request.read_exact(&mut vec![0; length]).await?;
     let body = json!({
         "lease": {"holder": encode(&public(1)), "sign": signing_key(1),
-            "term": 1, "expires": system_clock() + 60_000, "high": 0},
+            "term": 1, "expires": system_clock() + 60_000, "high": high},
         "remaining": 60_000, "takeoverIn": 80_000,
     })
     .to_string();
@@ -381,6 +381,14 @@ async fn leased_relay(socket: TcpStream, peers: Destinations) -> io::Result<()> 
 }
 
 fn run_leased(listener: TcpListener, destinations: Destinations) -> JoinSet<io::Result<()>> {
+    run_leased_with_reserve(listener, destinations, 0)
+}
+
+fn run_leased_with_reserve(
+    listener: TcpListener,
+    destinations: Destinations,
+    high: u64,
+) -> JoinSet<io::Result<()>> {
     let mut relay_task = JoinSet::new();
     relay_task.spawn(async move {
         let mut connections = JoinSet::new();
@@ -388,7 +396,7 @@ fn run_leased(listener: TcpListener, destinations: Destinations) -> JoinSet<io::
             tokio::select! {
                 accepted = listener.accept() => {
                     let (socket, _) = accepted?;
-                    connections.spawn(leased_relay(socket, destinations.clone()));
+                    connections.spawn(leased_relay(socket, destinations.clone(), high));
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
             }
@@ -6154,6 +6162,20 @@ async fn projects_lists_large_worktrees_before_checking_them() {
 
 #[tokio::test]
 async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
+    async fn next_docs(peer: &mut Relay) -> Value {
+        loop {
+            if let Event::Mail { mut envelope, .. } = peer.events.recv().await.unwrap()
+                && let Some(docs) = envelope.0.shift_remove("docs")
+            {
+                return docs;
+            }
+        }
+    }
+    fn documents_given(docs: &Value) -> impl Iterator<Item = documents::Document> {
+        docs["give"].as_array().into_iter().flatten().map(|row| {
+            documents::verify(serde_json::from_value(row.clone()).unwrap()).unwrap()
+        })
+    }
     // A later leadership count asks the real main for a reply digest, fencing each round.
     async fn exchange(peer: &mut Relay, have: &[Value]) -> Vec<documents::Document> {
         inventory(peer, json!({"have":have})).await
@@ -6163,12 +6185,9 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
         peer.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
         let mut given = Vec::new();
         loop {
-            let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap() else { continue };
-            let Some(docs) = envelope.0.get("docs") else { continue };
+            let docs = next_docs(peer).await;
             if docs["reply"] == true { return given; }
-            for row in docs["give"].as_array().into_iter().flatten() {
-                given.push(documents::verify(serde_json::from_value(row.clone()).unwrap()).unwrap());
-            }
+            given.extend(documents_given(&docs));
         }
     }
     time::timeout(Duration::from_secs(30), async {
@@ -6176,18 +6195,30 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
         let listener = relay_socket().await;
         let url = relay_url(&listener);
         fixture(home.path(), &url, 1, Some(2));
-        let _relay = run_leased(listener, Destinations::default());
-        let (_resident, _) = start(home.path()).await;
+        // A first Chief report and a request for more queue numbers each cause
+        // their own publication. Start with a settled setup and a full reserve.
+        let mut link = read(home.path(), "run/link.json");
+        link["shared"]["setupPrimaryBot"] = json!({
+            "sequence": 1, "value": {"setup": link["setup"]["id"], "settled": true}
+        });
+        write(home.path(), "run/link.json", link);
+        let _relay = run_leased_with_reserve(listener, Destinations::default(), 200);
         let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
-        let mut have = vec![json!([signing_key(1), Kind::Leadership, 2, "later"])];
+        let main = connecting_client(&url, 1, vec![host(2)]).await;
+        // Attach the setup to an already connected relay. Its initial lease
+        // publishes one complete copy before any digest requests.
+        let prepared = SetupRuntime::prepare(home.path(), "Computer 1".into(), false, None)
+            .await
+            .unwrap();
+        let _setup = prepared.start(Some(main.handle())).unwrap();
         let mut known = HashMap::new();
         while known.len() < 3 {
-            for doc in exchange(&mut peer, &have).await {
-                if matches!(doc.kind, Kind::Phones | Kind::Peers | Kind::SetupShared) {
-                    known.insert(doc.kind, json!([encode(&doc.origin), doc.kind, doc.n, doc.digest()]));
-                }
+            for doc in documents_given(&next_docs(&mut peer).await) {
+                assert!(matches!(doc.kind, Kind::Phones | Kind::Peers | Kind::SetupShared));
+                known.insert(doc.kind, json!([encode(&doc.origin), doc.kind, doc.n, doc.digest()]));
             }
         }
+        let mut have = vec![json!([signing_key(1), Kind::Leadership, 2, "later"])];
         have.extend([known[&Kind::Phones].clone(), known[&Kind::Peers].clone()]);
         let missing = exchange(&mut peer, &have).await;
         assert_eq!(missing.iter().map(|doc| doc.kind).collect::<Vec<_>>(), [Kind::SetupShared]);
@@ -6201,14 +6232,7 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
         // That old revision can no longer confirm the new inventory.
         let check = json!({"docs":{"same":revision},"at":system_clock()});
         peer.sender.mail(host(1), Envelope(check.as_object().unwrap().clone())).await.unwrap();
-        loop {
-            if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap()
-                && let Some(docs) = envelope.0.get("docs")
-            {
-                assert_eq!(docs, &json!({"ask":true}));
-                break;
-            }
-        }
+        assert_eq!(next_docs(&mut peer).await, json!({"ask":true}));
     }).await.unwrap();
 }
 

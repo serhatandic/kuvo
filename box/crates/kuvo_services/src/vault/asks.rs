@@ -773,7 +773,7 @@ impl Book {
             })
             .collect();
         list.sort_by_key(|question| question.at);
-        self.waiting.send_replace(Arc::new(
+        let waiting = Arc::new(
             list.iter()
                 .filter_map(|ask| {
                     Some(VaultWaiting {
@@ -791,8 +791,11 @@ impl Book {
                     })
                 })
                 .collect(),
-        ));
+        );
+        // A session woken by a waiting notice reads its cards from list().
+        // Make the same requests available before waking that reader.
         self.changes.send_replace(list);
+        self.waiting.send_replace(waiting);
     }
 }
 
@@ -838,6 +841,37 @@ fn pending(id: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_request_is_listed_when_the_session_is_told_to_read_it() {
+        use std::{sync::OnceLock, task::{Context, Wake, Waker}};
+
+        // Read at the wake itself, before the publisher can take another step.
+        struct Reader {
+            book: Arc<Book>,
+            ids: OnceLock<Vec<String>>,
+        }
+        impl Wake for Reader {
+            fn wake(self: Arc<Self>) {
+                self.ids.get_or_init(|| self.book.list().into_iter().map(|ask| ask.id).collect());
+            }
+        }
+
+        let book = Arc::new(Book::default());
+        let reader = Arc::new(Reader { book: book.clone(), ids: OnceLock::new() });
+        let mut waiting = book.waiting();
+        let question = Question { session: Some("ses_root".into()), ..Question::default() };
+        let cancel = CancellationToken::new();
+        let request = std::pin::pin!(book.ask(question, &cancel));
+        {
+            let waker = Waker::from(reader.clone());
+            let mut notice = std::pin::pin!(waiting.changed());
+            assert!(notice.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+            assert!(futures_util::poll!(request).is_pending());
+            notice.await.unwrap();
+        }
+        assert_eq!(reader.ids.get().unwrap(), &[waiting.borrow()[0].id.clone()]);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn bot_item_request_survives_the_wait_and_resident_restart() {

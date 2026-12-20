@@ -311,25 +311,27 @@ mod tests {
                     .clone(),
                     running: true,
                 };
+                // Project work names the delegating bot in by.bot. A top-level
+                // kuvo.bot marks the bot's own conversation.
                 Ok(vec![
                     row(
                         "ses_work",
                         "Project work",
                         &self.directory,
-                        json!({"kuvo":{"bot":"bot_scout"}}),
+                        json!({"kuvo":{"by":{"bot":"bot_scout"}}}),
                     ),
                     row(
                         "ses_wait",
                         "Project question",
                         &self.directory,
-                        json!({"kuvo":{"bot":"bot_scout"}}),
+                        json!({"kuvo":{"by":{"bot":"bot_scout"}}}),
                     ),
                     row("ses_bot", "Scout", &self.bot_folder, json!({})),
                     row(
                         "ses_remote",
                         "Remote bot's work",
                         &self.unnamed,
-                        json!({"kuvo":{"bot":"bot_remote"}}),
+                        json!({"kuvo":{"by":{"bot":"bot_remote"}}}),
                     ),
                 ])
             })
