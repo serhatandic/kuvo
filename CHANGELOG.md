@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If Git can’t write the project folder on this computer, Kuvo reports the folder problem instead of asking for a key.
+
 - Cleaning up a large project copy no longer makes other requests wait.
 
 - Trying a project copy again waits for the stopped copy to finish unpacking.

@@ -34,7 +34,7 @@ use futures_util::{StreamExt, stream::FuturesOrdered};
 use model::{Changes, Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitReason, Waiting};
 use source::Facts;
 
-use super::{WorkSettings, projects};
+use super::{WorkSettings, projects, projects::CloneFailure};
 
 /// The feature of `GET kuvo/projects/startable`.
 pub const STARTABLE: &str = "projects.startable";
@@ -68,14 +68,6 @@ struct Moved {
     placed: Placed,
     #[serde(default)]
     env_copied: bool,
-}
-
-/// Why a clone didn't happen: a remote git failure (which may need a key) or a local filesystem
-/// problem (which never waits for a key).
-#[derive(Debug)]
-enum CloneFailure {
-    Remote(String),
-    Local(String),
 }
 
 /// Retire the name before returning so a retry can use it immediately.
@@ -1046,8 +1038,10 @@ impl Placements {
             p.state = State::Cloning; p.how = Some(How::Clone);
             p.directory = Some(folder.to_string_lossy().into_owned()); p.pulling = None;
         });
-        if let Err(why) = projects::clone_folder(remote, &staged, &self.home).await {
-            return Err(self.clone_failed(placement, &reserved, &folder, &staging, CloneFailure::Remote(why)));
+        #[cfg(test)]
+        pack::held(&pack::APPLY_HOLD, &staged).await;
+        if let Err(failure) = projects::clone_folder(remote, &staged, &self.home).await {
+            return Err(self.clone_failed(placement, &reserved, &folder, &staging, failure));
         }
         let head = projects::git(&staged, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         let moved = Moved {
@@ -2049,6 +2043,30 @@ mod tests {
         std::fs::create_dir_all(&staged).unwrap();
         assert_eq!(Placements::place_staged(&staged, &folder).await.unwrap_err(), FOLDER_HAS_WORK);
         assert_eq!(std::fs::read_to_string(folder.join("agent.txt")).unwrap(), "agent work\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_denied_a_local_clone_folder_never_waits_for_a_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let p = here.place_member(&encode(&[1; 32]), "/app", None);
+        let _ = settled(&here, &p.id).await;
+        let folder = here.reserve(&p.id).unwrap();
+        let staging = Placements::staging_for(&folder, &p.id).unwrap();
+        let source = home.path().join("source");
+        local_repo(&source);
+        // Change permissions after the write probe, so Git itself sees EACCES.
+        let (mut reached, release) = pack::hold_apply_at(&staging.join("clone"));
+        let clone = here.clone_here(&p, source.to_str().unwrap());
+        let deny = async {
+            reached.recv().await.unwrap();
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+            release.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(clone, deny);
+        assert!(matches!(result, Err(CloneFailure::Local(_))), "{result:?}");
     }
 
     #[cfg(unix)]
