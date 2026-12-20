@@ -1,4 +1,5 @@
-param([ValidateSet('windows-x64','windows-arm64','linux-x64','linux-arm64')][string]$Target, [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit, [ValidateSet('0','1')][string]$Clean, [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')][string]$Version, [ValidateSet('0','1')][string]$Setup = '0')
+param([ValidateSet('windows-x64','windows-arm64','linux-x64','linux-arm64')][string]$Target, [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit, [ValidateSet('0','1')][string]$Clean, [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')][string]$Version, [ValidateSet('0','1')][string]$Setup = '0',
+    [ValidatePattern('^(unsigned|[0-9a-fA-F]{40})$')][string]$Certificate = 'unsigned')
 $ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'kuvo') { throw 'Use the kuvo build account' }
 $base = Join-Path $env:USERPROFILE '.kuvo-code\desktop-build'
@@ -65,13 +66,17 @@ if ($Target -like 'linux-*') {
             $app = Join-Path $out 'app'
             Copy-Item "$out\kuvo.exe" "$app\kuvo.exe" -Force
             Copy-Item "$built\kuvo-launcher.exe" "$app\launcher.exe" -Force
-            & $sign -Files "$app\kuvo.exe", "$app\launcher.exe"
+            & $sign -Certificate $Certificate -Files "$app\kuvo.exe", "$app\launcher.exe"
             $env:KUVO_SETUP_PAYLOAD = Join-Path $out 'app.payload'
             & "$env:CARGO_TARGET_DIR\release\kuvo-setup-pack.exe" $Version $app $env:KUVO_SETUP_PAYLOAD
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Build $arch "-p kuvo_windows_setup --bin KuvoSetup --target $triple"
             Copy-Item "$built\KuvoSetup.exe" "$out\KuvoSetup.exe" -Force
-            & $sign -Files "$out\KuvoSetup.exe"
+            & $sign -Certificate $Certificate -Files "$out\KuvoSetup.exe"
+            $info = (Get-Item -LiteralPath "$out\KuvoSetup.exe").VersionInfo
+            if ($info.FileVersion -ne $Version -or $info.ProductVersion -ne $Version) {
+                throw "KuvoSetup doesn't report $Version"
+            }
         }
     } finally { Pop-Location }
 }
