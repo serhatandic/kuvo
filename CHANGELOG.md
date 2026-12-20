@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo checks that a stuck command still owns the same processes before stopping it. Long tool calls stay visible to the stall check even if it missed an update.
 - On Windows, stopping a command with many child processes takes less time.
 - A side chat stays in its original tab if you switch conversations while it starts.
 - If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
