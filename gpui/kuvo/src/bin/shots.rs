@@ -9,7 +9,6 @@ use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window,
 use kuvo::area::Area;
 use kuvo::panel::Kind;
 use kuvo_box::git::Group;
-use kuvo::agent_rows::Pressed;
 use kuvo::first_run::FirstRun;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::first_run::Scenario;
@@ -5313,10 +5312,6 @@ struct FirstRunScreen {
 fn nothing_before(_: &StandIn) {}
 fn nothing_then(_: &mut FirstRun, _: &mut Context<FirstRun>) {}
 
-fn to_agents(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
-    run.go_on(cx);
-}
-
 /// A stand-in helper for the tile to offer, in a folder of the pictures' own (taken away after).
 fn shots_helper() -> PathBuf {
     std::env::temp_dir().join(format!("kuvo-shots-allow-{}", std::process::id())).join("Kuvo Helper.app")
@@ -5330,8 +5325,7 @@ fn nothing_allowed(stand_in: &StandIn) {
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { bundle, ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
 }
 
-fn past_agents(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
-    run.go_on(cx);
+fn past_welcome(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
     run.go_on(cx);
 }
 
@@ -5349,25 +5343,25 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // The box stops answering mid-way.
     FirstRunScreen { slug: "first-run-welcome-unreachable", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Unreachable("Kuvo isn’t answering on this Mac.".into()), "This Mac".into(), None, cx), after: nothing_before },
-    FirstRunScreen { slug: "first-run-agents", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: to_agents, after: nothing_before },
-    FirstRunScreen { slug: "first-run-agents-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: to_agents, after: nothing_before },
-    FirstRunScreen { slug: "first-run-agents-installing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.show_installing("agent-claude-code", cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-agents-bridge-down", scenario: Scenario::Crowded, size: (1280., 820.), before: |stand_in| stand_in.agents_running(false), then: to_agents, after: nothing_before },
+    FirstRunScreen { slug: "first-run-more", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: FirstRun::toggle_more, after: nothing_before },
+    FirstRunScreen { slug: "first-run-waiting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| run.act("agent-codex-cli", cx), after: nothing_before },
+    FirstRunScreen { slug: "first-run-installing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_installing("agent-claude-code", cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-bridge-down", scenario: Scenario::Crowded, size: (1280., 820.), before: |stand_in| stand_in.agents_running(false), then: nothing_then, after: nothing_before },
     // A sign-in in the browser, in place, with the code its page asks for.
-    FirstRunScreen { slug: "first-run-signing-in", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.act("account-github-copilot", cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-signing-in", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("account-github-copilot", cx); }, after: nothing_before },
     // An account with more than one way in: the box's ways, in place.
-    FirstRunScreen { slug: "first-run-signing-in-ways", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.act("agent-cursor", cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-sign-in-failed", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.act("account-poe", cx); if let Some((_, sheet)) = run.sign_in() { sheet.clone().update(cx, |sheet, cx| sheet.ask_now(cx)); } }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-keys", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.show_keys(cx); }, after: nothing_before },
-    FirstRunScreen { slug: "first-run-key-entry", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { to_agents(run, cx); run.show_keys(cx); run.act("account-openai", cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-signing-in-ways", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-cursor", cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-sign-in-failed", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.toggle_more(cx); run.act("account-poe", cx); if let Some((_, sheet)) = run.sign_in() { sheet.clone().update(cx, |sheet, cx| sheet.ask_now(cx)); } }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-keys", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_keys(cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-key-entry", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_keys(cx); run.act("account-openai", cx); }, after: nothing_before },
     // The box turns out older than this app needs, mid-way.
-    FirstRunScreen { slug: "first-run-held", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: to_agents, after: |stand_in| stand_in.set_older(true) },
-    FirstRunScreen { slug: "first-run-narrow", scenario: Scenario::Crowded, size: (720., 480.), before: nothing_before, then: to_agents, after: nothing_before },
+    FirstRunScreen { slug: "first-run-held", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: nothing_then, after: |stand_in| stand_in.set_older(true) },
+    FirstRunScreen { slug: "first-run-narrow", scenario: Scenario::Crowded, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
     // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper either yet: a step of its own after the
-    // agents; and with System Settings opened on one added by hand (its tile isn't in the picture).
-    FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_agents, after: nothing_before },
+    // welcome; and with System Settings opened on one added by hand (its tile isn't in the picture).
+    FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-allow-asking", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| { permissions.accessibility = true; permissions.screen_recording = true; }); }, then: |run, cx| {
-        past_agents(run, cx);
+        past_welcome(run, cx);
         if let Some(permissions) = run.permissions().cloned() {
             permissions.update(cx, |permissions, cx| {
                 permissions.open_settings("fullDiskAccess", cx);
@@ -5377,28 +5371,9 @@ const FIRST_RUN: &[FirstRunScreen] = &[
             });
         }
     }, after: nothing_before },
-    // The welcome's coding agents, one row each (#5629): two ready, one signed out, three to
-    // install behind their fold; six ready, each its own row; none installed; one signing in.
-    FirstRunScreen { slug: "firstrun5629-mixed", scenario: Scenario::Mixed, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "firstrun5629-mixed-open", scenario: Scenario::Mixed, size: (1280., 900.), before: nothing_before, then: |run, cx| run.press(Pressed::InstallFold, cx), after: nothing_before },
-    // The same while its Kuvo starts again (its row, in the box's words, until it's ready).
-    FirstRunScreen { slug: "firstrun5629-starting", scenario: Scenario::Mixed, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Connecting, "This Mac".into(), None, cx), after: nothing_before },
-    FirstRunScreen { slug: "firstrun5629-folded", scenario: Scenario::AllReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // Every ready agent its own row (#5653): four and eight, in a normal and a small window (the
-    // list scrolls inside the card, Continue in view under it).
-    FirstRunScreen { slug: "firstrun5653-4", scenario: Scenario::FourReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "firstrun5653-4-small", scenario: Scenario::FourReady, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "firstrun5653-8", scenario: Scenario::EightReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "firstrun5653-8-small", scenario: Scenario::EightReady, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "firstrun5629-none", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: nothing_then, after: nothing_before },
-    FirstRunScreen { slug: "firstrun5629-signing-in", scenario: Scenario::Mixed, size: (1280., 900.), before: nothing_before, then: |run, cx| {
-        if let Some(row) = run.welcome_agents().and_then(|welcome| welcome.agents.iter().find(|row| row.id == "cursor").cloned()) {
-            run.press(Pressed::Act(row.id, row.action.expect("Sign In")), cx);
-        }
-    }, after: nothing_before },
     // Done: the window's own landing view, with its usual session default.
-    FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_agents, after: nothing_before },
-    FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_agents, after: nothing_before },
+    FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
+    FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
 ];
 
 /// Renders the first run's screens (`screens-first-run-*`).

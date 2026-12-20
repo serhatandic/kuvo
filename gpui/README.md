@@ -94,7 +94,7 @@ cd gpui
   a dry run with a separate bundle ID and box home. See [release verification](../docs/releases.md)
   for signed and notarized builds.
 - **First run.** Welcome is remembered on this desktop device, with a
-  compatibility read from the initial box. Welcome and Agents and plans lead
+  compatibility read from the initial box. The Welcome account list leads
   to Chief when available. Sessions keep their usual starting location.
   When macOS permissions need attention, the desktop draws the box's request
   and offers to open System Settings. The permission drag tile is a GPUI popup

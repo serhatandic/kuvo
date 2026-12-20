@@ -524,10 +524,10 @@ fn first_run_choose_bringing_over_and_done_stay_inside_the_welcome_card(cx: &mut
     assert!(shown(cx, "first-run-import-continue"));
     assert!(!shown(cx, "import-open-open-claw-herald"));
 
-    // Continue clears the run and moves to the next first-run step.
+    // Continue clears the run and returns to Welcome.
     click(cx, "first-run-import-continue");
     assert_eq!(stand_in.seen_at("POST", "kuvo/bot-import/run/done").len(), 1);
-    assert_eq!(first_run.read_with(cx, |fr, _| fr.step()), FirstRunStep::Agents);
+    assert_eq!(first_run.read_with(cx, |fr, _| fr.step()), FirstRunStep::Welcome);
 }
 
 #[gpui::test]

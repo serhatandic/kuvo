@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Welcome lists your accounts in one place. Choose **Sign in** and Kuvo installs what it needs. You can **Skip for now** even while it’s installing or waiting for sign-in.
+
 - Linking several Work Queue items at once leaves less time waiting for other edits. If a link is invalid, Kuvo leaves the whole set of links unchanged.
 - Add a Computer now offers only the 12-symbol setup code for a server. Compare the number in the terminal and approve on the computer that made the code.
 

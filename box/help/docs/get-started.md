@@ -16,14 +16,9 @@ Kuvo runs on macOS, Windows and Linux. On the [Kuvo releases page](https://githu
 
 When you first open the app, Kuvo sets itself up on this computer. On a Mac with sessions from an earlier version, Kuvo moves them over first.
 
-On the welcome screen, find the coding agent you use. If it says **Not installed**, click **Install** when offered. If it says **Signed out**, click **Sign In**. Once an agent says **Ready**, click **Continue**. If none is ready, you can **Skip for now**.
+On the welcome screen, choose **Sign in** next to the account you use. Kuvo installs what it needs, then opens the sign-in page. Choose **More** to see other accounts or **Use an API key** to enter a key.
 
-## Sign in to your coding agents
-
-**Agents and plans** lists the coding agents Kuvo can run. Sign in to the ones you use, with the plans you already have. If a row offers **Install**, you can install that agent here.
-
-- **Use an API Key Instead…** adds a key for a provider rather than a plan.
-- **Free models** need no account.
+Once you’re signed in, choose **Continue**. You can choose **Skip for now** at any time and sign in later. Free models need no account.
 
 If macOS needs to allow something first, Kuvo shows it next, with a button that opens System Settings.
 
