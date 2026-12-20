@@ -171,6 +171,22 @@ impl Store {
         }
     }
 
+    /// A restart continues at the saved offset. The first opt-in and each return from off
+    /// start at the end of the keeper's journal, skipping steps written before sharing began.
+    pub(crate) fn start_updates(&self) -> io::Result<()> {
+        let offset = self.path("update-seen");
+        if offset.try_exists()? {
+            return Ok(());
+        }
+        let run = self.folder.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let end = match fs::metadata(run.join("update-steps.jsonl")) {
+            Ok(file) => file.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        files::write_atomic_unflushed(&offset, end.to_string().as_bytes())
+    }
+
     /// The failures waiting, without those over a week old.
     pub fn queue(&self, now: u64) -> Vec<Outgoing> {
         let text = files::text_of(&self.path("queue.jsonl")).unwrap_or_default();
@@ -287,6 +303,13 @@ impl Store {
             return Some(CrashMark::default());
         }
         Some(serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    /// The marker's own time stays the same across restarts, including a restart after the
+    /// event reached the queue but before the marker was removed.
+    pub(crate) fn crash_time(&self) -> Option<u64> {
+        let at = fs::metadata(self.path("crashed")).ok()?.modified().ok()?;
+        u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
     }
 
     pub fn keep_crash(&self, mark: &CrashMark) -> io::Result<()> {

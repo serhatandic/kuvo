@@ -43,6 +43,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Messages waiting for a project still go through if the agent takes more than ten minutes to reconnect. Refreshing a copy keeps its local `.env` files.
 - A session you start in a worktree on another computer waits for its own checkout. If the project is still unavailable, you can try again without risking edits in the project folder.
 - Stopping a project update lets Git finish writing before sessions resume. Projects with the same name from different computers get separate folders.
+- On Mac, only the first notification waits for you to choose Allow, however long you take. Other banners no longer arrive in a burst afterward.
+
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - Opening the model picker now checks Claude Code for your account’s models before your first message. It shows versions and includes Fable when your account offers it.
 - Answered questions appear once in a session, with the answer and who gave it. Older questions show “Answered” when Kuvo can’t verify the details.

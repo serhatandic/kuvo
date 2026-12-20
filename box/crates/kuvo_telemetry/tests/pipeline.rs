@@ -288,6 +288,36 @@ async fn a_persisted_crash_clears_its_fallback_mark_and_is_sent_once() {
     assert!(events.iter().any(|event| event["name"] == "system_unclean_exit"));
 }
 
+/// Recreate the files at the instant the queue is durable but the crash mark is still there.
+#[tokio::test]
+async fn a_crash_queued_before_interruption_is_reported_once() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    store.set_local(None, true, None).unwrap();
+    let mark = store::CrashMark { commit: None, phase: Some("turn".into()), uptime_s: Some(12) };
+    store.keep_crash(&mark).unwrap();
+    let original = home.path().join("original");
+    std::fs::hard_link(folder.join("crashed"), &original).unwrap();
+    let (analytics, ended) = Analytics::start(folder.clone(), unreachable());
+    analytics.setup_switch(SetupSwitch::Local);
+    drop(analytics);
+    ended.wait().await;
+    assert_eq!(store.queue(now_ms()).iter().filter(|event| event.name == "system_crashed").count(), 1);
+    std::fs::rename(original, folder.join("crashed")).unwrap();
+
+    let (capture, url) = Capture::start(&[]).await;
+    // The upgrade knows its own build commit even though the earlier crash did not.
+    let mut upgraded = config(&url, 0);
+    upgraded.commit = Some("45240f21b".into());
+    let (analytics, _) = Analytics::start(folder.clone(), upgraded);
+    analytics.setup_switch(SetupSwitch::Local);
+    analytics.flush().await;
+    assert_eq!(capture.events().iter().filter(|event| event["name"] == "system_crashed").count(), 1);
+    assert!(!folder.join("crashed").exists());
+}
+
 #[tokio::test]
 async fn update_steps_wait_on_disk_and_survive_a_restart() {
     let (_down, url) = Capture::start(&[500; 20]).await;
@@ -840,6 +870,9 @@ async fn off_clears_versions_and_crash_files() {
             analytics.change(Some(false), false).await.unwrap();
         }
         assert!(!analytics.status().sending);
+        // A panic hook that first saw sharing on, but reached the write after it went off.
+        analytics.crashed(store::CrashMark { commit: None, phase: Some("idle".into()), uptime_s: Some(4) });
+        analytics.flush().await;
         assert!(!folder.join(store::VERSIONS).exists(), "versions.json is cleared (setup off: {setup_off})");
         assert!(!folder.join("crashed").exists(), "the crash mark is cleared (setup off: {setup_off})");
         assert!(!folder.join("running").exists() && !folder.join("queue.jsonl").exists());

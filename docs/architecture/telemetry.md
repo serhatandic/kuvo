@@ -119,8 +119,8 @@ Neither includes IDs, addresses or other details.
   when the update card shows Update Now, and `notification_acted` when a notification is clicked,
   its `kind` the word the box put in the notice (`data.analyticsKind`, from
   `classify::notification`), left out where none. When the app asks the system to show a
-  notification, it records `notification_sent` with `kind`, `result` (`shown`, or `failed` when
-  the system refuses it), `permission` (`allowed`, `denied`, `unavailable`, `unknown`) and
+  notification, it records `notification_sent` with `kind`, `result` (`shown` when accepted or
+  `failed` on failure, omitted without confirmation), `permission` (`allowed`, `denied`, `unavailable`, `unknown`) and
   `foreground` (whether Kuvo was in front).
 - **Inventory and notifications:** `daily_inventory` is sent by each computer for itself: `computers`
   counts the setup's computers, while `bots`, `wake_ups`, `agent_accounts` and `changed_settings`
@@ -195,7 +195,9 @@ Neither includes IDs, addresses or other details.
   watch ticks four times a second only while an agent's turn runs.
 - **Crashes:** a panic marks `run/analytics/crashed` with the version, commit, fixed `phase`
   (`startup`, `turn`, `idle`, `update`, `other`) and `uptime_s`, and records `system_crashed`,
-  never the message; a run that didn't end cleanly says so next start with `previous_uptime_s`
+  never the message. The event uses the marker’s modification time. If a restart finds both
+  the marker and a queued crash with that time and context, it keeps just the queued event.
+  A run that didn't end cleanly says so next start with `previous_uptime_s`
   from the last known uptime in `run/analytics/running` (kept every 5 minutes while running). A run that panics
   during an update's own markers is `update`; otherwise it is what the box last set while
   starting, serving or running turns.
@@ -207,6 +209,7 @@ Neither includes IDs, addresses or other details.
   read at start (`run/analytics/update-seen`) and sends one `update_step` for each, so later feed
   checks overwriting `update.json`'s single `last` record don't erase steps. Each `update_step`
   waits in the durable queue until sent. Nothing is read or written while sharing is off; turning
-  it off clears `update-seen`, and a line already in the log when sharing comes on is skipped
-  rather than sent. Successful `prepared` and `switched` steps carry no `code`; health failures
+  it off clears `update-seen`. Every time sharing starts without an offset, the sender saves
+  the current end of the journal before reporting that sharing is on. The next startup then
+  reads only steps written after that point. Successful `prepared` and `switched` steps carry no `code`; health failures
   and rollbacks carry `health_check`.
