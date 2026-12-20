@@ -56,11 +56,15 @@ function answer({id,method,params,sessionId}){
     case "Target.disposeBrowserContext":after=()=>{for(const openTab of [...tabs.values()])if(openTab.context===params.browserContextId)close(openTab);};break;
     case "Target.createTarget":result={targetId:open(params.url,undefined,params.browserContextId).id};break;
     case "Target.closeTarget":result={success:true};after=()=>close(tab);break;
+    case "Fetch.enable":if(tab?.refuseHold)return refuse("Interception unavailable");break;
     case "Fetch.failRequest":fetchOutcomes.push({requestId:params.requestId,blocked:true,reason:params.errorReason});break;
     case "Fetch.continueRequest":fetchOutcomes.push({requestId:params.requestId,blocked:false});break;
     case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
     case "Emulation.setDeviceMetricsOverride":tab.metrics=params;break;
     case "Emulation.setPageScaleFactor":tab.zoom=params.pageScaleFactor;break;
+    case "Runtime.addBinding":
+      if(params.executionContextName==="kuvo-history")tab.titleBinding=params.name;
+      break;
     case "Page.navigate":after=()=>load(tab,params.url);break;
     case "Page.getNavigationHistory":result={currentIndex:tab.at,entries:tab.entries};break;
     case "Page.navigateToHistoryEntry":after=()=>{tab.at=tab.entries.findIndex(entry=>entry.id===params.entryId);show(tab,tab.entries[tab.at].url);};break;
@@ -105,6 +109,18 @@ const steps={
   tabs:()=>[...tabs.values()].map(tab=>info(tab)),
   open:({url,opener})=>open(url,opener).id,
   follow:({id,url})=>load(tabs.get(id),url),
+  // Target info is already on the second site. The title can come from
+  // the first navigation entry, or its document when that entry is gone.
+  redirect:({id,url,title,next,replaced})=>{
+    const tab=tabs.get(id);
+    tab.entries.push(replaced?{id:2,url:next,title:titled(next)}:{id:2,url,title});tab.at++;
+    tell("Page.frameNavigated",{frame:{id,url}},tab);
+    tell("Target.targetInfoChanged",{targetInfo:{...info(tab),url,title:new URL(url).host}});
+    tell("Page.domContentEventFired",{},tab);
+    if(replaced&&tab.titleBinding)tell("Runtime.bindingCalled",{name:tab.titleBinding,payload:JSON.stringify([url,title])},tab);
+    tell("Page.loadEventFired",{},tab);
+    show(tab,next);
+  },
   click:({id,click})=>{tabs.get(id).click=click;},
   clicking:({id})=>!!tabs.get(id).release,
   releaseClick:({id})=>{const tab=tabs.get(id);tab.click=null;tab.release();delete tab.release;},
@@ -113,6 +129,7 @@ const steps={
   closes:({id})=>close(tabs.get(id)),
   // Gone from Chrome, with nothing said yet.
   vanishes:({id})=>{const tab=tabs.get(id);tabs.delete(id);return info(tab);},
+  refuseHold:({id})=>{tabs.get(id).refuseHold=true;},
   paused:({id,requestId,url})=>tell("Fetch.requestPaused",{requestId,request:{url}},{id}),
   fetch:()=>fetchOutcomes,
   log:()=>log,

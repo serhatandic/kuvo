@@ -104,6 +104,10 @@ impl Pipe {
     /// browser's own launch argument has no client hints, and a page's is its own), and ask for
     /// this computer's languages.
     pub async fn present_as_chrome(&self, session: &str) -> io::Result<()> {
+        self.set_page_identity(session).await?;
+        self.work_area(session).await
+    }
+    pub(super) async fn set_page_identity(&self, session: &str) -> io::Result<()> {
         if let Some(identity) = self.identity() {
             let mut params = identity.page_override();
             if let Some(languages) = self.locale.accept_language() {
@@ -112,7 +116,7 @@ impl Pipe {
             self.call("Emulation.setUserAgentOverride", params, Some(session))
                 .await?;
         }
-        self.work_area(session).await
+        Ok(())
     }
     /// The page as a PDF, on this computer's paper.
     pub async fn print(&self, session: &str) -> io::Result<Value> {
@@ -430,7 +434,9 @@ mod platform {
                             if event.method=="Page.screencastFrame" {
                                 if let Some(id)=event.session_id && let Some(stream)=streams.get(&id)
                                     && stream.try_send(event.params).is_err(){ streams.remove(&id); }
-                            }else{
+                            }else if !event.method.starts_with("Runtime.") || event.method=="Runtime.bindingCalled" {
+                                // Manual sign-in can enable Runtime. Keep console traffic
+                                // and execution context events out of the control backlog.
                                 if event.method=="Target.detachedFromTarget" && let Some(id)=event.params["sessionId"].as_str(){ streams.remove(id); }
                                 let _=events.send(event);
                             }

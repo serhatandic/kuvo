@@ -1151,6 +1151,21 @@ async function watchTabs(record) {
 }
 const site="http://tabs.test";
 
+for(const replaced of [true,false])test(replaced
+  ? "a redirect keeps the original title when the navigation entry is already replaced"
+  : "a redirect keeps the title reported before the tab changes address",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t),tabs=await watchTabs(record);
+  try{
+    const id=(await tabs.told(f=>f.active)).active;
+    const url=site+"/",next="http://other.test/receipt";
+    await chrome.step("redirect",{id,url,title:"Moving page",next,replaced});
+    await tabs.told(f=>tabs.page(f,id)?.title==="Page /receipt"&&!tabs.page(f,id).loading);
+    const {sites}=(await box.connect(record)("GET","kuvo/browser/history")).json;
+    assert.deepEqual(sites.map(s=>[s.url,s.title,s.visits]).sort(),[[next,"Page /receipt",1],[url,"Moving page",1]]);
+    assert.equal((await chrome.step("calls"))["Runtime.enable"]??0,0,"ordinary browsing subscribed to the runtime");
+  }finally{await tabs.close();}
+});
+
 test("an agent sees the most recently used local pane on a shared page",tabCases,async t=>{
   const {box,record,chrome}=await tabsBench(t);
   const mcp=await browserMcp(box);
@@ -1220,6 +1235,67 @@ test("a link followed in a page offers Back, and the page loads until its last f
     assert.equal(tabs.page(meanwhile,id).loading,true,"a frame that stops doesn't stop its page");
     await chrome.step("tell",{id,method:"Page.frameStoppedLoading",params:{frameId:id}});
     await tabs.told(f=>!tabs.page(f,id).loading);
+  }finally{await tabs.close();}
+});
+
+test("a new popup holds local files before its first request",tabCases,async t=>{
+  const {record,chrome}=await tabsBench(t),{until}=await import("./adapter.mjs");
+  const tabs=await watchTabs(record);
+  try{
+    const opener=(await tabs.told(f=>f.active)).active;
+    const id=await chrome.step("open",{url:"",opener});
+    const session="session-"+id;
+    await chrome.step("attached",{id:opener,session,targetId:id,type:"page"});
+    const setup=await until(async()=>{
+      const commands=(await chrome.step("log")).filter(c=>c.sessionId===session);
+      const run=commands.findIndex(c=>c.method==="Runtime.runIfWaitingForDebugger");
+      return run>=0&&commands.slice(0,run);
+    },"The popup never resumed");
+    assert.ok(setup.some(c=>c.method==="Fetch.enable"&&c.params.patterns.some(p=>p.urlPattern==="file://*")));
+    assert.ok(setup.some(c=>c.method==="Emulation.setUserAgentOverride"&&c.params.userAgentMetadata));
+
+    // If Chrome refuses interception, even a new page with no address must stay paused.
+    const denied=await chrome.step("open",{url:"",opener});
+    await chrome.step("refuseHold",{id:denied});
+    await chrome.step("attached",{id:opener,session:"session-"+denied,targetId:denied,type:"page"});
+    await until(async()=>!(await chrome.step("tabs")).some(p=>p.targetId===denied),"Unprotected popup stayed open");
+    assert.ok(!(await chrome.step("log")).some(c=>c.sessionId==="session-"+denied&&c.method==="Runtime.runIfWaitingForDebugger"));
+  }finally{await tabs.close();}
+});
+
+test("a local page can open an allowed file in a new tab but a protected file never runs",{timeout:60000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),{pathToFileURL}=await import("node:url");
+  const {write}=await import("./adapter.mjs");
+  const box=await computer("FilePopup");
+  const work=path.join(box.home,"work"),shop=path.join(work,"index.html");
+  const allowed=pathToFileURL(path.join(work,"allowed.html"));
+  const secret=pathToFileURL(path.join(box.home,"box","vault","fixture.html"));
+  write(path.join(work,"allowed.html"),"<title>Allowed</title>");
+  write(path.join(box.home,"box","vault","fixture.html"),'<title>Protected</title><script>opener.postMessage("ran","*")</script>');
+  write(shop,`<title>Ready</title><script>
+    const files=["${allowed}","${secret}"];
+    addEventListener("message",e=>{if(e.data==="ran")document.title="Unexpected"});
+    </script><button style="position:fixed;inset:0" onclick="window.open(files.shift(), '_blank', files.length ? 'noopener' : '')">Open</button>`);
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready();
+  const tabs=await watchTabs(record);
+  try{
+    const targetId=(await tabs.told(f=>f.active)).active;
+    await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+    await tabs.ask("Kuvo.go",{targetId,input:pathToFileURL(shop).href});
+    await tabs.told(f=>tabs.page(f,targetId)?.title==="Ready"&&!tabs.page(f,targetId).loading);
+    for(const file of [allowed,secret]){
+      await tabs.ask("Kuvo.view",{targetId,width:480,height:320});
+      for(const type of ["mousePressed","mouseReleased"])
+        await tabs.ask("Kuvo.input",{targetId,kind:"mouse",type,x:200,y:150,button:"left",clickCount:1});
+      const opened=await tabs.told(f=>f.pages.some(p=>p.url===file.href&&p.title&&!p.title.endsWith(".html")&&!p.loading));
+      const popup=opened.pages.find(p=>p.url===file.href);
+      if(file===allowed)assert.equal(popup.title,"Allowed");
+      else assert.notEqual(popup.title,"Protected");
+      await tabs.ask("Kuvo.closeTab",{targetId:popup.targetId});
+    }
+    assert.equal(tabs.page(await tabs.ask("Kuvo.pages"),targetId).title,"Ready");
   }finally{await tabs.close();}
 });
 
@@ -3110,7 +3186,7 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
   const destination = method === "GET" ? "/order?item=42" : "/order";
   const server = http.createServer((req,res)=>{
     res.writeHead(200,{"content-type":"text/html","cache-control":"no-store"});
-    if (req.url === destination) orders.push(req.method);
+    if (req.url.split("?")[0] === "/order") orders.push(req.method);
     res.end(req.url === "/"
       ? `<title>Shop</title><form method="${method}" target="_blank" action="/order"><input type="hidden" name="item" value="42"><button style="position:fixed;inset:0">Submit</button></form>`
       : '<title>Receipt</title>');
@@ -3134,27 +3210,34 @@ for (const upgrade of [false,true]) for (const method of ["GET","POST"]) test(
     for (const type of ["mousePressed","mouseReleased"]) {
       await tabs.ask("Kuvo.input",{targetId,kind:"mouse",type,x:200,y:150,button:"left",clickCount:1});
     }
-    await tabs.told(f=>f.pages.some(p=>p.url===url+destination&&!p.loading));
+    // Earlier releases can show the address as the tab title even after load.
+    const result = await tabs.told(f=>f.pages.some(p=>p.url===url+destination&&!p.loading&&(upgrade||p.title==="Receipt")));
+    assert.equal(result.pages.filter(p=>p.url===url+destination&&p.targetId!==targetId).length,1);
+    assert.equal(tabs.page(result,targetId).url,url+"/");
     assert.deepEqual(orders,[method]);
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);
+    const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
+    const verifiedShop = saved.some(page => page.verifiedAddress === true && page.url === url+"/");
+    assert.equal(saved.some(page => page.verifiedAddress === true && new URL(page.url).pathname === "/order"),false);
     if (upgrade) {
       // Let the released program write its actual tab records, then start the candidate.
       await resident.stop();
       assert.deepEqual(orders,[method]);
-      // No legacy URL is verified. Detect any attempted connection before
-      // HTTP can deliver another request to the submission handler.
-      server.closeAllConnections();
-      server.removeAllListeners("connection");
-      server.on("connection", socket => { upgradeConnections++; socket.destroy(); });
+      // Before verified addresses, even connecting to this site would be a replay risk.
+      // Newer releases can restore the shop, never its submission.
+      if (!verifiedShop) {
+        server.closeAllConnections();
+        server.removeAllListeners("connection");
+        server.on("connection", socket => { upgradeConnections++; socket.destroy(); });
+      }
       record = await box.start().ready();
       await box.connect(record)("GET","kuvo/info");
     } else {
-      const saved = JSON.parse(fs.readFileSync(path.join(box.home,"run","pages.json"),"utf8"));
       assert.equal(saved.some(page => new URL(page.url ?? page).pathname === "/order"), false);
     }
     tabs = await watchTabs(record);
-    if (upgrade) await tabs.told(f=>f.pages.length>0);
+    if (upgrade && !verifiedShop) await tabs.told(f=>f.pages.length>0);
     else await tabs.told(f=>f.pages.some(p=>p.panelTab==="shop"&&p.url===url+"/"&&!p.loading));
     await tabs.close();
     await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Browser did not stop",20000);

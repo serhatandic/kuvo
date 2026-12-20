@@ -21,6 +21,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo checks for the next update as soon as 0.8.0 finishes moving your files.
 
 - If you reinstall Kuvo after keeping data from an older version, Kuvo still checks whether you need 0.8.0 first. On Windows it links to the installer. On Linux it opens the release page with the install command.
+- The browser checks local files before a new tab opens them, including popups from another local page.
+
+- Browser history keeps the first page’s title when it sends you straight to another site.
+
+- Forms that open a new browser tab now show the result there without submitting again when the browser restarts.
 
 - A sandbox that misses its registration deadline gets a fresh start. A single provider sign-in failure no longer cancels the order, and separate provider problems each reach the owner.
 

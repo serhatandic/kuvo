@@ -87,6 +87,13 @@ struct PreviewTarget {
     context: String,
     folder: PathBuf,
 }
+// The browser can intercept files while a page is still paused. Renderer
+// setup, on the other hand, can wait for the first navigation to proceed.
+#[derive(Default)]
+struct PageSetup {
+    protected: tokio::sync::OnceCell<String>,
+    renderer: AsyncMutex<()>,
+}
 #[derive(Default)]
 struct Tabs {
     targets: Vec<Target>,
@@ -98,6 +105,7 @@ struct Tabs {
     ready: bool,
     active: Option<String>,
     attached: HashMap<String, String>,
+    attaching: HashMap<String, Arc<PageSetup>>,
     frame_sessions: HashMap<String, String>,
     passkeys: HashMap<String, String>,
     claims: HashMap<String, Claim>,
@@ -158,6 +166,7 @@ impl Tabs {
             .position(|t| t.target_id == id)
             .map(|at| self.targets.remove(at));
         self.attached.remove(id);
+        self.attaching.remove(id);
         self.pinned.remove(id);
         self.restore_urls.remove(id);
         self.claims.remove(id);
@@ -501,7 +510,7 @@ impl Living {
             let _ = live.attach(&target.target_id).await;
         }
         // Pause every new page target before it loads so a preview's popups can be refused
-        // whatever their opener; non-preview targets are resumed at once.
+        // whatever their opener, and ordinary tabs start with file interception.
         live.pipe
             .call(
                 "Target.setAutoAttach",
@@ -611,57 +620,144 @@ impl Living {
                 .map(drop)
         }
     }
-    async fn attach(&self, target: &str) -> io::Result<Page> {
-        let mut tabs = self.tabs.lock().await;
-        let preview = tabs.preview_folder_for(target);
-        let session = if let Some(id) = tabs.attached.get(target) {
-            id.clone()
-        } else {
-            let attached = self
-                .pipe
-                .call(
-                    "Target.attachToTarget",
-                    json!({"targetId":target,"flatten":true}),
-                    None,
-                )
-                .await?;
-            let id = attached["sessionId"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
-                .to_owned();
-            self.pipe.call("Page.enable", json!({}), Some(&id)).await?;
-            if preview.is_some() {
-                self.install_preview_script(&id).await?;
+    // A load handler can replace the navigation entry before even the first
+    // getNavigationHistory reply. Capture the title in the loading document,
+    // in an isolated world where the site can't call the binding itself.
+    async fn bind_visit_title(&self, session: &str) -> io::Result<()> {
+        self.pipe
+            .call(
+                "Runtime.addBinding",
+                json!({"name":"kuvoVisitTitle","executionContextName":"kuvo-history"}),
+                Some(session),
+            )
+            .await
+            .map(drop)
+    }
+    async fn watch_visit_titles(&self, session: &str) -> io::Result<()> {
+        self.bind_visit_title(session).await?;
+        let source = r#"
+            if (window === top && /^https?:$/.test(location.protocol)) {
+                addEventListener("load", event => {
+                    if (event.isTrusted && document.title)
+                        globalThis.kuvoVisitTitle?.(JSON.stringify([location.href, document.title.slice(0, 1024)]));
+                }, {capture: true, once: true});
             }
-            // Before the page loads anything: its requests carry the client hints too. A page that
-            // can't be dressed still works.
-            if let Err(error) = self.pipe.present_as_chrome(&id).await {
+        "#;
+        self.pipe
+            .call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"worldName":"kuvo-history","source":source}),
+                Some(session),
+            )
+            .await
+            .map(drop)
+    }
+    async fn attach(&self, target: &str) -> io::Result<Page> {
+        self.attach_page(target, None).await
+    }
+
+    async fn attach_page(&self, target: &str, paused: Option<&str>) -> io::Result<Page> {
+        // A viewer and the auto-attach event can arrive in either order. Both
+        // must use the same protected session, even if the viewer got here first.
+        let (setup, preview) = {
+            let mut tabs = self.tabs.lock().await;
+            if let Some(id) = tabs.attached.get(target).cloned() {
+                drop(tabs);
+                if let Some(session) = paused {
+                    self.pipe
+                        .call("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
+                        .await?;
+                }
+                return Ok(Page {
+                    target: target.into(),
+                    session: id,
+                });
+            }
+            let setup = tabs.attaching.entry(target.into()).or_default().clone();
+            (setup, tabs.preview_folder_for(target))
+        };
+        let id = setup
+            .protected
+            .get_or_try_init(|| async {
+                let id = match paused {
+                    Some(session) => session.to_owned(),
+                    None => self
+                        .pipe
+                        .call(
+                            "Target.attachToTarget",
+                            json!({"targetId":target,"flatten":true}),
+                            None,
+                        )
+                        .await?["sessionId"]
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
+                        .to_owned(),
+                };
+                self.hold_files(&id, preview.as_deref()).await?;
+                Ok::<_, io::Error>(id)
+            })
+            .await;
+        let id = match id {
+            Ok(id) => id,
+            Err(error) => {
+                if paused.is_some() {
+                    // Never run a new page without its file rules.
+                    let _ = self
+                        .pipe
+                        .call("Target.closeTarget", json!({"targetId":target}), None)
+                        .await;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(session) = paused {
+            // Queue the client hints first. On a new form target Chrome
+            // answers the override only once the renderer has been resumed.
+            let (identity, resumed) = tokio::join!(biased;
+                self.pipe.set_page_identity(id),
+                self.pipe.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)),
+            );
+            resumed?;
+            if let Err(error) = identity {
+                eprintln!("Couldn't name a page as Chrome: {error}");
+            }
+        }
+        let _guard = setup.renderer.lock().await;
+        if !self.tabs.lock().await.attached.contains_key(target) {
+            self.pipe.call("Page.enable", json!({}), Some(id)).await?;
+            if preview.is_some() {
+                self.install_preview_script(id).await?;
+            }
+            // A paused page got the client hints with its resume command.
+            let dressed = if paused.is_some() {
+                self.pipe.work_area(id).await
+            } else {
+                self.pipe.present_as_chrome(id).await
+            };
+            if let Err(error) = dressed {
                 eprintln!("Couldn't name a page as Chrome: {error}");
             }
             self.pipe
                 .call(
                     "Page.setInterceptFileChooserDialog",
                     json!({"enabled":true}),
-                    Some(&id),
+                    Some(id),
                 )
                 .await?;
-            // Every file it loads is looked at first (`Fetch.requestPaused`): Kuvo's own secret
-            // files are never opened, by a link or a redirect either (#5588). A tab a page opened
-            // (`target=_blank`) may have loaded a file, or what it frames, before it was attached:
-            // loaded again, each is looked at like any other.
-            self.hold_files(&id, preview.as_deref()).await?;
-            if let Ok(info) = self.pipe.call("Target.getTargetInfo", json!({"targetId":target}), None).await
-                && info["targetInfo"]["url"].as_str().and_then(|url| url::Url::parse(url).ok()).is_some_and(|url| url.scheme() == "file")
-            {
-                self.pipe.call("Page.reload", json!({}), Some(&id)).await?;
+            self.install_passkeys(id).await?;
+            if preview.is_none() {
+                let _ = self.watch_visit_titles(id).await;
             }
-            self.install_passkeys(&id).await?;
+            let mut tabs = self.tabs.lock().await;
+            tabs.attaching.remove(target);
+            if !tabs.open(target) {
+                return Err(io::Error::other("That page is closed."));
+            }
             tabs.attached.insert(target.to_owned(), id.clone());
-            id
-        };
+        }
         Ok(Page {
             target: target.into(),
-            session,
+            session: id.clone(),
         })
     }
     async fn use_page(&self, target: &str, session: Option<&str>) -> io::Result<Page> {
@@ -940,12 +1036,12 @@ impl Living {
         self.checkpoint.notify_one();
     }
     async fn navigation_state(&self, p: &Page) {
-        self.learn_history(p).await;
+        self.learn_history(p, None).await;
         let _ = self.refresh_targets().await;
         self.publish().await;
     }
     /// Whether the page has somewhere to go back and forward to now.
-    async fn learn_history(&self, p: &Page) {
+    async fn learn_history(&self, p: &Page, committed: Option<&str>) {
         if let Ok(history) = self
             .pipe
             .call_for(
@@ -966,17 +1062,19 @@ impl Living {
             // A page can leave again in its load handler. Keep the title
             // Chrome reported at commit for that visit, even after a redirect.
             if let Some(title) = current["title"].as_str().filter(|title| !title.is_empty())
-                && let Some(target) = tabs.targets.iter_mut().find(|tab| {
-                    tab.target_id == p.target && current["url"].as_str() == Some(tab.url.as_str())
-                })
+                && let Some(url) = current["url"].as_str()
+                && let Some(target) = tabs.targets.iter_mut().find(|tab| tab.target_id == p.target)
+                && (target.url == url || committed == Some(url))
             {
+                // frameNavigated can precede the target's address change.
+                target.url = url.to_owned();
                 target.title = title.to_owned();
             }
             tabs.history
                 .insert(p.target.clone(), (index > 0, index + 1 < length));
         }
     }
-    async fn event(&self, event: pipe::Event) {
+    async fn event(self: &Arc<Self>, event: pipe::Event) {
         let (target, frame_page) = if let Some(session) = event.session_id.as_ref() {
             let tabs = self.tabs.lock().await;
             (
@@ -1081,6 +1179,18 @@ impl Living {
                         let _ = self.hold_files(session, preview.as_deref()).await;
                     }
                     if event.params["waitingForDebugger"] == true {
+                        if info_type == "page" {
+                            if let Some(child) = child_target {
+                                // A renderer can wait for its first file request. Leave
+                                // this loop free to handle Fetch.requestPaused.
+                                let live = self.clone();
+                                let session = session.to_owned();
+                                tokio::spawn(async move {
+                                    let _ = live.attach_page(&child, Some(&session)).await;
+                                });
+                            }
+                            return;
+                        }
                         let _ = self
                             .pipe
                             .call("Runtime.runIfWaitingForDebugger", json!({}), Some(session))
@@ -1095,6 +1205,23 @@ impl Living {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(session);
+                }
+            }
+            "Runtime.bindingCalled" if event.params["name"] == "kuvoVisitTitle" => {
+                // Only enrich the existing tab. The normal load event remains
+                // the single source of visits and their addresses.
+                if let Some(id) = target
+                    && let Some(payload) = event.params["payload"].as_str()
+                    && let Ok((url, title)) = serde_json::from_str::<(String, String)>(payload)
+                    && let Some(tab) = self
+                        .tabs
+                        .lock()
+                        .await
+                        .targets
+                        .iter_mut()
+                        .find(|tab| tab.target_id == id && tab.url == url)
+                {
+                    tab.title = title;
                 }
             }
             "Runtime.bindingCalled" if event.params["name"] == passkeys::BINDING => {
@@ -1192,9 +1319,6 @@ impl Living {
                         tabs.targets.push(target);
                     }
                     drop(tabs);
-                    if event.method == "Target.targetCreated" {
-                        let _ = self.attach(&id).await;
-                    }
                     self.publish().await;
                     self.changed.notify_waiters();
                 }
@@ -1272,7 +1396,25 @@ impl Living {
                 if (target.is_some() || frame_page.is_some())
                     && let Some(session) = event.session_id.as_deref()
                 {
-                    let _ = self.bind_passkeys(session).await;
+                    // Rebind the new renderer without delaying title reads. Chrome
+                    // can defer the binding replies until after the next commit.
+                    let page = target.is_some()
+                        && event.params["frame"]["parentId"].is_null()
+                        && event.params["frame"]["url"].as_str().is_some_and(|url| {
+                            url.starts_with("https://") || url.starts_with("http://")
+                        });
+                    let live = self.clone();
+                    let session = session.to_owned();
+                    tokio::spawn(async move {
+                        if page {
+                            let _ = tokio::join!(
+                                live.bind_visit_title(&session),
+                                live.bind_passkeys(&session)
+                            );
+                        } else {
+                            let _ = live.bind_passkeys(&session).await;
+                        }
+                    });
                 }
                 if let Some(target) = target
                     && let Some(frame) = event.params["frame"]["id"].as_str()
@@ -1291,10 +1433,13 @@ impl Living {
                     drop(tabs);
                     // A link followed in the page moves its history as an address typed does.
                     if whole && let Some(session) = event.session_id {
-                        self.learn_history(&Page {
-                            target: target.clone(),
-                            session,
-                        })
+                        self.learn_history(
+                            &Page {
+                                target: target.clone(),
+                                session,
+                            },
+                            event.params["frame"]["url"].as_str(),
+                        )
                         .await;
                         self.publish().await;
                     }
@@ -1305,7 +1450,7 @@ impl Living {
                 if let Some(target) = target
                     && let Some(session) = event.session_id
                 {
-                    self.learn_history(&Page { target, session }).await;
+                    self.learn_history(&Page { target, session }, None).await;
                     self.publish().await;
                 }
             }
