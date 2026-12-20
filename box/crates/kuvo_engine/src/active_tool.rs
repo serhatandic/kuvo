@@ -146,7 +146,8 @@ impl Engine {
         }
         let source = self.agent_source()?;
         let running = source.running_changes()?.borrow().clone();
-        if !running.contains(session) {
+        let bound = origin.is_some_and(|origin| origin.session_bound);
+        if !running.contains(session) && !bound {
             return None;
         }
         let record = Value::Object(source.session(session).await.ok()??);
@@ -157,12 +158,13 @@ impl Engine {
         }
         let root = native_root(source.as_ref(), record).await?;
         let root_id = root["id"].as_str()?.to_owned();
-        if !running.contains(&root_id) || pinned.is_some_and(|caller| caller.root != root_id) {
+        let root_running = running.contains(&root_id);
+        if pinned.is_some_and(|caller| caller.root != root_id) {
             return None;
         }
         // The shared engine key is not a per-conversation credential. Never
         // use it to search descendants of an id supplied in MCP metadata.
-        if pinned.is_none_or(|caller| caller.session == session) {
+        if root_running && running.contains(session) && pinned.is_none_or(|caller| caller.session == session) {
             if let Some(caller) = self
                 .match_active_tool(source.as_ref(), session, root.clone(), name, Some(input), pinned)
                 .await
@@ -170,9 +172,12 @@ impl Engine {
                 return Some(caller);
             }
         }
-        if !origin.is_some_and(|origin| origin.session_bound) || root_id != session {
+        if !bound || root_id != session {
             return None;
         }
+        // An idle parent's session-bound key can name only an unambiguous live
+        // child call. Never match an old block of the parent itself.
+        let mut candidate = None;
         for child in running.iter().filter(|id| {
             id.as_str() != session && pinned.is_none_or(|caller| caller.session == id.as_str())
         }) {
@@ -193,10 +198,16 @@ impl Engine {
                 .match_active_tool(source.as_ref(), child, root.clone(), name, Some(input), pinned)
                 .await
             {
-                return Some(caller);
+                if root_running {
+                    return Some(caller);
+                }
+                if candidate.is_some() || caller.call.is_none() {
+                    return None;
+                }
+                candidate = Some(caller);
             }
         }
-        None
+        candidate
     }
 
     pub async fn approve_queue_tool(
@@ -558,6 +569,31 @@ mod tests {
         // Another conversation's subagent isn't this one's, whatever it runs.
         bench.runs(STRANGER, &["kuvo_queue_show"]);
         assert!(bench.show(&item()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_idle_parents_key_matches_only_its_live_childs_exact_step() {
+        let bench = Bench::new();
+        bench.agents.running.send_modify(|ids| {
+            Arc::make_mut(ids).remove(LEAD);
+        });
+        bench.runs(HELPER, &["kuvo_queue_show"]);
+        let call = bench.show(&item()).await.unwrap();
+        assert_eq!((call.root.as_str(), call.session.as_str()), (LEAD, HELPER));
+        assert_eq!(call.call, Some(("msg_step".into(), "call_kuvo_queue_show".into())));
+        let shared = QueueToolOrigin { session_bound: false, ..origin() };
+        assert!(!bench.engine.queue_tool_still_active(LEAD, "queue_show", &item(), Some(&shared), &call).await);
+        assert!(bench.show(&json!({"item":"#6"})).await.is_none());
+        bench.runs(STRANGER, &["kuvo_queue_show"]);
+        assert!(bench.show(&item()).await.is_none());
+        bench.runs(LEAD, &["kuvo_queue_show"]);
+        assert!(bench.show(&item()).await.is_none());
+        assert!(!bench.engine.queue_tool_still_active(LEAD, "queue_show", &item(), Some(&origin()), &call).await);
+        bench.runs(HELPER, &["kuvo_queue_show"]);
+        bench.agents.running.send_modify(|ids| {
+            Arc::make_mut(ids).remove(HELPER);
+        });
+        assert!(!bench.engine.queue_tool_still_active(LEAD, "queue_show", &item(), Some(&origin()), &call).await);
     }
 
     #[tokio::test]

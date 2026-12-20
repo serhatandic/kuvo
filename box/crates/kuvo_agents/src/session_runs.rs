@@ -103,6 +103,7 @@ enum Command {
     MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
     ToolAskSink {
         session: String,
+        child: Option<String>,
         reply: Reply<Option<Arc<dyn crate::session::AskSink>>>,
     },
     Retire {
@@ -667,8 +668,7 @@ impl SessionRuns {
         NoticeRequests::new(self.asks.pending(), &self.restoring)
     }
 
-    /// Queue calls use the current parent's own live ask port. Never make
-    /// a new ask handle for an idle or stopping conversation.
+    /// Queue calls use a live ask port of the parent or its background child.
     pub async fn approve_queue_tool(
         &self,
         session: &str,
@@ -791,6 +791,10 @@ impl SessionRuns {
         let sink = self
             .call(|reply| Command::ToolAskSink {
                 session: session.to_owned(),
+                // Only the tools verified against a live step (including queue calls)
+                // may use a child port. Shell and folder approvals still require the root.
+                child: (caller != session && kuvo_store::own_tools::tool(&action).is_some())
+                    .then(|| caller.to_owned()),
                 reply,
             })
             .await?;
@@ -2190,13 +2194,16 @@ impl Service {
                     (session, FileOperation::MovedProject, result, reply)
                 });
             }
-            Command::ToolAskSink { session, reply } => {
+            Command::ToolAskSink { session, child, reply } => {
                 let sink = state
                     .conversations
                     .get(&session)
                     .filter(|conversation| !conversation.retired)
                     .and_then(|conversation| match &conversation.doing {
                         Doing::Running(live) => live.turn.ask_sink(),
+                        Doing::Idle if !state.closing => {
+                            self.store.background().child_asks(&session, child.as_deref()?)
+                        }
                         _ => None,
                     });
                 let _ = reply.send(Ok(sink));

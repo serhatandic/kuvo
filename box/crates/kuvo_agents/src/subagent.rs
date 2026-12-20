@@ -452,8 +452,7 @@ impl ChildTurn {
         let (writes, mut inbox) = mpsc::channel::<Write>(32);
         let session = id.clone();
         let child_feed = feed.clone();
-        let permissions: Arc<std::sync::OnceLock<Arc<crate::turn_sink::AskPort>>> =
-            Default::default();
+        let permissions = activity.permissions.clone();
         let asks = permissions.clone();
         let save_failure = Arc::new(std::sync::OnceLock::new());
         let failed_save = save_failure.clone();

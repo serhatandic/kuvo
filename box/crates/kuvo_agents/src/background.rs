@@ -175,6 +175,8 @@ struct SessionTasks {
 
 struct ChildWork {
     parent: String,
+    // Owned by the child writer. Its policy can refer back to this registry.
+    permissions: std::sync::Weak<OnceLock<Arc<crate::turn_sink::AskPort>>>,
     helper: Helper,
     background: bool,
     cancel: tokio_util::sync::CancellationToken,
@@ -183,6 +185,7 @@ struct ChildWork {
 /// A subagent at work under its parent, listed until this is dropped.
 pub struct ChildActivity {
     owner: Background,
+    pub(crate) permissions: Arc<OnceLock<Arc<crate::turn_sink::AskPort>>>,
     id: String,
     order: WorkOrder,
     cancel: tokio_util::sync::CancellationToken,
@@ -426,12 +429,14 @@ impl Background {
     /// Lists subagent `id` at work under `parent` while the returned activity lives.
     pub fn begin_child(&self, parent: &str, id: &str, background: bool) -> ChildActivity {
         let cancel = tokio_util::sync::CancellationToken::new();
+        let permissions = Arc::new(OnceLock::new());
         let order = WorkOrder::next();
         self.change(|state| {
             if let Some(old) = state.children.insert(
                 id.into(),
                 ChildWork {
                     parent: parent.into(),
+                    permissions: Arc::downgrade(&permissions),
                     helper: Helper {
                         id: id.into(),
                         since: now(),
@@ -446,6 +451,7 @@ impl Background {
         });
         ChildActivity {
             owner: self.clone(),
+            permissions,
             id: id.into(),
             order,
             cancel,
@@ -454,6 +460,17 @@ impl Background {
 
     pub(crate) fn child_ids(&self) -> std::collections::BTreeSet<String> {
         self.read(|state| state.children.keys().cloned().collect())
+    }
+
+    /// A background child can still be at work after its parent turn ended.
+    pub(crate) fn child_asks(&self, parent: &str, id: &str) -> Option<Arc<dyn crate::session::AskSink>> {
+        self.read(|state| {
+            let child = state.children.get(id)?;
+            if child.parent != parent || !child.background || child.cancel.is_cancelled() {
+                return None;
+            }
+            Some(child.permissions.upgrade()?.get()?.clone() as Arc<dyn crate::session::AskSink>)
+        })
     }
 
     pub(crate) fn set_child_background(&self, id: &str, background: bool) {

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A background subagent can still ask for permission to use Kuvo tools after its parent finishes a turn.
+
 - Claude Code can keep working through a second connection drop while Kuvo checks which permissions still need an answer.
 
 - A subagent can resume after a gap in its output even when another process is writing to its conversation.
