@@ -441,9 +441,7 @@ impl ChildTurn {
     ) -> io::Result<Self> {
         let activity = store.background().begin_child(parent, &id, background);
         let turn = input.id.clone();
-        let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
-            .await?
-            .for_child();
+        let mut writer = Projection::start_child(store.clone(), id.clone(), agent, &input).await?;
         if let Some(feed) = feed.clone() {
             let (session, place) = (id.clone(), directory.clone());
             writer = writer.telling(Arc::new(move |told: crate::turn_told::Told| {
@@ -1131,6 +1129,27 @@ mod save_tests {
                     || kind.starts_with("session.execution.") && kind != "session.execution.started"
             })
             .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_child_recovers_across_a_replay_gap_while_another_writer_holds_its_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, feed, child) = child_at_work(temp.path()).await;
+        let turn = child.running_turn().unwrap().to_owned();
+        child.event(words("before")).await.unwrap();
+        child.detach().await.unwrap();
+        let held = rusqlite::Connection::open(temp.path().join("ses_child/messages-v1.sqlite")).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let resumed = ResumeChild::start_for_replay(
+            store.clone(), Some(feed), "ses_child", turn, true, true,
+        ).await.unwrap();
+        resumed.event(words("after")).await.unwrap();
+        drop(held);
+        resumed.finish(Outcome::Succeeded).await.unwrap();
+        assert_eq!(saved(&store).await, (vec!["before".into(), "after".into()], 1));
+        let rows = store.turn_messages("ses_child", "msg_".into()).await.unwrap();
+        assert_eq!(rows.iter().map(|row| row["type"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["assistant", "synthetic", "assistant", "idle"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

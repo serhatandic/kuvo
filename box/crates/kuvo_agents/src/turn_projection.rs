@@ -124,9 +124,14 @@ const HELD_TRY: std::time::Duration = std::time::Duration::from_millis(20);
 const WRITE_TRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Projection {
-    pub(crate) fn for_child(mut self) -> Self {
-        self.child = true;
-        self
+    /// Recovery can write rows before the first event, including a replay gap.
+    pub(crate) async fn start_child(
+        store: SessionStore,
+        session: String,
+        agent: String,
+        input: &TurnInput,
+    ) -> io::Result<Self> {
+        Self::begin(store, session, agent, input, None, None, 0, true).await
     }
 
     /// What it writes is told to `tell` as it's written: the words as they stream.
@@ -190,6 +195,19 @@ impl Projection {
         note: Option<crate::inbox::RowDetails>,
         replay_from: u64,
     ) -> io::Result<Self> {
+        Self::begin(store, session, agent, input, shown, note, replay_from, false).await
+    }
+
+    async fn begin(
+        store: SessionStore,
+        session: String,
+        agent: String,
+        input: &TurnInput,
+        shown: Option<&Prompt>,
+        note: Option<crate::inbox::RowDetails>,
+        replay_from: u64,
+        child: bool,
+    ) -> io::Result<Self> {
         let mut prior: BTreeMap<String, Value> = if matches!(input.kind, TurnKind::Recover { .. }) {
             let prefix = row_prefix(&input.id);
             store.turn_messages(&session, prefix.clone()).await?
@@ -239,7 +257,7 @@ impl Projection {
             spent: Usage::default(),
             summary: false,
             summary_reason: "manual",
-            child: false,
+            child,
             began_itself: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
             snapshots: None,
@@ -2238,8 +2256,11 @@ mod tests {
     #[tokio::test]
     async fn a_turn_the_agent_began_by_itself_is_seen_by_it_and_told_to_another_agent() {
         async fn turn(store: &SessionStore, session: &str, input: &TurnInput, words: &str, missed: Vec<String>, child: bool) {
-            let projection = Projection::start(store.clone(), session.into(), "build".into(), input, None, None).await.unwrap();
-            let mut projection = if child { projection.for_child() } else { projection };
+            let mut projection = if child {
+                Projection::start_child(store.clone(), session.into(), "build".into(), input).await.unwrap()
+            } else {
+                Projection::start(store.clone(), session.into(), "build".into(), input, None, None).await.unwrap()
+            };
             let live = |event| EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event };
             projection.apply(&live(TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: words.into() })).await.unwrap();
             projection.apply(&live(TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed }))).await.unwrap();
