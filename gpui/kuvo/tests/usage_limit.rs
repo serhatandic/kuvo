@@ -17,6 +17,14 @@ const NOW: f64 = 1_794_650_000_000.0;
 fn open<'a>(cx: &'a mut TestAppContext, state: &str, width: f32) -> (Entity<Workspace>, StandIn, &'a mut VisualTestContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.usage_limit("ses_dark", state, NOW);
+    if state == "weekday" {
+        stand_in.queue_limit("ses_dark", Some(json!({
+            "since": NOW - 559_000., "resetsAt": NOW + 259_200_000., "goesOn": "reset", "scope": "plan",
+            "account": "Claude Code · Max",
+            "said": { "title": "Usage limit", "account": "Claude Code · Max",
+                "row": "goes on Monday at 09:00", "status": "Goes on Monday at 09:00" }
+        })));
+    }
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -100,6 +108,46 @@ fn after_it_continues_the_row_names_the_model(cx: &mut TestAppContext) {
     let (workspace, _stand_in, cx) = open(cx, "went", 1080.);
     assert_eq!(row(&workspace, cx), limit_row("continued with Claude Opus 5.5"));
     assert!(bounds(cx, "queue-limit").is_none());
+    cx.simulate_resize(size(px(400.), px(1400.)));
+    cx.run_until_parked();
+    let model = bounds(cx, "limit-detail").unwrap();
+    assert!(model.top() >= bounds(cx, "limit-account").unwrap().bottom());
+    assert!(model.right() < bounds(cx, "limit-arrow").unwrap().left());
+}
+
+#[gpui::test]
+fn the_reset_moves_below_the_account_and_leaves_room_for_the_arrow(cx: &mut TestAppContext) {
+    let (_workspace, _stand_in, cx) = open(cx, "weekday", 1080.);
+    let title = bounds(cx, "limit-title").unwrap();
+    let account = bounds(cx, "limit-account").unwrap();
+    let detail = bounds(cx, "limit-detail").unwrap();
+    assert_eq!(title.top(), detail.top());
+    assert!(title.right() < account.left() && account.right() < detail.left());
+    let gap = bounds(cx, "limit-arrow").unwrap().left() - detail.right();
+    assert!(gap > px(0.) && gap <= kuvo_ui::theme::space::S2, "arrow stays beside the reset: {gap:?}");
+
+    cx.simulate_resize(size(px(400.), px(1400.)));
+    for scale in [kuvo_ui::TextSize::Default, kuvo_ui::TextSize::Larger] {
+        cx.update(|_, cx| kuvo_ui::TextSize::set(scale, cx));
+        cx.run_until_parked();
+        let title = bounds(cx, "limit-title").unwrap();
+        let account = bounds(cx, "limit-account").unwrap();
+        let detail = bounds(cx, "limit-detail").unwrap();
+        let arrow = bounds(cx, "limit-arrow").unwrap();
+        assert_eq!(title.top(), account.top());
+        assert!(account.size.width > px(0.) && title.right() < account.left());
+        assert!(detail.top() >= account.bottom(), "reset should be below account: {account:?} {detail:?}");
+        assert_eq!(detail.left(), title.left());
+        assert!(account.right().max(detail.right()) < arrow.left());
+        let line = bounds(cx, "limit-msg_lim_i").unwrap();
+        assert!(arrow.right() <= line.right() && line.right() <= px(400.));
+        assert!(arrow.center().y < title.bottom());
+    }
+    let closed = bounds(cx, "entry-msg_lim_i").unwrap();
+    let arrow = bounds(cx, "limit-arrow").unwrap();
+    cx.simulate_click(arrow.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "entry-msg_lim_i").unwrap().size.height > closed.size.height);
 }
 
 #[gpui::test]
