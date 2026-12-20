@@ -87,6 +87,146 @@ test("a short setup code joins only the computer approved in the app", { timeout
   }
 });
 
+test("a desktop joins through approval without replacing another setup", { timeout: 90000 }, async t => {
+  const { createServer } = await import("node:http");
+  const { SetupCodes } = await import("../../relay/src/setup-code.ts");
+  let offset = 0, offline = false;
+  const codes = new SetupCodes(() => Date.now() + offset);
+  let requests = 0;
+  const server = createServer((request, response) => {
+    requests++;
+    if (offline) return response.writeHead(503).end();
+    return codes.handle(request, response, "127.0.0.1");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const configure = () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) });
+  const { computer, leases } = await bench(t);
+  const homes = {}, residents = {};
+  const desktop = async name => {
+    const box = await computer(name, undefined, configure);
+    homes[name] = box.home;
+    const resident = box.start();
+    residents[name] = { box, resident };
+    return box.connect(await resident.ready());
+  };
+  const main = await desktop("Studio");
+  let app = await desktop("Workshop");
+  const setup = async ask => (await ask("GET", "kuvo/setup")).json;
+  const original = await setup(main), before = await setup(app);
+  const route = "kuvo/computers/join";
+  const post = async (ask, path, body) => {
+    const result = await ask("POST", path, body, { "x-kuvo-from": "app" });
+    assert.ok([200, 201].includes(result.status), result.text);
+    return result.json;
+  };
+  const join = (action = "status", code, ask = app) => post(ask, route, {action, code});
+  const waitFor = async state => {
+    let last;
+    return until(async () => (last = await join()).state === state && last, () => JSON.stringify({state, last}));
+  };
+  const issue = () => post(main, "kuvo/computers/add/code", {short: true});
+  const ready = await join();
+  assert.equal(ready.state, "ready", ready.message);
+  const link = path.join(homes.Workshop, "run", "link.json");
+  const standalone = readJSON(link);
+  const kept = path.join(homes.Workshop, "attachments", "local.txt");
+  write(kept, "already here");
+  assert.equal((await app("POST", route, {action: "status"})).status, 403);
+  assert.equal((await join("request", "K7QF-2MXD-AB2H")).state, "invalid");
+  assert.equal(requests, 0);
+  const expired = await issue();
+  await until(() => leases.leaseFor(original.setup), "Waiting for Studio’s lease");
+  offset = 900001;
+  await join("request", expired.code);
+  await waitFor("expired");
+  offset = 0;
+  for (const action of ["deny", "approve"]) {
+    const {code, ticket} = await issue();
+    await join("request", code.replaceAll("-", "").toLowerCase());
+    const waiting = await waitFor("waiting");
+    const pair = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket, action, request});
+    const pending = await pair("poll");
+    assert.equal(pending.name, "Workshop");
+    assert.ok(pending.system && pending.source);
+    assert.match(waiting.number, /^\d{3} \d{3}$/);
+    assert.equal(pending.number, waiting.number);
+    assert.equal((await setup(main)).computers.length, 1);
+    assert.equal((await setup(app)).setup, before.setup);
+    assert.deepEqual(await join("request", code), waiting);
+    assert.deepEqual(await join("reset"), waiting);
+    if (action === "deny") {
+      offline = true;
+      await waitFor("offline");
+      offline = false;
+    }
+    const result = await pair(action, pending.request);
+    if (action === "deny") {
+      await waitFor("denied");
+      assert.equal((await setup(app)).setup, before.setup);
+      await join("request", code);
+      await waitFor("expired");
+    } else {
+      const joined = await waitFor("joined");
+      assert.equal(joined.primary, "Studio");
+      assert.equal(result.key, before.you.key);
+      assert.equal((await setup(app)).setup, original.setup);
+      assert.equal((await setup(app)).you.key, before.you.key);
+      assert.equal((await setup(main)).computers.length, 2);
+      assert.equal((await join("request", code)).state, "blocked");
+      assert.equal((await join("status", undefined, main)).state, "blocked");
+      assert.equal((await setup(app)).setup, original.setup);
+    }
+    assert.equal(fs.readFileSync(kept, "utf8"), "already here");
+  }
+
+  const key = before.you.key;
+  const removed = await main("POST", `kuvo/computers/${key}/unlink`,
+    { operation: Buffer.alloc(16, 43).toString("base64url") }, { "x-kuvo-from": "app" });
+  assert.equal(removed.status, 200, removed.text);
+  await until(() => {
+    const state = readJSON(link);
+    return state.departedKey === key && state.setup?.role === "primary" && !state.localUnlink;
+  }, "Workshop did not finish unlinking", 30000);
+  const next = await issue();
+  const count = requests;
+  const again = await join("status");
+  assert.equal(again.state, "blocked", JSON.stringify(again));
+  assert.match(again.message, /removed/);
+  assert.equal((await join("request", next.code)).state, "blocked");
+  assert.equal(requests, count, "The new code must still be available");
+
+  // A restored standalone copy predating removal cannot know its key was
+  // retired. The main rejects that key after the local reservation.
+  const { box, resident } = residents.Workshop;
+  await resident.stop();
+  write(link, JSON.stringify(standalone));
+  app = box.connect(await box.start().ready());
+  await join("request", next.code);
+  await waitFor("waiting");
+  const pair = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: next.ticket, action, request});
+  const pending = await pair("poll");
+  await pair("approve", pending.request);
+  const rejection = await waitFor("blocked");
+  assert.match(rejection.message, /new identity/);
+  const after = readJSON(link);
+  assert.equal(after.setup.id, standalone.setup.id);
+  assert.ok(!after.installerClaim && !after.joinWork, "An unsuccessful enrollment must release the reservation");
+  assert.equal((await join("reset")).state, "ready");
+  const other = await desktop("Spare");
+  const target = await setup(other);
+  const retry = await post(other, "kuvo/computers/add/code", {short: true});
+  await until(() => leases.leaseFor(target.setup), "Waiting for Spare’s lease");
+  await join("request", retry.code);
+  await waitFor("waiting");
+  const decide = (action, request) => post(other, "kuvo/computers/add/pairing", {ticket: retry.ticket, action, request});
+  const second = await decide("poll");
+  await decide("approve", second.request);
+  assert.equal((await waitFor("joined")).primary, "Spare");
+  assert.equal((await setup(app)).setup, target.setup);
+  assert.equal(fs.readFileSync(kept, "utf8"), "already here");
+});
+
 test("an installer code binds one computer, survives a retry, and keeps its identity", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t);
   const main = await computer("Studio");

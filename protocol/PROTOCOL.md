@@ -398,9 +398,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   display a code without a ticket, even from an older computer. Keep the ticket private to
   the issuing view. The 12-symbol code expires after 15 minutes. The first request spends it.
   Replace it with the computer name, system, source address and number to compare in the
-  terminal. Send the exact request ID with a decision. Only approval releases the encrypted
+  other app or terminal. Send the exact request ID with a decision. Only approval releases the encrypted
   invitation to that applicant. Show joined once the returned key appears in the roster.
   Only selected sign-ins and keys travel. Those already at the destination stay.
+- **Join this computer** (`computers.join`). Only the local app calls
+  `POST kuvo/computers/join`. Ask with `{action:"status"}` on open and while waiting.
+  Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An
+  `invalid` code can be edited. After `denied` or `expired`, ask for a fresh code.
+  A `reset` action dismisses a finished result. It never cancels a pending decision.
+  Show the number while `waiting`. Neither `approved` nor a timeout confirms a join.
+  Only `joined` confirms membership and activation.
 - **Merge** (`setup.merge`). The main you keep stays main, and every computer of the joining setup
   becomes a member, with its data left on its own disk. Joining Work Queue items get a new block of
   numbers and keep their ids, with `set_<origin>:#<n>` aliases. Revocations beat stale grants,

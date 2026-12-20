@@ -23,6 +23,7 @@ pub mod composer;
 pub mod confirm_you;
 pub mod create_project;
 pub mod computers;
+pub mod join_setup;
 pub mod conversation;
 pub mod dots;
 pub mod entries;

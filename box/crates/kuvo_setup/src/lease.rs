@@ -185,6 +185,12 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    pub(crate) fn forget_setup(&mut self) {
+        self.seen = None;
+        self.observed_here = false;
+        self.skill_wait = None;
+    }
+
     pub fn new(files: &Files, link: &Link, test_clock: bool) -> Result<Self, Error> {
         let settings = files
             .read::<TakeoverSettings>("setup-takeover.json")

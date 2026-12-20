@@ -30,6 +30,7 @@ use crate::{
     wipe,
 };
 mod checks;
+pub(crate) mod desktop;
 pub use checks::*;
 
 const KIND: ComputerKind = ComputerKind::Machine;
@@ -380,18 +381,7 @@ async fn join_at(
     }) && claim
         .as_ref()
         .is_some_and(|claim| claim.invite == id && claim.adopted);
-    let blocked = [
-        "localUnlink",
-        "localWipe",
-        "removalSource",
-        "setupMerge",
-        "macRotation",
-    ]
-    .iter()
-    .any(|field| link.extra.get(*field).is_some_and(|value| !value.is_null()));
-    if blocked {
-        return Err(refused(IN_USE));
-    }
+    check_change(&link)?;
     let mut cancellation = None;
     if !already_joined {
         link.name
@@ -541,48 +531,7 @@ async fn join_at(
         saved_link.write(&link)?;
     }
     let name = link.name.clone().unwrap_or(name);
-    let mut relay = relay::Relay::start(relay::Config {
-        url: code.relay.clone(),
-        secret: random::<32>()?,
-        key: identity.key,
-        hello: BoxHello {
-            v: 1,
-            kind: PeerKind::Machine,
-            name: name.clone(),
-            app: env!("CARGO_PKG_VERSION").into(),
-            engine: None,
-        },
-        grants: HashMap::new(),
-        peers: Vec::new(),
-        legacy_enrollers: vec![],
-    });
-    let local = identity.self_peer(KIND, &name);
-    let mut given = Applicant {
-        token: code.token.clone(),
-        nonce: String::new(),
-        address: local.address.clone(),
-        sign: identity.sign.clone(),
-        name,
-        kind: KIND,
-        confirmed: false,
-        activation_ack: false,
-        activation_ack_capable: true,
-        recovery_commitment: None,
-        credential_receipt: true,
-        cancel: false,
-        merging: false,
-        joined: None,
-        work_part: None,
-        carrying: link.extra.contains_key("joinWork"),
-        work: link
-            .extra
-            .get("joinWork")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| Error::Invalid("joining work"))?,
-        credential_ack: false,
-    };
+    let (mut relay, mut given) = applicant(&link, &identity, KIND, &code, name)?;
     if let Some(problem) = cancellation {
         let claim = claim.as_mut().ok_or(Error::Conflict)?;
         return cancel_join(
@@ -614,27 +563,7 @@ async fn join_at(
                     ssh_account.as_ref(),
                 )?;
                 if !claim.as_ref().is_some_and(|claim| claim.invite == id) {
-                    let recovery = if recovery_capable {
-                        Some(Recovery {
-                            key: identity.public.clone(),
-                            secret: encode(&random::<24>()?),
-                        })
-                    } else {
-                        None
-                    };
-                    claim = Some(LocalClaim {
-                        setup: code.setup.clone(),
-                        invite: id.clone(),
-                        until: lease::wall() + CLAIM_LIFETIME,
-                        recovery,
-                        adopted: false,
-                        activation_pending: false,
-                        portable_activation: false,
-                        cancel_pending: false,
-                        credentials_pending: false,
-                        credentials_ack_pending: false,
-                        extra: Default::default(),
-                    });
+                    claim = Some(new_claim(&code, &id, &identity, recovery_capable)?);
                 }
                 let reserved = claim.as_ref().ok_or(Error::Conflict)?;
                 saved_link.keep_claim(&mut link, reserved)?;
@@ -662,51 +591,8 @@ async fn join_at(
             .map(|joined| (joined, prior));
         }
         let accepted = accepted?.ok_or(Error::Invalid("installer membership"))?;
-        for field in ["own", "docs", "setupReplica", "marketplaceKept"] {
-            link.extra.shift_remove(field);
-        }
-        // The enrollment envelope only carries inline packages that fit.
-        // Keep the rest in a partial local copy until the new main confirms
-        // its own list. Then the usual kept-skill path offers the missing ones.
-        let joining = link.extra.get("joinWork").and_then(|work|
-            work["marketplace"]["fileSkillsLeftOut"].as_array()).cloned();
-        let pending = if let Some(names) = joining {
-            let previous = match link.value(SharedKind::MarketplaceInstallations) {
-                Some(doc) => doc.clone(),
-                None => files.read("box/marketplace/standalone-v1.json")?.ok_or(Error::Conflict)?,
-            };
-            let mut state = crate::marketplace_data::parse_installations(Some(&previous))
-                .map_err(|_| Error::Invalid("joining skill files"))?;
-            state.skills.retain(|skill| names.iter().any(|name| name == &skill.name));
-            Some(json!({"format":1,"skills":state.skills,"apps":[],"skillsLeftOut":[],"joiningFiles":true}))
-        } else { None };
-        adopt(&mut link, &identity, &code, accepted.doc)?;
-        if let Some(value) = pending {
-            link.shared.insert(SharedKind::MarketplaceInstallations, Entry {
-                sequence: 1, value, offline_edits: None,
-            });
-        }
         let saved = claim.as_mut().ok_or(Error::Conflict)?;
-        saved.adopted = true;
-        saved.activation_pending = accepted.activation;
-        saved.portable_activation = accepted.portable && accepted.activation;
-        saved.credentials_pending = accepted.credentials.is_some();
-        if let Some(until) = accepted.credentials.as_ref().and_then(|copy| copy.until) {
-            saved.until = until;
-        }
-        copy = accepted.credentials;
-        saved.recovery = None;
-        for field in [
-            "pairing",
-            "appPairing",
-            "releasedSetup",
-            "releasedWork",
-            "releasedDatabaseWork",
-            "releasedScopedWork",
-            "codeIdentity",
-        ] {
-            link.extra.shift_remove(field);
-        }
+        copy = accept(&files, &mut link, &identity, &code, accepted, saved)?;
         saved_link.keep_claim(&mut link, saved)?;
     }
     if already_joined
@@ -1050,4 +936,175 @@ pub(super) fn adopt_membership(
 
 fn refused(message: &str) -> Error {
     Error::Installer(message.into())
+}
+
+fn check_change(link: &Link) -> Result<(), Error> {
+    let blocked = [
+        "localUnlink",
+        "localWipe",
+        "removalSource",
+        "setupMerge",
+        "macRotation",
+    ]
+    .iter()
+    .any(|field| link.extra.get(*field).is_some_and(|value| !value.is_null()));
+    if blocked {
+        return Err(refused(IN_USE));
+    }
+    Ok(())
+}
+
+fn applicant(
+    link: &Link,
+    identity: &Identity,
+    kind: ComputerKind,
+    code: &Code,
+    name: String,
+) -> Result<(relay::Relay, Applicant), Error> {
+    let relay = relay::Relay::start(relay::Config {
+        url: code.relay.clone(),
+        secret: random::<32>()?,
+        key: identity.key,
+        hello: BoxHello {
+            v: 1,
+            kind: if kind == ComputerKind::Mac {
+                PeerKind::Mac
+            } else {
+                PeerKind::Machine
+            },
+            name: name.clone(),
+            app: env!("CARGO_PKG_VERSION").into(),
+            engine: None,
+        },
+        grants: HashMap::new(),
+        peers: Vec::new(),
+        legacy_enrollers: vec![],
+    });
+    let local = identity.self_peer(kind, &name);
+    let given = Applicant {
+        token: code.token.clone(),
+        nonce: String::new(),
+        address: local.address.clone(),
+        sign: identity.sign.clone(),
+        name,
+        kind,
+        confirmed: false,
+        activation_ack: false,
+        activation_ack_capable: true,
+        recovery_commitment: None,
+        credential_receipt: true,
+        cancel: false,
+        merging: false,
+        joined: None,
+        work_part: None,
+        carrying: link.extra.contains_key("joinWork"),
+        work: link
+            .extra
+            .get("joinWork")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| Error::Invalid("joining work"))?,
+        credential_ack: false,
+    };
+    Ok((relay, given))
+}
+
+fn new_claim(
+    code: &Code,
+    id: &str,
+    identity: &Identity,
+    recovery_capable: bool,
+) -> Result<LocalClaim, Error> {
+    let recovery = if recovery_capable {
+        Some(Recovery {
+            key: identity.public.clone(),
+            secret: encode(&random::<24>()?),
+        })
+    } else {
+        None
+    };
+    Ok(LocalClaim {
+        setup: code.setup.clone(),
+        invite: id.to_owned(),
+        until: lease::wall() + CLAIM_LIFETIME,
+        recovery,
+        adopted: false,
+        activation_pending: false,
+        portable_activation: false,
+        cancel_pending: false,
+        credentials_pending: false,
+        credentials_ack_pending: false,
+        extra: Default::default(),
+    })
+}
+
+fn accept(
+    files: &Files,
+    link: &mut Link,
+    identity: &Identity,
+    code: &Code,
+    accepted: Accepted,
+    saved: &mut LocalClaim,
+) -> Result<Option<CredentialCopy>, Error> {
+    for field in ["own", "docs", "setupReplica", "marketplaceKept"] {
+        link.extra.shift_remove(field);
+    }
+    // The enrollment envelope only carries inline packages that fit.
+    // Keep the rest in a partial local copy until the new main confirms
+    // its own list. Then the usual kept-skill path offers the missing ones.
+    let joining = link
+        .extra
+        .get("joinWork")
+        .and_then(|work| work["marketplace"]["fileSkillsLeftOut"].as_array())
+        .cloned();
+    let pending = if let Some(names) = joining {
+        let previous = match link.value(SharedKind::MarketplaceInstallations) {
+            Some(doc) => doc.clone(),
+            None => files
+                .read("box/marketplace/standalone-v1.json")?
+                .ok_or(Error::Conflict)?,
+        };
+        let mut state = crate::marketplace_data::parse_installations(Some(&previous))
+            .map_err(|_| Error::Invalid("joining skill files"))?;
+        state
+            .skills
+            .retain(|skill| names.iter().any(|name| name == &skill.name));
+        Some(
+            json!({"format":1,"skills":state.skills,"apps":[],"skillsLeftOut":[],"joiningFiles":true}),
+        )
+    } else {
+        None
+    };
+    adopt(link, identity, code, accepted.doc)?;
+    if let Some(value) = pending {
+        link.shared.insert(
+            SharedKind::MarketplaceInstallations,
+            Entry {
+                sequence: 1,
+                value,
+                offline_edits: None,
+            },
+        );
+    }
+    saved.adopted = true;
+    saved.activation_pending = accepted.activation;
+    saved.portable_activation = accepted.portable && accepted.activation;
+    saved.credentials_pending = accepted.credentials.is_some();
+    if let Some(until) = accepted.credentials.as_ref().and_then(|copy| copy.until) {
+        saved.until = until;
+    }
+    saved.recovery = None;
+    for field in [
+        "pairing",
+        "appPairing",
+        "releasedSetup",
+        "releasedWork",
+        "releasedDatabaseWork",
+        "releasedScopedWork",
+        "codeIdentity",
+    ] {
+        link.extra.shift_remove(field);
+    }
+    Ok(accepted.credentials)
 }

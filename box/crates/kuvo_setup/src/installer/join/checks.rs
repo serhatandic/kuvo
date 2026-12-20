@@ -129,25 +129,7 @@ pub(super) fn check_join(
     claim: Option<&LocalClaim>,
     ssh_account: Option<&crate::ssh::LocalReservation>,
 ) -> Result<(), Error> {
-    let standalone = match link.setup.as_ref() {
-        Some(setup) => {
-            setup.role == Role::Primary && !setup.aside && link.member_list()?.boxes.len() == 1
-        }
-        None => {
-            !["macs", "macPeers"].iter().any(|field| {
-                link.extra
-                    .get(*field)
-                    .and_then(Value::as_array)
-                    .is_some_and(|rows| !rows.is_empty())
-            }) && link.extra.get("mac").and_then(Value::as_str).is_none()
-        }
-    };
-    if !standalone {
-        return Err(refused(&format!(
-            "{} is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.",
-            link.name.as_deref().unwrap_or("This computer")
-        )));
-    }
+    check_standalone(link)?;
     if link
         .setup
         .as_ref()
@@ -386,4 +368,27 @@ pub(super) fn bootstrap_only(link: &Link) -> bool {
 pub(super) fn empty_collection(value: &Value) -> bool {
     value.as_array().is_some_and(Vec::is_empty)
         || value.as_object().is_some_and(serde_json::Map::is_empty)
+}
+
+pub(super) fn check_standalone(link: &Link) -> Result<(), Error> {
+    let standalone = match link.setup.as_ref() {
+        Some(setup) => {
+            setup.role == Role::Primary && !setup.aside && link.member_list()?.boxes.len() == 1
+        }
+        None => {
+            !["macs", "macPeers"].iter().any(|field| {
+                link.extra
+                    .get(*field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| !rows.is_empty())
+            }) && link.extra.get("mac").and_then(Value::as_str).is_none()
+        }
+    };
+    if !standalone {
+        return Err(refused(&format!(
+            "{} is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.",
+            link.name.as_deref().unwrap_or("This computer")
+        )));
+    }
+    Ok(())
 }

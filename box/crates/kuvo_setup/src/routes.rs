@@ -207,6 +207,15 @@ impl SetupHandle {
             },
         );
         let setup = self.clone();
+        routes.register::<post_kuvo_computers_join::Spec, _, _>(Access::LocalApp, move |call| {
+            let setup = setup.clone();
+            async move {
+                let action = read(&call.request.body)?;
+                let reply = setup.request(Command::JoinDesktop(action)).await?;
+                typed::<post_kuvo_computers_join::Spec, 200>(reply.value)
+            }
+        });
+        let setup = self.clone();
         let offers = crate::installer::short::Offers::default();
         let active = offers.clone();
         routes.register::<post_kuvo_computers_add_pairing::Spec, _, _>(
