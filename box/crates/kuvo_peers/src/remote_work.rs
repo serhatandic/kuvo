@@ -49,6 +49,7 @@ pub enum Outcome {
 }
 
 struct Offer {
+    wake: Option<oneshot::Sender<()>>,
     key: ComputerKey,
     lead: String,
     request: Request,
@@ -63,7 +64,13 @@ enum Command {
     Rows(RowsByLead),
 }
 
+enum RentalStart {
+    Sent(oneshot::Sender<()>),
+    Waking,
+}
+
 struct Waiting {
+    rental: Option<RentalStart>,
     id: Id,
     key: ComputerKey,
     until: Instant,
@@ -108,18 +115,19 @@ impl WorkHandle {
         // A session started on a rented computer on standby wakes it, and goes once it answers:
         // never before, so it's never started twice. (One that doesn't wake in time is said to
         // be away, with nothing sent.)
-        if request.tool == calls::Tool::StartSession
-            && let Some(rentals) = &self.rentals
-            && rentals.sleeping_rental(&key)
-        {
-            rentals.wake_and_wait(key, &[request.tool.feature()], crate::ownership::WakeStatus::WORK_WAITS).await;
+        let rentals = self.rentals.as_ref().filter(|r| request.tool == calls::Tool::StartSession && r.is_rental(&key));
+        let feature = request.tool.feature();
+        if let Some(rentals) = rentals && rentals.sleeping_rental(&key) {
+            rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;
         }
-        let (reply, wait) = oneshot::channel();
+        let (wake, held) = oneshot::channel();
+        let (reply, mut wait) = oneshot::channel();
         // A dropped tool request wakes its owner without checking every waiter on a timer.
         let cancelled = Arc::new(AtomicBool::new(false));
         let _closed = CallDropped { cancelled: cancelled.clone(), closed: self.closed.clone() };
         self.send
             .send(Command::Call(Box::new(Offer {
+                wake: rentals.map(|_| wake),
                 key,
                 lead,
                 request,
@@ -130,6 +138,20 @@ impl WorkHandle {
             })))
             .await
             .map_err(|_| stopped())?;
+        // A reachable guest can already have closed its gate. Ask the broker
+        // from the waiting tool, leaving the shared relay free to receive
+        // the answer. The journal retries the original ID throughout.
+        if let Some(rentals) = rentals {
+            let wake_if_held = async {
+                if held.await.is_ok() {
+                    rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;
+                }
+            };
+            tokio::select! {
+                answer = &mut wait => return answer.map_err(|_| stopped())?,
+                _ = wake_if_held => {}
+            }
+        }
         wait.await.map_err(|_| stopped())?
     }
 
@@ -391,6 +413,7 @@ impl Owner {
             self.waiting.insert(
                 id.as_str().into(),
                 Waiting {
+                    rental: offer.wake.map(RentalStart::Sent),
                     id,
                     key: offer.key,
                     until: Instant::now() + WAIT,
@@ -469,7 +492,7 @@ impl Owner {
                     let waiting: Vec<_> = self
                         .waiting
                         .values()
-                        .filter(|call| call.key == peer.key)
+                        .filter(|call| call.key == peer.key && !matches!(call.rental, Some(RentalStart::Waking)))
                         .map(|call| call.id.clone())
                         .collect();
                     for id in waiting {
@@ -508,6 +531,14 @@ impl Owner {
                     self.mail(view, *key, ack).await;
                 }
                 if let Some(receipt) = decode::<Delivered>(envelope, "delivered") {
+                    if !receipt.ok && receipt.retry == Some(true)
+                        && let Some(call) = self.waiting.get_mut(receipt.id.as_str())
+                        && call.key == *key && matches!(call.rental, Some(RentalStart::Sent(_)))
+                        && let Some(RentalStart::Sent(wake)) = call.rental.replace(RentalStart::Waking)
+                    {
+                        call.until += crate::ownership::WakeStatus::WORK_WAITS.saturating_sub(WAIT);
+                        let _ = wake.send(());
+                    }
                     self.snapshots.acknowledge(*key, &receipt)?;
                     self.calls.answer_receipt(*key, &receipt)?;
                     if let Some(send) = self.calls.receipt(*key, &receipt)? {

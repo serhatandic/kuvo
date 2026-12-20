@@ -1515,6 +1515,7 @@ impl Placements {
         if let Some(asked) = ask.get("pack") {
             let directory = asked["directory"].as_str().ok_or("Name the folder.")?;
             let have: pack::Ask = serde_json::from_value(asked.clone()).map_err(|_| "That isn't what a pack is asked with.")?;
+            let _permit = kuvo_os::rental::enter().map_err(|_| "The rented computer cannot take work right now.")?;
             let built = pack::build(&self.home, directory, &from, &have).await?;
             return Ok(json!({"pack": built}));
         }
@@ -1742,7 +1743,11 @@ impl kuvo_peers::project_link::Source for Given {
     fn chunk(&self, from: ComputerKey, pack: String, offset: u64, len: u32) -> Answering<'_, std::io::Result<Vec<u8>>> {
         let (home, from) = (self.0.home.clone(), encode(&from));
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || pack::chunk(&home, &from, &pack, offset, len)).await.map_err(std::io::Error::other)?
+            tokio::task::spawn_blocking(move || {
+                // Each chunk is part of a transfer, even across gaps in peer mail.
+                let _permit = kuvo_os::rental::enter().map_err(|_| std::io::ErrorKind::WouldBlock)?;
+                pack::chunk(&home, &from, &pack, offset, len)
+            }).await.map_err(std::io::Error::other)?
         })
     }
 }

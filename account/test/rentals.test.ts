@@ -65,7 +65,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal((await subscription()).computerKey, computerKey);
   assert.equal("lifecycle" in await subscription(), false);
   assert.equal(machine.ttlSeconds, 7200);
+  const beforeSkew = demandRevision;
   await heartbeat(true, 0, null, clock.now() - 30_001);
+  assert.equal(demandRevision, beforeSkew + 1, "a refused drain reopens the guest");
   clock.advance(5_000);
   await heartbeat(true, 0, null, clock.now() - 30_001);
   demandRevision++;
@@ -128,6 +130,21 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
     refused("stale deadline revision"), refused("deadline due soon"), cleared,
   ]);
   log.mock.restore();
+  const beforeStop = demandRevision;
+  boat().failNext = { prefix: `/sandboxes/${machine.id}/stop`, status: 403, code: "api_key_action_forbidden" };
+  await minuteJob();
+  assert.equal(machine.state, "ready");
+  assert.equal((await read()).phase, "ready");
+  assert.equal((await heartbeat(true, 4, null)).mayWork, true);
+  assert.equal(demandRevision, beforeStop + 1);
+  await heartbeat(false, 4, null);
+  clock.advance(HOUR);
+  await heartbeat(true, 4, null);
+  boat().failNext = { prefix: `/sandboxes/${machine.id}/stop`, status: 503, code: "service_unavailable" };
+  await minuteJob();
+  assert.equal((await read()).phase, "stopping");
+  assert.equal((await heartbeat(true, 4, null)).mayWork, false, "an uncertain stop stays fenced");
+  clock.advance(MINUTE);
   await minuteJob();
   await minuteJob();
   assert.equal(machine.state, "archived");
@@ -788,4 +805,22 @@ it("a limits check that remains unavailable retries a missed pause mail", async 
   assert.equal(mail.to(ADMIN_EMAIL).length, 1);
   await minuteJob();
   assert.equal((await overview()).providerPauses.filter((p: any) => p.endedAt === null).length, 0);
+});
+
+it("a create in the last two hours can retry unchanged without extending its lease past expiry", async () => {
+  await setCapacity(2);
+  const rental = await bound("late-create@example.com");
+  const end = clock.now() + HOUR;
+  db().run("UPDATE subscriptions SET period_end = ?, status = 'scheduled_cancel'", end);
+  boat().refuseCreates = { status: 503, code: "service_unavailable" };
+  await minuteJob();
+  assert.equal(creates(), 1);
+  boat().refuseCreates = null;
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(creates(), 2);
+  const bodies = boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").map(c => c.body);
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.ok(clock.now() + bodies[1].ttlSeconds * 1000 <= end);
+  await registerMachine(rental.sandboxId);
 });

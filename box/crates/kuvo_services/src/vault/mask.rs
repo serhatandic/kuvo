@@ -94,9 +94,9 @@ pub(super) fn dots_line(text: String, hidden: &[Hidden]) -> String {
     replaced(line, hidden, true, |_| DOTS.into()).unwrap_or_else(|| DOTS.into())
 }
 
-/// `text` with its tabs, line breaks and runs of spaces as one space, and none at either end.
+/// Collapse Unicode whitespace in both the request and every form of a value.
 pub(super) fn squeezed(text: &str) -> String {
-    text.split([' ', '\t', '\r', '\n']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `text` with each value as `show` says for its item; none where there are too many forms to

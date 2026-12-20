@@ -792,7 +792,16 @@ impl Dispatcher {
             // start after the drain has completed.
             let quiet = matches!(request.method, Method::GET | Method::HEAD) && matches!(request.caller.transport(),
                 Transport::Http { internal: true, .. } | Transport::Ssh { internal: true });
-            match if quiet { kuvo_os::rental::enter_quiet() } else { kuvo_os::rental::enter() } {
+            let admission = if request.method == Method::POST
+                && path::canonical(&request.path).is_some_and(|path| path.split('?').next() == Some("kuvo/sessions"))
+            {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(kuvo_os::rental::Blocked::Sleeping),
+                    result = kuvo_os::rental::enter_start() => result,
+                }
+            } else if quiet { kuvo_os::rental::enter_quiet() } else { kuvo_os::rental::enter() };
+            match admission {
                 Ok(permit) => permit,
                 Err(reason) => return rental_refusal(reason).reply(),
             }

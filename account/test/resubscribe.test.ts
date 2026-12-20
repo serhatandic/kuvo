@@ -92,6 +92,10 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   const held = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
   assert.equal(held.status, 201, held.text);
   assert.ok(held.json.checkoutUrl, "a paid plan goes through Creem's checkout");
+  const calls = creem().calls.length;
+  const duplicate = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
+  assert.equal(duplicate.json.error, "hold_open");
+  assert.equal(creem().calls.length, calls);
   const again = await paid(token, held.json);
   assert.equal(again.sandboxId, sandboxId);
   assert.notEqual(again.subscriptionId, subscriptionId);
@@ -226,4 +230,30 @@ it("with sales paused, a grant's ended sandbox says it can come back, though its
   assert.equal((await admin("POST", `/grants/${grant.json.id}/revoke`, {})).status, 200);
   assert.equal((await subscriptions(token))[0].sandbox.resumable, false);
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } })).json.error, "sales_paused");
+});
+
+it("a cancelled grant is reusable only once the old disk is gone", async () => {
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
+  await setCapacity(4);
+  const token = await signIn("again@example.com");
+  await admin("POST", "/grants", { email: "again@example.com", plan: "starter" });
+  const rent = () => call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: SETUP } });
+  const used = async () => (await admin("GET", "/grants")).json.grants[0].used;
+  assert.equal((await rent()).json.state, "paid");
+  await minuteJob();
+  const [sub] = await subscriptions(token);
+  await registerMachine(sub.sandbox.id);
+  await call("POST", `/v1/subscriptions/${sub.id}/cancel`, { token });
+  clock.advance(31 * DAY);
+  await minuteJob();
+  assert.equal(await used(), 1);
+  assert.equal((await rent()).status, 409);
+  clock.advance(3 * DAY);
+  await minuteJob();
+  assert.equal(boat().machines.size, 0);
+  assert.equal(await used(), 0);
+  assert.equal((await rent()).json.state, "paid");
+  await minuteJob();
+  assert.equal(await used(), 1);
+  assert.notEqual((await subscriptions(token)).find(s => s.status === "active").sandbox.id, sub.sandbox.id);
 });

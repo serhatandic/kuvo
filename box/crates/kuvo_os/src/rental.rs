@@ -4,6 +4,7 @@ use std::{sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant, SystemTime, UN
 
 /// How long a guest stays idle before it drains, when its broker doesn't say (an older one).
 pub const IDLE: Duration = Duration::from_secs(60 * 60);
+pub const WORK_WAITS: Duration = Duration::from_secs(90);
 const MAX_LEASE: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Both the service and the saved broker record identify a rented computer.
@@ -22,6 +23,7 @@ struct State {
     last_reason: &'static str,
     until: Instant,
     drained: bool,
+    start_requested: bool,
     demand: u64,
     wake: WakeStamp,
 }
@@ -34,7 +36,7 @@ fn stamp(generation: u64) -> WakeStamp {
 }
 
 #[derive(Clone)]
-pub struct Gate(Arc<Mutex<State>>);
+pub struct Gate(Arc<Mutex<State>>, Arc<tokio::sync::Notify>);
 
 pub struct Permit(Gate, bool);
 impl Drop for Permit {
@@ -51,28 +53,41 @@ impl Drop for Permit {
 impl Gate {
     pub fn new() -> Self {
         let now = Instant::now();
-        Self(Arc::new(Mutex::new(State { idle: Some(IDLE), active: 0, last: now, last_reason: "startup", until: now, drained: false, demand: 0, wake: stamp(0) })))
+        Self(Arc::new(Mutex::new(State { idle: Some(IDLE), active: 0, last: now, last_reason: "startup", until: now, drained: false, start_requested: false, demand: 0, wake: stamp(0) })), Arc::new(tokio::sync::Notify::new()))
     }
 
     /// Only a paid broker answer grants a bounded lease; a new broker demand reopens a drain.
     pub fn authorize(&self, remaining: Duration, demand: u64) {
+        self.authorize_heartbeat(remaining, demand, true);
+    }
+
+    /// Only a paid mayWork answer to a heartbeat sent with drained=false
+    /// confirms that the broker cleared the stop request. A start arriving
+    /// while an earlier drained heartbeat is in flight must still wait.
+    pub fn authorize_heartbeat(&self, remaining: Duration, demand: u64, sent_drained: bool) {
         let now = Instant::now();
         let mut state = self.0.lock().unwrap();
-        if demand > state.demand || (!state.drained && state.until <= now) {
+        let withdrawn = !sent_drained && state.start_requested && demand == state.demand;
+        if withdrawn || demand > state.demand || (!state.drained && state.until <= now) {
             if state.drained || state.until <= now { state.wake = stamp(state.wake.generation.wrapping_add(1)); }
             state.drained = false;
+            state.start_requested = false;
             state.last = now;
-            state.last_reason = if demand > state.demand { "new demand" } else { "lease started" };
+            state.last_reason = if withdrawn || demand > state.demand { "new demand" } else { "lease started" };
         }
         state.demand = state.demand.max(demand);
         state.until = now + remaining.min(MAX_LEASE);
+        if !state.drained { self.1.notify_waiters(); }
     }
 
     /// The idle time its broker gives (`None`: it never drains while it has one like that).
     pub fn set_idle(&self, idle: Option<Duration>) { self.0.lock().unwrap().idle = idle; }
     pub fn idle(&self) -> Option<Duration> { self.0.lock().unwrap().idle }
 
-    pub fn revoke(&self) { self.0.lock().unwrap().until = Instant::now(); }
+    pub fn revoke(&self) {
+        self.0.lock().unwrap().until = Instant::now();
+        self.1.notify_waiters();
+    }
     pub fn demand_generation(&self) -> u64 { self.0.lock().unwrap().demand }
 
     /// Renew entitlement without allowing a warm guest to cross a still-pending stop.
@@ -90,10 +105,17 @@ impl Gate {
     }
 
     fn enter(&self, activity: bool) -> Result<Permit, Blocked> {
+        self.admit(activity, false)
+    }
+
+    fn admit(&self, activity: bool, start: bool) -> Result<Permit, Blocked> {
         let mut state = self.0.lock().unwrap();
         let now = Instant::now();
         if state.until <= now { return Err(Blocked::Unpaid); }
-        if state.drained { return Err(Blocked::Sleeping); }
+        if state.drained {
+            state.start_requested |= start;
+            return Err(Blocked::Sleeping);
+        }
         state.active += 1;
         if activity { state.last = now; }
         Ok(Permit(self.clone(), activity))
@@ -109,6 +131,7 @@ impl Gate {
     fn drain_at(&self, busy: Option<&'static str>, now: Instant, idle: Option<Duration>, ready: impl FnOnce(Duration) -> bool) -> Result<(), &'static str> {
         let mut state = self.0.lock().unwrap();
         if state.until <= now { return Err("lease expired"); }
+        if state.start_requested { return Err("session start waiting"); }
         if let Some(reason) = busy {
             state.last = now;
             state.last_reason = reason;
@@ -132,6 +155,25 @@ pub fn enter() -> Result<Option<Permit>, Blocked> {
     RENTAL.get().map(|gate| gate.enter(true)).transpose()
 }
 pub fn enter_quiet() -> Result<Option<Permit>, Blocked> { RENTAL.get().map(|gate| gate.enter(false)).transpose() }
+
+/// Mail can retry with the same call ID without blocking the relay owner.
+pub fn try_start() -> Result<Option<Permit>, Blocked> {
+    RENTAL.get().map(|gate| gate.admit(true, true)).transpose()
+}
+
+/// Hold the original request before dispatch. No handler runs until admission.
+pub async fn enter_start() -> Result<Option<Permit>, Blocked> {
+    let Some(gate) = RENTAL.get() else { return Ok(None) };
+    tokio::time::timeout(WORK_WAITS, async {
+        loop {
+            let changed = gate.1.notified();
+            match try_start() {
+                Err(Blocked::Sleeping) => changed.await,
+                result => return result,
+            }
+        }
+    }).await.unwrap_or(Err(Blocked::Sleeping))
+}
 pub fn blocked() -> Option<Blocked> { RENTAL.get().and_then(Gate::blocked) }
 pub fn wake_stamp() -> Option<WakeStamp> { RENTAL.get().map(|gate| gate.0.lock().unwrap().wake) }
 

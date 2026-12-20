@@ -24,6 +24,9 @@ use crate::{
 
 const DAY: Millis = 86_400_000;
 const RETRY: Millis = 60_000;
+// A peer explicitly asked for the start again. Give it a heartbeat to
+// obtain permission, without waiting past the caller's deadline.
+const RETRY_START: Millis = 5_000;
 const ANSWER_LIFE: Millis = 2 * DAY;
 const MAX_RULES: usize = 300;
 pub const FEATURE: &str = "work.elsewhere";
@@ -453,7 +456,7 @@ struct Completed {
 
 pub struct Calls {
     run: PathBuf,
-    tries: BTreeMap<String, Millis>,
+    tries: BTreeMap<String, (Millis, Millis)>, // sent at, retry interval
     answers_sent: BTreeMap<String, Millis>,
     heard: BTreeMap<ComputerKey, Millis>,
     prune_at: Option<Millis>,
@@ -635,11 +638,11 @@ impl Calls {
             {
                 continue;
             }
-            if let Some(at) = self.tries.get(id.as_str()).filter(|at| {
-                    now.saturating_sub(**at) < RETRY
-                        && self.heard.get(&key).is_none_or(|heard| *heard <= **at)
-                }) {
-                earlier(&mut next, at.saturating_add(RETRY));
+            if let Some(&(at, interval)) = self.tries.get(id.as_str())
+                && now.saturating_sub(at) < interval
+                && self.heard.get(&key).is_none_or(|heard| *heard <= at)
+            {
+                earlier(&mut next, at.saturating_add(interval));
                 continue;
             }
             let envelope = packet(json!({"at":now, "call":MailedCall {
@@ -666,7 +669,7 @@ impl Calls {
                 current.sent_to = Some(std::mem::take(&mut call.peer));
                 kept::write_durable(&path, &current)?;
             }
-            self.tries.insert(id.as_str().into(), now);
+            self.tries.insert(id.as_str().into(), (now, RETRY));
             work.push(Outgoing::Mail { key, envelope });
             earlier(&mut next, now.saturating_add(RETRY));
         }
@@ -685,7 +688,15 @@ impl Calls {
         let Some(call) = kept::read::<Pending>(&self.outgoing(&receipt.id)) else {
             return Ok(None);
         };
-        if call.sent_to.as_deref() != Some(&encode(&key)) || receipt.retry == Some(true) {
+        if call.sent_to.as_deref() != Some(&encode(&key)) {
+            return Ok(None);
+        }
+        if receipt.retry == Some(true) {
+            if !receipt.ok && call.wait && call.call.tool == Tool::StartSession
+                && let Some((_, interval)) = self.tries.get_mut(receipt.id.as_str())
+            {
+                *interval = RETRY_START;
+            }
             return Ok(None);
         }
         if receipt.ok && call.call.tool != Tool::StopWork {
@@ -804,6 +815,14 @@ impl Calls {
                 ));
             }
         }
+        // Completed calls above can always be acknowledged. A new session
+        // must cross the same standby fence as one started over HTTP.
+        let _permit = if call.request.tool == Tool::StartSession {
+            match kuvo_os::rental::try_start() {
+                Ok(permit) => permit,
+                Err(_) => return Ok(no("The rented computer cannot take work right now.", true)),
+            }
+        } else { None };
         let admission = work.inspect(key, &call).await;
         if let Ok(Admission::Reject(why)) = &admission {
             return Ok(no(&prefix(why, 500), false));

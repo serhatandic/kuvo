@@ -323,7 +323,7 @@ impl View {
     /// ended, is away like any other.
     pub fn wakes_by_itself(&self, key: &ComputerKey) -> bool {
         self.advertises(key, crate::manage::RENTAL_GUEST_FEATURE)
-            && self.rental_plans.as_ref().is_none_or(|plans| plans.get(key).copied().unwrap_or(true))
+            && self.rental_plans.as_ref().is_none_or(|plans| plans.get(key) == Some(&true))
     }
 
     /// Whether a computer said it's still starting the reads of its conversations (searching them,

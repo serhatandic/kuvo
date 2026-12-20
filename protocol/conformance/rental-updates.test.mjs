@@ -49,3 +49,26 @@ test("a rental's shell keeper runs rescue with a broken resident and no cron", a
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+test("restarting a rental preserves its broker but drops its spent claim", async t => {
+  if (process.platform === "win32") return t.skip("Unix service launcher");
+  const root = scratch();
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const start = path.join(home, "bin/kuvo-start");
+  write(path.join(home, "box.json"), '{"launch":"rust"}');
+  write(start, fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url)));
+  write(path.join(home, "run/rental-broker.json"), '{"enrolled":true}');
+  // Capture what the real launcher gave the keeper instead of starting a detached service.
+  write(path.join(root, "setsid"), '#!/bin/sh\nenv > "$HOME/keeper-env"\nexit 1\n', { mode: 0o755 });
+  const child = launch("/bin/sh", [start, "box"], {
+    ...env, PATH: root + ":" + env.PATH, KUVO_RENTAL_ID: "sbx_test",
+    KUVO_RENTAL_BROKER: "https://broker.test/", KUVO_RENTAL_CLAIM: "spent",
+    KUVO_RENTAL_CGROUP_CONFINED: "1", KUVO_SETTINGS: "private",
+  }, home);
+  assert.equal((await child.exited).code, 1, child.log());
+  const values = fs.readFileSync(path.join(env.HOME, "keeper-env"), "utf8").split("\n");
+  assert.deepEqual(values.filter(line => line.startsWith("KUVO_")).sort(), [
+    "KUVO_RENTAL_BROKER=https://broker.test/", "KUVO_RENTAL_CGROUP_CONFINED=1", "KUVO_RENTAL_ID=sbx_test",
+  ]);
+});

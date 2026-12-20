@@ -330,7 +330,7 @@ export interface Availability {
      */
     paused: boolean;
     /**
-     * The most of it one rent can take now, where a grant is what puts it on sale (its room, and
+     * The most of it one rent can take now with a grant (its room, and
      * the capacity's): said only to that grant's account. No unit counts otherwise.
      */
     most?: number;
@@ -360,8 +360,8 @@ export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = 
   const paidFits = (id: PlanId) => open && planFits(state, id);
   const grantFits = (id: PlanId) => granted.has(id) && PLANS[id].units <= state.freeUnits && typeof deps.providers.place(deps.db, id, true) === "string";
   const fits = (id: PlanId) => paidFits(id) || grantFits(id);
-  // (On sale only through its grant: as many as that grant and the capacity have room for.)
-  const most = (id: PlanId) => !paidFits(id) && grantFits(id)
+  // A grant takes precedence even when regular sales are open.
+  const most = (id: PlanId) => grantFits(id)
     ? { most: Math.min(granted.get(id)!, Math.floor(state.freeUnits / PLANS[id].units)) } : {};
   return {
     sales: (!open || state.paused || state.providersPaused) && !PLAN_IDS.some(grantFits) ? "paused" : "open",

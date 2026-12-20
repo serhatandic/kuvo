@@ -42,6 +42,8 @@ it("a granted sandbox skips checkout and runs the same lifecycle, and revoking i
   const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: SETUP } });
   assert.equal(held.status, 201, held.text);
   assert.equal(held.json.state, "paid");
+  // The broker has begun this grant before the first minute job.
+  assert.equal(db().get<{n: number}>("SELECT COUNT(*) AS n FROM rentals WHERE claim_hash IS NOT NULL")!.n, 1);
   assert.equal(held.json.checkoutUrl, `${testEnv().PUBLIC_BASE_URL}/v1/sandbox/paid`);
   assert.equal((await call("GET", `/v1/holds/${held.json.id}`, { token })).json.state, "paid");
   const subs = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions;

@@ -366,7 +366,7 @@ function lasting(status: number, code: string | null): boolean {
   return status === 400 || status === 401 || status === 403 || status === 422;
 }
 
-function providerError(error: unknown, call: string, create = false): unknown {
+function providerError(error: unknown, call: string, operation?: "create" | "stop"): unknown {
   if (!(error instanceof BoatError)) return error;
   const { status, code } = error;
   const kind: ProviderErrorCode =
@@ -377,12 +377,14 @@ function providerError(error: unknown, call: string, create = false): unknown {
     : status === 404 ? "not_found"
     : status === 409 ? "conflict"
     : "refused";
-  return new ProviderError(kind, error.retrySeconds, create && REFUSED_CREATE.has(status), { authentication: status === 401, lasting: lasting(status, code), detail: error.detail, call });
+  return new ProviderError(kind, error.retrySeconds, operation === "create" && REFUSED_CREATE.has(status), {
+    stopRefused: operation === "stop" && [400, 401, 402, 403, 422, 429].includes(status),
+    authentication: status === 401, lasting: lasting(status, code), detail: error.detail, call });
 }
 
 /** `call`: what was asked, in plain words, for the log and the admin. */
-async function mapped<T>(call: string, work: Promise<T>, create = false): Promise<T> {
-  try { return await work; } catch (error) { throw providerError(error, call, create); }
+async function mapped<T>(call: string, work: Promise<T>, operation?: "create" | "stop"): Promise<T> {
+  try { return await work; } catch (error) { throw providerError(error, call, operation); }
 }
 
 /** boat behind the seam: machines that sleep and wake, a lease, and a disk to refresh weekly. */
@@ -398,7 +400,7 @@ export class BoatProvider implements SandboxProvider {
   }
   async provision(request: ProvisionRequest): Promise<ProviderMachine> {
     const machine = await mapped("make a machine", this.client.create(request.rentalId, BOAT_SIZE[request.plan], request.ttlSeconds,
-      request.claim, request.brokerUrl, request.idempotencyKey), true);
+      request.claim, request.brokerUrl, request.idempotencyKey), "create");
     return { id: machine.id, state: machineState(machine.state) };
   }
   async inspect(machineId: string): Promise<ProviderMachine> {
@@ -412,7 +414,7 @@ export class BoatProvider implements SandboxProvider {
       throw providerError(error, "read a machine's state");
     }
   }
-  sleep(machineId: string): Promise<void> { return mapped("stop a machine", this.client.stop(machineId)); }
+  sleep(machineId: string): Promise<void> { return mapped("stop a machine", this.client.stop(machineId), "stop"); }
   wake(machineId: string, plan: PlanId, ttlSeconds: number): Promise<void> { return mapped("start a machine", this.client.resume(machineId, BOAT_SIZE[plan], ttlSeconds)); }
   renewLease(machineId: string, ttlSeconds: number): Promise<void> { return mapped("renew a machine's lease", this.client.lease(machineId, ttlSeconds)); }
   exportManifest(machineId: string): Promise<ExportManifest> { return mapped("read a machine's snapshot", this.client.exportManifest(machineId)); }

@@ -527,13 +527,15 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
 - Signed in as that email, the app shows the granted plan on sale, even while sales are paused.
   Renting it takes a hold under capacity (a grant skips only the pause) and makes the sandbox at
   once: the hold comes back already paid, so the app opens no checkout and goes straight to
-  Computers, where it's getting ready. Plans lets it take as many at once as the grant has room for.
+  Computers, where it's getting ready. A grant with a setup starts provisioning immediately.
+  Even while paid sales are open, each order must fit the remaining grant while it has room.
 - It counts against capacity like a sale: set capacity to cover it (Small 1 unit, Medium 2, Large 4).
 - From there it's a paid sandbox: the same machine, joining, sleep, wake, lease and refresh. Its
   subscription renews itself monthly and never reaches Creem; changing it in the app is refused
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
-  sandbox back on it. A granted sandbox includes the work licence, as a paid one does.
+  sandbox back on it. After confirmed deletion the place becomes available on a standing grant again.
+  A granted sandbox includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
 (up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a
@@ -619,7 +621,7 @@ rental is `failed`, its owner sees it couldn't be made, and the admin is mailed.
 first boot) and retry a mirror's file.
 
 The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
-`GET /v1/rental-pack/<name>.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
+`GET /v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
 access log, cached for good, at most 20 open connections per address). The service never sees
 those requests. A name is never reused for other bytes: a new release is a new file.
 

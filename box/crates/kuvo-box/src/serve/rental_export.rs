@@ -51,7 +51,19 @@ fn url(text: &str) -> io::Result<reqwest::Url> {
 
 fn client() -> io::Result<reqwest::Client> {
     // (The service sits behind a proxy that may turn away requests naming no client.)
-    reqwest::Client::builder().no_proxy().user_agent("Kuvo").redirect(reqwest::redirect::Policy::none())
+    // Only the storage origin named by the service is trusted. Never put a
+    // signed link in Referer, including on a redirect within that origin.
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() <= 3
+            && attempt.previous().first().is_some_and(|first| first.origin() == attempt.url().origin())
+            && url(attempt.url().as_str()).is_ok()
+        {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
+    reqwest::Client::builder().no_proxy().user_agent("Kuvo").referer(false).redirect(redirects)
         .connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(60)).build().map_err(|_| invalid())
 }
 

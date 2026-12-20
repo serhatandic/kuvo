@@ -996,7 +996,7 @@ fn computers(
     let mut setup_update = GetKuvoComputersStatus200SetupUpdate {
         state,
         version: summary.map(|summary| summary.target.clone()).or_else(|| view.local_running_version().map(str::to_owned)),
-        away: rows.iter().filter(|row| row.reach == Reach::Away).map(named).collect(),
+        away: Vec::new(),
         behind: rows.iter().filter(|row| behind_reasons.contains_key(&row.key)).map(named).collect(),
         reason: summary.and_then(|summary| summary.detail.clone()),
         behind_reasons: Some(behind_reasons),
@@ -1031,7 +1031,7 @@ fn computers(
                 row.reach_titles.insert("away".into(), words.into());
                 row.detail = None;
                 row.reach = Reach::Connecting;
-            } else if row.reach == Reach::Away && matches!(rental.state, RentalState::Ready | RentalState::Live) {
+            } else if row.reach == Reach::Away && matches!(rental.state, RentalState::Ready | RentalState::Live | RentalState::RenewalFailed) {
                 // Stopped while idle, it's on standby, not away: it wakes by itself when used, so
                 // it's available. (One that couldn't be woken says so only where it was used.)
                 row.title = STANDBY_ROW.into();
@@ -1054,6 +1054,8 @@ fn computers(
             rows.push(row);
         }
     }
+    // Standby is only known once the plan is attached to its computer.
+    setup_update.away = rows.iter().filter(|row| row.reach == Reach::Away && !on_standby(row)).map(named).collect();
     for row in &mut rows {
         if let Some(age) = row.last_seen.as_ref().and_then(|at| at.as_f64())
             .and_then(|at| kuvo_protocol::display_words::age(at, now as f64)) {
@@ -1479,6 +1481,35 @@ mod stale_tests {
         Arc::make_mut(&mut view.announced).get_mut(&id).unwrap().heard = Some(retry + 1);
         check(&view, retry + 1, Reach::Connected, true);
         check(&view, retry + TRY_FOR, Reach::Connected, true);
+    }
+
+    #[tokio::test]
+    async fn rental_standby_agrees_with_the_update_and_current_plan() {
+        use std::sync::Arc;
+        use crate::{directory::{Announcement, Member, Roster}, session::ComputerKind, setup_lists::ResidentPeers};
+
+        let home = tempfile::tempdir().unwrap();
+        let now = 1_796_547_600_000;
+        let key = [7; 32];
+        let id = encode(&key);
+        let peer = Member { id: None, key, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+        let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]), members: vec![peer] };
+        let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
+        let wake = crate::session_follow::Follows::new(peers.reader(), None, peers.reach_again());
+        let mut view = (*peers.reader().view()).clone();
+        let features = Some(vec![crate::manage::RENTAL_GUEST_FEATURE.into()]);
+        Arc::make_mut(&mut view.announced).insert(id.clone(), Announcement { heard: Some(now), features, ..Default::default() });
+        Arc::make_mut(&mut view.reach).unreachable(&home.path().join("run"), &id, now + 1).unwrap();
+        let rental = serde_json::from_value(json!({ "id":"sb_1", "plan":"pro", "billing":"monthly", "state":"ready",
+            "computerKey":id, "pendingPlan":null, "pendingBilling":null, "overCapacity":false,
+            "subscriptionId":"sub_1", "renews":null, "status":"active" })).unwrap();
+        assert!(view.wakes_by_itself(&key));
+        view.rental_plans = Some(Arc::new([(key, true)].into()));
+        let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(&[rental]), &wake);
+        assert!(list.computers.iter().any(|row| row.key == id && on_standby(row)));
+        assert!(list.setup_update.unwrap().away.is_empty());
+        view.rental_plans = Some(Arc::default());
+        assert!(!view.wakes_by_itself(&key));
     }
 
     /// A rented computer on standby is available, and one whose plan ended says so with its own line

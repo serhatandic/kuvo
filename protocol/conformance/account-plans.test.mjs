@@ -16,6 +16,15 @@ test("rental exports renew expired links without restarting or mixing snapshots"
   const reset = (mutate = () => {}) => { revision = 0; requests = []; change = mutate; revoked = expireAgain = false; };
   const storage = http.createServer((req, res) => {
     assert.equal(req.headers.authorization, undefined);
+    assert.equal(req.headers.referer, undefined);
+    if (req.url === "/2/1/redirect?sig=secret") {
+      requests.push(req.url);
+      return res.writeHead(302, {location: "/2/1"}).end();
+    }
+    if (req.url === "/2/1/other") {
+      requests.push(req.url);
+      return res.writeHead(302, {location: otherOrigin}).end();
+    }
     requests.push(req.url);
     // The first link works once. The next expires before the second part starts.
     if (req.url === "/1/0" && requests.length === 1) return res.end(parts[0]);
@@ -26,6 +35,11 @@ test("rental exports renew expired links without restarting or mixing snapshots"
   });
   await new Promise(resolve => storage.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => storage.close(resolve)));
+  let crossed = false;
+  const other = http.createServer((_, res) => { crossed = true; res.end(parts[1]); });
+  await new Promise(resolve => other.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => other.close(resolve)));
+  const otherOrigin = `http://127.0.0.1:${other.address().port}/other`;
   const chunk = i => ({
     size: parts[i].length, sha256: createHash("sha256").update(parts[i]).digest("hex"),
     url: `http://127.0.0.1:${storage.address().port}/${revision}/${i}`,
@@ -59,12 +73,15 @@ test("rental exports renew expired links without restarting or mixing snapshots"
   assert.equal(fs.readFileSync(path.join(folder.json.path, "notes.txt"), "utf8"), parts[2]);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1", "/2/2"]);
 
-  reset();
+  reset(entries => { entries[0].chunks[1].url += "/other"; });
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.equal(crossed, false);
+  reset(entries => { entries[0].chunks[1].url += "/redirect?sig=secret"; });
   expireAgain = true;
   const tar = await ask("GET", route + "/file", undefined, app);
   assert.equal(tar.status, 200);
   assert.ok(tar.bytes.includes(parts[0] + parts[1]) && tar.bytes.includes(parts[2]));
-  assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1", "/2/2", "/3/2"]);
+  assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/redirect?sig=secret", "/2/1", "/2/2", "/3/2"]);
   assert.equal((await ask("POST", route + "/saved", {bytes: tar.bytes.length}, app)).json.state, "saved");
 
   for (const mutate of [
@@ -172,6 +189,9 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const all = await call(other, "GET", "subscriptions");
   assert.equal(all.subscriptions.find(s => s.kind === "licence").status, "canceled");
   const sub = all.subscriptions.find(s => s.kind === "sandbox");
+  assert.equal(sub.sandbox.name, (await sandbox(other)).name);
+  assert.equal((await call(ask, "GET", "subscriptions")).subscriptions.find(s => s.id === sub.id).sandbox.name,
+    (await sandbox(ask)).name);
   const upgraded = await call(other, "POST", "subscriptions/" + sub.id + "/change", { plan: "max", billing: "monthly" });
   assert.deepEqual([upgraded.sandbox.plan, upgraded.sandbox.billing, upgraded.sandbox.pendingPlan, upgraded.sandbox.pendingBilling], ["max", "monthly", null, null]);
   await until(async () => (await sandbox(ask))?.sandbox.plan === "max", "main sees plan change");

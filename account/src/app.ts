@@ -392,7 +392,9 @@ export function createService(deps: Deps): Service {
     // Several sandboxes of the plan in one checkout (1 to 10).
     const count = input.count === undefined ? 1 : input.count;
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 10) invalid();
-    return json(await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup, resubscribe, count), 201);
+    const checkout = await startSandboxCheckout(deps, who, plan(input.plan), billing(input.billing), c.ip(), setup, resubscribe, count);
+    if (checkout.state === "paid" && setup && !resubscribe) rentals?.startGranted(checkout.id);
+    return json(checkout, 201);
   });
 
   // How a checkout stands: a sandbox's hold, or a licence's request id. The owner's only.

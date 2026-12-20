@@ -663,6 +663,13 @@ mod tests {
         // (A name that shows a value isn't suggested.)
         assert!(!asked.everywhere.contains("apple"), "{}", asked.everywhere);
 
+        add(&resident, json!({"kind":"note","name":"Unicode spaces","values":{"text":"cherry\u{a0}lime\u{2028}berry"}}), None);
+        let spaced = json!({"need": "cherry lime berry", "why": "plum\u{a0}tart\u{2028}quince"});
+        let (asked, _) = ask(root.path(), &resident, "vault_ask", spaced, asks::Answer::default()).await;
+        for part in ["cherry", "lime", "berry", "plum", "tart", "quince"] {
+            assert!(!asked.everywhere.contains(part));
+        }
+
         // The same call is the same request; the bot is told the same as for words without a value.
         let (first, told) = leave(&resident, "vault_ask", given.clone()).await;
         assert_eq!(leave(&resident, "vault_ask", given).await.0, first);
