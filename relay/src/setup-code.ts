@@ -74,11 +74,6 @@ export class SetupCodes {
     if (!entry.owner) return used;
     if (owner !== entry.owner) return wrong;
     if (action === 'poll') return entry.request ? {state:'request', ...entry.request} : {state:'waiting'};
-    if (action === 'long') {
-      if (entry.request) return used;
-      delete entry.owner;
-      return {state:'long'};
-    }
     if (!entry.request || key !== entry.request.key) return wrong;
     if (action === 'deny') entry.result = {state:'denied'};
     else if (action === 'approve' && typeof sealed === 'string' && /^[\w-]{100,6000}$/.test(sealed)) {

@@ -211,11 +211,11 @@
     },
     "POST kuvo/computers/add/code": {
       "area": "box",
-      "description": "A private join code from the main for `kuvo-install join` on the new computer; unused, it ends in 15 min. With short:true on a desktop, returns a short code and private ticket, or a problem with the long fallback."
+      "description": "The desktop gets a single-use, 12-symbol setup code and a private ticket. The code expires after 15 minutes. Keep the page open to approve or deny the request."
     },
     "POST kuvo/computers/add/pairing": {
       "area": "box",
-      "description": "With the private ticket, poll for the joining computer, approve or deny that exact request, or switch an unclaimed code to long."
+      "description": "With the private ticket, poll for the joining computer, then approve or deny that exact request."
     },
     "GET kuvo/computers/add": {
       "area": "box",

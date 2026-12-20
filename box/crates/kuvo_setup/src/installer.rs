@@ -26,8 +26,23 @@ use crate::{
 
 pub(crate) use join::open_staged_home_at;
 pub use join::{
-    Joined, cancellation_receipts, check_join_code, join, join_kept, join_resolved, join_rental, join_ssh, open_staged_home, unfinished, validate_join_code,
+    Joined, cancellation_receipts, check_join_code, join_kept, join_resolved, join_rental, join_ssh, open_staged_home, unfinished, validate_join_code,
 };
+
+/// Only the debug conformance bench exercises the private invitation exchange
+/// directly, against its own loopback relay. Never enabled in a release.
+#[cfg(debug_assertions)]
+fn invitation_fixture() -> Option<String> {
+    let relay = std::env::var("KUVO_TEST_RELAY").ok()?;
+    (std::env::var("KUVO_TEST_INVITATIONS").as_deref() == Ok("1")
+        && relay.strip_prefix("ws://127.0.0.1:")?.parse::<u16>().is_ok())
+        .then_some(relay)
+}
+
+#[cfg(debug_assertions)]
+pub fn fixture_invitation(input: &str) -> bool {
+    invitation_fixture().is_some_and(|relay| Code::read(input.trim()).is_some_and(|(code, _)| code.relay == relay))
+}
 
 /// Existing enrolled identity for a rental's restart; callers must also verify its broker record.
 pub fn rental_setup_identity(home: &Home) -> Option<([u8; 32], String)> {

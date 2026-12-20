@@ -34,6 +34,8 @@ fn enrollment_checks_the_home_layout_before_requiring_any_startup_files() {
         "token": URL_SAFE_NO_PAD.encode([4; 24]),
     });
     let mut process = support::box_command_with(&home, &scratch.path().join("user"))
+        .env("KUVO_TEST_INVITATIONS", "1")
+        .env("KUVO_TEST_RELAY", "ws://127.0.0.1:1")
         .args(["install", "--join"])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())

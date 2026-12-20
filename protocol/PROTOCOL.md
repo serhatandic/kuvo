@@ -394,16 +394,13 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   it, keep it for the next main, and forward setup-wide changes to the main. When authority is stale
   or can't be reached, the operation waits or is refused. An unverified change is never applied.
   `box/crates/kuvo_store/src/declarations.rs` declares the data kinds and their owners.
-- **Join code** (`POST kuvo/computers/add/code`): the relay, the main's relay identity and a
-  private 192-bit token (only its hash is stored), bound to the setup and epoch, unused for 15
-  minutes at most. After a lost answer, the joining computer retries with the same code for 24 h. A
-  computer already in another setup must unlink first. Only the sign-ins and keys you picked are
-  carried; those already at the destination stay.
-- **Short code** (`computers.add.short-code`). Keep the ticket private to the issuing view. A
-  request spends the code immediately. Replace it with the computer, source address and number
-  to compare in the terminal. Send the exact request ID with a decision. Only show joined once
-  the returned key appears in the roster. Switching to the long code spends an unclaimed short
-  code. Without a ticket, the returned code is the private long form.
+- **Setup code** (`computers.add.short-code`). Ask for `{short:true}` on the desktop. Never
+  display a code without a ticket, even from an older computer. Keep the ticket private to
+  the issuing view. The 12-symbol code expires after 15 minutes. The first request spends it.
+  Replace it with the computer name, system, source address and number to compare in the
+  terminal. Send the exact request ID with a decision. Only approval releases the encrypted
+  invitation to that applicant. Show joined once the returned key appears in the roster.
+  Only selected sign-ins and keys travel. Those already at the destination stay.
 - **Merge** (`setup.merge`). The main you keep stays main, and every computer of the joining setup
   becomes a member, with its data left on its own disk. Joining Work Queue items get a new block of
   numbers and keep their ids, with `set_<origin>:#<n>` aliases. Revocations beat stale grants,

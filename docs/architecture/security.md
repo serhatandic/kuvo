@@ -110,7 +110,7 @@ from the applicant key on both screens. Approval checks the same request facts a
 the invite via Noise K to that key, using the short code as prologue. The installer checks
 the invite and proceeds through the existing main’s membership checks. The relay can refuse
 service. A compromised endpoint, deliberately approving a stranger, entering a code from a
-stranger or sharing the long code can still grant access. Long codes remain bearer credentials.
+stranger or exposing the private invitation can still grant access.
 
 ## The relay names
 

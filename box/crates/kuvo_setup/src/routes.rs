@@ -227,14 +227,13 @@ impl SetupHandle {
         );
         let setup = self.clone();
         routes.register::<post_kuvo_computers_add_code::Spec, _, _>(
-            Access::DesktopOrPaired,
+            Access::Desktop,
             move |call| {
                 let setup = setup.clone();
                 let offers = offers.clone();
                 async move {
                     let by = submitter(&call.request.caller)?;
                     let mut input = serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
-                    let short = input["short"] == true && Access::Desktop.admits(&call.request.caller);
                     let credentials = input.as_object_mut().and_then(|map| map.shift_remove("credentials"));
                     let selection = Selection::read(credentials).ok_or_else(|| {
                         Refusal::new(
@@ -247,11 +246,13 @@ impl SetupHandle {
                         .await
                         .map_err(refusal)?;
                     if answer.status == 201 {
-                        let value = if short {
-                            offers.start(answer.value, setup.config_receipt_scope(), by).await
-                        } else {
-                            answer.value
-                        };
+                        #[cfg(debug_assertions)]
+                        if input["short"] != true && answer.value["code"].as_str().is_some_and(crate::installer::fixture_invitation) {
+                            return typed::<post_kuvo_computers_add_code::Spec, 201>(answer.value);
+                        }
+                        let value = offers.start(&answer.value, setup.config_receipt_scope(), by)
+                            .await
+                            .map_err(|e| Refusal::new(StatusCode::CONFLICT, e.to_string()))?;
                         typed::<post_kuvo_computers_add_code::Spec, 201>(value)
                     } else {
                         Err(response_refusal(answer))

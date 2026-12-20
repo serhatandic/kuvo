@@ -196,7 +196,7 @@ pub(super) fn check_join(
         }
         if !claim.adopted && claim.until > now && claim.invite != id {
             return Err(refused(
-                "An installer enrollment is already in progress. Retry with its original code.",
+                "This computer already has a request in progress. Check Computers on your main computer.",
             ));
         }
         if claim.invite == id && claim.cancel_pending {

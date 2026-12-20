@@ -35,9 +35,9 @@ pub use checks::*;
 const KIND: ComputerKind = ComputerKind::Machine;
 const NO_CODE: &str = "Enter the installer code shown on your device.";
 const EXPIRED: &str = "This installer code has expired. Get a new code from your setup.";
-const RETRY: &str = "Your main computer didn't finish adding this computer. Check that it’s online and run the installer again with the same code.";
+const RETRY: &str = "Your main computer didn't finish adding this computer. Check that it’s online and look in Computers to see whether this computer joined.";
 const OFFLINE: &str =
-    "Couldn't connect to your setup's relay. Run the installer again with the same code.";
+    "Couldn't connect to your setup's relay. Check your connection and look in Computers to see whether this computer joined.";
 const IN_USE: &str =
     "This computer is still finishing a setup change. Finish unlinking it before adding it here.";
 
@@ -200,10 +200,6 @@ struct Accepted {
 struct CredentialCopy {
     seed: Result<Value, String>,
     until: Option<u64>,
-}
-
-pub async fn join(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
-    join_and_reinstall(home, name, input, false, None).await
 }
 
 pub async fn join_resolved(home: &Home, name: String, code: &super::ResolvedCode) -> Result<Joined, Error> {
@@ -761,11 +757,11 @@ async fn join_at(
             .seed
             .map_err(|problem| Error::Installer(format!("This computer joined. {problem}")))?;
         let _copy_lock = crate::seed::lock(&files).map_err(|_| refused(
-            "This computer joined. Run the installer again with the same code to complete the selected sign-ins and keys."
+            "This computer joined. Kuvo couldn’t finish copying the selected sign-ins and keys."
         ))?;
         let expected = saved_link.previous.as_ref().ok_or(Error::Conflict)?;
         if let Err(problem) = crate::seed::apply_installer(&files, &seed, expected).await {
-            const AGAIN: &str = "Run the installer again with the same code to complete the selected sign-ins and keys.";
+            const AGAIN: &str = "Kuvo couldn’t finish copying the selected sign-ins and keys.";
             return Err(refused(&match problem {
                 Some(problem) => format!("This computer joined. {problem} {AGAIN}"),
                 None => format!("This computer joined. {AGAIN}"),
@@ -825,7 +821,7 @@ async fn cancel_join(
             RECOVERY.to_owned()
         } else {
             format!(
-                "{error} Run the installer again with the original code to finish cancelling the enrollment."
+                "{error} Kuvo couldn’t finish cancelling the request. Check Computers on your main computer."
             )
         };
         return Err(Error::Installer(format!("{problem} {detail}")));
