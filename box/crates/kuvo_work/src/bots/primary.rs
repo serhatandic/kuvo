@@ -256,7 +256,7 @@ impl Bots {
             }) else {
                 continue;
             };
-            let Some(model) = super::reach::starting_model(&self.inner.engine.work_engine()).await
+            let Some(model) = self.inner.engine.work_engine().welcome_model(&bot.session).await
                 .as_ref().and_then(super::make::bot_model)
             else {
                 continue;

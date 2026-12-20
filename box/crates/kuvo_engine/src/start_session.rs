@@ -1158,7 +1158,7 @@ impl std::fmt::Display for Made {
 }
 
 /// The model a new conversation starts on here with none named: the configured default, else the
-/// preserved agent, else OpenCode's by its kept list, else the coding agents' first.
+/// preserved agent, then a signed-in coding agent before the engine's fallback.
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
     crate::models::starting_here(engine, None, "").await.flatten()
 }

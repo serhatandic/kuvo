@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Windows, the model picker lists models in Chief, projects and chats after the first message.
+- Chief and new sessions prefer a signed-in coding agent when you haven’t chosen a default model.
 - Accounts can check older OpenCode sign-ins on Windows. A failed check of an external connection no longer says the sign-in ended.
 
 - Idle computers use less relay traffic when both run the latest Kuvo.

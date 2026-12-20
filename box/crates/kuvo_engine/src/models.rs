@@ -999,10 +999,7 @@ async fn offer(
     } else {
         None
     };
-    let wanted = wanted.or(configured).or_else(|| {
-        let agent = chosen.as_ref()?.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)?;
-        agents.as_ref()?.first_of(agent)
-    });
+    let wanted = wanted.or(configured).or_else(|| preferred_agent(agents.as_ref()?, chosen.as_ref()?));
     let starting = settle_starting(
         catalog.as_deref(),
         agents.as_ref(),
@@ -1122,6 +1119,18 @@ async fn configured_default(engine: &Engine) -> Option<ModelRef> {
     Some(ModelRef { provider: provider.to_owned(), id: id.to_owned(), variant: None })
 }
 
+/// A saved agent wins. Otherwise prefer a signed-in coding agent to a
+/// provider default. The OpenCode adapter is ready just by being installed.
+fn preferred_agent(agents: &crate::AgentCatalog, chosen: &kuvo_store::new_sessions::NewSessions) -> Option<ModelRef> {
+    match chosen.agent.as_deref() {
+        Some(kuvo_store::new_sessions::OPENCODE) => None,
+        Some(provider) => agents.first_of(provider),
+        None => agents.accounts.iter()
+            .filter(|account| agent_provider(&account.provider) && account.signed_in_as.is_some())
+            .find_map(|account| agents.first_of(&account.provider)),
+    }
+}
+
 /// The model a new conversation starts on, from either side's catalog, and how hard it thinks.
 fn settle_starting(
     catalog: Option<&Catalog>,
@@ -1183,14 +1192,12 @@ fn settle_starting(
 }
 
 /// The model a new conversation in `directory` starts on here, with none named (`starting_model`).
-/// The model a new conversation starts on here: the configured default, else the preserved agent,
-/// else OpenCode's list or its kept one, else the coding agents' first.
 pub(crate) async fn starting_here(
     engine: &Engine,
     lease: Option<&Lease>,
     directory: &str,
 ) -> Option<Option<Value>> {
-    starting_here_with(engine, lease, directory, true).await
+    starting_here_with(engine, lease, directory, StartFor::Conversation).await
 }
 
 /// The starting model from what the box already knows, without asking a coding agent to list its
@@ -1200,28 +1207,39 @@ pub(crate) async fn starting_here_without_asking(
     lease: Option<&Lease>,
     directory: &str,
 ) -> Option<Option<Value>> {
-    starting_here_with(engine, lease, directory, false).await
+    starting_here_with(engine, lease, directory, StartFor::Startup).await
 }
 
-async fn starting_here_with(
+pub(crate) enum StartFor {
+    Conversation,
+    Startup,
+    Welcome,
+}
+
+pub(crate) async fn starting_here_with(
     engine: &Engine,
     lease: Option<&Lease>,
     directory: &str,
-    ask_agents: bool,
+    purpose: StartFor,
 ) -> Option<Option<Value>> {
     let chosen = kuvo_store::new_sessions::read(&engine.home);
     let read_engine = catalog_for(engine, lease, directory, false);
     let read_agents = async {
-        if !ask_agents {
+        if matches!(purpose, StartFor::Startup) {
             return None;
         }
         engine.agent_models.as_ref()?.catalog(false).await.ok()
     };
     let (catalog, agents, configured) = tokio::join!(read_engine, read_agents, configured_default(engine));
-    let wanted = configured.or_else(|| {
-        let agent = chosen.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)?;
-        agents.as_ref()?.first_of(agent)
-    });
+    let wanted = configured.or_else(|| preferred_agent(agents.as_ref()?, &chosen));
+    // Chief can exist before sign-in. A transient engine default must not
+    // become a permanent bot preference while accounts are still arriving.
+    // The first actual turn can still take the ordinary conversation fallback.
+    if !matches!(purpose, StartFor::Conversation)
+        && wanted.is_none() && chosen.agent.as_deref() != Some(kuvo_store::new_sessions::OPENCODE)
+    {
+        return None;
+    }
     let starting = settle_starting(
         catalog.as_deref(),
         agents.as_ref(),
