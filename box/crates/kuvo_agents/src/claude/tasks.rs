@@ -44,6 +44,12 @@ struct Task {
     last: Option<Printed>,
 }
 
+impl Task {
+    fn awaiting_notification(&self) -> bool {
+        self.backgrounded && !self.notified && !self.stopping
+    }
+}
+
 /// How many finished tasks and unreferenced tool commands a thread remembers.
 const TASK_KEPT: usize = 128;
 const COMMAND_KEPT: usize = 128;
@@ -89,6 +95,12 @@ fn output_watch(command: &str) -> bool {
 }
 
 impl Known {
+    // A task can start before it ever appears in a live list. Keep its identity and
+    // delivery history without claiming it was listed (or inferring an end on omission).
+    fn pending(&self, id: &str, task: &Task) -> bool {
+        task.awaiting_notification() && !self.watches_output(id)
+    }
+
     /// Keep only live, unfinished or recently finished tasks, and commands for those tasks or
     /// recently seen. A background task without its notification yet is never pruned: its result
     /// may still arrive. Only finished entries count toward the recent limit.
@@ -97,8 +109,7 @@ impl Known {
             known.live.contains(id)
                 || known.completing.contains_key(id)
                 || known.routed.contains_key(id)
-                || known.tasks.get(id).is_some_and(|task|
-                    task.backgrounded && !task.notified && !task.stopping)
+                || known.tasks.get(id).is_some_and(Task::awaiting_notification)
         };
         if self.tasks.len() > TASK_KEPT {
             let mut recent = 0;
@@ -243,6 +254,7 @@ impl Tasks {
     pub fn keeps_working(&self) -> bool {
         let known = self.known();
         !known.live.is_empty() || !known.completing.is_empty() || !known.routed.is_empty()
+            || known.tasks.iter().any(|(id, task)| known.pending(id, task))
     }
 
     pub fn live_ids(&self) -> HashSet<String> {
@@ -257,24 +269,26 @@ impl Tasks {
 
     pub fn snapshot(&self) -> Value {
         let known = self.known();
-        if known.live.is_empty() && known.completing.is_empty() && known.routed.is_empty() {
-            return Value::Null;
-        }
         let tasks: HashMap<_, _> = known
             .tasks
             .iter()
-            .filter(|(id, _)| known.live.contains(*id) || known.completing.contains_key(*id))
+            .filter(|(id, task)| {
+                known.live.contains(*id) || known.completing.contains_key(*id) || known.pending(id, task)
+            })
             .map(|(id, task)| {
                 let mut task = task.clone();
                 if !known.live.contains(id) {
-                    // COMPAT(2027-03-11): Older readers restore every saved shell; a completed task only needs its
-                    // description for a late notification, never a shell to restore.
+                    // COMPAT(2027-03-11): Older readers restore every saved shell. Keep only
+                    // shells confirmed by the live list, even when waiting for a notification.
                     // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                     task.shell = None;
                 }
                 (id.clone(), task)
             })
             .collect();
+        if tasks.is_empty() && known.completing.is_empty() && known.routed.is_empty() && known.live.is_empty() {
+            return Value::Null;
+        }
         let commands = tasks
             .values()
             .filter_map(|task| task.tool_use.as_ref())
@@ -286,6 +300,12 @@ impl Tasks {
             })
             .collect();
         json!(Known {
+            delivered: known
+                .delivered
+                .iter()
+                .filter(|(id, _)| tasks.contains_key(*id))
+                .map(|(id, through)| (id.clone(), *through))
+                .collect(),
             tasks,
             live: known.live.clone(),
             commands,
@@ -293,13 +313,6 @@ impl Tasks {
             command_order: VecDeque::new(),
             completing: known.completing.clone(),
             routed: known.routed.clone(),
-            // Only a task still going can end later.
-            delivered: known
-                .delivered
-                .iter()
-                .filter(|(id, _)| known.live.contains(*id) || known.completing.contains_key(*id))
-                .map(|(id, through)| (id.clone(), *through))
-                .collect(),
         })
     }
 
@@ -1071,7 +1084,13 @@ mod tests {
         tasks.frame(&live(&["watch", "direct", "logs"]));
         let jobs = background.running("ses_a", false);
         assert_eq!(jobs.iter().map(|job| job.command.as_str()).collect::<Vec<_>>(), ["tail -f /work/service.log"]);
-        tasks.frame(&live(&["watch", "direct"]));
+        // The actor reserves a completion for a task disappearing from the list.
+        let remaining = live(&["watch", "direct"]);
+        for gone in tasks.disappeared(&remaining) {
+            tasks.keep_completion(1, &gone, false).unwrap();
+        }
+        tasks.frame(&remaining);
+        tasks.finish_completion("logs");
         assert!(!tasks.keeps_working());
         assert!(tasks.snapshot().is_null());
     }
@@ -1225,6 +1244,37 @@ mod tests {
         assert!(tasks.keep_completion(301, &end, false).is_some(), "the running agent's result is still known");
         tasks.frame(&end);
         assert!(tasks.completion_reserved("long_agent"));
+    }
+
+    #[test]
+    fn an_unlisted_background_task_can_finish_after_a_restart() {
+        for with_live_peer in [false, true] {
+            let new = || Tasks::new("ses_a", "/work", Background::default(), Arc::new(Answers));
+            let first = new();
+            for id in ["pending", "delivered"] {
+                first.frame(&json!({"type":"system","subtype":"task_started","task_id":id,
+                    "task_type":"local_bash","is_backgrounded":true}));
+            }
+            first.mark_delivered("delivered", 3);
+            if with_live_peer {
+                first.frame(&json!({"type":"system","subtype":"background_tasks_changed",
+                    "tasks":[{"task_id":"peer","task_type":"remote_agent"}]}));
+            }
+
+            let next = new();
+            next.restore(first.snapshot());
+            assert!(next.keeps_working());
+            let end = json!({"type":"system","subtype":"task_notification",
+                "task_id":"pending","status":"completed"});
+            assert!(next.keep_completion(4, &end, false).is_some());
+            assert_eq!(next.completing()[0].task_id(), "pending");
+            assert!(next.delivered("delivered"));
+            assert!(next.disappeared(&json!({"subtype":"background_tasks_changed",
+                "tasks":[{"task_id":"peer"}]})).is_empty());
+            next.frame(&end);
+            next.finish_completion("pending");
+            assert!(next.keep_completion(5, &end, false).is_none());
+        }
     }
 
     #[test]
