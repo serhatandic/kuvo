@@ -20,7 +20,7 @@ use crate::{
     feed::Feed,
     program_updates::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
-        OPENCODE_INSTALL, file_stamp,
+        Installer, file_stamp,
         install,
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
@@ -76,9 +76,9 @@ pub struct Facts {
 
 /// An agent's facts, for its own sign-in (`own`) or an account added to it.
 pub fn facts(kind: AgentKind, own: bool) -> Facts {
-    let facts = |methods, install, signs_out, shared, stops, listed| Facts {
+    let facts = |methods, signs_out, shared, stops, listed| Facts {
         methods,
-        install,
+        install: Installer::here(kind).map(Installer::command),
         signs_out,
         sign_out_shared: shared,
         sign_out_stops: stops,
@@ -92,7 +92,6 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
                 oauth("claudeai", "Sign in with your Claude plan"),
                 oauth("console", "Sign in with Anthropic Console"),
             ],
-            Some("curl -fsSL https://claude.ai/install.sh | bash"),
             own,
             own,
             false,
@@ -103,7 +102,6 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
                 oauth("chatgpt", "Sign in with ChatGPT"),
                 key("Use an OpenAI API key"),
             ],
-            Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
             own,
             own,
             true,
@@ -114,7 +112,6 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
                 oauth("browser", "Sign in with Cursor"),
                 key("Use a Cursor API key"),
             ],
-            None,
             true,
             false,
             false,
@@ -122,7 +119,6 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
         ),
         AgentKind::Grok => facts(
             vec![oauth("grok", "Sign in with Grok")],
-            Some("curl -fsSL https://x.ai/cli/install.sh | bash"),
             own,
             own,
             false,
@@ -130,14 +126,13 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
         ),
         AgentKind::Antigravity => facts(
             vec![oauth("oauth-personal", "Sign in with Google")],
-            Some("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
             true,
             false,
             false,
             true,
         ),
         // Its sign-ins are its providers', in their own rows.
-        AgentKind::OpenCode => facts(Vec::new(), Some(OPENCODE_INSTALL), false, false, false, false),
+        AgentKind::OpenCode => facts(Vec::new(), false, false, false, false),
     }
 }
 
@@ -849,10 +844,7 @@ impl AccountRows {
                 message: format!("{} couldn’t be added back: {error}", kind.display_name()),
             })
         };
-        let Some(command) = facts(kind, true)
-            .install
-            .filter(|_| facts(kind, true).program)
-        else {
+        let Some(installer) = Installer::here(kind) else {
             if removed {
                 add_back()?;
                 return Ok(InstallResult { installed: true, ..InstallResult::default() });
@@ -866,7 +858,7 @@ impl AccountRows {
         let result = if kind == AgentKind::OpenCode {
             crate::program_updates::install_computer_opencode(&self.0.home).await
         } else {
-            install(kind.display_name(), command, &self.0.temporary, &self.0.home, || {
+            install(kind, installer, &self.0.temporary, &self.0.home, || {
                 agent.program().map(|definition| definition.executable)
             }).await
         };

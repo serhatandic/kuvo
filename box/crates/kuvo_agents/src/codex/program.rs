@@ -129,6 +129,11 @@ impl Program {
             folders.push(home.join(".local/bin"));
             folders.push(home.join(".codex/bin"));
         }
+        if platform == Platform::Windows
+            && let Some(app_data) = env_value(platform, env, "LOCALAPPDATA")
+        {
+            folders.push(PathBuf::from(app_data).join("Programs/OpenAI/Codex/bin"));
+        }
         which(OsStr::new("codex"), env, &folders)
     }
 
@@ -159,7 +164,7 @@ impl Program {
         let executable = self.executable(&env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "Install Codex first: curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                "Install Codex in Settings › Accounts first.",
             )
         })?;
         let staged = crate::program_updates::store::prepare(

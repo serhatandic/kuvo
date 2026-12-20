@@ -961,8 +961,11 @@ impl FirstRun {
                             this.open_sign_in(&entry, cx);
                         }
                     }
-                    Ok((installed, _)) => drop(this.problems.insert(key.clone(), format!("{name} couldn’t be installed. {}", installed.message.unwrap_or_else(|| "It isn’t installed.".into())))),
-                    Err(error) => drop(this.problems.insert(key.clone(), format!("{name} couldn’t be installed. {}", said(&error)))),
+                    Ok((installed, _)) => {
+                        let reason = installed.message.unwrap_or_else(|| format!("Couldn’t install {name}."));
+                        this.problems.insert(key, reason);
+                    }
+                    Err(error) => { this.problems.insert(key, said(&error)); }
                 }
             },
             cx,
@@ -1010,6 +1013,11 @@ impl FirstRun {
     }
 
     // MARK: The welcome's agents
+
+    #[cfg(feature = "stand-in")]
+    pub fn agent_problem(&self, id: &str) -> Option<&str> {
+        self.problems.get(&format!("agent-{id}")).map(String::as_str)
+    }
 
     /// The welcome's coding agents, as the box last worded them.
     pub fn welcome_agents(&self) -> Option<&kuvo_box::setup::Welcome> {
