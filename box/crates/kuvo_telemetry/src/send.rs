@@ -696,12 +696,16 @@ impl Sender {
         }
         if let Some(mark) = self.store.crash_mark() {
             let at = self.store.crash_time();
+            // The reporting build's fallback commit can change across an upgrade. Only
+            // a commit recorded by the crashing build identifies the crash.
+            let recorded_commit = mark.commit.is_some();
             let crash = crash_event(mark, self.config.commit.as_deref(), at.unwrap_or_else(now_ms));
             // A kill between persisting the queue and clearing the marker leaves both copies.
             // A later crash in the same phase with the same uptime still has its own time.
             if self.queue.iter().any(|queued| {
                 queued.name == crash.name && Some(queued.at) == at
-                    && ["phase", "uptime_s", "commit"].iter().all(|key| queued.properties.get(*key) == crash.properties.get(*key))
+                    && ["phase", "uptime_s"].iter().all(|key| queued.properties.get(*key) == crash.properties.get(*key))
+                    && (!recorded_commit || queued.properties.get("commit") == crash.properties.get("commit"))
             }) {
                 self.store.clear_crash();
             } else {

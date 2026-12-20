@@ -308,7 +308,10 @@ async fn a_crash_queued_before_interruption_is_reported_once() {
     std::fs::rename(original, folder.join("crashed")).unwrap();
 
     let (capture, url) = Capture::start(&[]).await;
-    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    // The upgrade knows its own build commit even though the earlier crash did not.
+    let mut upgraded = config(&url, 0);
+    upgraded.commit = Some("45240f21b".into());
+    let (analytics, _) = Analytics::start(folder.clone(), upgraded);
     analytics.setup_switch(SetupSwitch::Local);
     analytics.flush().await;
     assert_eq!(capture.events().iter().filter(|event| event["name"] == "system_crashed").count(), 1);
