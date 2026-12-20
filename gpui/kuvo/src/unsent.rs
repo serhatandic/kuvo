@@ -243,7 +243,12 @@ pub(crate) struct SentEdit(String);
 
 impl SentEdit {
     pub(crate) fn new(fingerprint: &str) -> Self {
-        Self(format!("{EDIT}{fingerprint}"))
+        Self(Self::prefix(fingerprint))
+    }
+
+    /// Versioned inline edits also keep deliberate deletions, even on older readers.
+    pub(crate) fn prefix(fingerprint: &str) -> String {
+        format!("{EDIT}{fingerprint}")
     }
 
     pub(crate) fn read(&self, cx: &App) -> Option<Written> {

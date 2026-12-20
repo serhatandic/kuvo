@@ -18,6 +18,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Trying a project copy again waits for the stopped copy to finish unpacking.
 
 - Stopping a project copy now sticks even if a progress update arrives at the same time.
+- Interrupted browser downloads can resume after a restart. Kuvo moves the finished file into Downloads even if it missed the start.
+
+- Saving a bot memory file preserves its UTF-8 byte-order mark, even when you replace the whole text.
+
+- Unsaved edits to each bot memory file come back after a restart. If the file changed in the meantime, saving still checks the version you started from.
+
+- After a restart, Kuvo keeps bot profile edits that are waiting for another computer. Pressing Return or Escape keeps the waiting text until the computer answers.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.
 

@@ -1583,6 +1583,53 @@ mod live {
     }
 
     #[gpui::test]
+    fn memory_drafts_restore_each_file_with_its_original_revision(app: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let local = StandIn::at(Replies::Never, NOW);
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-memory");
+        click(cx, "bot-memory-field");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("My index");
+        click(cx, "bot-file-memory/releases.md");
+        click(cx, "bot-memory-field");
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            kuvo::unsent::write_now(cx).unwrap();
+            window.remove_window();
+        });
+        drop(page);
+
+        BoxClient::new(local.clone()).change_bot("bot_mira", &BotChange {
+            memory: Some(kuvo_box::bots::MemoryEdit {
+                file: "MEMORY.md".into(), revision: "revision-# Notes".into(), text: "Changed by the bot".into(),
+            }),
+            ..Default::default()
+        }).unwrap();
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-memory");
+        click(cx, "bot-memory-save");
+        assert!(shown(cx, "bot-memory-error"));
+        click(cx, "bot-memory-reload");
+        click(cx, "bot-file-memory/releases.md");
+        click(cx, "bot-memory-save");
+        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_mira")[1..], vec![
+            json!({"memory":{"file":"MEMORY.md","text":"My index","revision":"revision-# Notes"}}),
+            json!({"memory":{"file":"memory/releases.md","text":"","revision":"revision-Ship on Friday."}})
+        ]);
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored = std::fs::read(folder.path().join("unsent.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&stored).unwrap(), json!({}));
+    }
+
+    #[gpui::test]
     fn a_partial_bot_page_rechecks_a_late_answer_until_complete(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         stand_in.bot_page_queue(Some(json!({"items":[],"pendingComputers":[{"id":"key_windows","name":"Windows PC"}]})));
@@ -1862,13 +1909,33 @@ mod live {
 
         // Reload from disk, as on an app restart: the box still holds the edit, so the words
         // show as waiting, not as unsaved, and aren't sent again.
+        let mut previous = BoxClient::new(local.clone()).bots_said().unwrap();
+        previous.held.clear();
+        local.bots_held_sayable(false);
         app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
         let (page, cx) = host(app, &local);
-        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        page.update(cx, |page, cx| {
+            let partial = BoxClient::new(local.clone()).bots_said().unwrap().keeping(Some(&previous));
+            page.set_said(Reading::Ready(partial), cx);
+            page.show(Some("elsewhere:bot_docs"), cx);
+        });
         cx.run_until_parked();
         click(cx, "bot-tab-settings");
         cx.run_until_parked();
         assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "New description");
+        // The bot page arrived before the list of held changes.
+        click(cx, "bot-job-line");
+        cx.simulate_keystrokes("enter escape");
+        cx.run_until_parked();
+        assert!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs").is_empty());
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        let stored: Value = serde_json::from_slice(&std::fs::read(folder.path().join("unsent.json")).unwrap()).unwrap();
+        assert_eq!(stored["sent-edit:bot:bot_docs:jobLine"]["words"], "New description");
+        local.bots_held_sayable(true);
+        page.update(cx, |page, cx| {
+            page.set_said(Reading::Ready(BoxClient::new(local.clone()).bots_said().unwrap()), cx);
+        });
+        cx.run_until_parked();
         assert!(shown(cx, "bot-held"));
         assert!(!shown(cx, "bot-edit-error"));
         click(cx, "bot-tab-job");
@@ -1894,6 +1961,56 @@ mod live {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"New description"})]);
+    }
+
+    #[gpui::test]
+    fn a_peer_holds_an_edit_across_a_second_move_and_restart(app: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let local = StandIn::at(Replies::Never, NOW);
+        let peer = local.peer_box("key_devbox").unwrap();
+        let look = json!({"color":"mint","shape":"round","face":"calm"});
+        local.move_bot("bot_docs", "devbox");
+        peer.add_bot("bot_docs", "Docs", look.clone());
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        // Before the save reaches devbox the bot moves back here.
+        peer.move_bot("bot_docs", "home");
+        page.update(cx, |page, cx| {
+            page.job_fields().0.update(cx, |field, cx| field.set_text("Held there", cx));
+            page.save_editor(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bodies(&peer, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"jobLine":"Held there"})]);
+        cx.update(|window, cx| {
+            kuvo::unsent::write_now(cx).unwrap();
+            window.remove_window();
+        });
+        drop(page);
+
+        local.add_bot("bot_docs", "Docs", look);
+        app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+        let (page, cx) = host(app, &local);
+        page.update(cx, |page, cx| page.show(Some("bot:bot_docs"), cx));
+        cx.run_until_parked();
+        click(cx, "bot-tab-settings");
+        assert!(shown(cx, "bot-held"));
+        assert!(!shown(cx, "bot-edit-error"));
+        click(cx, "bot-job-line");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("A later draft");
+        cx.simulate_keystrokes("escape enter");
+        cx.run_until_parked();
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "Held there");
+        assert!(bodies(&local, "PATCH", "kuvo/bots/bot_docs").is_empty());
+        peer.refuse_bot_edit("bot_docs", "home", "Refused");
+        page.update(cx, |page, cx| page.read(cx));
+        cx.run_until_parked();
+        assert!(!shown(cx, "bot-held"));
+        assert!(shown(cx, "bot-edit-error"));
+        assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "Held there");
     }
 
     #[gpui::test]

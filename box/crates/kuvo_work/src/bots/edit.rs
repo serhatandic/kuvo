@@ -319,9 +319,17 @@ impl Bots {
             if as_of.is_some() || !given.as_object().is_some_and(|fields| fields.len() == 1) {
                 return no(400, "Save a memory file separately from other changes.");
             }
-            super::memory::save(&here, memory.clone())?;
-            self.changed();
-            return Ok(json!({ "bot": self.listed_one(id), "memorySaved": memory["file"] }));
+            // Keep the ownership claim through publication even if the request is
+            // cancelled while the blocking pool reads and syncs the file.
+            let bots = self.clone();
+            let edit = memory.clone();
+            return tokio::task::spawn_blocking(move || {
+                let _claim = _ownership;
+                let file = edit["file"].clone();
+                super::memory::save(&here, edit)?;
+                bots.changed();
+                Ok(json!({ "bot": bots.listed_one(&here.id), "memorySaved": file }))
+            }).await.map_err(|error| (503, error.to_string()))?;
         }
         let Some(kit) = self.kit() else {
             return no(409, NO_KIT);

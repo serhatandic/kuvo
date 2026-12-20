@@ -310,6 +310,26 @@ fn state_on_b(on_b: &BoxClient, id: &str) -> Option<kuvo_box::areas::BotState> {
 }
 
 #[test]
+fn a_memory_edit_from_a_cannot_replace_a_newer_revision_on_b() {
+    use kuvo_box::bots::{BotChange, MemoryEdit};
+    let two = TwoComputers::start();
+    let id = "bot_vpsmanager1";
+    a_bot_on_b(&two, id, "ses_botvpsmanager1");
+    let memory = two.b.home.join("bots").join(id).join("MEMORY.md");
+    std::fs::write(&memory, "\u{feff}Initial").unwrap();
+    let remote = two.b_from_a();
+    let page = remote.bot_page(id).unwrap();
+    let row = &page.sections.iter().find(|section| section.id == "memory").unwrap().rows[0];
+    let save = |client: &BoxClient, text: &str| client.change_bot(id, &BotChange {
+        memory: Some(MemoryEdit { file: row.title.clone(), revision: row.meta.clone(), text: text.into() }),
+        ..Default::default()
+    });
+    assert!(matches!(save(&two.on_b(), "On B"), Ok(Outcome::Done(_))));
+    assert!(matches!(save(&remote, "On A"), Err(kuvo_box::Error::Refused(_))));
+    assert_eq!(std::fs::read_to_string(memory).unwrap(), "\u{feff}On B");
+}
+
+#[test]
 fn a_bot_on_b_shows_working_in_the_app_on_a_while_its_turn_runs_and_idle_after_without_being_opened() {
     use kuvo_box::areas::BotState as State;
     let two = TwoComputers::start();

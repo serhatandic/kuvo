@@ -2095,6 +2095,34 @@ test("Browser downloads keep an active partial across cleanup, interruption and 
   assert.equal(fs.readFileSync(partial,"utf8"),"datamore");
 });
 
+test("a canceled download can finish after the browser restarts without another begin event",tabCases,async t=>{
+  const {box,record,chrome}=await tabsBench(t,"1");
+  const fs=await import("node:fs");
+  const staging=path.join(box.home,"browser","in-progress");
+  const guid="12345678-1234-4123-8123-12345678900c";
+  const partial=path.join(staging,guid+".crdownload");
+  const first=await watchTabs(record);
+  try {
+    await first.ask("Kuvo.newPanelTab",{panel:"",tab:"downloads"});
+    await chrome.step("tell",{method:"Browser.downloadWillBegin",params:{guid,suggestedFilename:"notes.txt"}});
+    fs.writeFileSync(partial,"start");
+    await chrome.step("tell",{method:"Browser.downloadProgress",params:{guid,state:"canceled",receivedBytes:5}});
+    await first.view.until(m=>m.method==="Kuvo.downloadFailed");
+  } finally { await first.close(); }
+  await chrome.stopped();
+  const second=await watchTabs(record);
+  try {
+    await second.ask("Kuvo.newPanelTab",{panel:"",tab:"after"});
+    assert.equal(fs.readFileSync(partial,"utf8"),"start");
+    fs.appendFileSync(partial,"end");
+    fs.renameSync(partial,path.join(staging,guid));
+    await chrome.step("tell",{method:"Browser.downloadProgress",params:{guid,state:"completed",receivedBytes:8}});
+    const event=await second.view.until(m=>m.method==="Kuvo.downloaded");
+    assert.equal(event.params.session,undefined);
+    assert.equal(fs.readFileSync(event.params.path,"utf8"),"startend");
+  } finally { await second.close(); }
+});
+
 test("a completed download left in progress is rescued into downloads at the next launch",tabCases,async t=>{
   const {box,record,chrome}=await tabsBench(t,"1");
   const fs=await import("node:fs");
@@ -2114,7 +2142,7 @@ test("a completed download left in progress is rescued into downloads at the nex
       await second.ask("Kuvo.newPanelTab",{panel:"",tab:"after"});
       assert.equal(fs.readFileSync(path.join(downloads,guid),"utf8"),"finished");
       assert.ok(!fs.existsSync(path.join(staging,guid)));
-      assert.ok(!fs.existsSync(path.join(staging,"12345678-1234-4123-8123-12345678900b.crdownload")));
+      assert.equal(fs.readFileSync(path.join(staging,"12345678-1234-4123-8123-12345678900b.crdownload"),"utf8"),"unfinished");
       assert.equal(fs.readFileSync(path.join(staging,"notes"),"utf8"),"mine");
       // It can be cleaned up from Storage like any other download.
       assert.equal(JSON.parse(fs.readFileSync(path.join(box.home,"browser","completed-downloads-v1.json"))).length,1);

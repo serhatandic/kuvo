@@ -239,6 +239,32 @@ impl ProfileField {
         SentEdit::new(&format!("bot:{bot}:{}", self.key()))
     }
 
+    // Kept separately because the person can keep typing over a held edit.
+    fn held_prefix(self, bot: &str) -> String {
+        SentEdit::prefix(&format!("bot-held:{bot}:{}@", self.key()))
+    }
+
+    fn keep_hold(self, bot: &str, held: Option<&ProfileHold>, cx: &mut App) {
+        let prefix = self.held_prefix(bot);
+        let slot = held.map(|hold| format!("{prefix}{}", hold.peer));
+        crate::unsent::forget_words(&prefix, |key| Some(key) == slot.as_deref(), cx);
+        if let (Some(held), Some(slot)) = (held, slot) {
+            crate::unsent::keep_draft(slot, Some(Written { words: held.text.clone(), ..Default::default() }), cx);
+        }
+    }
+
+    fn restore(self, bot: &str, cx: &App) -> FieldDraft {
+        let Some(edit) = self.slot(bot).read(cx) else { return FieldDraft::default() };
+        let held = crate::unsent::draft_under(&self.held_prefix(bot), cx)
+            .map(|(peer, edit)| ProfileHold { peer, text: edit.words, status: PeerStatus::Unknown });
+        let waiting = held.as_ref().is_some_and(|hold| hold.text == edit.words);
+        FieldDraft {
+            text: edit.words, held, generation: 1, clean_generation: u64::from(waiting),
+            error: (!waiting).then(|| self.unsaved(1)),
+            ..Default::default()
+        }
+    }
+
     fn unsaved(self, generation: u64) -> FieldError {
         use crate::yours::SendWith;
         let (label, submit) = match self {
@@ -263,6 +289,21 @@ struct FieldSave {
     generation: u64,
 }
 
+#[derive(Clone, PartialEq)]
+struct ProfileHold {
+    // The computer that answered Held, not the destination. Empty for the local computer.
+    peer: String,
+    text: String,
+    status: PeerStatus,
+}
+
+#[derive(Clone, PartialEq)]
+enum PeerStatus {
+    Unknown,
+    Waiting(Box<Held>),
+    Released,
+}
+
 #[derive(Default)]
 struct FieldDraft {
     saved: Option<String>,
@@ -270,7 +311,7 @@ struct FieldDraft {
     /// lists it. Its words stay in the field's unsent slot until that computer has them, so a
     /// refusal later (even after a restart) never loses them, and they're never sent again
     /// by themselves.
-    held: Option<String>,
+    held: Option<ProfileHold>,
     text: String,
     generation: u64,
     clean_generation: u64,
@@ -285,10 +326,19 @@ struct FieldError {
 }
 
 impl FieldDraft {
+    fn refused(&mut self, key: ProfileField, id: &str, cx: &mut App) {
+        key.keep_hold(id, None, cx);
+        if self.held.take().is_some_and(|hold| self.text == hold.text) {
+            self.error = Some(key.unsaved(self.generation));
+        }
+    }
+
     /// What the field goes back to: a save on its way, then what a box holds for the bot's
     /// computer, then what's saved there (none: not known yet).
     fn baseline(&self) -> Option<&str> {
-        self.pending.as_ref().map(|save| save.text.as_str()).or(self.held.as_deref()).or(self.saved.as_deref())
+        self.pending.as_ref().map(|save| save.text.as_str())
+            .or_else(|| self.held.as_ref().map(|hold| hold.text.as_str()))
+            .or(self.saved.as_deref())
     }
 }
 
@@ -632,7 +682,8 @@ impl BotsView {
     /// Reads what the page shown is drawn from (again, each time it's shown).
     pub fn read(&mut self, cx: &mut Context<Self>) {
         match self.shown.clone() {
-            Shown::Bot(_) | Shown::Elsewhere(_) => {
+            Shown::Bot(id) | Shown::Elsewhere(id) => {
+                self.read_profile_holds(&id, cx);
                 self.read_overview(cx);
                 self.read_offers(cx);
             }
@@ -965,7 +1016,11 @@ impl BotsView {
                 words: "When the computer reconnects, open Settings to try again.".into(),
             });
         }
-        if let Some(held) = self.held(bot) {
+        let peer_hold = || self.profiles.get(bot)?.iter().find_map(|field| match &field.held.as_ref()?.status {
+            PeerStatus::Waiting(held) => Some(held.as_ref()),
+            _ => None,
+        });
+        if let Some(held) = self.held(bot).or_else(peer_hold) {
             // Why it waits though its computer answers, where the box says so, as it says it.
             let words = if let Some(waits) = &held.waits {
                 waits.clone()
@@ -1434,6 +1489,43 @@ impl BotsView {
         }
     }
 
+    // When a bot moved again during a save, the peer that took the request
+    // is the only computer whose list can report its refusal.
+    fn read_profile_holds(&mut self, id: &str, cx: &mut Context<Self>) {
+        let fields = self.profiles.entry(id.to_owned()).or_insert_with(|| ProfileField::ALL.map(|key| key.restore(id, cx)));
+        let mut peers = HashMap::<String, Vec<_>>::new();
+        for (key, field) in ProfileField::ALL.into_iter().zip(fields) {
+            if let Some(hold) = &field.held && !hold.peer.is_empty() {
+                peers.entry(hold.peer.clone()).or_default().push((key, hold.clone()));
+            }
+        }
+        for (peer, holds) in peers {
+            let Some(client) = self.client.peer(&peer) else { continue };
+            let id = id.to_owned();
+            self.run_on(client, format!("read-held/{id}/{peer}"), BoxClient::bots_said, move |this, answer, cx| {
+                let Ok(list) = answer else { return };
+                if list.held_unsaid { return }
+                let waiting = list.held.iter().find(|h| h.bot == id);
+                let refused = list.refused.iter().any(|r| r.bot == id);
+                let Some(fields) = this.profiles.get_mut(&id) else { return };
+                for (key, hold) in holds {
+                    let field = &mut fields[key as usize];
+                    let Some(current) = &mut field.held else { continue };
+                    if *current != hold || field.pending.is_some() || field.queued.is_some() {
+                        continue;
+                    }
+                    if let Some(held) = waiting {
+                        current.status = PeerStatus::Waiting(Box::new(held.clone()));
+                    } else if refused {
+                        field.refused(key, &id, cx);
+                    } else {
+                        current.status = PeerStatus::Released;
+                    }
+                }
+            }, cx);
+        }
+    }
+
     fn sync_profile(&mut self, cx: &mut Context<Self>) {
         self.capture_profile(cx);
         let Some((id, name, _)) = self.subject() else {
@@ -1446,44 +1538,48 @@ impl BotsView {
             let name = self.held(&id).and_then(|held| held.name()).unwrap_or(&name).to_owned();
             [Some(name), None, None]
         };
-        let confirmed = self.bot().is_some() && !self.read_only();
+        let known = self.bots().is_some_and(|list| !list.held_unsaid);
+        let confirmed = known && self.bot().is_some() && !self.read_only()
+            && (self.owner().is_none() || (!self.overview.reading && !self.overview.failed));
         // What the box holds for the bot's computer, field by field; none while its list isn't
         // known, so nothing is concluded from a list that hasn't come.
         // A refusal the box lists for the bot: an edit it no longer holds was refused, not taken.
         let refused = !self.refused(&id).is_empty();
-        let listed: Option<[Option<String>; 3]> = self.bots().map(|_| {
+        let listed: Option<[Option<String>; 3]> = known.then(|| {
             let change = self.held(&id).and_then(|held| held.change.as_ref());
             ProfileField::ALL.map(|key| change.and_then(|change| change.get(key.key())?.as_str().map(str::to_owned)))
         });
-        let draft = self.profiles.entry(id.clone()).or_insert_with(|| ProfileField::ALL.map(|key| {
-            let Some(edit) = key.slot(&id).read(cx) else { return FieldDraft::default() };
-            // Restore as a draft, never a request to send on navigation.
-            FieldDraft { text: edit.words, generation: 1, error: Some(key.unsaved(1)), ..Default::default() }
-        }));
+        let draft = self.profiles.entry(id.clone()).or_insert_with(|| ProfileField::ALL.map(|key| key.restore(&id, cx)));
         for (ix, ((key, field), saved)) in ProfileField::ALL.into_iter().zip(draft).zip(values).enumerate() {
-            field.saved = saved;
+            // A restored draft from an older app may have no separate baseline.
+            // Until the list arrives, neither Enter nor Escape can use an older
+            // page value as that baseline.
+            field.saved = if !known && field.error.is_some() && field.held.is_none() { None } else { saved };
             let idle = field.pending.is_none() && field.queued.is_none();
             match listed.as_ref().map(|listed| listed[ix].clone()) {
-                Some(Some(holds)) if idle => {
+                Some(Some(holds)) if idle && field.held.as_ref().is_none_or(|hold| hold.peer.is_empty()) => {
                     // Words the box holds aren't unsaved, also when restored after a restart.
                     if field.text == holds && field.error.as_ref().is_some_and(|error| error.generation == field.generation) {
                         field.error = None;
                         field.clean_generation = field.generation;
                     }
-                    field.held = Some(holds);
+                    field.held = Some(ProfileHold { peer: String::new(), text: holds, status: PeerStatus::Unknown });
+                    if key.slot(&id).read(cx).is_some() {
+                        key.keep_hold(&id, field.held.as_ref(), cx);
+                    }
                 }
                 Some(None) if idle => if let Some(held) = field.held.clone() {
-                    if refused {
+                    if refused && held.peer.is_empty() {
                         // Refused: the words stay, marked unsaved, so a blur doesn't send them
                         // again while Enter or Save can.
-                        field.held = None;
-                        if field.text == held {
-                            field.error = Some(key.unsaved(field.generation));
-                        }
-                    } else if field.saved.as_deref() == Some(held.as_str()) {
+                        field.refused(key, &id, cx);
+                    } else if confirmed && (held.peer.is_empty() || held.status == PeerStatus::Released)
+                        && field.saved.as_deref() == Some(held.text.as_str())
+                    {
                         // The bot's computer took it, and its copy here says so.
+                        key.keep_hold(&id, None, cx);
                         field.held = None;
-                        key.forget(&id, &held, cx);
+                        key.forget(&id, &held.text, cx);
                     }
                     // (Taken, but the bot as read here is older: it stays held until that catches up.)
                 },
@@ -1671,9 +1767,9 @@ impl BotsView {
         let key = format!("{id}/profile");
         self.set_busy(&key, "Saving…");
         let target = id.clone();
-        let client = match self.listed_there(&id) {
-            Some(owner) => self.client.peer_for_owner(&owner.computer_key,&owner.computer),
-            None => self.client.clone(),
+        let (client, peer) = match self.listed_there(&id) {
+            Some(owner) => (self.client.peer_for_owner(&owner.computer_key, &owner.computer), owner.computer_key.clone()),
+            None => (self.client.clone(), String::new()),
         };
         self.run_on(client,key.clone(), move |client| client.change_bot(&target, &change), move |this, outcome, cx| {
             this.done(&key);
@@ -1695,7 +1791,9 @@ impl BotsView {
                             state.text = holds.clone();
                             state.clean_generation = state.generation;
                         }
-                        state.held = Some(holds);
+                        let status = if peer.is_empty() { PeerStatus::Unknown } else { PeerStatus::Waiting(held.clone()) };
+                        state.held = Some(ProfileHold { peer: peer.clone(), text: holds, status });
+                        field.keep_hold(&id, state.held.as_ref(), cx);
                     }
                     Ok(answer) => {
                         let saved = match answer {
@@ -1706,6 +1804,7 @@ impl BotsView {
                             },
                             _ => sent.text,
                         };
+                        field.keep_hold(&id, None, cx);
                         state.held = None;
                         if state.generation == sent.generation {
                             field.forget(&id, &state.text, cx);
@@ -1727,8 +1826,11 @@ impl BotsView {
             if this.profile_shown.as_deref() == Some(&id) {
                 this.draw_profile_fields(cx);
             }
-            if let Ok(answer) = outcome {
-                this.took(&id, answer, false, cx);
+            match outcome {
+                // A peer's hold does not belong to the local computer's list.
+                Ok(Outcome::Held(_)) if !peer.is_empty() => cx.emit(BotsEvent::Changed),
+                Ok(answer) => this.took(&id, answer, false, cx),
+                Err(_) => {}
             }
         }, cx);
     }
