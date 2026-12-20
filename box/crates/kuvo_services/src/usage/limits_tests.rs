@@ -85,6 +85,29 @@ mod notice_and_peer_tests {
     }
 
     #[test]
+    fn a_weekly_limit_can_use_a_full_window_between_usage_reads() {
+        let stopped = START + 12 * MIN;
+        let go = Account { provider: "opencode-go".into(), service: Provider::Opencode, account: None, ..account() };
+        let week = Window { id: "weekly".into(), source: Source::Usage, ..weekly(START, 1.0) };
+        let mut entry = Entry {
+            account: go, facts: Default::default(),
+            trails: BTreeMap::from([(week.limit_key(), Trail::new(week.clone()).unwrap())]),
+            partial_missing: BTreeSet::new(), window_order: vec![], notices: vec![],
+            refusals: 0, borrowed_until: None,
+        };
+        let reset = |entry: &Entry| entry.reset_after("deepseek-v4.1-flash", stopped, stopped, false);
+        assert_eq!(reset(&entry), week.resets_at);
+        for other in [
+            Window { used: 0.3, ..week.clone() },
+            Window { resets_at: Some(stopped - 1), ..week.clone() },
+            Window { model: Some("other".into()), ..week.clone() },
+        ] {
+            entry.trails = BTreeMap::from([(other.limit_key(), Trail::new(other).unwrap())]);
+            assert_eq!(reset(&entry), None);
+        }
+    }
+
+    #[test]
     fn limit_reset_needs_new_relevant_accepted_readings_or_an_exhausted_windows_reset() {
         let stopped = START + MIN;
         let now = stopped + 1;

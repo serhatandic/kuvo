@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When OpenCode Go reaches its weekly usage limit, Kuvo holds the turn, including a wake-up. It continues when the limit resets or you switch models.
+
 - A background subagent can still ask for permission to use Kuvo tools after its parent finishes a turn.
 
 - Claude Code can keep working through a second connection drop while Kuvo checks which permissions still need an answer.

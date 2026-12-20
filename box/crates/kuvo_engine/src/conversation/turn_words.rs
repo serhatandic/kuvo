@@ -129,12 +129,14 @@ fn limits(rows: &mut [Value]) {
             }
             Some("idle") => {
                 let error = rows[at].get("error").filter(|error| !error.is_null()).or_else(|| rows[at].get("reason").filter(|reason| reason.is_object()));
-                let limit = error.filter(|error| error["type"] == "limit").map(|error| {
-                    let mut said = json!({ "scope": if error["limit"]["scope"] == "model" { "model" } else { "plan" } });
+                let limit = error.and_then(|error| {
+                    let scope = kuvo_store::usage_limit::scope(error)?;
+                    let model = scope == kuvo_store::usage_limit::LimitScope::Model;
+                    let mut said = json!({ "scope": if model { "model" } else { "plan" } });
                     if let Some(reset) = error["limit"]["resetsAt"].as_u64() {
                         said["resetsAt"] = json!(reset);
                     }
-                    said
+                    Some(said)
                 });
                 match limit {
                     Some(mut said) => {

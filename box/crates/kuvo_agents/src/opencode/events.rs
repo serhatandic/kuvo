@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use super::server::Kind;
 use crate::output_tail::{OUTPUT_LIMIT, keep_last_chars};
 use crate::session::{
-    Limit, LimitScope, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
+    Limit, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
     Usage,
 };
 
@@ -507,7 +507,9 @@ fn context(tokens: &Value) -> Option<u64> {
 
 pub(super) fn error(error: &Value, kind: &str) -> TurnError {
     let status = error["status"].as_u64().and_then(|value| u16::try_from(value).ok());
-    if let Some(error) = TurnError::billing(error["type"].as_str(), status, error["message"].as_str().unwrap_or_default()) {
+    let limit = limit_of(error);
+    if limit.is_none()
+        && let Some(error) = TurnError::billing(error["type"].as_str(), status, error["message"].as_str().unwrap_or_default()) {
         return error;
     }
     TurnError {
@@ -517,46 +519,24 @@ pub(super) fn error(error: &Value, kind: &str) -> TurnError {
             .unwrap_or("OpenCode stopped with an error.")
             .to_owned(),
         status,
-        limit: limit_of(error),
+        limit,
     }
 }
 
-/// A usage limit in its words: a quota is the account's, a rate limit the model's.
+/// Keep only the scope and the deadline, never the raw provider response.
 fn limit_of(error: &Value) -> Option<Limit> {
-    let kind = error["type"].as_str().unwrap_or("");
-    let scope = match error["limit"]["scope"].as_str() {
-        Some("provider") => LimitScope::Provider,
-        Some("model") => LimitScope::Model,
-        _ if matches!(
-            kind,
-            "provider.quota" | "provider.budget-limit" | "provider.free-limit"
-        ) =>
-        {
-            LimitScope::Provider
-        }
-        _ if matches!(
-            kind,
-            "provider.rate-limit" | "provider.model-budget-limit" | "limit"
-        ) =>
-        {
-            LimitScope::Model
-        }
-        _ => return None,
-    };
-    Some(Limit {
-        scope,
-        resets_at: error["limit"]["resetsAt"].as_u64().or_else(|| {
-            error["message"].as_str().and_then(|message| {
-                kuvo_store::time_labels::resets_in(message, crate::turn_projection::now())
-            })
-        }),
-        brief: false,
-    })
+    let scope = kuvo_store::usage_limit::scope(error)?;
+    let now = crate::turn_projection::now();
+    let resets_at = error["limit"]["resetsAt"].as_u64()
+        .or_else(|| now.checked_add(error["retryAfterMs"].as_u64().filter(|ms| *ms > 0)?))
+        .or_else(|| kuvo_store::time_labels::resets_in(error["message"].as_str()?, now));
+    Some(Limit { scope, resets_at, brief: false })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::LimitScope;
     use serde_json::json;
 
     fn names(events: &[TurnEvent]) -> Vec<String> {
@@ -647,6 +627,35 @@ mod tests {
             (usage.input, usage.output, usage.cache_read, usage.cost),
             (100, 10, 5, Some(0.5))
         );
+    }
+
+    #[test]
+    fn provider_limits_reach_the_turn_even_when_the_status_alone_suggests_billing() {
+        let failed = |error: Value| {
+            let ended = Ended::of(Kind::Failed, &json!({"error": error})).unwrap();
+            let Outcome::Failed(error) = ended.outcome(None) else { panic!() };
+            error.reason()
+        };
+        for kind in ["provider.go-limit", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit"] {
+            let error = failed(json!({"type": kind, "status": 402, "retryAfterMs": 120_000}));
+            assert_eq!(error["limit"]["scope"], "provider", "{kind}");
+            assert!(error["limit"]["resetsAt"].is_u64());
+        }
+        let refusal = failed(json!({"type":"provider.unknown","status":402,"message":"Usage limit reached"}));
+        assert_eq!(refusal["type"], kuvo_store::plan_refusal::KIND);
+        assert!(refusal.get("limit").is_none());
+        for error in [
+            json!({"type":"provider.go-access","status":403}),
+            json!({"type":"provider.auth","message":"Usage limit reached"}),
+            json!({"type":"provider.unknown","message":"Service unavailable. Try again in 5 minutes."}),
+            json!({"type":"provider.unknown","message":"Context limit reached"}),
+        ] {
+            assert!(failed(error).get("limit").is_none());
+        }
+        let generic = failed(json!({"type":"provider.unknown","status":429}));
+        assert!(generic["limit"].is_object());
+        let words = failed(json!({"type":"unknown","message":"Weekly usage limit exceeded"}));
+        assert_eq!(words["limit"]["scope"], "provider");
     }
 
     #[test]

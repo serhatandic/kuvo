@@ -124,6 +124,31 @@ impl AgentSessionSource for Accepts {
 }
 
 #[tokio::test]
+async fn a_direct_prompt_waits_at_a_provider_limit_even_without_a_configured_cap() {
+    use super::{QueueEvent, react};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let at = crate::disk::now();
+    let stop = super::limit::classify(&json!({
+        "type":"limit","limit":{"scope":"provider","resetsAt":at + 3_600_000}
+    }), at).unwrap();
+    react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
+    for _ in 0..2 {
+        let held = engine.keep_agent_prompt_at_cap(SESSION, crate::AgentLinePrompt {
+            id: "msg_direct".into(), text: "Next".into(), files: vec![],
+            queue: false, send_now: false, metadata: None,
+        }).await;
+        assert!(matches!(held, Ok(true)));
+    }
+    assert!(agents.0.lock().unwrap().is_empty());
+    react(&engine, SESSION, QueueEvent::Model {
+        provider: "other".into(), model: "two".into(),
+    }, at + 1).await.unwrap();
+    assert_eq!(*agents.0.lock().unwrap(), ["msg_direct"]);
+}
+
+#[tokio::test]
 async fn limit_reset_a_letter_releases_a_due_stop_before_the_watcher_in_waiting_order() {
     use super::{QueueEvent, react};
     use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
@@ -133,7 +158,7 @@ async fn limit_reset_a_letter_releases_a_due_stop_before_the_watcher_in_waiting_
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let at = crate::disk::now();
     let reset = at + 5_000;
-    let stop = engine.queues.limits.classify(&json!({
+    let stop = super::limit::classify(&json!({
         "type":"limit","message":"Usage limit reached.",
         "limit":{"scope":"provider","resetsAt":reset}
     }), at).unwrap();
@@ -163,7 +188,7 @@ async fn limit_reset_an_explicit_user_pause_is_not_reopened_by_a_letter() {
     let agents = Arc::new(Accepts::default());
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let at = crate::disk::now();
-    let stop = engine.queues.limits.classify(&json!({
+    let stop = super::limit::classify(&json!({
         "type":"limit","message":"Usage limit reached.",
         "limit":{"scope":"provider","resetsAt":at}
     }), at).unwrap();
@@ -347,7 +372,7 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     let at = crate::disk::now();
     react(&engine, SESSION, QueueEvent::Reopen, at + 5).await.unwrap();
     *agents.rows.lock().unwrap() = ran.as_array().unwrap().clone();
-    let stop = engine.queues.limits.classify(&limit(at), at).unwrap();
+    let stop = super::limit::classify(&limit(at), at).unwrap();
     react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
     let queue = engine.queues.get(SESSION).await.unwrap();
     assert!(!queue.is_paused() && !queue.has_limit_stop(), "held by a stop older than its run");
@@ -358,7 +383,7 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     *agents.rows.lock().unwrap() = vec![failed.clone()];
     let at = crate::disk::now();
-    let stop = engine.queues.limits.classify(&limit(at), at).unwrap();
+    let stop = super::limit::classify(&limit(at), at).unwrap();
     react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
     let prompt = super::Prompt { id: "msg_waitsForIt".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
     assert!(engine.queues.keep(SESSION, &prompt, None, None, None).await.unwrap());
@@ -374,7 +399,7 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     *agents.rows.lock().unwrap() = vec![failed];
     let at = crate::disk::now();
-    let stop = engine.queues.limits.classify(&limit(at), at).unwrap();
+    let stop = super::limit::classify(&limit(at), at).unwrap();
     react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
     assert!(engine.pause_for_user(SESSION, true).await.is_ok());
     went_through(&engine, SESSION, at + 5).await.unwrap();
@@ -451,7 +476,7 @@ async fn a_limit_is_marked_only_while_the_queue_keeps_its_stop() {
     }
     until("the limits were never marked", [Blocked::Limit, Blocked::Limit]).await;
     for session in [held, paused] {
-        let limit = engine.queues.limits.classify(&error, at);
+        let limit = super::limit::classify(&error, at);
         react(&engine, session, QueueEvent::Failed(limit), at).await.unwrap();
     }
     until("the limit mark outlived a stop that wasn't kept", [Blocked::Error, Blocked::Limit]).await;
@@ -703,7 +728,7 @@ async fn configured_plan_cap_holds_the_automatic_continuation_after_a_provider_r
     let plans = Arc::new(CapReading(std::sync::atomic::AtomicBool::new(true), at + 3_600_000));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
         .with_agent_sessions(agents.clone()).with_agent_model_source(plans);
-    let stop = engine.queues.limits.classify(&json!({
+    let stop = super::limit::classify(&json!({
         "type":"limit","message":"Usage limit reached.","limit":{"scope":"provider","resetsAt":at-100}
     }), at-200).unwrap();
     super::react(&engine, SESSION, super::QueueEvent::Failed(Some(stop)), at-200).await.unwrap();

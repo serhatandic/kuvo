@@ -1,7 +1,7 @@
 // A conversation whose coding agent reaches its usage limit (#5631): the limit is a state of the
 // conversation, not words; what's sent meanwhile waits, the person's own messages as another
 // agent's, in the order they came, and goes by itself once the limit resets, each once, also after
-// Kuvo restarts. One can be taken back, or sent now (after a change of model, say); a conversation
+// Kuvo restarts. One can be taken back, or continued on a different model. A conversation
 // whose folder is gone, or whose messages waited over a week, gets none of them by itself. What
 // failed at a limit is never sent again at once, though the limit says it reset (#5749), and a
 // queue an older Kuvo kept, its messages weeks old, sends none of them by itself.
@@ -10,7 +10,7 @@
 // a restart of the box. Stand-ins: Claude Code, Codex and Antigravity (the scripted programs of
 // `claude.mjs`, `codex.mjs` and `acp.mjs`), each saying its limit its own way. Grok, Cursor and
 // OpenCode reach the same queue through the same `session.execution.failed` limit, read by the
-// same classifier (`kuvo_engine::queue::limit`); their own limit words are covered in their files.
+// same classifier (`kuvo_store::usage_limit`). OpenCode Go is covered in agents-opencode-own-turns.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -197,7 +197,7 @@ for (const [name, agent] of Object.entries(agents)) {
 
     test("one taken back never goes, and another goes at once after the model changed", { timeout: 90000 }, async () => {
       const id = "ses_limitTaken";
-      const stopped = await limit(id, 3600);
+      await limit(id, 3600);
       await send(id, "msg_takenBack", "Never mind this one.");
       await send(id, "msg_goesNow", "Go on with this one.");
       const removed = await request(box.listener, "DELETE", `kuvo/sessions/${id}/queue/msg_takenBack`, undefined, headers, 20000);
@@ -205,16 +205,7 @@ for (const [name, agent] of Object.entries(agents)) {
       assert.deepEqual((await listing(id, 1)).items.map(item => item.id), ["msg_goesNow"]);
       const changed = await request(box.listener, "POST", `kuvo/agents/api/session/${id}/model`, { model: { providerID: agent.provider, id: "other-model" } }, headers, 20000);
       assert.equal(changed.status, 200, changed.text);
-      if (stopped.limit.scope === "model") {
-        // (A model's own limit: another model isn't held by it, and what waited goes by itself.)
-        await until(async () => await told(id, "Go on with this one.") === 1, () => `The model's change never let it go.\n${box.log()}`, 30000, 100);
-      } else {
-        // (The plan's limit holds every model of it: the person sends it now.)
-        assert.equal((await queue(id)).paused, true);
-        const now = await request(box.listener, "POST", `kuvo/sessions/${id}/queue/msg_goesNow/now`, {}, headers, 20000);
-        assert.equal(now.status, 200, now.text);
-        await until(async () => await told(id, "Go on with this one.") === 1, () => `Send Now never sent it.\n${box.log()}`, 30000, 100);
-      }
+      await until(async () => await told(id, "Go on with this one.") === 1, () => `The model's change never let it go.\n${box.log()}`, 30000, 100);
       await box.idles(id, 2);
       assert.equal(await told(id, "Never mind this one."), 0);
       assert.equal(await told(id, "Go on with this one."), 1);
