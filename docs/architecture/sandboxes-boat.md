@@ -18,10 +18,15 @@ that whole time without a running turn, queued
 ready work, agent-started command or background job (including detached processes),
 open terminal, active user view or wake/check due within two minutes. Passive lists,
 including Work Queue copies and list subscriptions, leave the clock alone. An internal
-read can delay a stop until it finishes. Live conversation views hold a renewable
+read can delay a stop until it finishes. Building a project pack and sending each
+chunk count as work, so the idle window starts again after each transfer.
+Live conversation views hold a renewable
 lease. The box tracks jobs until exit,
 drains and flushes state and fences new work before normal snapshot stop. The service
-serializes stops and starts: new demand cancels an ongoing stop or resumes afterward.
+serializes stops and starts. A refused drain or a definite rejection of the
+initial stop advances the demand revision so the guest can take work again.
+If the stop might already be taking a snapshot, work waits for a confirmed
+stop and resume. An unacknowledged stop is unsafe to cancel locally.
 Hand over the main lease before stopping if a peer is available; rentals aren't
 preferred as main. The box heartbeats to the lifecycle broker every minute; the
 service renews a two-hour boat auto-stop lease, capped at entitlement expiry, so a
@@ -35,6 +40,10 @@ box durably accepts the send at once in its conversation outbox and requests wak
 Add bounded relay custody of encrypted pending sends so they reach the owner even
 if the sender leaves; until custody is confirmed the sender remains responsible.
 Retry the same operation ID; owner deduplicates, preserves order and acknowledges.
+A connected guest waiting to sleep can withdraw its drain on the next heartbeat
+when a session start arrives. Only a paid broker reply allowing work after
+withdrawal or a new authorized demand reopens admission. A start can wait up
+to 90 seconds for that permission. Peer mail retries with the same call ID.
 Subscription Ready includes sleep; connection readiness requires an authenticated
 peer answering, not boat's running state. Target 10 seconds to connect (95% within
 30 seconds, measured cold). Where the user acted, show “Waking Sandbox…”, after 15

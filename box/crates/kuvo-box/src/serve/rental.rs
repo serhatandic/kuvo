@@ -257,6 +257,10 @@ fn idle_of(answer: &Value) -> Option<Duration> {
 /// How long before a plan that won't renew ends a sandbox that's main hands main back.
 const HAND_BACK_BEFORE: Duration = Duration::from_secs(30 * 60);
 
+fn wake_near(deadline: Option<u64>, now_ms: u64) -> bool {
+    deadline.is_some_and(|at| at <= now_ms.saturating_add(120_000))
+}
+
 fn grant(gate: &Gate, answer: &Value, elapsed: Duration, sent_drained: bool) -> bool {
     let lease = answer["paidUntil"].as_u64().zip(answer["serverAt"].as_u64())
         .and_then(|(until, now)| until.checked_sub(now))
@@ -379,7 +383,7 @@ pub(super) fn start(
             // it the minute after, and it can't be woken then to hand main back.
             let ending = gate.blocked() == Some(Blocked::Unpaid)
                 || ends_at.is_some_and(|at| at <= (wakes::now() as u64 + HAND_BACK_BEFORE.as_secs()) * 1000);
-            let near = deadline.is_some_and(|at| at <= (wakes::now() as u64 + 120) * 1000);
+            let near = wake_near(deadline, kuvo_store::now_ms_u64());
             let mut busy = if near { Some("wake or watch due soon") }
             else if terminals.has_live() { Some("running terminal") }
             else if !engine.running_sessions().is_empty() { Some("running agent turn") }
@@ -581,6 +585,12 @@ pub(crate) async fn bootstrap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wake_exactly_two_minutes_away_prevents_drain() {
+        assert!(wake_near(Some(123_456), 3_456));
+        assert!(!wake_near(Some(123_457), 3_456));
+    }
 
     fn paid(more: Value) -> Value {
         let mut answer = json!({"paid": true, "mayWork": true, "paidUntil": 3_600_000u64, "serverAt": 0, "demandRevision": 1});

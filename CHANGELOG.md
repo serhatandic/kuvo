@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Sandboxes stay awake during project transfers and for wake-ups due in the next two minutes.
+
 - Account uses the same sandbox names as Computers. Sandbox exports can follow redirects within the same storage service.
 
 - Starting a session on a connected sandbox waits while the sandbox comes out of standby. A retry starts the session only once.
