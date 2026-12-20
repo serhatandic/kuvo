@@ -620,14 +620,42 @@ fn apply_transition(store: &Store, transition: Transition) -> Result<(), Error> 
 /// per-item rule as changes sent back to a new main.
 #[derive(Clone)]
 pub(super) struct Replica {
-    at: (u64, u64),
-    rows: Vec<Row>,
+    pub(super) at: (u64, u64),
+    pub(super) rows: Vec<Row>,
 }
 
 impl Replica {
     pub(super) fn new(at: (u64, u64), rows: Vec<Row>) -> Result<Self, Error> {
         validate_rows(&rows)?;
         Ok(Self { at, rows })
+    }
+
+    /// Both the takeover reply and the pages describe the same kind of
+    /// snapshot, including edits waiting to be merged by the new main.
+    pub(super) fn held(store: &Store, setup: &str) -> Result<Self, Error> {
+        if let Some(mark) = checked_main(store)?.filter(|mark| mark.setup == setup) {
+            return Self::new((mark.term, mark.seq), own_rows(store)?);
+        }
+        let pending = pending_merges(store, setup)?;
+        let Some(mark) = checked_mark(store)?.filter(|mark| mark.setup == setup) else {
+            return Self::new((0, 0), pending);
+        };
+        Self::new(mark.position(), merged_rows(copy_rows(store)?, pending))
+    }
+
+    pub(super) fn identified(self) -> Result<(Self, super::CopyDigest), Error> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut rows: Vec<_> = self.rows.iter().collect();
+        rows.sort_unstable_by(|a, b| a.id().cmp(&b.id()));
+        for row in rows {
+            // Include owner and unknown fields. Keep integer values exact
+            // and ignore differences in file order and object key order.
+            let mut value = json!(row);
+            value.sort_all_objects();
+            serde_json::to_writer(&mut hash, &value).map_err(io::Error::other)?;
+        }
+        Ok((self, hash.finalize().into()))
     }
 
     pub(super) fn combine(self, other: Self) -> Self {
@@ -1512,6 +1540,11 @@ mod tests {
         assert!(!transition_pending(&store).unwrap());
     }
 
+    fn deliver(catching: &mut super::super::CatchUp, key: [u8; 32], at: (u64, u64), rows: Vec<Row>) {
+        let (copy, digest) = Replica::new(at, rows).unwrap().identified().unwrap();
+        catching.receive(key, copy, digest);
+    }
+
     #[test]
     fn an_edit_keeps_another_writers_confirmed_title_after_equal_count_takeover() {
         let a = tempfile::tempdir().unwrap();
@@ -1530,7 +1563,7 @@ mod tests {
         let mut catching = super::super::CatchUp::new("lab", 2, [key].into_iter());
         catching.answers.insert(key, other);
         if let Some(giver) = catching.next_giver(own) {
-            catching.receive(giver, other, copy_rows(&peer).unwrap()).unwrap();
+            deliver(&mut catching, giver, other, copy_rows(&peer).unwrap());
         }
         assert_eq!(catching.next_giver(own), None);
         let given = catching.given.map(std::sync::Arc::unwrap_or_clone);
@@ -1556,7 +1589,7 @@ mod tests {
         let mut catching = super::super::CatchUp::new("lab", 2, [key].into_iter());
         catching.answers.insert(key, (1, 7));
         assert_eq!(catching.next_giver((1, 6)), Some(key));
-        catching.receive(key, (1, 7), vec![row("usr_you", "a", 9, "Confirmed")]).unwrap();
+        deliver(&mut catching, key, (1, 7), vec![row("usr_you", "a", 9, "Confirmed")]);
         let now = tokio::time::Instant::now();
         let mark = MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true };
         let moved = crate::queue::items::moved_path(&store);
@@ -1577,6 +1610,64 @@ mod tests {
     }
 
     #[test]
+    fn a_local_match_avoids_delivery_but_pending_edits_and_older_peers_still_count() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mark = Mark { setup: "lab".into(), main: "lost".into(), term: 1, seq: 7 };
+        let at = mark.position();
+        let a = row("usr_you", "a", 8, "First");
+        let b = row("usr_you", "b", 9, "Second");
+        replace_marked(&store, mark, vec![b.clone(), a.clone()]).unwrap();
+        let mut catching = super::super::CatchUp::new("lab", 2, [[1; 32], [2; 32], [3; 32]].into_iter());
+        let (_, same) = Replica::new(at, vec![a, b]).unwrap().identified().unwrap();
+        for key in [[1; 32], [2; 32]] {
+            catching.answer(key, at, Some(&kuvo_wire::keys::encode(&same)));
+        }
+        let (copy, local) = Replica::held(&store, "lab").unwrap().identified().unwrap();
+        let giver = catching.next_giver(at).unwrap();
+        assert!(catching.use_local(giver, copy, local));
+        assert_eq!(catching.next_giver(at), None);
+
+        keep_merges(&store, "lab", vec![row("usr_you", "a", 10, "Confirmed")]).unwrap();
+        let (changed, other) = Replica::held(&store, "lab").unwrap().identified().unwrap();
+        assert_ne!(same, other);
+        catching.answer([2; 32], at, Some(&kuvo_wire::keys::encode(&other)));
+        assert_eq!(catching.next_giver(at), Some([2; 32]));
+        catching.receive([2; 32], changed, other);
+        catching.answer([3; 32], at, None);
+        assert_eq!(catching.next_giver(at), Some([3; 32]));
+    }
+
+    #[test]
+    fn a_silent_or_changed_giver_does_not_cover_a_matching_peer() {
+        let at = (2, 7);
+        let mut catching = super::super::CatchUp::new("lab", 3, [[1; 32], [2; 32], [3; 32]].into_iter());
+        let (_, digest) = Replica::new(at, vec![row("usr_you", "a", 9, "Promised")]).unwrap().identified().unwrap();
+        for key in [[1; 32], [2; 32], [3; 32]] {
+            catching.answer(key, at, Some(&kuvo_wire::keys::encode(&digest)));
+        }
+        assert_eq!(catching.next_giver((1, 9)), Some([1; 32]));
+        catching.giver = None; // timed out without delivering
+        assert_eq!(catching.next_giver((1, 9)), Some([2; 32]));
+        deliver(&mut catching, [2; 32], at, vec![row("usr_you", "a", 9, "Different")]);
+        assert_eq!(catching.next_giver((1, 9)), Some([3; 32]));
+    }
+
+    #[test]
+    fn identical_tied_peers_need_only_one_complete_delivery() {
+        let mut catching = super::super::CatchUp::new("lab", 3, [[1; 32], [2; 32], [3; 32]].into_iter());
+        let at = (2, 7);
+        let rows = vec![row("usr_you", "a", 3, "First"), row("usr_you", "b", 1, "Old")];
+        let digest = kuvo_wire::keys::encode(&Replica::new(at, rows.clone()).unwrap().identified().unwrap().1);
+        catching.answer([1; 32], at, Some(&digest));
+        catching.answer([2; 32], at, Some(&digest));
+        catching.answer([3; 32], at, None);
+        assert_eq!(catching.next_giver((1, 9)), Some([1; 32]));
+        deliver(&mut catching, [1; 32], at, rows);
+        assert_eq!(catching.next_giver((1, 9)), Some([3; 32]));
+    }
+
+    #[test]
     fn every_peer_tied_for_furthest_contributes_its_latest_items() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
@@ -1589,7 +1680,7 @@ mod tests {
                 2 => vec![row("usr_you", "a", 1, "Old"), row("usr_you", "b", 4, "Second")],
                 _ => panic!("an older copy could bring back deleted items"),
             };
-            catching.receive(giver, at, rows).unwrap();
+            deliver(&mut catching, giver, at, rows);
         }
         take_over(&store, &MainMark { setup: "lab".into(), term: 3, seq: 0, ready: true }, catching.given.map(std::sync::Arc::unwrap_or_clone)).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "First".into()), ("usr_you".into(), "Second".into())]);

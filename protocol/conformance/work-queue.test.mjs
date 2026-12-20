@@ -1862,7 +1862,7 @@ test("a new item made on a member while the main is away waits for it and lands 
 
 test("a new main keeps a confirmed edit from another copy at the same count", { timeout: 120000 }, async t => {
   const { computer, relay, leases } = await bench(t);
-  const lab = await computer("Lab"), spare = await computer("Spare");
+  const lab = await computer("Lab"), spare = await computer("Spare", boxBinary(leadFile));
   // Studio is gone. Both surviving computers have a real copy at 7 in
   // Studio's term, one from before an older release restarted its count.
   const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);

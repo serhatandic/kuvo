@@ -10,7 +10,7 @@
 //!   A computer counts as holding it only once the main knows its copy is of this count: it's asked
 //!   where it stands before it's sent anything (`ask_where`).
 //! - A computer that takes over as main first asks the others what they hold (`copyState`,
-//!   `copyHas`), catches up from every copy tied for furthest (`copyGive`, `copyGiven`), and only then takes
+//!   `copyHas`), catches up from each distinct furthest copy (`copyGive`, `copyGiven`), and only then takes
 //!   writes. A main that's no longer the main makes its queue its read copy.
 //!
 //! Writes from other computers reach the main through `items::main_writes`; what waits while the
@@ -162,12 +162,16 @@ impl Offer {
     }
 }
 
+type CopyDigest = [u8; 32];
+
 struct CatchUp {
     setup: String,
     term: u64,
     started: Instant,
     asked: HashSet<ComputerKey>,
     answers: HashMap<ComputerKey, (u64, u64)>,
+    advertised: HashMap<ComputerKey, CopyDigest>,
+    verified: HashSet<((u64, u64), CopyDigest)>,
     requested: HashSet<ComputerKey>,
     given: Option<Arc<files::Replica>>,
     // Once discovery ends, retry only the local transition. A failed
@@ -186,6 +190,8 @@ impl CatchUp {
             started: Instant::now(),
             asked: asked.collect(),
             answers: HashMap::new(),
+            advertised: HashMap::new(),
+            verified: HashSet::new(),
             requested: HashSet::new(),
             given: None,
             giver: None,
@@ -206,6 +212,14 @@ impl CatchUp {
         Ok(self.given.clone())
     }
 
+    fn answer(&mut self, from: ComputerKey, at: (u64, u64), digest: Option<&str>) {
+        self.answers.insert(from, at);
+        self.advertised.remove(&from);
+        if let Some(bytes) = digest.filter(|value| value.len() == 43).and_then(kuvo_wire::keys::decode_exact::<32>) {
+            self.advertised.insert(from, bytes);
+        }
+    }
+
     /// An older main could restart its count within a term. Even our own
     /// position can have several different copies. Fetch them one at a time
     /// in a stable order so we only assemble one set of pages at once.
@@ -215,7 +229,10 @@ impl CatchUp {
             return None;
         }
         let key = self.answers.iter()
-            .filter_map(|(key, at)| (*at == best && !self.requested.contains(key)).then_some(*key))
+            .filter_map(|(key, at)| {
+                let have = self.advertised.get(key).is_some_and(|digest| self.verified.contains(&(*at, *digest)));
+                (*at == best && !have && !self.requested.contains(key)).then_some(*key)
+            })
             .min()?;
         self.requested.insert(key);
         self.giver = Some((key, Instant::now()));
@@ -223,15 +240,25 @@ impl CatchUp {
         Some(key)
     }
 
-    fn receive(&mut self, from: ComputerKey, at: (u64, u64), rows: Vec<Row>) -> Result<(), Error> {
-        let copy = files::Replica::new(at, rows)?;
+    fn use_local(&mut self, giver: ComputerKey, copy: files::Replica, digest: CopyDigest) -> bool {
+        if self.answers.get(&giver) != Some(&copy.at) || self.advertised.get(&giver) != Some(&digest) {
+            return false;
+        }
+        self.receive(giver, copy, digest);
+        true
+    }
+
+    // Never count a promise or a partial delivery. The giver can change
+    // between copyHas and copyGiven, even at the same position.
+    fn receive(&mut self, from: ComputerKey, copy: files::Replica, digest: CopyDigest) {
+        let at = copy.at;
+        self.verified.insert((at, digest));
         self.answers.insert(from, at);
         self.given = Some(Arc::new(match self.given.take() {
             Some(previous) => Arc::unwrap_or_clone(previous).combine(copy),
             None => copy,
         }));
         self.giver = None;
-        Ok(())
     }
 }
 
@@ -837,7 +864,7 @@ impl Copies {
         if main.catching.as_ref().is_none_or(|catching| catching.setup != setup || catching.term != term) {
             let online = self.online();
             main.catching = Some(CatchUp::new(setup, term, online.iter().map(|(key, _)| *key)));
-            let ask = json!({"copyState":{"setup":setup,"term":term}});
+            let ask = json!({"copyState":{"setup":setup,"term":term,"digest":true}});
             for (_, host) in online {
                 self.send(host, ask.clone());
             }
@@ -851,7 +878,7 @@ impl Copies {
         if !newcomers.is_empty() {
             let catching = main.catching.as_mut().expect("catching up");
             catching.asked.extend(newcomers.iter().map(|(key, _)| *key));
-            let ask = json!({"copyState":{"setup":setup,"term":term}});
+            let ask = json!({"copyState":{"setup":setup,"term":term,"digest":true}});
             for (_, host) in newcomers {
                 self.send(host, ask.clone());
             }
@@ -889,7 +916,17 @@ impl Copies {
     ) -> Result<Option<i64>, Error> {
         let held = setup.to_owned();
         let own = self.blocking(move |store| Ok(Self::held_position(store, &held))).await?;
-        if let Some(giver) = main.catching.as_mut().expect("catching up").next_giver(own) {
+        let catching = main.catching.as_mut().expect("catching up");
+        while let Some(giver) = catching.next_giver(own) {
+            // Use exactly the rows we verified, even if the local files
+            // change while another copy arrives or the disk is repaired.
+            if catching.answers[&giver] == own
+                && catching.advertised.contains_key(&giver)
+                && let Ok((copy, local)) = self.identified_copy(setup).await
+                && catching.use_local(giver, copy, local)
+            {
+                continue;
+            }
             self.send_to(&giver, json!({"copyGive":{"setup":setup,"term":term}}));
             return Ok(Some(kuvo_store::now_ms() + 1_000));
         }
@@ -984,9 +1021,18 @@ impl Copies {
         } else if let Some(asked) = field("copyState") {
             // (Any computer of the setup may ask: one taking over may be known as the main here a
             // little after it asks.)
-            let held = setup.clone();
-            let at = self.blocking(move |store| Ok(Self::held_position(store, &held))).await?;
-            self.send_to(&from, json!({"copyHas":{"setup":setup,"term":asked["term"],"has":{"term":at.0,"seq":at.1}}}));
+            // Ordinary count checks stay cheap. If the snapshot cannot
+            // be read, still report the position without claiming equality.
+            let mut reply = json!({"setup":setup,"term":asked["term"]});
+            let at = if asked["digest"] == true && let Ok((copy, digest)) = self.identified_copy(&setup).await {
+                reply["digest"] = json!(kuvo_wire::keys::encode(&digest));
+                copy.at
+            } else {
+                let held = setup.clone();
+                self.blocking(move |store| Ok(Self::held_position(store, &held))).await?
+            };
+            reply["has"] = json!({"term":at.0,"seq":at.1});
+            self.send_to(&from, json!({"copyHas":reply}));
         } else if let Some(has) = field("copyHas") {
             let mut main = self.0.main.lock().await;
             if let Some(catching) = main.catching.as_mut().filter(|catching| {
@@ -994,7 +1040,7 @@ impl Copies {
             })
                 && let Some(at) = position(&has["has"])
             {
-                catching.answers.insert(from, at);
+                catching.answer(from, at, has["digest"].as_str());
             } else if let Role::Main { term, .. } = role
                 && has["term"] == term
                 && let Some(at) = position(&has["has"])
@@ -1046,7 +1092,8 @@ impl Copies {
             let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
             if let Some(rows) = catching.pages.add(at, page, of, rows_of(&given["rows"])?) {
                 let term = catching.term;
-                catching.receive(from, at, rows)?;
+                let (copy, digest) = self.blocking(move |_| files::Replica::new(at, rows)?.identified()).await?;
+                catching.receive(from, copy, digest);
                 self.advance(&setup, term, main).await?;
             }
         } else {
@@ -1253,21 +1300,20 @@ impl Copies {
         });
     }
 
+    async fn held_copy(&self, setup: &str) -> Result<files::Replica, Error> {
+        let held = setup.to_owned();
+        let _guard = self.lock().await?;
+        self.blocking(move |store| files::Replica::held(store, &held)).await
+    }
+
+    async fn identified_copy(&self, setup: &str) -> Result<(files::Replica, CopyDigest), Error> {
+        let copy = self.held_copy(setup).await?;
+        self.blocking(move |_| copy.identified()).await
+    }
+
     /// A member gives a new main all it holds: its queue if it was the main, else its copy.
     async fn give(&self, setup: &str, to: &ComputerKey, term: &Value) -> Result<(), Error> {
-        let held = setup.to_owned();
-        let guard = self.lock().await?;
-        let (at, rows) = self.blocking(move |store| {
-            if let Some(mark) = files::checked_main(store)?.filter(|mark| mark.setup == held) {
-                return Ok(((mark.term, mark.seq), files::own_rows(store)?));
-            }
-            let pending = files::pending_merges(store, &held)?;
-            let Some(mark) = files::checked_mark(store)?.filter(|mark| mark.setup == held) else {
-                return Ok(((0, 0), pending));
-            };
-            Ok((mark.position(), files::merged_rows(files::copy_rows(store)?, pending)))
-        }).await?;
-        drop(guard);
+        let files::Replica { at, rows } = self.held_copy(setup).await?;
         let pages = files::pages(rows, PAGE_BYTES);
         let of = pages.len();
         for (page, rows) in pages.into_iter().enumerate() {
