@@ -158,7 +158,7 @@ goes_on_from() {
     head=$(git rev-parse HEAD)
     [[ "$head" != "$built" ]] || return 0
     git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
-    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|docs/.*)$' || true)
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|scripts/check-desktop-app\.sh|docs/.*)$' || true)
     [[ -z "$changed" ]] || return 1
     say "Going on with the release scripts of $head; what's built is $built's."
 }
@@ -489,7 +489,7 @@ EOF
     KUVO_BOX_SIGNING_KEY="$(release_key)" KUVO_BOX_SPREADS=1 node scripts/sign-box.mjs "$VERSION" "$R/signed/carried/box-$VERSION.tar.gz" \
         "$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" --rust-packs --bridge "$bridge/boxes.json" > "$work/boxes.json"
     mv "$work/boxes.json" "$R/signed/carried/boxes.json"
-    # (The bridge's pack, which the Mac app carries beside the release.)
+    # Legacy readers fetch this pack from the version tag using the signed bridge record.
     cp -p "$bridge"/box-*.tar.gz "$R/signed/bridge-pack.tar.gz"
     say "  signed the release every installer carries: boxes.json, naming the six packs and the bridge"
 }
@@ -505,13 +505,11 @@ sign_apps() {
     mkdir -p "$work" "$R/signed/mac"
     app="$work/Kuvo.app"
     ditto "$R/mac/build/Kuvo.app" "$app"
-    # As in build-desktop-app.sh, only the local target and the bridge travel in the app.
-    local release="$app/Contents/Resources/box-release" bridge_name
+    # The native installer reads only its own target. The bridge travels in boxes.json.
+    local release="$app/Contents/Resources/box-release"
     rm -rf "$release"
     mkdir "$release"
     cp -p "$R/signed/carried/boxes.json" "$R/signed/carried/box-$VERSION-aarch64-apple-darwin.tar.gz" "$release/"
-    bridge_name=$(bridge_pack_name)
-    cp -p "$R/signed/bridge-pack.tar.gz" "$release/$bridge_name"
     cp -p "$R/packs/aarch64-apple-darwin/kuvo-install" "$R/packs/aarch64-apple-darwin/kuvo-install-bin" "$release/"
     if [[ "$id" == - ]]; then
         SIGN_IDENTITY=- ./scripts/sign-desktop-app.sh "$app"

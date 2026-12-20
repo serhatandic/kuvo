@@ -36,8 +36,8 @@
 #               names every pack at BOX_URL's folder. The app carries the Apple silicon pack
 #               and its installer. A private build also leaves all packs in OUT/feed-packs.
 #   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
-#               (its boxes.json and its pack), named in boxes.json and carried beside it, which a
-#               TypeScript beta takes first.
+#               (its boxes.json and its pack), named in boxes.json. The pack stays in
+#               OUT/feed-packs for older computers to download.
 #   FEED_URL, UPDATE_PUBLIC_KEY   a feed of its own and the EdDSA key its updates are signed with,
 #               both, for a copy of its own (APP_ID not run.kuvo.code): a test's
 #               (scripts/try-desktop-update.sh), never the real app's.
@@ -297,11 +297,10 @@ KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" 
     --rust-packs "$@" >"$work/boxes.json"
 mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-    # COMPAT(2027-03-11): Carry the bridge pack until no supported returning release takes it.
+    # COMPAT(2027-03-11): Serve the bridge to returning computers from the feed.
     bridge=$("$NODE" -e 'const signed = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
         process.stdout.write(new URL(JSON.parse(Buffer.from(signed.manifest, "base64")).pack.url).pathname.split("/").pop())' "$TYPESCRIPT_BRIDGE/boxes.json")
     cp -p "$TYPESCRIPT_BRIDGE/$bridge" "$PACKS/"
-    cp -p "$PACKS/$bridge" "$RELEASE_DIR/"
 fi
 # Local setup reads the target filename. SSH installs fetch other targets from the signed feed.
 cp "$PACKS/box-$VERSION-aarch64-apple-darwin.tar.gz" "$RELEASE_DIR/"

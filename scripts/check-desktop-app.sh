@@ -8,8 +8,8 @@
 #       as the app; the box's release is whole: boxes.json's signature is its key's, its version
 #       the app's, its pack the one it names (SHA-256), every file in the pack what the pack's
 #       box.json says (as `kuvo-install` and the box check it), and Kuvo Helper in it still signed,
-#       as <ID>.box. A Rust release carries the Apple silicon pack boxes.json names, and the TypeScript
-#       bridge's pack where it names one, beside it. Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
+#       as <ID>.box. A Rust release carries the Apple silicon pack boxes.json names, and no other pack.
+#       Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
 #       and where Info.plist names a feed, its key too (Kuvo Code's own for run.kuvo.code, never for
 #       a copy).
 #   scripts/check-desktop-app.sh --run <Kuvo.app>
@@ -147,7 +147,7 @@ for (const [bundle, files] of Object.entries(box.bundles ?? {})) {
 }
 for (const name of ["bin/kuvo-box", "bin/kuvo-start", "bin/box-version"]) if (!Object.hasOwn(box.files, name)) fail(`its release's box.json names no ${name}.`);
 if (!box.bundles?.["bin/Kuvo Helper.app"]) fail("its release's box.json names no Kuvo Helper.");
-// All targets must be named, but only the local pack and bridge must be in the app.
+// All targets must be named, but only the local pack belongs in the app.
 const beside = (what, packRef) => {
   const name = path.posix.basename(new URL(packRef.url).pathname);
   const file = path.join(release, name);
@@ -161,8 +161,19 @@ if (manifest.spreads && !manifest.bridge) fail("a shareable release has no signe
 const local = manifest.packs["aarch64-apple-darwin"];
 if (path.posix.basename(new URL(local.url).pathname) !== `box-${version}-aarch64-apple-darwin.tar.gz`) fail("unexpected Apple silicon pack name.");
 beside("the Apple silicon pack", local);
-// COMPAT(2027-03-11): Validate the signed transition pack until no supported update needs it.
-if (manifest.bridge) beside("the TypeScript bridge's pack", JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack);
+// Notarization also opens archives inside the app. Legacy repair media belong on the feed.
+for (const name of fs.readdirSync(release)) {
+  if (name.endsWith(".tar.gz") && name !== `box-${version}-aarch64-apple-darwin.tar.gz`) fail(`unexpected pack in the Mac app: ${name}.`);
+}
+// COMPAT(2027-03-11): Returning computers still need a separately signed bridge record.
+if (manifest.bridge) {
+  const bridge = JSON.parse(manifest.bridge);
+  const bytes = Buffer.from(bridge.manifest, "base64");
+  if (!Buffer.from(bridge.key, "base64").equals(Buffer.from(boxes.key, "base64")) ||
+      !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key, Buffer.from(bridge.signature, "base64"))) {
+    fail("the bridge isn't signed with the release key.");
+  }
+}
 // And the program kuvo-install hands a Mac's making and moving to (it stages the Mac's pack as an
 // update does): without it, kuvo-install refuses.
 if (manifest.launch === "rust" && !fs.lstatSync(path.join(release, "kuvo-install-bin"), { throwIfNoEntry: false })?.isFile()) fail("its release starts Rust, and has no kuvo-install-bin, which installs it on a Mac.");
