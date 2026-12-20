@@ -281,13 +281,6 @@ const server = http.createServer(async (req, res) => {
     reply(200, {});
     publish("session.inbox.delivered", {sessionID: id, inboxID: body.id});
     publish("session.step.started", data);
-    if (fs.existsSync(file + ".failure")) {
-      const error = JSON.parse(fs.readFileSync(file + ".failure", "utf8"));
-      fs.unlinkSync(file + ".failure");
-      publish("session.step.failed", {...data, error});
-      publish("session.execution.failed", {sessionID: id, error});
-      return;
-    }
     // (Left under way until a test ends it: `fixture-end`.)
     if (mode || fs.existsSync(file + ".hold")) {
       record.active = true;

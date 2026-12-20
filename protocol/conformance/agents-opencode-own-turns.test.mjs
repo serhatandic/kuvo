@@ -13,7 +13,7 @@ import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 const binary = boxBinary();
 const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
 
-async function scripted(check, extra = {}, model = {providerID: "opencode-agent", id: "default"}) {
+async function scripted(check, extra = {}) {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   privateHome(home);
   fs.mkdirSync(work, {recursive: true});
@@ -33,7 +33,7 @@ async function scripted(check, extra = {}, model = {providerID: "opencode-agent"
     box = startBox({binary, home, env, relay});
     const listener = await box.ready();
     const call = (method, route, body) => request(listener, method, route, body, {"x-kuvo-from": "app"}, 45000);
-    const started = await call("POST", "kuvo/sessions", {folder: work, model, approval: "askFirst"});
+    const started = await call("POST", "kuvo/sessions", {folder: work, model: {providerID: "opencode-agent", id: "default"}, approval: "askFirst"});
     assert.equal(started.status, 200, started.text);
     const session = started.json.info?.id ?? started.json.id;
     const route = `kuvo/sessions/${session}`;
@@ -77,61 +77,6 @@ async function scripted(check, extra = {}, model = {providerID: "opencode-agent"
 const byItself = rows => rows.filter(row => row.metadata?.source === "agent");
 const outcomes = rows => rows.filter(row => row.type === "idle").map(row => row.outcome);
 const prompts = (heard, id) => heard("prompt").filter(row => row.id === id).length;
-
-for (const wake of [true, false]) {
-  test(`OpenCode Go weekly limit holds a ${wake ? "wake-up until a model change" : "user message until reset"}`, {skip, timeout: 90000}, async () => {
-    const model = {providerID: "opencode-go", id: "deepseek-v4.1-flash"};
-    await scripted(async ({call, route, session, log, heard, waits, send, ended}) => {
-      const queue = async () => (await call("GET", route + "/queue?items=1")).json;
-      write(log + ".failure", JSON.stringify({
-        type: "provider.go-limit",
-        message: wake ? "OpenCode Go weekly usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going." : "Allowance exhausted.",
-        response: {body: JSON.stringify({name: "GoUsageLimitError", limitName: "weekly"})},
-        ...(wake ? {} : {status: 402, retryAfterMs: 5000}),
-      }));
-      if (wake) {
-        const path = `kuvo/wakes/${session}`;
-        assert.equal((await call("POST", path, {due: Math.floor(Date.now() / 1000) + 3600, note: "Check the build."})).status, 200);
-        const [scheduled] = (await call("GET", path)).json.wakes;
-        assert.equal((await call("POST", path + "/now", {wake: scheduled.id})).status, 200);
-      } else {
-        await send("msg_work");
-      }
-      const rows = await ended(1);
-      const idle = rows.find(row => row.type === "idle");
-      assert.equal(idle.metadata?.kuvo?.limit?.scope, "plan", JSON.stringify(idle));
-      const held = await waits(async () => {
-        const state = await queue();
-        return state.paused && state.limit;
-      }, "The queue did not keep the limit.");
-      assert.equal(held.scope, "plan");
-      const [original] = heard("prompt");
-      assert.equal(heard("prompt").length, 1);
-      if (wake) {
-        const picked = await call("POST", `kuvo/agents/api/session/${session}/model`, {model: {...model, id: "other"}});
-        assert.equal(picked.status, 200, picked.text);
-      } else {
-        assert.equal(held.goesOn, "reset");
-        assert.equal(held.resetsAt, idle.metadata.kuvo.limit.resetsAt);
-        assert.ok(held.resetsAt > Date.now());
-        await send("msg_next");
-        const waiting = await waits(async () => {
-          const {items} = await queue();
-          return items.length && items;
-        }, "The next message did not wait.");
-        assert.deepEqual(waiting.map(item => item.id), ["msg_next"]);
-        assert.equal(heard("prompt").length, 1);
-      }
-      assert.deepEqual(outcomes(await ended(2)), ["failed", "succeeded"]);
-      assert.equal(prompts(heard, original.id), 1);
-      assert.equal(heard("prompt").length, 2);
-      const retained = heard("prompt")[1].context.filter(row => row.type === "user");
-      assert.deepEqual(retained.map(row => row.id), [original.id]);
-      if (!wake) assert.equal(prompts(heard, "msg_next"), 1);
-      await waits(async () => (await queue()).paused === false, "The queue stayed paused.");
-    }, {}, model);
-  });
-}
 
 test("OpenCode receives tool decisions and web search consent on their original requests", {skip, timeout: 90000}, async () => {
   await scripted(async ({call, route, home, session, heard, waits, send, ended, asks, shell}) => {
