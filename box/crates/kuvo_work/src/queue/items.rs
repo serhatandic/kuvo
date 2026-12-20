@@ -1560,19 +1560,17 @@ fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Locatio
     queue.check_ready()?;
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
-    let started = std::time::Instant::now();
-    let lock = loop {
-        // Only a migration or recovery needs to prepare rows under the lock.
-        let warm = !moved_path(queue).try_exists()?
-            && !crate::queue::copies::files::transition_pending(queue)?
-            && migration::split(&queue.root)?
-            && queue.shared_items().is_ok();
-        let lock = QueueLock::take_by(&queue.root, wait.saturating_sub(started.elapsed()), by)
-            .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
-        if !warm || queue.prepared(false)? { break lock; }
-        drop(lock);
-        if started.elapsed() >= wait { return Err(Error::Busy); }
-    };
+    // Warm the snapshot outside the lock. Take our turn once, even if
+    // another writer won the race. The first read under this hold checks
+    // the directory again and rescans if the listing cannot be reused.
+    if !moved_path(queue).try_exists()?
+        && !crate::queue::copies::files::transition_pending(queue)?
+        && migration::split(&queue.root)?
+    {
+        let _ = queue.shared_items();
+    }
+    let lock = QueueLock::take_by(&queue.root, wait, by)
+        .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     // A newer writer may have changed the model while we waited for the lock.
     // Check again before replaying a transition or converting any files.
     migration::current(&queue.root)?;
@@ -1905,6 +1903,42 @@ mod item_storage_scenarios {
     use super::*;
 
     #[test]
+    fn an_edit_keeps_another_writers_replacement_in_the_same_clock_tick() {
+        use crate::queue::memory::DIRECTORY_CLOCK;
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let owner = "usr_you";
+        let id = "wqi_00000000000000000000";
+        let folder = store.root.join("queues");
+        let path = folder.join(format!("{owner}~{}.json", hex::encode(id)));
+        let record = |title: &str| serde_json::to_vec(&json!({
+            "formatVersion":1,"owner":owner,"items":[{
+                "id":id,"number":1,"title":title,"status":"todo","created":{"at":1,"by":{"user":true}}
+            }]
+        })).unwrap();
+        files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
+        files::write_atomic(&folder.join("usr_you.json"), br#"{"formatVersion":2,"owner":"usr_you"}"#).unwrap();
+        files::write_atomic(&path, &record("Before")).unwrap();
+        // The filesystem reports one directory timestamp for both replacements.
+        DIRECTORY_CLOCK.set(Some(999_999_999));
+        assert_eq!(store.shared_items().unwrap()[0].title, "Before");
+        {
+            let _other = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3)).unwrap();
+            files::write_atomic(&path, &record("Edited")).unwrap();
+        }
+        {
+            let _lock = lock_queue(&store).unwrap();
+            let mut row = Value::Object((*store.shared_items().unwrap()[0].saved).clone());
+            row["priority"] = "high".into();
+            assert!(storage::save_one(&store, owner, &row).unwrap());
+        }
+        DIRECTORY_CLOCK.set(None);
+        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["items"][0]["priority"], "high");
+        assert_eq!(saved["items"][0]["title"], "Edited");
+    }
+
+    #[test]
     fn a_warm_queue_does_not_stat_every_item_under_the_next_writer_lock() {
         use crate::queue::memory::STAMPS_HELD;
         let home = tempfile::tempdir().unwrap();
@@ -1921,9 +1955,15 @@ mod item_storage_scenarios {
             let _lock = lock_queue(&store).unwrap();
             assert_eq!(store.shared_items().unwrap().len(), 100);
         }
+        // Model a warm directory whose last publication is past the clock tick.
+        crate::queue::memory::DIRECTORY_CLOCK.set(Some(1));
+        let other_home = tempfile::tempdir().unwrap();
+        let other = Store::new(other_home.path());
         STAMPS_HELD.set(0);
         for title in ["Edited", "Edited again"] {
             let _lock = lock_queue(&store).unwrap();
+            // Retiring an unrelated queue must not invalidate this hold.
+            crate::queue::copies::files::remove_copy(&other).unwrap();
             let before = storage::owner_rows(&path, "usr_you").unwrap().unwrap();
             let mut items = rows::Rows::kept(&before);
             items.find_mut(|row| row["id"] == "wqi_00000000000000000000").unwrap()["title"] = title.into();
@@ -1932,6 +1972,7 @@ mod item_storage_scenarios {
             assert_eq!(all.len(), 100);
             assert_eq!(all[0].title, title);
         }
+        crate::queue::memory::DIRECTORY_CLOCK.set(None);
         assert!(STAMPS_HELD.get() <= 4, "{} file checks for two edits", STAMPS_HELD.get());
     }
 

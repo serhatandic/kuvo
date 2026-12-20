@@ -650,23 +650,6 @@ impl Store {
         self.current(|parsed| parsed.unique)
     }
 
-    pub(super) fn prepared(&self, copy: bool) -> Result<bool, Error> {
-        let (cache, path) = if copy {
-            (&self.copied, super::copies::files::copy_queues(self))
-        } else {
-            (&self.parsed, self.root.join("queues"))
-        };
-        let Some(version) = cache
-            .lock()
-            .expect("Work Queue items")
-            .as_ref()
-            .map(|parsed| parsed.version)
-        else {
-            return Ok(false);
-        };
-        super::memory::prepared(&path, version)
-    }
-
     pub(super) fn headers_complete(&self) -> bool {
         self.current(|parsed| parsed.headers_complete) == Some(true)
     }
@@ -1239,7 +1222,7 @@ pub(super) fn writing() {
 
 /// Queue files are written here, without saying which: every file is checked again.
 pub(super) fn wrote(store: &Store) {
-    super::memory::unnamed();
+    super::memory::unnamed(&store.root);
     wrote_state(&store.root);
 }
 

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Work Queue edits made in quick succession keep changes from another writer, even when the computer gives both saves the same timestamp.
+
 - When another computer takes over the Work Queue, it checks for newer edits even if the saved copies report the same number of changes.
 
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.

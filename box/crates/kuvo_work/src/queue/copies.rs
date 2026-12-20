@@ -1100,16 +1100,12 @@ impl Copies {
         };
         let held = self
             .blocking(move |store| {
-                let _guard = loop {
-                    let warm = matches!(delivery, Delivery::Delta(..))
-                        && !files::transition_pending(store)?
-                        && store.copy_items().is_ok();
-                    let guard = (copies.0.lock)(std::panic::Location::caller())?;
-                    if !warm || store.prepared(true)? {
-                        break guard;
-                    }
-                    drop(guard);
-                };
+                // Warm only. apply_marked reads the current owner index
+                // under the lock, even if this copy changed while waiting.
+                if matches!(delivery, Delivery::Delta(..)) && !files::transition_pending(store)? {
+                    let _ = store.copy_items();
+                }
+                let _guard = (copies.0.lock)(std::panic::Location::caller())?;
                 if copies.role() != role {
                     return Ok(None);
                 }
