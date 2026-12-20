@@ -278,7 +278,7 @@ impl Placements {
         self.bring_said(key, record);
         let (there, _) = self.bring_names(&record.computer);
         let made = onto_branch(&part, &staging, &folder, base.as_deref(), &there, &name).await;
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = tokio::fs::remove_dir_all(&staging).await;
         let made = made?;
         record.back.state = BringState::Done;
         record.back.branch = Some(made.branch);

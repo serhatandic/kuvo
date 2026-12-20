@@ -512,11 +512,18 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     let scratch = tempfile::Builder::new().prefix("unpacked-").tempdir_in(staging)
         .map_err(|error| error.to_string())?;
     let unpacked = scratch.path().to_owned();
+    let result = apply_in(pack, unpacked, folder, staged_target, placed, remote, cancel, writing).await;
+    // The scratch directory can contain the whole project, even on failure.
+    let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: bool, placed: Option<&super::model::Placed>, remote: Option<&str>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
     let (pack_, unpacked_, unpack_cancel) = (pack.to_owned(), unpacked.clone(), cancel.clone());
     let manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
     if cancelled(&cancel) {
-        let _ = std::fs::remove_dir_all(&unpacked);
         return Err("The placement was cancelled.".into());
     }
     let previous = placed.map(|placed| &placed.files);
@@ -537,32 +544,24 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     #[cfg(test)]
     held(&FETCHED_HOLD, folder).await;
     if cancelled(&cancel) {
-        let _ = std::fs::remove_dir_all(&unpacked);
         return Err("The placement was cancelled.".into());
     }
     // (What's there already and goes on as it is, kept aside before git changes the folder.)
-    let keep = staging.join("keep");
-    let _ = std::fs::remove_dir_all(&keep);
+    let keep = unpacked.join("keep");
     for (path, entry) in manifest.files.iter().filter(|(_, entry)| !entry.sent && entry.digest != DELETED) {
         if cancelled(&cancel) {
-            let _ = std::fs::remove_dir_all(&unpacked);
-            let _ = std::fs::remove_dir_all(&keep);
             return Err("The placement was cancelled.".into());
         }
         put_file(&folder.join(path), &keep.join(path), entry.exec).map_err(|_| format!("{path} isn't here as it was: copy it again."))?;
     }
     // (Looked at again just before anything here is written: a session's edits since stay.)
     if let Some(placed) = placed && own_changes(folder, placed).await {
-        let _ = std::fs::remove_dir_all(&unpacked);
-        let _ = std::fs::remove_dir_all(&keep);
         return Ok(None);
     }
     if cancelled(&cancel) { return Err(stopped().to_string()); }
     if !staged_target && let Some(writing) = &writing {
         writing.store(true, Ordering::SeqCst);
         if cancelled(&cancel) {
-            let _ = std::fs::remove_dir_all(&unpacked);
-            let _ = std::fs::remove_dir_all(&keep);
             return Err("The placement was cancelled.".into());
         }
     }
@@ -631,8 +630,6 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
         }
         Ok(copied)
     }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-    let _ = std::fs::remove_dir_all(&unpacked);
-    let _ = std::fs::remove_dir_all(&keep);
     Ok(Some(Applied {
         head: manifest.head.clone(),
         files: manifest.files.iter().filter(|(_, entry)| !entry.env).map(|(path, entry)| (path.clone(), entry.digest.clone())).collect(),

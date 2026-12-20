@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Cleaning up a large project copy no longer makes other requests wait.
+
 - Trying a project copy again waits for the stopped copy to finish unpacking.
 
 - Stopping a project copy now sticks even if a progress update arrives at the same time.

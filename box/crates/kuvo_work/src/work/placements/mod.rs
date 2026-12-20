@@ -78,6 +78,21 @@ enum CloneFailure {
     Local(String),
 }
 
+/// Retire the name before returning so a retry can use it immediately.
+/// Only the detached tree goes to the blocking pool, never a reusable path.
+fn discard_tree(path: impl AsRef<Path>) {
+    let path = path.as_ref();
+    let Some(parent) = path.parent() else { return };
+    if !path.exists() { return; }
+    let Ok(retired) = tempfile::Builder::new().prefix(".kuvo-removing-").tempdir_in(parent) else { return };
+    if std::fs::rename(path, retired.path().join("tree")).is_ok() {
+        // Outside a runtime the ordinary synchronous drop is sufficient.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || drop(retired));
+        }
+    }
+}
+
 /// Cleans up a cancelled placement only once its task has ended (including an abort).
 struct TaskCleanup {
     placements: Placements,
@@ -327,10 +342,10 @@ impl Placements {
             for staging in [before_staging, after_staging].into_iter().flatten() {
                 // (A moved-but-unregistered result keeps its marker for finish_moved.)
                 if !Self::moved_path(&staging).exists() {
-                    let _ = std::fs::remove_dir_all(&staging);
+                    discard_tree(&staging);
                 }
             }
-            let _ = std::fs::remove_dir_all(self.home.join("box/placements").join(id));
+            discard_tree(self.home.join("box/placements").join(id));
         }
         self.told.send_modify(|count| *count += 1);
         if held && !changed.holds() {
@@ -899,10 +914,10 @@ impl Placements {
         if let Some(staging) = Self::staging_of(placement)
             && !Self::moved_path(&staging).exists()
         {
-            let _ = std::fs::remove_dir_all(staging);
+            discard_tree(staging);
         }
         // (Older versions kept staging under Kuvo's home; clean any left behind too.)
-        let _ = std::fs::remove_dir_all(self.home.join("box/placements").join(&placement.id));
+        discard_tree(self.home.join("box/placements").join(&placement.id));
     }
 
     fn moved_path(staging: &Path) -> PathBuf {
@@ -938,11 +953,11 @@ impl Placements {
         let Some(staging) = Self::staging_for(&folder, &placement.id) else { return false };
         let Some(bytes) = kuvo_store::files::read(&Self::moved_path(&staging)).ok().flatten() else { return false };
         let Ok(moved) = serde_json::from_slice::<Moved>(&bytes) else {
-            let _ = std::fs::remove_dir_all(&staging);
+            discard_tree(&staging);
             return false;
         };
         if moved.folder != folder.to_string_lossy() {
-            let _ = std::fs::remove_dir_all(&staging);
+            discard_tree(&staging);
             return false;
         }
         // (Still staged means the rename never happened: only the move having taken the staged
@@ -952,7 +967,7 @@ impl Placements {
             How::Copy => staging.join("project"),
         };
         if staged.exists() {
-            let _ = std::fs::remove_dir_all(&staging);
+            discard_tree(&staging);
             return false;
         }
         let exact = if folder.is_dir() && (moved.how != How::Clone || folder.join(".git").exists()) {
@@ -968,7 +983,7 @@ impl Placements {
             false
         };
         if !exact {
-            let _ = std::fs::remove_dir_all(&staging);
+            discard_tree(&staging);
             return false;
         }
         if !self.begin_write(&placement.id) { return true; }
@@ -994,12 +1009,12 @@ impl Placements {
                 p.env.copied |= moved.env_copied; p.placed = Some(placed);
             }),
         };
-        let _ = std::fs::remove_dir_all(&staging);
+        discard_tree(&staging);
         true
     }
 
     fn clone_failed(&self, placement: &Placement, reserved: &Option<PathBuf>, folder: &Path, staging: &Path, failure: CloneFailure) -> CloneFailure {
-        let _ = std::fs::remove_dir_all(staging);
+        discard_tree(staging);
         match reserved {
             Some(_) => { self.step(&placement.id, |p| { p.how = None; p.pulling = None; }); }
             None => { self.step(&placement.id, |p| { p.how = None; p.pulling = None; if !folder.exists() { p.directory = None; } }); }
@@ -1023,7 +1038,7 @@ impl Placements {
             return Err(CloneFailure::Local(format!("The folder {} has no parent folder to place the project in.", folder.display())));
         };
         let staged = staging.join("clone");
-        let _ = std::fs::remove_dir_all(&staging);
+        discard_tree(&staging);
         if let Err(why) = Self::prepare_staging(&staging, &folder) {
             return Err(self.clone_failed(placement, &reserved, &folder, &staging, CloneFailure::Local(why)));
         }
@@ -1064,7 +1079,7 @@ impl Placements {
             p.behind_reason = None;
             p.placed = Some(placed);
         });
-        let _ = std::fs::remove_dir_all(&staging);
+        discard_tree(&staging);
         Ok(())
     }
 
@@ -1092,7 +1107,7 @@ impl Placements {
     /// A copy that failed with a staging folder we know: remove it before the placement forgets
     /// the folder it was made beside, then fail.
     fn copy_failed_at(&self, placement: &Placement, staging: &Path, first: bool, made_here: bool, folder: &Path, why: String) {
-        let _ = std::fs::remove_dir_all(staging);
+        discard_tree(staging);
         if self.get(&placement.id).is_some_and(|p| p.state == State::Cancelled) { return; }
         if first {
             self.step(&placement.id, |p| {
@@ -1220,7 +1235,7 @@ impl Placements {
             Ok(part) => part,
             Err(Pull::Away) => {
                 if self.get(id).and_then(|p| p.pulling).is_none() {
-                    let _ = std::fs::remove_dir_all(&staging);
+                    discard_tree(&staging);
                 }
                 return self.wait_away(id);
             }
@@ -1244,7 +1259,7 @@ impl Placements {
         // while it is still empty; a refresh applies to the project already here.)
         let staged = staging.join("project");
         let apply_target = if first {
-            let _ = std::fs::remove_dir_all(&staged);
+            discard_tree(&staged);
             staged.clone()
         } else {
             folder.to_owned()
@@ -1262,7 +1277,7 @@ impl Placements {
             Ok(Some(applied)) => applied,
             // (Changed here while the pack came: its own work stays, and it says so.)
             Ok(None) => {
-                let _ = std::fs::remove_dir_all(staging);
+                discard_tree(staging);
                 if cancel.load(Ordering::SeqCst) {
                     self.step(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
                     return;
@@ -1272,7 +1287,7 @@ impl Placements {
             }
             Err(why) => {
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = std::fs::remove_dir_all(staging);
+                    discard_tree(staging);
                     self.step(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
                     return;
                 }
@@ -1314,10 +1329,10 @@ impl Placements {
                 p.env.copied |= moved.env_copied;
                 p.placed = Some(placed);
             });
-            let _ = std::fs::remove_dir_all(staging);
+            discard_tree(staging);
             return;
         }
-        let _ = std::fs::remove_dir_all(staging);
+        discard_tree(staging);
         self.step(id, |p| {
             p.state = State::Ready;
             p.progress = None;
@@ -2186,6 +2201,40 @@ mod tests {
         drop(TaskCleanup { placements: here.clone(), id: "plc_replaced".into(), cancel: Arc::new(AtomicBool::new(true)) });
         assert!(staging.exists(), "the old run's cleanup leaves the replaced run's staging alone");
         task.abort();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_frees_the_staging_name_without_waiting_for_recursive_deletion() {
+        use std::os::unix::fs::MetadataExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let here = placements(home.path());
+            let p = here.place_member(&encode(&[1; 32]), "/app", None);
+            let _ = settled(&here, &p.id).await;
+            let folder = here.reserve(&p.id).unwrap();
+            let staging = Placements::staging_for(&folder, &p.id).unwrap();
+            std::fs::create_dir_all(&staging).unwrap();
+            let file = std::fs::File::create(staging.join("old")).unwrap();
+            let (go, wait) = tokio::sync::oneshot::channel();
+            let (ready, started) = tokio::sync::oneshot::channel();
+            let busy = tokio::task::spawn_blocking(move || {
+                ready.send(()).unwrap();
+                let _ = wait.blocking_recv();
+            });
+            started.await.unwrap();
+            here.cancel(&p.id).unwrap();
+            assert!(!staging.exists());
+            assert_eq!(file.metadata().unwrap().nlink(), 1);
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::write(staging.join("new"), "retry").unwrap();
+            go.send(()).unwrap();
+            busy.await.unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(file.metadata().unwrap().nlink(), 0);
+            assert_eq!(std::fs::read(staging.join("new")).unwrap(), b"retry");
+        });
     }
 
     #[test]
