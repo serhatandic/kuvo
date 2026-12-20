@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault closes a visible integration token when a refresh finds that the token was replaced, even if it’s still saved under the same name.
+
 - Changing an integration’s link clears its key and headers. Closing the form or leaving Marketplace discards the draft and any late reply.
 
 - On Windows, background commands and commands using Vault values no longer inherit Kuvo’s internal variables under different capitalization.

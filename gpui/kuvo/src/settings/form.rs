@@ -592,10 +592,13 @@ impl FormSheet {
             shows.as_ref().map(|shows| (shows.route.as_str(), shows.field.as_str(), shows.local))
         }
         let fresh = page.action(&self.target.row, &self.target.action).and_then(|(_, action)| action.form.as_ref());
+        // A read-only token can be replaced at the same values route.
+        // Its form revision covers the stored item, including same-ID edits.
+        let replaced = self.all_locked() && fresh.is_some_and(|now| now.revision != self.form.revision);
         let mut moved = Vec::new();
         for field in &mut self.form.fields {
             let now = fresh.and_then(|form| form.fields.iter().find(|now| now.id == field.id)).and_then(|now| now.shows.clone());
-            if place(&field.shows) != place(&now) {
+            if place(&field.shows) != place(&now) || (replaced && field.shows.is_some()) {
                 moved.push(field.id.clone());
             }
             field.shows = now;

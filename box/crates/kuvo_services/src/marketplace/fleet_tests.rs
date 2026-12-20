@@ -1998,6 +1998,13 @@ async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_
     assert_eq!(rows(&listed(b.clone()).await), [("Token example".into(), "Desk".into(), true), ("Token example".into(), "Studio".into(), false)]);
     assert_eq!(rows(&listed(c.clone()).await), [("Token example".into(), "Studio".into(), false), ("Token example".into(), "Desk".into(), false)]);
     assert!(!on_studio.to_string().contains(secret), "never the token itself");
+    // Replacing one computer's token preserves the local item ID there.
+    provider.issued.lock().unwrap().push("fixture-rotation".into());
+    let (status, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":"fixture-rotation","computers":["Desk"]}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(saved["computers"][0]["state"], "signed-in");
+    assert_eq!(listed(b.clone()).await["tokens"][0]["item"], desk_item);
+    assert!(!listed(b.clone()).await.to_string().contains("fixture-rotation"));
     // Sign Out in Integrations, for Desk from Studio: its entry goes, everywhere.
     desk_page.borrow_and_update();
     let (status, out) = ask(&a, http::Method::POST, "token-example/sign-out", Some(json!({"computer":"Desk"}))).await;
