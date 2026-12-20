@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Mac, the permission guide now shows how to add Kuvo Helper with + if dragging it into System Settings doesn’t work.
+
 - Idle computers use less relay traffic when both run the latest Kuvo.
 
 - In narrow conversations, the usage limit reset time moves below the account so both stay clear of the arrow.

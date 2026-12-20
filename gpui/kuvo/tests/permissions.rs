@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Bounds, Entity, ExternalDragPayload, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use kuvo::permissions::HeadsUp;
 use kuvo::stand_in::permissions::Permissions;
 use kuvo::stand_in::{Replies, StandIn};
@@ -142,23 +142,60 @@ fn settings_this_mac_opens_the_permission_with_the_tile(cx: &mut TestAppContext)
     assert_eq!(cx.windows().len(), 1);
 }
 
+/// The test platform leaves an outbound drag in GPUI. Receive the same payload in a second
+/// window so we can check what was dragged without opening System Settings.
+#[derive(Default)]
+struct PermissionList(Vec<ExternalDragPayload>);
+
+impl gpui::Render for PermissionList {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, Styled};
+        gpui::div().size_full().on_drop(cx.listener(|this, payload: &ExternalDragPayload, _, _| this.0.push(payload.clone())))
+    }
+}
+
+fn drag_icon(tile: &mut VisualTestContext, list: &mut VisualTestContext) {
+    let icon = bounds(tile, "permission-tile-icon").expect("the icon").center();
+    tile.simulate_mouse_down(icon, MouseButton::Left, Modifiers::default());
+    tile.simulate_mouse_move(icon + point(px(12.), px(12.)), MouseButton::Left, Modifiers::default());
+    assert!(tile.update(|_, cx| cx.has_active_drag()));
+    tile.simulate_mouse_move(point(px(-10.), icon.y), MouseButton::Left, Modifiers::default());
+    let row = point(px(40.), px(40.));
+    list.simulate_mouse_move(row, MouseButton::Left, Modifiers::default());
+    list.simulate_mouse_up(row, MouseButton::Left, Modifiers::default());
+    list.run_until_parked();
+}
+
 #[gpui::test]
-fn the_helper_s_icon_is_what_s_dragged_and_the_tile_closes_when_you_close_it(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, nothing_allowed());
+fn the_helper_bundle_can_be_dragged_again_after_screen_recording_restarts_the_helper(cx: &mut TestAppContext) {
+    let stand_in = nothing_allowed();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let list = cx.add_window(|_, _| PermissionList::default());
+    let mut list_cx = VisualTestContext::from_window(list.into(), cx);
     this_mac(cx);
     click(cx, "row-allows-screenRecording-open-system-settings");
     let tile = heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()).expect("the tile");
     let mut tile_cx = VisualTestContext::from_window(tile.into(), cx);
     tile_cx.run_until_parked();
     assert!(shown(&mut tile_cx, "permission-tile-title"));
-    // Pressed on the icon and moved: a drag of it begins (GPUI hands one that leaves the window
-    // to macOS as the bundle's file).
-    let icon = bounds(&mut tile_cx, "permission-tile-icon").expect("the icon").center();
-    tile_cx.simulate_mouse_down(icon, MouseButton::Left, Modifiers::default());
-    tile_cx.simulate_mouse_move(icon + point(px(12.), px(12.)), MouseButton::Left, Modifiers::default());
-    assert!(tile_cx.update(|_, cx| cx.has_active_drag()));
-    tile_cx.simulate_mouse_up(icon + point(px(12.), px(12.)), MouseButton::Left, Modifiers::default());
-    tile_cx.run_until_parked();
+    drag_icon(&mut tile_cx, &mut list_cx);
+
+    // No observation while the helper is down. The new helper sees the first grant.
+    stand_in.set_permissions(|permissions| permissions.known = false);
+    wait(cx, SECOND);
+    stand_in.set_permissions(|permissions| {
+        permissions.known = true;
+        permissions.screen_recording = true;
+    });
+    wait(cx, SECOND);
+    assert!(!tile_open(&workspace, cx));
+    click(cx, "row-allows-accessibility-open-system-settings");
+    assert_eq!(heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()), Some(tile));
+    drag_icon(&mut tile_cx, &mut list_cx);
+    let expected = ExternalDragPayload::Files(gpui::FileDragPaths::new([(helper().into(), true)]));
+    assert_eq!(list.read_with(cx, |list, _| list.0.clone()).unwrap(), [expected.clone(), expected]);
+    list_cx.update(|window, _| window.remove_window());
+
     // Closed by its own button: it goes, and nothing's asked of the box any more.
     click(&mut tile_cx, "permission-tile-close");
     cx.run_until_parked();
