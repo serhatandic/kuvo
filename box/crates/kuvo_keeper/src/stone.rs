@@ -61,8 +61,16 @@ pub struct Behind {
 }
 
 impl Behind {
-    /// The installer on the required release's own tag (scripts/release-check.mjs).
+    /// Browsers show a shell script as text. The release page gives the Linux install command.
     pub fn installer_url(&self, target: &str) -> String {
+        if target.contains("-linux-") {
+            return format!("{}/tag/v{}", crate::updater::RELEASES, self.requires);
+        }
+        self.installer_download_url(target)
+    }
+
+    /// The file to download, including for the Linux install command.
+    pub fn installer_download_url(&self, target: &str) -> String {
         let name = match target {
             "aarch64-pc-windows-gnullvm" => "KuvoSetup-arm64.exe",
             "x86_64-pc-windows-gnullvm" => "KuvoSetup-x64.exe",
@@ -411,10 +419,12 @@ mod tests {
             ("aarch64-apple-darwin", "KuvoCode.dmg"),
             ("x86_64-pc-windows-gnullvm", "KuvoSetup-x64.exe"),
             ("aarch64-pc-windows-gnullvm", "KuvoSetup-arm64.exe"),
-            ("x86_64-unknown-linux-musl", "install.sh"),
-            ("aarch64-unknown-linux-musl", "install.sh"),
         ] {
             assert_eq!(behind.installer_url(target), format!("{}/download/v0.8.0/{asset}", crate::updater::RELEASES));
+        }
+        for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            assert_eq!(behind.installer_url(target), format!("{}/tag/v0.8.0", crate::updater::RELEASES));
+            assert_eq!(behind.installer_download_url(target), format!("{}/download/v0.8.0/install.sh", crate::updater::RELEASES));
         }
     }
 

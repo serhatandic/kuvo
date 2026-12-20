@@ -118,7 +118,7 @@ fn checked(release: &Path, account: &Account, home: &Path) -> Result<String, Sto
         && !kuvo_setup::leaving::resumes(home.root())
         && !super::install_fresh::pending(&home)?
     {
-        let url = behind.installer_url(local_target()?);
+        let url = behind.installer_download_url(local_target()?);
         return Err(stopped(format!("{behind} Run curl -fsSL {url} | sh -s -- --older")));
     }
     Ok(signed.version().to_owned())

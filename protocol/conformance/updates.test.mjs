@@ -4160,7 +4160,8 @@ test("an installer over a moved home without programs offers the required downlo
   const mac = process.platform === "darwin";
   const windows = process.platform === "win32";
   const bundle = mac && macInstallerBundle(env.HOME, "run.kuvo.code.kept-fixture");
-  const asset = mac ? "KuvoCode.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : "install.sh";
+  const asset = mac ? "KuvoCode.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : undefined;
+  const link = asset ? `download/v0.8.0/${asset}` : "tag/v0.8.0";
   for (const verb of mac ? ["new"] : ["status", "new"]) {
     const args = mac ? ["install-media", release, ".kuvo-code", bundle, "--start"]
       : [windows ? "install-windows" : "install-linux", verb, release, ".kuvo-code"];
@@ -4170,7 +4171,7 @@ test("an installer over a moved home without programs offers the required downlo
     assert.ifError(run.error);
     const reply = JSON.parse(run.stdout.trim().split("\n").at(-1));
     assert.deepEqual([run.status, reply.result, reply.download?.url],
-      [1, "refused", `https://github.com/serhatandic/kuvo/releases/download/v0.8.0/${asset}`]);
+      [1, "refused", `https://github.com/serhatandic/kuvo/releases/${link}`]);
     assert.equal(fs.readFileSync(session, "utf8"), '{"id":"ses_kept"}');
     assert.equal(fs.existsSync(path.join(home, "trash")), false);
   }

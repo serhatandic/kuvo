@@ -350,12 +350,13 @@ fn installer_refusal(home: &Home, signed: &SignedRelease, keys: &[String]) -> io
     let Some(behind) = kuvo_keeper::stone::required_first(home, signed, keys) else {
         return Ok(None);
     };
-    let url = behind.installer_url(local_target()?);
+    let target = local_target()?;
+    let url = behind.installer_download_url(target);
     let version = &behind.requires;
     Ok(Some(json!({
         "result": "refused",
         "message": format!("{behind} Download Kuvo {version} from {url}"),
-        "download": {"label":format!("Download Kuvo {version}"), "url":url}
+        "download": {"label":format!("Download Kuvo {version}"), "url":behind.installer_url(target)}
     })))
 }
 
