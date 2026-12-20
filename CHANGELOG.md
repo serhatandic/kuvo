@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo remembers delivered notices when two messages include the same notice and one is edited or removed.
+
 - Kuvo remembers stopped work and pending notices even if you disconnect while it saves them.
 
 - A side chat stays in its original tab if you switch conversations while it starts.
