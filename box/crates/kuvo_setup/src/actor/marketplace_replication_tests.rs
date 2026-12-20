@@ -398,13 +398,14 @@ async fn takeover_waits_for_the_highest_announced_skill_revision_and_its_files()
         "setup":position.id,"holder":own.public,"sign":own.sign,"term":2,
         "expires":0,"high":0,"relayHost":false,"since":now,"validAfter":now,"duration":0
     })).unwrap());
-    assert!(member.promote().await.is_err());
+    assert!(!member.marketplace_can_lead().await);
     assert!(member.handle.marketplace_setup().unwrap().behind);
     member.accept_marketplace_snapshot(snapshot(2, next)).await.unwrap();
     let path = blobs::directory(member.files.root()).join(marketplace_data::sha256_hex(&bytes));
     std::fs::remove_file(path).unwrap();
-    assert!(member.promote().await.is_err());
+    assert!(!member.marketplace_can_lead().await);
     blobs::store(member.files.root(), &newer).unwrap();
+    assert!(member.marketplace_can_lead().await);
     member.promote().await.unwrap();
     let accepted = member.handle.marketplace_setup().unwrap();
     assert!(accepted.main_here);
@@ -412,4 +413,104 @@ async fn takeover_waits_for_the_highest_announced_skill_revision_and_its_files()
     assert_eq!(blobs::load(member.files.root(), accepted.value.as_ref()).unwrap(), newer);
     task.abort();
     main_task.abort();
+}
+
+/// The relay is the only stand-in. It keeps reporting an expired lease until
+/// this computer actually claims it. No file server is left to answer a fetch.
+#[tokio::test]
+async fn a_main_leaving_mid_download_cannot_stop_takeover_past_two_minutes() {
+    use marketplace_data::{blobs, pack_file, parse_installations};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    // A fresh grant can also be waiting after a restart. It must be
+    // honoured on the first read, even if the download is still pending.
+    for (missing_local_file, already_granted) in [(false, false), (true, false), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut main, mut member) = pair(root.path()).await;
+        let kind = SharedKind::MarketplaceInstallations;
+        let package = |bytes: &[u8]| parse_installations(Some(&json!({
+            "format":1,"apps":[],"skills":[{"name":"notes","origin":"folder",
+            "files":[pack_file("SKILL.md",bytes)]}]
+        }))).unwrap();
+        let old = package(b"previous");
+        let saved = blobs::store(main.files.root(), &old).unwrap();
+        main.link.put(main.identity.as_ref().unwrap(), kind, saved.clone(), None, None).unwrap();
+        member.link.shared = main.link.shared.clone();
+        if !missing_local_file {
+            blobs::store(member.files.root(), &old).unwrap();
+        }
+        write_link(&member.files, &member.link, member.kind).unwrap();
+        let new = blobs::store(main.files.root(), &package(b"latest")).unwrap();
+        main.link.put(main.identity.as_ref().unwrap(), kind, new, Some(1), None).unwrap();
+        let (main, main_task) = main.owner(None).unwrap();
+        let (mut member, task) = member.owner(None).unwrap();
+        let host = main.host(&member.own().unwrap().public).unwrap();
+        let head = main.signed_replica(&host, Some(1)).unwrap();
+        member.take_replica(documents::verify(head).unwrap()).await.unwrap();
+        assert!(member.handle.marketplace_setup().unwrap().behind);
+
+        let address = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        member.link.relay = Some(format!("ws://{}", address.local_addr().unwrap()));
+        member.lease = lease::Client::new(&member.files, &member.link, true).unwrap();
+        let old_holder = json!({"holder":main.own().unwrap().public, "sign":main.own().unwrap().sign,
+            "term":1,"expires":1,"high":0});
+        let successor = json!({"holder":member.own().unwrap().public, "sign":member.own().unwrap().sign,
+            "term":2,"expires":200000,"high":0});
+        // A previous transfer request must not wipe the computer with the new file.
+        member.link.extra.insert(crate::actor::handover::UNLINK_AFTER.into(), json!({
+            "setup":main.link.setup().unwrap().position.id, "epoch":1,
+            "key":main.own().unwrap().public, "wipe":true
+        }));
+        drop(main);
+        main_task.abort();
+        let relay = tokio::spawn(async move {
+            loop {
+                let mut stream = BufReader::new(address.accept().await.unwrap().0);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" { break; }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let data = kuvo_wire::keys::decode(request["data"].as_str().unwrap()).unwrap();
+                let action: Value = serde_json::from_slice(&data).unwrap();
+                let reply = if already_granted || action["action"] == "claim" {
+                    json!({"lease":successor,"remaining":60000})
+                } else {
+                    json!({"lease":old_holder,"remaining":0,"takeoverIn":0})
+                }.to_string();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+            }
+        });
+        for offset in [0, 60_000, 120_000] {
+            member.files.write("run/test-setup-clock.json", &json!({"offset":offset})).unwrap();
+            member.observe_lease().await.unwrap();
+            member.refresh();
+            let state = member.handle.marketplace_setup().unwrap();
+            let due = already_granted || offset == 120_000;
+            assert_eq!(state.main_here, due);
+            assert_eq!(state.waiting_for_skills, !due);
+            assert_eq!(state.value.as_ref(), Some(&saved));
+            if due { break; }
+        }
+        assert!(member.can_write().is_ok());
+        assert!(member.next.is_some());
+        assert!(!member.link.extra.contains_key(crate::actor::handover::UNLINK_AFTER));
+        assert_eq!(member.roster().unwrap().boxes.len(), 2);
+        let tip = documents::verify(member.link.leadership[&2].clone()).unwrap();
+        let (shared, _) = checkpoint::resolve(&member.files, &tip, &checkpoint::certificate(&tip).unwrap()).unwrap();
+        if missing_local_file {
+            assert_eq!(shared[&kind].value["skillsLeftOut"], json!(["notes"]));
+            assert!(blobs::inline(member.files.root(), &saved, true).is_err());
+        } else {
+            assert_eq!(blobs::load(member.files.root(), Some(&shared[&kind].value)).unwrap(), old);
+        }
+        relay.abort();
+        task.abort();
+    }
 }

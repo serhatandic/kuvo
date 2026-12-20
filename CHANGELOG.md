@@ -8,7 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Kuvo reclaims disk space from interrupted skill transfers when it next starts with complete installation lists.
 - Skill import lists linked instructions and unreadable folders, refuses copies through replaced folders and keeps names deleted on another computer reserved.
-- A computer still downloading an announced skill update waits for the complete copy before taking over as main. Sending a skill again can replace missing files on the main computer.
+- If the main computer goes offline during a skill update, another computer waits up to two minutes for the latest skills before taking over with the copy it has. Sending a skill again can replace missing files on the main computer.
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - When a session asks its bot a question, neither shows “Waiting on you” or counts toward Needs you. You can still answer in the session.
 - Rented sandboxes can go on standby after an idle hour while you follow the Work Queue and other lists.

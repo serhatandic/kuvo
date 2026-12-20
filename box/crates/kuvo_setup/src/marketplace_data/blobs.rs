@@ -172,6 +172,23 @@ pub(crate) fn reclaim_unused(home: &Path, shared: Option<&Value>, standalone: Op
 /// Recreate a bounded inline copy only for a reader that needs it. If even
 /// that copy would overflow, leave out whole packages, never partial files.
 pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
+    inline_copy(home, doc, InlineTarget::Reader { github })
+}
+
+/// A missing file must not prevent leadership of the other shared lists.
+/// The checkpoint names omitted packages. The new main keeps its manifest
+/// (including the hashes needed for repair) when it accepts its own tip.
+pub(crate) fn checkpoint_copy(home: &Path, doc: &Value) -> Result<Value, String> {
+    inline_copy(home, doc, InlineTarget::Checkpoint)
+}
+
+enum InlineTarget {
+    Reader { github: bool },
+    Checkpoint,
+}
+
+fn inline_copy(home: &Path, doc: &Value, target: InlineTarget) -> Result<Value, String> {
+    let github = matches!(target, InlineTarget::Reader { github: true });
     if !separate(doc) {
         return Ok(doc.clone());
     }
@@ -196,7 +213,13 @@ pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
                 .sum::<usize>()
                 <= limit
         {
-            hydrate(home, &mut skill.files)?;
+            if let Err(error) = hydrate(home, &mut skill.files) {
+                if !matches!(target, InlineTarget::Checkpoint) {
+                    return Err(error);
+                }
+                omitted.insert(skill.name);
+                continue;
+            }
             let len = serde_json::to_vec(&skill).unwrap().len() + 1;
             if len <= room && valid_files(&skill.files, count, limit) {
                 room -= len;
@@ -207,7 +230,7 @@ pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
         omitted.insert(skill.name);
     }
     value["skills"] = json!(state.skills);
-    if !omitted.is_empty() {
+    if !omitted.is_empty() || lacks_skills(doc) {
         // A beta.67 reader reports a skillsLeftOut revision as behind indefinitely.
         value[if github {
             "fileSkillsLeftOut"

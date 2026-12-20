@@ -24,6 +24,7 @@ pub struct MarketplaceSetup {
     /// Skills this member kept though the main's own list lacks them: it ran an older version.
     pub kept: Vec<String>,
     pub behind: bool,
+    pub waiting_for_skills: bool,
 }
 
 /// Names of those skills, in the link file while they wait to be back in the main's list.
@@ -154,11 +155,12 @@ impl Link {
     }
 }
 
-pub(super) fn accepted(link: &Link) -> Option<MarketplaceSetup> {
+pub(super) fn accepted(link: &Link, waiting_for_skills: bool) -> Option<MarketplaceSetup> {
     let setup = link.setup().ok()?;
     let main_here = setup.role == Role::Primary;
     Some(MarketplaceSetup {
         main_here,
+        waiting_for_skills: !main_here && waiting_for_skills,
         primary: setup.position.primary.clone(),
         setup: setup.position.id.clone(),
         epoch: setup.position.epoch,
@@ -252,15 +254,21 @@ impl SetupHandle {
 impl Owner {
     /// A checkpoint can omit large skills. Verify their files here too, before
     /// taking the lease away from another candidate with a complete copy.
-    pub(super) fn marketplace_can_lead(&self) -> bool {
+    pub(super) async fn marketplace_can_lead(&self) -> bool {
         if self.link.marketplace_head() > self.link.marketplace_reported() {
             return false;
         }
         let Some(entry) = self.link.shared.get(&KIND) else { return true };
-        !marketplace_data::lacks_skills(&entry.value)
-            && marketplace_data::parse_installations(Some(&entry.value)).is_ok()
-            && blobs::references(&entry.value).into_iter()
-                .all(|(hash, size)| blobs::read(self.files.root(), &hash, size).is_some())
+        if marketplace_data::lacks_skills(&entry.value) {
+            return false;
+        }
+        let value = entry.value.clone();
+        let home = self.files.root().to_owned();
+        tokio::task::spawn_blocking(move || {
+            marketplace_data::parse_installations(Some(&value)).is_ok()
+                && blobs::references(&value).into_iter()
+                    .all(|(hash, size)| blobs::read(&home, &hash, size).is_some())
+        }).await.unwrap_or(false)
     }
 
     /// A failure leaves them kept here and is tried again: it never holds up leading the setup.

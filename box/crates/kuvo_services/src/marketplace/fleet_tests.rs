@@ -4183,3 +4183,19 @@ async fn restart_reclaims_an_interrupted_skill_upload_but_keeps_both_saved_lists
     assert_eq!(blobs::load(&home, Some(&standalone)).unwrap(), local);
     assert!(!blobs::directory(&home).join(&hash).exists());
 }
+
+#[test]
+fn the_skill_takeover_wait_keeps_the_list_unconfirmed_and_refreshing() {
+    let state = list_state::ListState::WaitingForSkills;
+    assert!(!state.confirmed());
+    assert_eq!(state.id(), "checking");
+    assert!(state.read_again_in().is_some());
+    assert!(state.not_known().is_some());
+    let mut page = json!({"areas":[{"id":"skills","actions":[{"enabled":true}],
+        "filters":[{"id":"added","count":0}]}]});
+    unconfirmed_areas(&mut page, &state);
+    let skills = &page["areas"][0];
+    assert!(skills["line"].as_str().is_some_and(|line| !line.is_empty()));
+    assert_eq!(skills["actions"][0]["enabled"], false);
+    assert!(skills["filters"][0].get("count").is_none());
+}
