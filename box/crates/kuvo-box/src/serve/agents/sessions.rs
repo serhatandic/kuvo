@@ -193,9 +193,9 @@ impl Inventory {
     /// Takes one of OpenCode's older conversations into the store before it's read or given
     /// anything, if it is one.
     async fn taken(&self, id: &str) -> io::Result<()> {
-        if let Some(history) = &self.opencode
-            && self.store.read(id).await?.is_none()
-        {
+        if let Some(history) = &self.opencode {
+            // The header alone can be present while the first open is still
+            // saving messages. Join that conversation's import before acting.
             history.take(id).await?;
         }
         Ok(())

@@ -1120,7 +1120,11 @@ impl SessionStore {
             let known = state.get("opencodeSession").or_else(|| state.get("acpSession")).and_then(Value::as_str)
                 .or_else(|| (metadata["kuvoAgent"].as_str().is_some_and(|agent| agent.eq_ignore_ascii_case("opencode"))).then_some(id));
             if let Some(native) = known
-                && kuvo_store::home::read_native_opencode(home)?.is_some()
+                // A Mac import can be opened and retired before the first live
+                // turn. Its source row will also be in the eventual journal.
+                && (kuvo_store::home::read_native_opencode(home)?.is_some()
+                    || (state.get("acpSession").and_then(Value::as_str) == Some(native)
+                        && kuvo_store::home::legacy_opencode_database(home).is_file()))
                 && !self.native_id_is_shared(id, crate::accounts::AgentKind::OpenCode, native).await?
             {
                 if moved {
