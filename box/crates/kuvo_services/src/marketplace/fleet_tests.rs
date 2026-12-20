@@ -4100,3 +4100,102 @@ async fn marketplace_import_migrates_and_only_the_changed_file_crosses_again() {
     a.stop().await;
     b.stop().await;
 }
+
+#[tokio::test]
+async fn a_member_can_resend_a_missing_file_named_in_the_main_list() {
+    use kuvo_setup::marketplace_data::blobs;
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, reqwest::Client::new(), Some(member.handle())).await;
+    let skill = install_notes(&studio).await;
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    let path = blobs::directory(&studio.home).join(&skill.files[0].sha256);
+    std::fs::remove_file(&path).unwrap();
+    let (status, _) = desk.save_skill_with_id(skill.clone(), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(studio.read_state().unwrap().skills, [skill]);
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn import_from_a_member_cannot_erase_an_unseen_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, a) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let (desk, _, b) = computer(root.path(), "Desk", network, reqwest::Client::new(), Some(member.handle())).await;
+    let skill = install_notes(&studio).await;
+    remove_notes(&studio, &skill).await;
+    let deleted = studio.read_state().unwrap();
+    assert!(removal_for(&deleted, &skill.name).is_some());
+    let source = desk.account_home.join(".cursor/skills/kept-notes");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("SKILL.md"), "---\nname: kept-notes\ndescription: Desk\n---\nDifferent").unwrap();
+    let (status, result) = desk.skill_import_apply_with_env(
+        &json!({"picks":[{"agent":"cursor","skill":"kept-notes"}]}), kuvo_os::platform::Environment::new()
+    ).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["failed"][0]["name"], "kept-notes");
+    assert_eq!(studio.read_state().unwrap(), deleted);
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn restart_reclaims_an_interrupted_skill_upload_but_keeps_both_saved_lists() {
+    use kuvo_setup::marketplace_data::{blobs, sha256_hex};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("Studio");
+    let main = start_setup(&home, "Studio").await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network(false), reqwest::Client::new(), Some(main.handle())).await;
+    let skill = one_file("installed");
+    assert_eq!(studio.save_skill_with_id(skill.clone(), None).await.0, 200);
+    let shared = one_file("both");
+    assert_eq!(studio.save_skill_with_id(shared.clone(), None).await.0, 200);
+    let local = Installations { skills: vec![one_file("local"), shared.clone()], ..Default::default() };
+    let standalone = blobs::store(&home, &local).unwrap();
+    std::fs::write(home.join("box/marketplace/standalone-v1.json"), standalone.to_string()).unwrap();
+    let removed = studio.shared_mutation("remove-skill", &json!({"id":"both","was":skill_revision(&shared)})).await;
+    assert_eq!(removed.0, 200);
+    assert_eq!(blobs::load(&home, Some(&standalone)).unwrap(), local);
+    let bytes = b"pending upload";
+    let hash = sha256_hex(bytes);
+    let (status, _) = studio.marketplace_for_peer(PeerAct {
+        method: "POST".into(), item: "skill-files".into(),
+        body: json!({"files":{(hash.clone()):bytes.len()},"offset":0,"digest":hash,"data":STANDARD.encode(bytes)}),
+    }).await;
+    assert_eq!(status, 200);
+    assert_eq!(blobs::read(&home, &hash, bytes.len()).unwrap(), bytes);
+    relay.stop().await;
+    drop((studio, main));
+    let file = home.join("run/link.json");
+    let mut link: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    link["joinWork"] = json!({});
+    std::fs::write(&file, link.to_string()).unwrap();
+    drop(start_setup(&home, "Studio").await);
+    assert!(blobs::directory(&home).join(&hash).exists());
+    link.as_object_mut().unwrap().remove("joinWork");
+    std::fs::write(&file, link.to_string()).unwrap();
+    let restarted = start_setup(&home, "Studio").await;
+    let saved = restarted.handle().marketplace_setup().unwrap().value.unwrap();
+    assert_eq!(blobs::load(&home, Some(&saved)).unwrap().skills, [skill]);
+    assert_eq!(blobs::load(&home, Some(&standalone)).unwrap(), local);
+    assert!(!blobs::directory(&home).join(&hash).exists());
+}
+
+#[test]
+fn the_skill_takeover_wait_keeps_the_list_unconfirmed_and_refreshing() {
+    let state = list_state::ListState::WaitingForSkills;
+    assert!(!state.confirmed());
+    assert_eq!(state.id(), "checking");
+    assert!(state.read_again_in().is_some());
+    assert!(state.not_known().is_some());
+    let mut page = json!({"areas":[{"id":"skills","actions":[{"enabled":true}],
+        "filters":[{"id":"added","count":0}]}]});
+    unconfirmed_areas(&mut page, &state);
+    let skills = &page["areas"][0];
+    assert!(skills["line"].as_str().is_some_and(|line| !line.is_empty()));
+    assert_eq!(skills["actions"][0]["enabled"], false);
+    assert!(skills["filters"][0].get("count").is_none());
+}

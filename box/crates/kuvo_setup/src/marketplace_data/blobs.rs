@@ -138,9 +138,57 @@ pub fn references(doc: &Value) -> BTreeMap<String, usize> {
         .collect()
 }
 
+/// Run only at resident startup with both installation lists locked. Keep
+/// inline digests too, so a version change can reuse their stored bytes.
+pub(crate) fn reclaim_unused(home: &Path, shared: Option<&Value>, standalone: Option<&Value>) {
+    use kuvo_os::files::{EntryKind, PinnedDirectory};
+
+    let mut live = HashSet::new();
+    for doc in [shared, standalone].into_iter().flatten() {
+        if lacks_skills(doc) || doc.get("skillFiles").is_some_and(|v| v != 1) {
+            return;
+        }
+        let Ok(list) = parse_installations(Some(doc)) else { return };
+        for skill in list.skills {
+            live.extend(skill.files.into_iter().map(|file| file.sha256));
+        }
+    }
+    let Ok(root) = PinnedDirectory::open(home) else { return };
+    let Ok(data) = root.open_dir("box") else { return };
+    let Ok(marketplace) = data.open_dir("marketplace") else { return };
+    let Ok(dir) = marketplace.open_dir("skill-files-v1") else { return };
+    let Ok(entries) = dir.entries() else { return };
+    for (name, kind) in entries {
+        if kind == EntryKind::File
+            && let Some(hash) = name.to_str()
+            && valid_digest(hash)
+            && !live.contains(hash)
+        {
+            let _ = dir.remove_file(hash);
+        }
+    }
+}
+
 /// Recreate a bounded inline copy only for a reader that needs it. If even
 /// that copy would overflow, leave out whole packages, never partial files.
 pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
+    inline_copy(home, doc, InlineTarget::Reader { github })
+}
+
+/// A missing file must not prevent leadership of the other shared lists.
+/// The checkpoint names omitted packages. The new main keeps its manifest
+/// (including the hashes needed for repair) when it accepts its own tip.
+pub(crate) fn checkpoint_copy(home: &Path, doc: &Value) -> Result<Value, String> {
+    inline_copy(home, doc, InlineTarget::Checkpoint)
+}
+
+enum InlineTarget {
+    Reader { github: bool },
+    Checkpoint,
+}
+
+fn inline_copy(home: &Path, doc: &Value, target: InlineTarget) -> Result<Value, String> {
+    let github = matches!(target, InlineTarget::Reader { github: true });
     if !separate(doc) {
         return Ok(doc.clone());
     }
@@ -165,7 +213,13 @@ pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
                 .sum::<usize>()
                 <= limit
         {
-            hydrate(home, &mut skill.files)?;
+            if let Err(error) = hydrate(home, &mut skill.files) {
+                if !matches!(target, InlineTarget::Checkpoint) {
+                    return Err(error);
+                }
+                omitted.insert(skill.name);
+                continue;
+            }
             let len = serde_json::to_vec(&skill).unwrap().len() + 1;
             if len <= room && valid_files(&skill.files, count, limit) {
                 room -= len;
@@ -176,7 +230,7 @@ pub fn inline(home: &Path, doc: &Value, github: bool) -> Result<Value, String> {
         omitted.insert(skill.name);
     }
     value["skills"] = json!(state.skills);
-    if !omitted.is_empty() {
+    if !omitted.is_empty() || lacks_skills(doc) {
         // A beta.67 reader reports a skillsLeftOut revision as behind indefinitely.
         value[if github {
             "fileSkillsLeftOut"

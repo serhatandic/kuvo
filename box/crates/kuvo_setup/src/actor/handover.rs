@@ -132,7 +132,8 @@ impl Owner {
                     && epoch == Some(setup.position.epoch)
                     && !self.provisional(&self.own()?.public)
                     && !self.link.disabled(&self.roster()?, &self.own()?.public)
-                    && self.link.leadership.contains_key(&setup.position.epoch) =>
+                    && self.link.leadership.contains_key(&setup.position.epoch)
+                    && self.marketplace_can_lead().await =>
             {
                 // (Asked to unlink the main once it leads here, this computer keeps that first.)
                 let unlink = unlink_of(value).or_else(|| {

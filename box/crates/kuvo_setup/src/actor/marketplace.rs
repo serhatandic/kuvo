@@ -24,6 +24,7 @@ pub struct MarketplaceSetup {
     /// Skills this member kept though the main's own list lacks them: it ran an older version.
     pub kept: Vec<String>,
     pub behind: bool,
+    pub waiting_for_skills: bool,
 }
 
 /// Names of those skills, in the link file while they wait to be back in the main's list.
@@ -53,6 +54,15 @@ impl Link {
         self.shared.get(&KIND).map_or(0, |entry| {
             entry.sequence.saturating_sub(u64::from(marketplace_data::lacks_skills(&entry.value)))
         })
+    }
+
+    /// A delayed replica must never lower the revision we are waiting for.
+    pub(super) fn marketplace_head(&self) -> u64 {
+        let Ok(setup) = self.setup() else { return 0 };
+        self.extra.get("marketplaceHead")
+            .filter(|head| head["setup"] == setup.position.id && head["epoch"] == setup.position.epoch)
+            .and_then(|head| head["n"].as_u64())
+            .unwrap_or(0)
     }
 
     /// What a copy with `sequence` known to its reader needs of the library, if anything.
@@ -145,19 +155,19 @@ impl Link {
     }
 }
 
-pub(super) fn accepted(link: &Link) -> Option<MarketplaceSetup> {
+pub(super) fn accepted(link: &Link, waiting_for_skills: bool) -> Option<MarketplaceSetup> {
     let setup = link.setup().ok()?;
     let main_here = setup.role == Role::Primary;
     Some(MarketplaceSetup {
         main_here,
+        waiting_for_skills: !main_here && waiting_for_skills,
         primary: setup.position.primary.clone(),
         setup: setup.position.id.clone(),
         epoch: setup.position.epoch,
         sign: setup.sign.clone(),
         sequence: if main_here { link.marketplace_sequence() } else { link.marketplace_reported() },
         value: link.value(SharedKind::MarketplaceInstallations).cloned(),
-        behind: !main_here && link.extra.get("marketplaceHead").is_some_and(|head|
-            head["setup"] == setup.position.id && head["epoch"] == setup.position.epoch && head["n"].as_u64().is_some_and(|n| n > link.marketplace_reported())),
+        behind: !main_here && link.marketplace_head() > link.marketplace_reported(),
         kept: if main_here { Vec::new() } else { link.kept_skills() },
     })
 }
@@ -242,6 +252,25 @@ impl SetupHandle {
 }
 
 impl Owner {
+    /// A checkpoint can omit large skills. Verify their files here too, before
+    /// taking the lease away from another candidate with a complete copy.
+    pub(super) async fn marketplace_can_lead(&self) -> bool {
+        if self.link.marketplace_head() > self.link.marketplace_reported() {
+            return false;
+        }
+        let Some(entry) = self.link.shared.get(&KIND) else { return true };
+        if marketplace_data::lacks_skills(&entry.value) {
+            return false;
+        }
+        let value = entry.value.clone();
+        let home = self.files.root().to_owned();
+        tokio::task::spawn_blocking(move || {
+            marketplace_data::parse_installations(Some(&value)).is_ok()
+                && blobs::references(&value).into_iter()
+                    .all(|(hash, size)| blobs::read(&home, &hash, size).is_some())
+        }).await.unwrap_or(false)
+    }
+
     /// A failure leaves them kept here and is tried again: it never holds up leading the setup.
     pub(super) async fn share_kept_marketplace(&mut self) -> Result<(), Error> {
         if self.link.kept_skills().is_empty() {

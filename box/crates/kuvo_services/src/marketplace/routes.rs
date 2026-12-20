@@ -791,7 +791,11 @@ impl MarketplaceService {
                 let skill: InstalledSkill = serde_json::from_value(body.get("skill").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_skill(&skill) { return Err(no(422, "The skill’s files are invalid or too large.")); }
                 let old = state.skills.iter().find(|s| s.name == skill.name);
-                if body["rejectTaken"] == true && (old.is_some() || self.files_on_this_box(&skill.name) || stored_skills(&self.home, &self.skills.skills_dir, None).iter().any(|f| f.id == skill.name)) { return Err(no(409, "A skill already uses that name.")); }
+                if body["rejectTaken"] == true && (old.is_some()
+                    || removal_for(&state, &skill.name).is_some()
+                    || self.files_on_this_box(&skill.name)
+                    || stored_skills(&self.home, &self.skills.skills_dir, None).iter().any(|f| f.id == skill.name))
+                { return Err(no(409, "A skill already uses that name.")); }
                 if old.is_some_and(|o| skill_revision(o) == skill_revision(&skill)) { return Err((200, json!({ "installed": true }))); }
                 // A card supplies the installation revision. Older clients
                 // still send the package revision when saving an update.
@@ -989,10 +993,21 @@ impl MarketplaceService {
             return self.local_skill_name(&act.body).await;
         }
         if act.method == "GET" && act.item == "large-skills" {
-            let live = self.installations.setup_state().and_then(|s| s.value)
-                .map(|doc| kuvo_setup::marketplace_data::blobs::references(&doc)).unwrap_or_default();
+            use kuvo_setup::marketplace_data::blobs;
+            let mut live = self.installations.setup_state().and_then(|s| s.value)
+                .map(|doc| blobs::references(&doc)).unwrap_or_default();
+            // A manifest alone is no proof that we can supply the bytes. Let
+            // the sender repair missing or corrupt files before its mutation.
+            let mut remaining = kuvo_store::skills::SKILL_BYTES;
             let have: Vec<_> = act.body["wanted"].as_array().into_iter().flatten()
-                .filter_map(Value::as_str).filter(|h| live.contains_key(*h)).collect();
+                .take(kuvo_store::skills::SKILL_FILES)
+                .filter_map(Value::as_str)
+                .filter_map(|hash| {
+                    let n = live.remove(hash)?;
+                    remaining = remaining.checked_sub(n)?;
+                    blobs::read(&self.home, hash, n).map(|_| hash)
+                })
+                .collect();
             return (200, json!({"largeSkills": true, "skillFiles":true, "have":have}));
         }
         if act.item == "skill-files" {

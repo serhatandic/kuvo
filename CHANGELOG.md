@@ -70,6 +70,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Stopping a project update lets Git finish writing before sessions resume. Projects with the same name from different computers get separate folders.
 - On Mac, only the first notification waits for you to choose Allow, however long you take. Other banners no longer arrive in a burst afterward.
 
+- Kuvo reclaims disk space from interrupted skill transfers when it next starts with complete installation lists.
+- Skill import lists linked instructions and unreadable folders, refuses copies through replaced folders and keeps names deleted on another computer reserved.
+- If the main computer goes offline during a skill update, another computer waits up to two minutes for the latest skills before taking over with the copy it has. Sending a skill again can replace missing files on the main computer.
 - The owner can see whether paid rentals are on during a failure pause and turn them off without ending the pause.
 - Opening the model picker now checks Claude Code for your account’s models before your first message. It shows versions and includes Fable when your account offers it.
 - Answered questions appear once in a session, with the answer and who gave it. Older questions show “Answered” when Kuvo can’t verify the details.

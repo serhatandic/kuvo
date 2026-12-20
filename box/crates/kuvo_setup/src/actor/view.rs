@@ -195,7 +195,7 @@ pub(super) fn make_view(
         link_id: link.id.as_deref().filter(|id| !id.is_empty()).map(str::to_owned),
         secret: own.map(|own| own.secret),
         work_queue: work_queue::accepted(link),
-        marketplace: marketplace::accepted(link),
+        marketplace: marketplace::accepted(link, lease.waiting_for_skills()),
         vault_catalog: vault_catalog::accepted(link),
         usage: UsageSetup::accepted(link),
     })

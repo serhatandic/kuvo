@@ -21,6 +21,8 @@ const LOOK_FOR_MAIN: Duration = Duration::from_secs(10);
 /// How long a page read waits for a check under way, so the ordinary case doesn't flash.
 const SETTLE: Duration = Duration::from_secs(1);
 
+const SKILL_WAIT: &str = "Getting the latest skills before this computer becomes the main computer. If they don't arrive within 2 minutes, it goes ahead with the skills it has.";
+
 /// The list as the page may show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ListState {
@@ -28,6 +30,7 @@ pub(crate) enum ListState {
     Confirmed,
     /// Being checked with the main computer (by its name).
     Checking(String),
+    WaitingForSkills,
     /// The main computer (by its name) didn't answer, or can't be reached.
     Unanswered(String),
 }
@@ -39,7 +42,7 @@ impl ListState {
     pub(in crate::marketplace) fn id(&self) -> &'static str {
         match self {
             ListState::Confirmed => "confirmed",
-            ListState::Checking(_) => "checking",
+            ListState::Checking(_) | ListState::WaitingForSkills => "checking",
             ListState::Unanswered(_) => "unanswered",
         }
     }
@@ -49,7 +52,7 @@ impl ListState {
     pub(in crate::marketplace) fn read_again_in(&self) -> Option<u64> {
         match self {
             ListState::Confirmed => None,
-            ListState::Checking(_) => Some(1000),
+            ListState::Checking(_) | ListState::WaitingForSkills => Some(1000),
             ListState::Unanswered(_) => Some(5000),
         }
     }
@@ -58,6 +61,7 @@ impl ListState {
     pub(in crate::marketplace) fn line(&self, what: &str) -> Option<String> {
         match self {
             ListState::Confirmed => None,
+            ListState::WaitingForSkills => Some(SKILL_WAIT.into()),
             ListState::Checking(main) => Some(format!("Checking with {main} for {what} added on your other computers…")),
             ListState::Unanswered(main) => Some(format!("{main} isn’t answering, so {what} added on your other computers may be missing here. You can add one once it answers.")),
         }
@@ -67,6 +71,7 @@ impl ListState {
     pub(in crate::marketplace) fn not_known(&self) -> Option<Value> {
         let words = match self {
             ListState::Confirmed => return None,
+            ListState::WaitingForSkills => SKILL_WAIT.to_owned(),
             ListState::Checking(main) => format!("Checking with {main} whether it’s added…"),
             ListState::Unanswered(main) => format!("{main} isn’t answering, so this can’t be added yet. It may already be added on your other computers."),
         };
@@ -121,6 +126,10 @@ impl MarketplaceService {
     /// The list as the page may show it now.
     pub(crate) fn list_state(&self) -> ListState {
         let Some(setup) = self.installations.setup_state().filter(|s| !s.main_here) else { return ListState::Confirmed };
+        if setup.waiting_for_skills {
+            self.list.with(|c| c.confirmed = None);
+            return ListState::WaitingForSkills;
+        }
         let main = self.peers.computers(&self.computer_name).into_iter().find(|c| c.key == setup.primary);
         let name = main.as_ref().map_or_else(|| "The main computer".to_owned(), |c| c.name.clone());
         let available = main.as_ref().is_some_and(|c| c.available);

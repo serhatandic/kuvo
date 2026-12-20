@@ -211,10 +211,21 @@ impl Owner {
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
         {
-            observation = self
-                .lease
-                .request(&self.files, &self.link, own, Action::Claim, seen.term, None)
-                .await?;
+            // Prefer a member with the complete library, but the missing
+            // files may be on the very computer whose lease just expired.
+            let grace = if setup.role == Role::Member {
+                self.lease.skill_grace(seen.term)
+            } else {
+                Duration::ZERO
+            };
+            if grace.is_zero()
+                || tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
+            {
+                observation = self
+                    .lease
+                    .request(&self.files, &self.link, own, Action::Claim, seen.term, None)
+                    .await?;
+            }
         }
         if setup.role == Role::Member
             && self.lease.can_promote(own)
@@ -321,6 +332,8 @@ impl Owner {
     }
 
     async fn promote(&mut self) -> Result<(), Error> {
+        // A granted lease already excludes other candidates. Even after
+        // a restart or transfer we must honour it and continue renewal.
         let old = &self.link.setup()?.position;
         let own = self.own()?;
         let term = self.lease.seen.as_ref().ok_or(Error::Conflict)?.term;
@@ -403,6 +416,13 @@ impl Owner {
             } else {
                 Role::Member
             };
+            // A planned unlink may have been staged before a later save.
+            // Taking over with an older copy must never wipe its source.
+            if role == Role::Primary && next.extra.contains_key(super::handover::UNLINK_AFTER)
+                && !self.marketplace_can_lead().await
+            {
+                next.extra.shift_remove(super::handover::UNLINK_AFTER);
+            }
             next.setup = Some(new_setup(cert.setup.clone(), sign, role));
             if let Some(entry) = shared.get(&SharedKind::MarketplaceInstallations) {
                 crate::marketplace_data::parse_installations(Some(&entry.value))
@@ -835,12 +855,10 @@ impl Owner {
         }
         let mut next = self.link.clone();
         let mut changed = false;
-        if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported()) {
+        if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported().max(self.link.marketplace_head())) {
             let wanted = json!({"setup":setup.position.id,"epoch":setup.position.epoch,"n":n});
-            if next.extra.get("marketplaceHead") != Some(&wanted) {
-                next.extra.insert("marketplaceHead".into(), wanted);
-                changed = true;
-            }
+            next.extra.insert("marketplaceHead".into(), wanted);
+            changed = true;
         }
         for (operation, outcome) in replica.outcomes.into_iter().take(256) {
             if safe_token(&operation, 22, 43)

@@ -172,7 +172,7 @@ pub(crate) fn build(
     let library = match link.shared.get(&crate::SharedKind::MarketplaceInstallations) {
         Some(entry) if crate::marketplace_data::blobs::has_refs(&entry.value) => {
             let mut copy = entry.clone();
-            copy.value = crate::marketplace_data::blobs::inline(files.root(), &entry.value, false)
+            copy.value = crate::marketplace_data::blobs::checkpoint_copy(files.root(), &entry.value)
                 .map_err(|_| Error::Invalid("Marketplace files"))?;
             Some(copy)
         }

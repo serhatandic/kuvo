@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::marketplace::skill_sources::plain_store_root;
-use crate::skills::store::{SkillFailureReason, SkillPackage, local_skill, pack_file};
+use crate::skills::store::{SkillFailureReason, SkillPackage, import_package, pack_file};
 use kuvo_agents::accounts::{Account, Accounts, AgentKind};
 use kuvo_os::platform::{Environment, Platform, env_value, which};
 use kuvo_store::home::Home;
@@ -39,8 +39,15 @@ pub(crate) struct SourceSkill {
     pub name: String,
     pub description: String,
     pub synced: bool,
+    root: PathBuf,
     pub folder: PathBuf,
     pub state: ImportState,
+}
+
+impl SourceSkill {
+    fn package(&self) -> Result<SkillPackage, SkillFailure> {
+        import_package(&self.root, &self.folder)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -184,13 +191,6 @@ fn entry_file_type(entry: &std::fs::DirEntry) -> std::io::Result<std::fs::FileTy
     entry.file_type()
 }
 
-fn is_real_skill_dir(folder: &Path) -> bool {
-    let dir = std::fs::symlink_metadata(folder).is_ok_and(|meta| kuvo_os::files::plain_directory(folder, &meta));
-    let readme_path = folder.join("SKILL.md");
-    let readme = std::fs::symlink_metadata(&readme_path).is_ok_and(|meta| kuvo_os::files::plain_file(&readme_path, &meta));
-    dir && readme
-}
-
 fn insert_blocked(
     root: &Path,
     folder: &Path,
@@ -211,6 +211,7 @@ fn insert_blocked(
             name,
             description: String::new(),
             synced,
+            root: root.to_owned(),
             folder: folder.to_owned(),
             state,
         },
@@ -224,9 +225,18 @@ fn walk_skills(
     seen: &mut BTreeMap<String, SourceSkill>,
     names: &mut HashSet<String>,
 ) -> Result<(), (u16, String)> {
-    if is_real_skill_dir(folder) {
-        let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let pkg = match local_skill(folder) {
+    let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let readme = folder.join("SKILL.md");
+    let candidate = match std::fs::symlink_metadata(&readme) {
+        Ok(meta) => meta.is_file() || meta.is_symlink(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => {
+            insert_blocked(root, folder, base.clone(), base, ImportState::Unreadable, seen);
+            return Ok(());
+        }
+    };
+    if candidate {
+        let pkg = match import_package(root, folder) {
             Ok(pkg) => pkg,
             Err(error) => {
                 let Some(reason) = error.reason else { return Ok(()) };
@@ -246,9 +256,11 @@ fn walk_skills(
         if seen.contains_key(&id) || !names.insert(pkg.name.clone()) {
             return Ok(());
         }
-        let about = kuvo_store::skills::skill_about(
-            &kuvo_store::files::text_of(&folder.join("SKILL.md")).unwrap_or_default(),
-        );
+        // Use the same no-follow read for both the name and the preview.
+        let description = pkg.files.iter().find(|file| file.path == "SKILL.md")
+            .and_then(|file| STANDARD.decode(&file.data).ok())
+            .and_then(|bytes| kuvo_store::skills::skill_about(&String::from_utf8_lossy(&bytes)).description)
+            .unwrap_or_default();
         let relative = folder.strip_prefix(root).unwrap_or(folder);
         let synced = relative.components().any(|part| part.as_os_str() == "synced");
         seen.insert(
@@ -256,7 +268,8 @@ fn walk_skills(
             SourceSkill {
                 id,
                 name: pkg.name,
-                description: about.description.unwrap_or_default(),
+                description,
+                root: root.to_owned(),
                 synced,
                 folder: folder.to_owned(),
                 state: ImportState::Ready,
@@ -270,7 +283,6 @@ fn walk_skills(
     let entries = match std::fs::read_dir(folder).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
         Ok(entries) => entries,
         Err(_) => {
-            let base = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             insert_blocked(root, folder, base.clone(), base, ImportState::Unreadable, seen);
             return Ok(());
         }
@@ -640,7 +652,7 @@ impl MarketplaceService {
                 }));
                 continue;
             }
-            let package = match local_skill(&source.folder) {
+            let package = match source.package() {
                 Ok(package) => package,
                 Err(error) => return refshape(error.status, &error.message),
             };
@@ -858,6 +870,9 @@ mod tests {
         write_skill(&escaping, "escaping-skill", "Escaping", &[]);
         std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
         symlink(outside.join("secret.txt"), escaping.join("secret.txt")).unwrap();
+        let linked = skills.join("linked-readme");
+        std::fs::create_dir_all(&linked).unwrap();
+        symlink(outside.join("linked-skill/SKILL.md"), linked.join("SKILL.md")).unwrap();
         // A real skill stays listed.
         write_skill(&skills.join("real-skill"), "real-skill", "Real", &[]);
 
@@ -867,10 +882,28 @@ mod tests {
             listed,
             [
                 ("escaping-skill", ImportState::ContainsLink),
+                ("linked-readme", ImportState::ContainsLink),
                 ("linked-skill", ImportState::Linked),
                 ("real-skill", ImportState::Ready),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_skill_cannot_be_copied_through_a_replaced_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let account = tmp.path().join("home");
+        let group = account.join(".cursor/skills/group");
+        let outside = tmp.path().join("outside");
+        write_skill(&group.join("notes"), "notes", "Original", &[]);
+        write_skill(&outside.join("notes"), "notes", "Outside", &[("private.txt", b"private")]);
+        let agents = scan_local(&tmp.path().join("box"), &account, None, &[AgentKind::Cursor], &clean_env()).unwrap();
+        let source = &agents[0].skills[0];
+        assert_eq!(source.package().unwrap().files.len(), 1);
+        std::fs::rename(&group, tmp.path().join("original")).unwrap();
+        std::os::unix::fs::symlink(&outside, &group).unwrap();
+        assert!(source.package().is_err());
     }
 
     #[cfg(unix)]
@@ -997,12 +1030,17 @@ mod tests {
         let account = tmp.path().join("home");
         let locked = account.join(".cursor/skills/locked-skill");
         write_skill(&locked, "locked-skill", "Locked", &[]);
+        let no_search = account.join(".cursor/skills/no-search");
+        write_skill(&no_search, "no-search", "Locked", &[]);
+        std::fs::set_permissions(&no_search, std::fs::Permissions::from_mode(0o444)).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
         let result = scan_local(&home, &account, None, &[AgentKind::Cursor], &clean_env());
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&no_search, std::fs::Permissions::from_mode(0o755)).unwrap();
         let agents = result.expect("a skill folder that can't be opened must not fail the scan");
         let states: BTreeMap<_, _> = agents[0].skills.iter().map(|skill| (skill.id.as_str(), skill.state)).collect();
         assert_eq!(states.get("locked-skill"), Some(&ImportState::Unreadable));
+        assert_eq!(states.get("no-search"), Some(&ImportState::Unreadable));
     }
 
     #[cfg(unix)]

@@ -178,6 +178,9 @@ pub(crate) struct Client {
     clock: Clock,
     pub seen: Option<Observation>,
     observed_here: bool,
+    // First local opportunity to claim this expired term. The relay's
+    // absolute expiry and this computer's wall clock need not agree.
+    skill_wait: Option<(u64, Timestamp)>,
     always_on: bool,
 }
 
@@ -204,6 +207,7 @@ impl Client {
             },
             seen,
             observed_here: false,
+            skill_wait: None,
             always_on: settings
                 .and_then(|settings| settings.always_on)
                 .unwrap_or(kuvo_os::platform::ON_LINUX),
@@ -275,6 +279,25 @@ impl Client {
             takeover_in.max(2_000)
         };
         Duration::from_millis(millis.max(500))
+    }
+
+    pub(crate) fn skill_grace(&mut self, term: u64) -> Duration {
+        let now = self.clock.now();
+        if self.skill_wait.is_none_or(|(waiting, _)| waiting != term) {
+            self.skill_wait = Some((term, now));
+        }
+        self.skill_wait_left(now)
+    }
+
+    fn skill_wait_left(&self, now: Timestamp) -> Duration {
+        let Some((_, since)) = self.skill_wait else { return Duration::ZERO };
+        let elapsed = now.wall.saturating_sub(since.wall)
+            .max((now.uptime - since.uptime).max(0.0) as u64);
+        Duration::from_secs(120).saturating_sub(Duration::from_millis(elapsed))
+    }
+
+    pub(crate) fn waiting_for_skills(&self) -> bool {
+        self.skill_wait.is_some() && !self.skill_wait_left(self.clock.now()).is_zero()
     }
 
     pub(crate) fn can_promote(&self, identity: &Identity) -> bool {
@@ -453,6 +476,9 @@ impl Client {
             roster_digest,
         };
         files.write(RECORD, &observed)?;
+        if !Self::expired(&observed) || self.skill_wait.is_some_and(|(term, _)| term != observed.term) {
+            self.skill_wait = None;
+        }
         self.seen = Some(observed.clone());
         self.observed_here = true;
         Ok(Some((observed, reply.takeover_in)))
@@ -639,6 +665,7 @@ mod freshness_tests {
             clock: Clock { started: Instant::now(), offset_file: Some(files.clone()) },
             seen: None,
             observed_here: true,
+            skill_wait: None,
             always_on: false,
         };
         let now = client.clock.now();

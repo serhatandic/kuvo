@@ -36,8 +36,12 @@ check or next save. Each blob is verified and written atomically before the
 revision changes. Readers accept both representations. A member that already
 has the inline package can populate its own files without downloading them.
 After a successful commit each side retires digests absent from the new list.
-The existing Recently Deleted archive remains available for restore. Interrupted
-transfers can leave unreferenced files. A missing or corrupt file blocks acceptance
+The existing Recently Deleted archive remains available for restore.
+At startup, before accepting transfers, the resident locks the shared
+and standalone installation lists and removes unused files from interrupted
+transfers. It keeps digests in either list, including skills held for later
+adoption. It skips the pass during enrollment and when the lists are
+incomplete or unreadable. A missing or corrupt file blocks acceptance
 of the new snapshot, so the prior installation stays available.
 
 Ordinary signed replicas announce only `marketplaceHead` for these revisions.
@@ -74,7 +78,22 @@ local saves wait for the main to update.
 
 Leadership checkpoints keep the earlier bounded inline copy with
 `skillsLeftOut` for even older readers. A planned transfer requires a successor
-that confirms the revision and understands separate files. A writer converting
+that confirms the revision and understands separate files. Before confirming
+a handover, a member verifies the referenced files and checks its copy against
+the highest signed Marketplace revision announced in the current epoch.
+An older announcement cannot lower that revision.
+
+For automatic takeover, a complete member can claim immediately. Others
+give it up to two minutes from their first chance to claim the expired term.
+Then they can claim with their local copy. An existing grant takes effect
+immediately. A missing file leaves the whole skill out of the compatibility
+checkpoint, with its name in `skillsLeftOut`. The new main keeps the local
+manifest for repair. A pending unlink is discarded if the successor lacks
+a complete copy. A member returning with a higher revision keeps it when
+it sees the older checkpoint. Only the current main serves signed snapshots.
+
+The relay lease carries no Marketplace revision, so this check cannot detect
+a save the member never heard about. A writer converting
 separate files to inline data marks the copy with `inlineSkillFiles: true`.
 Its omission list is authoritative. A missing name can be the old name of
 a renamed skill, even without a removal record. Released readers ignore the
@@ -118,10 +137,13 @@ is. Unmarked folders and that record are never marked, moved, changed or removed
 the name of a skill Kuvo delivers, Kuvo's goes beside it under another (`<name>-kuvo-2`). Copies
 from those releases therefore stay, and `agy` still lists them, until the user removes them.
 
-A skill removed in Marketplace is no longer delivered to any agent. Claude Code also leaves out
-its own copy by that name: it is started with `--settings {"skillOverrides": …}` turning off the name and
-`anthropic-skills:<name>` (its built-in skills and `~/.claude/skills` are found by Claude Code
-itself). Its files stay where they are. Antigravity can still find a separate copy by that name
+Kuvo stops delivering a skill removed in Marketplace. It starts Claude Code with
+`--settings` and sets `skillOverrides` to `off` for both the plain name and
+`anthropic-skills:<name>`. The plain copy in `~/.claude/skills` disappears
+from the command list. A separate plugin that the user enabled can still
+list the command. Claude Code 2.1.353 manages those skills together, so
+Kuvo leaves that plugin and its other commands enabled. The files stay in place.
+Antigravity can still find a separate copy by that name
 (an unmarked one in its profile, or a project's): Google documents no setting that turns off one
 skill. A change of the removed names starts the next turn's
 Claude Code process again.
