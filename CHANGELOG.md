@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A computer that rejoins your setup can share its Library again after its saved copy was removed.
+
 - Older computers get updated usage price estimates when the computer sharing them restarts.
 
 - Work Queue edits made in quick succession keep changes from another writer, even when the computer gives both saves the same timestamp.
