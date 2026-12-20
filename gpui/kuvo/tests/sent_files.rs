@@ -278,7 +278,8 @@ fn nine_pictures_alike_keep_their_names_beside_their_comments_when_opened_again(
 #[gpui::test]
 fn names_alike_stay_where_written_while_its_on_its_way(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.refuse_sends("It can't take messages now.");
+    let refusal = "It can't take messages now.";
+    stand_in.refuse_sends(refusal);
     let folder = tempfile::tempdir().unwrap();
     let (first, second) = (folder.path().join("a/notes.md"), folder.path().join("b/notes.md"));
     for path in [&first, &second] {
@@ -303,8 +304,13 @@ fn names_alike_stay_where_written_while_its_on_its_way(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let ix = view.read_with(cx, |view, _| view.entries().iter().position(|entry| matches!(entry, kuvo::entries::Entry::Outgoing { .. }))).expect("yours, as it was");
     let key = view.read_with(cx, |view, _| view.entries()[ix].key().to_owned());
-    let units = view.read_with(cx, |view, _| kuvo::entries::units(&view.entries()[ix], &Default::default(), None).into_iter().map(|unit| unit.text).collect::<Vec<_>>());
-    assert_eq!(units, [written]);
+    let units = view.read_with(cx, |view, _| kuvo::entries::units(&view.entries()[ix], &Default::default(), None));
+    let [message, title, detail] = units.as_slice() else {
+        panic!("expected the message and a separate selectable notice, got {units:?}");
+    };
+    assert_eq!(message.text, written);
+    assert!(!title.text.is_empty());
+    assert_eq!(detail.text, refusal);
     for (name, said) in [("notes.md", "the first one"), ("notes (2).md", "the second one")] {
         let chip = name_chip(cx, ix, name).unwrap_or_else(|| panic!("{name} drawn"));
         let at = drawn_at(&view, &key, said, cx);

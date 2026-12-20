@@ -284,10 +284,13 @@ fn a_shown_token_goes_once_its_signed_out_from_another_computer(cx: &mut TestApp
     assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(on_a), "an ordinary change takes nothing away");
 
     signs_out_from_b(&two.on_b(), app, &two.a.key);
-    until(cx, "the sheet gone", Duration::from_secs(90), |cx| in_the_sheet(&view, cx).is_none());
-    assert!(!drawn(cx, "settings-form"), "nor is it drawn");
-    let rows = view.read_with(cx, |view, _| view.page_rows());
-    assert!(!rows.contains(&row_a) && rows.contains(&row_b), "B's own is still listed: {rows:?}");
+    // A checks its local item on every read. The list across computers refreshes separately.
+    until(cx, "A's row gone", Duration::from_secs(90), |cx| {
+        let rows = view.read_with(cx, |view, _| view.page_rows());
+        assert!(rows.contains(&row_b), "B's own is still listed: {rows:?}");
+        !rows.contains(&row_a)
+    });
+    assert!(in_the_sheet(&view, cx).is_none() && !drawn(cx, "settings-form"), "the sheet went with or before its row");
 }
 
 /// The Vault's tab as the app asks for it whole.
