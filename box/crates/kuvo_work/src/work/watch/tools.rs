@@ -467,10 +467,22 @@ impl Work {
     /// not the session, and tells the session's agent to carry on.
     pub async fn stop_command_tool(&self, lead: &str, args: &Map<String, Value>) -> Said {
         let engine = self.list.engine().work_engine();
-        let session = args.get("session").and_then(Value::as_str);
-        let data = match self.one_of_mine(&engine, lead, session, "stop its command").await {
-            Ok(data) => data,
-            Err(said) => return said,
+        let session = args.get("session").and_then(Value::as_str).map(str::trim);
+        // The delegated-session list excludes subagents. For a live child only
+        // its actual parent can stop a command, regardless of saved metadata.
+        let data = if let Some(id) = session && let Some(parent) = self.stalls().live_parent(id) {
+            if parent != lead {
+                return refused("Only the session running this subagent can stop its command.");
+            }
+            match engine.session_data(id).await {
+                Ok(data) if data["id"] == id => data,
+                _ => return refused(format!("There’s no session {id} here.")),
+            }
+        } else {
+            match self.one_of_mine(&engine, lead, session, "stop its command").await {
+                Ok(data) => data,
+                Err(said) => return said,
+            }
         };
         let id = data["id"].as_str().unwrap_or_default();
         let title = title_of(&data).to_owned();
