@@ -1642,6 +1642,7 @@ fn keyboard_card_words(cx: &mut TestAppContext) {
         ("composer::ListPick", "Writing a message", "Choose suggestion", Some("Suggestions open")),
         ("model_picker::Row3", "Model picker", "Pick row 1–9", None),
         ("model_picker::Previous", "Model picker", "Previous / next model", None),
+        ("conversation::Find", "Sidebar & sessions", "Find in conversation", None),
         ("session_menu::RenameSession", "Sidebar & sessions", "Rename session", Some("Outside text fields")),
         ("queue_item_page::FindItems", "Work Queue", "Search items", Some("The item list")),
         ("changes::Commit", "Changes & Files", "Commit changes", None),
