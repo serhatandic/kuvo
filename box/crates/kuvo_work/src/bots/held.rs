@@ -584,6 +584,11 @@ impl Bots {
         let Some(_lock) = self.held_lock().await else {
             return no(503, &cant);
         };
+        // A setup change may have replaced the sealing key while
+        // this request waited for the held edits lock.
+        if !self.link().is_some_and(|current| current.secret == link.secret && current.setup == link.setup) {
+            return no(503, &cant);
+        }
         let now = now_ms();
         let before = match self.read_held(bot, &link) {
             Ok(before) => before.filter(|before| Self::stopped_why(before, &link).is_none()),

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can add a computer you previously removed using the code in Settings › Add a Computer. Its conversations, projects and files stay on it.
+
 - Welcome lists your accounts in one place. Choose **Sign in** and Kuvo installs what it needs. You can **Skip for now** even while it’s installing or waiting for sign-in.
 
 - Linking several Work Queue items at once leaves less time waiting for other edits. If a link is invalid, Kuvo leaves the whole set of links unchanged.

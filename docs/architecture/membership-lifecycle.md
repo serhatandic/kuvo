@@ -44,6 +44,25 @@ uncertain reads, nonregular files, and changed databases recorded by preceding
 Boxes can still require a merge. Non-database files use the physical stamp,
 and external project trees are outside this admission inventory.
 
+The desktop keeps a standalone computer's identity unless the current key
+matches `departedKey`. For that computer, a request with a valid checksum
+prepares fresh relay, signing and static keys and a standalone checkpoint.
+Checking status, dismissing the form and typing an invalid code change nothing.
+The setup owner writes the link under its usual lock. The atomic replacement
+selects the keys, their public `keyNow` and the checkpoint together. The
+resident reconnects its relay, replaces the credentials it uses for custody
+and only then makes the short-code request. Denial or expiry leaves this
+standalone identity in place. It still takes approval to join.
+
+On a Mac the authenticated helper stages the same versioned Keychain value
+in the `phone-link` service under `pending`. The request to `/link/rotate`
+supplies `stage` and `previous`. It omits `attempt` so an older helper
+refuses it without changing the active keys. A read of `/link/identity`
+selects the staged value only when the saved link names its public key.
+It then replaces the active item and removes the staged copy. A restart
+before the link write keeps the old identity, and one after it completes
+the switch. No private Mac key goes in the link.
+
 A Mac with a rotation-capable helper journals each new installer key
 rotation before asking the authenticated host. The host publishes an entire new
 identity in one Keychain update scoped to that helper. The original public key

@@ -704,6 +704,7 @@ fn sign_out_vault(places: &Places, vault: &str, report: &mut Report) {
             }
             let mut helper = true;
             for (service, account) in [
+                ("phone-link", Some("pending")),
                 ("phone-link", Some("key")),
                 ("phone-link", Some("secret")),
                 ("phone-link", Some("sign")),

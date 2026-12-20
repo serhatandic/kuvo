@@ -53,7 +53,11 @@ impl SetupRuntime {
         .map_err(|_| Error::Invalid("setup startup task"))??;
         let lease = lease::Client::new(&files, &link, test_clock)?;
         let welcomed = read_welcome(&files)?;
+        let custody = identity.as_ref().and_then(|own| {
+            crate::custody::client(link.setup().ok()?.position.id.clone(), link.relay.as_deref()?, own)
+        });
         Ok(PreparedSetup {
+            custody,
             files,
             link,
             identity,
@@ -110,9 +114,7 @@ impl PreparedSetup {
     }
 
     pub fn custody(&self) -> Option<std::sync::Arc<dyn kuvo_peers::ownership::Custody>> {
-        let identity = self.identity.as_ref()?;
-        let setup = self.link.setup().ok()?;
-        crate::custody::client(setup.position.id.clone(), self.link.relay.as_deref()?, identity)
+        Some(self.custody.clone()?)
     }
 
     pub fn relay_config(&self) -> Result<Option<relay::Config>, Error> {
@@ -153,6 +155,7 @@ impl PreparedSetup {
             })
         });
         let Self {
+            custody,
             files,
             mut link,
             identity,
@@ -202,6 +205,7 @@ impl PreparedSetup {
         };
         let pending_whats_new = whats_new::read_pending(&files);
         let actor = Owner {
+            custody,
             joining: Default::default(),
             handle,
             files,
@@ -549,7 +553,21 @@ pub(crate) fn update_link(files: &Files, before: &Link, next: &mut Link, kind: C
         if kind == ComputerKind::Machine && !current.contains_key("relay") {
             if let Some(relay) = &after.relay { current.insert("relay".into(), json!(relay)); }
         }
-    }).map_err(|source| Error::File { action: "save", path, source })?;
+    }).or_else(|source| {
+        // A directory sync can fail after the atomic rename. The public
+        // key has already selected the new Keychain item at that point.
+        // Follow that exact replacement in memory too, under the lock.
+        // The join re-seals the link before claiming the code.
+        if installer::desktop::returning(&after)
+            && before.extra.get("keyNow") != after.extra.get("keyNow")
+            && let Ok(Some(saved)) = files.read::<Link>(LINK)
+            && saved.extra.get("keyNow") == after.extra.get("keyNow")
+            && saved.setup().ok().map(|s| &s.position) == after.setup().ok().map(|s| &s.position)
+        {
+            return Ok(saved);
+        }
+        Err(Error::File { action: "save", path, source })
+    })?;
     if kind == ComputerKind::Mac {
         saved.key.clone_from(&next.key);
         saved.sign.clone_from(&next.sign);
