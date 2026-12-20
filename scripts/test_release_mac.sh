@@ -6,6 +6,18 @@ cd "$(dirname "$0")/.."
 release=${1:?Give the absolute path to a signed release folder}
 work=$(mktemp -d "${TMPDIR:-/tmp}/kuvo-release-mac.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+# Exercise the same read-only disk image check as assembly. Load the release
+# functions through status, with the mount point in this test's scratch folder.
+(
+    BUILD_HOME="$work"
+    source scripts/release.sh status "$(plutil -extract version raw -o - "$release/meta.json")" >/dev/null
+    COMMIT=$(json "$release/meta.json" commit)
+    APP_ID=$(json "$release/meta.json" appId)
+    if [[ $(json "$release/meta.json" test) == true ]]; then TEST=1; fi
+    mkdir -p "$R/tmp" "$R/signed/carried"
+    cp "$release/signed/carried/boxes.json" "$R/signed/carried/"
+    check_dmg "$release/signed/mac/KuvoCode.dmg"
+)
 app="$work/Kuvo.app"
 ditto "$release/signed/mac-work/Kuvo.app" "$app"
 media="$app/Contents/Resources/box-release"

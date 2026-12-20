@@ -327,7 +327,13 @@ check_dmg() {
     cmp -s "$app/Contents/Resources/box-release/boxes.json" "$R/signed/carried/boxes.json" || { say "The Mac app doesn't carry the signed release." >&2; bad=1; }
     ./scripts/check-desktop-app.sh "$app" >/dev/null || bad=1
     if [[ -z "$TEST" ]]; then
-        codesign -dv "$app" 2>&1 | grep -q '^Authority=Developer ID Application' || { say "The Mac app isn't signed with the Developer ID." >&2; bad=1; }
+        # Authority lines need verbosity 2. Let codesign finish before matching under pipefail.
+        local signature
+        if ! signature=$(codesign --display --verbose=2 "$app" 2>&1) ||
+            ! grep -q '^Authority=Developer ID Application:' <<< "$signature"; then
+            say "The Mac app isn't signed with the Developer ID." >&2
+            bad=1
+        fi
         xcrun stapler validate "$dmg" >/dev/null || { say "The disk image's notarization isn't stapled." >&2; bad=1; }
         spctl --assess --type open --context context:primary-signature "$dmg" 2>/dev/null || { say "Gatekeeper doesn't take the disk image." >&2; bad=1; }
     fi
