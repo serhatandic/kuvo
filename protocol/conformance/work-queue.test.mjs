@@ -1089,12 +1089,18 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   const ask = await connectQueue(lab, await lab.start().ready());
   const app = { "x-kuvo-from": "app" };
   const read = async () => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
+  const saved = () => savedRows(ownQueues(lab), "usr_you").find(row => row.id === id);
   const question = async session => {
     const response = await ask("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_" + (session === first ? "firstquestion" : "secondquestion"), text: "Question " + session }, app);
     assert.equal(response.status, 200, response.text);
     await until(async () => {
       const item = await read();
-      return item.status === "needs-you" && item.updated.by.session === session;
+      // Starting a second turn also stamps updated while the first question holds
+      // the item. Wait for the question itself and the scripted turn's idle write.
+      const row = saved();
+      return item.status === "needs-you" && item.updated.by.session === session
+        && row.needsYouAutomatically?.includes(session)
+        && row.sessions.find(link => link.session === session)?.activeTurn?.running === false;
     }, "The linked question did not hold the item");
   };
   const dismiss = async session => {
@@ -1105,11 +1111,14 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   };
   await question(first);
   await question(second);
+  assert.deepEqual(saved().needsYouAutomatically, [first, second]);
   await dismiss(first);
   await until(async () => {
     const item = await read();
-    return item.status === "needs-you" && item.updated.by.session === first;
+    assert.equal(item.status, "needs-you");
+    return item.updated.by.session === first && saved().needsYouAutomatically?.length === 1;
   }, "Answering one question must not release the other");
+  assert.deepEqual(saved().needsYouAutomatically, [second]);
   const args = { item: id, unlink: [second] };
   await lab.agents.holdTurn(editor, { name: "queue_update", args });
   const unlinked = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: editor });
@@ -2274,15 +2283,15 @@ test("a waiting Work Queue change the main refuses is kept locally and reported 
 test("an oversized queued comment is refused locally and a later edit still arrives once", {
   timeout: 180000,
 }, async t => {
-  const { studio, lab, main, member } = await mainAndMember(t);
+  const { studio, lab, primary, main, member, labProcess, relay, studioAddress } = await mainAndMember(t);
   const app = { "x-kuvo-from": "app" };
   const items = "kuvo/work-queue/items";
   const first = (await main("POST", items, { operation: "oversize-first", title: "First" }, app)).json.item.id;
   const second = (await main("POST", items, { operation: "oversize-second", title: "Second" }, app)).json.item.id;
   await until(() => queueRows(copyQueues(lab)).some(row => row.id === second), "Lab didn't get both items.", 15000, 100);
-  const ledger = path.join(queueRoot(studio), "acted.json");
-  write(ledger, JSON.stringify({ formatVersion: 99 }));
-  // A small comment waits while Studio isn't taking acts.
+  // Studio must never receive the small placeholder, even as a delayed request.
+  await primary.stop();
+  await until(() => !relay.has(studioAddress), "Studio is still on the relay.", 15000, 100);
   const small = await member("PATCH", items + "/" + first, { comment: { text: "Small" } }, app);
   assert.equal(small.status, 200, small.text);
   assert.equal(toMain(lab).length, 1);
@@ -2293,12 +2302,14 @@ test("an oversized queued comment is refused locally and a later edit still arri
   const refusedNew = await member("PATCH", items + "/" + first, { comment: { text: huge } }, app);
   assert.equal(refusedNew.status, 413, refusedNew.text);
   assert.equal(toMain(lab).length, 1);
-  // An oversized entry staged by an older version is permanently refused once delivery
-  // returns, with its recovery copy and a notice.
+  // Simulate upgrading with an oversized entry on disk. Stop the old sender
+  // before replacing the entry so it cannot replay its in-memory copy.
+  await labProcess.stop();
   const oversized = { ...original, act: { ...original.act, body: { ...original.act.body, comment: { text: huge } } } };
   const large = JSON.stringify(oversized);
   write(path.join(queueRoot(lab), "to-main", file), large);
-  rmSync(ledger);
+  await connectQueue(studio, await studio.start().ready());
+  const restarted = await connectQueue(lab, await lab.start().ready());
   const notice = await until(() => readIf(path.join(lab.home, "run", "notices", "told.json"))
     ?.find(entry => entry.notice?.category === "work-queue"), "Lab did not tell of the refused oversized change.", 30000, 100);
   assert.match(notice.notice.body, /too big to send to/);
@@ -2306,7 +2317,7 @@ test("an oversized queued comment is refused locally and a later edit still arri
   assert.equal(readFileSync(path.join(queueRoot(lab), "refused", file), "utf8"), large);
   await until(() => toMain(lab).length === 0, "Lab kept the oversized entry queued.", 15000, 100);
   // A later edit to another item still arrives, once.
-  const later = await member("PATCH", items + "/" + second, { comment: { text: "After" } }, app);
+  const later = await restarted("PATCH", items + "/" + second, { comment: { text: "After" } }, app);
   assert.equal(later.status, 200, later.text);
   await until(() => queueRows(copyQueues(lab)).find(row => row.id === second)?.notes?.filter(note => note.text === "After").length === 1,
     "The later edit never reached Lab's copy.", 30000, 100);
