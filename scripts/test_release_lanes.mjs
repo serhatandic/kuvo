@@ -161,15 +161,18 @@ test("a public commit may have different history only when its tree matches the 
   const gh = path.join(dir, "gh");
   fs.writeFileSync(gh, `#!/bin/sh
 case "$1 $2" in
-  "api repos/example/kuvo/commits/${target}") echo "$COMMIT" ;;
+  "api repos/example/kuvo/commits/${target}"|"api repos/example/kuvo/commits/main") echo "$COMMIT" ;;
   "api repos/example/kuvo/git/matching-refs/tags/v${version}") echo "$TAGS" ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o755 });
-  const check = (source, tag, sha = target) => spawnSync(process.execPath,
-    ["scripts/release-target.mjs", "example/kuvo", version, build, target], { cwd: repo, encoding: "utf8",
+  const check = (source, tag, sha = target, requested = target) => spawnSync(process.execPath,
+    ["scripts/release-target.mjs", "example/kuvo", version, build, requested], { cwd: repo, encoding: "utf8",
       env: { PATH: process.env.PATH, GH: gh, COMMIT: JSON.stringify({sha, commit: {tree: {sha: source}}}),
         TAGS: JSON.stringify(tag ? [{ref: `refs/tags/v${version}`, object: {sha: tag}}] : []) } });
+  assert.equal(check(tree, undefined, target, "--auto").stdout.trim(), target);
+  assert.notEqual(check(other, undefined, target, "--auto").status, 0);
+  assert.notEqual(check(tree, other, target, "--auto").status, 0);
   assert.equal(check(tree).status, 0);
   assert.equal(check(tree, target).status, 0);
   assert.notEqual(check(other).status, 0);
