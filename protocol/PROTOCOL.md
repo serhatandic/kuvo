@@ -338,7 +338,7 @@ copy on, and no clock decides anything.
   past it.
 - **Kinds** (`box/crates/kuvo_setup/src/document.rs`): `peers` (the main's roster, with `setup {id, epoch, primary}`),
   `phones` (device grants, "Pairing"), `personalities`, `setup-shared`, `setup-checkpoint` and
-  `leadership` (legacy). A member takes `peers` only from its setup's main, and never at a lower
+  `leadership`. A member takes `peers` only from its setup's main, and never at a lower
   epoch.
 - **Exchange** (`docs` mail): a box sends `{give}`, or a big document in parts (40,000 characters
   each). It also sends a digest, `{have: [[origin, kind, n, h]]}`, when it connects to the relay and
@@ -360,6 +360,19 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
   the old main can't make setup-wide writes. A computer that's alone in its setup can save offline.
+- **Leadership checkpoints.** The signed `leadership` certificate binds a signed
+  `setup-checkpoint` manifest to the main, setup and epoch. The manifest carries `shared`
+  and references the pages of earlier operation outcomes. New kinds must keep a positive,
+  increasing `sequence` and a `value` on each entry. Outcomes keep their unique operation ID,
+  `kind`, `epoch`, `sequence`, `baseRevision` (sequence minus one), `proposal` and `status`.
+- **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
+  full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
+  shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
+  remains reserved and it never proves a commit or grants authority. Known records still
+  require valid fields. In a replica an unfamiliar value with no usable revision can fill
+  a gap. Only a higher valid revision can replace a numbered value. A new main carries all
+  these records into its signed checkpoint. Members forward original signed bytes and
+  withhold a cached replica if the main would filter a known kind for the recipient.
 - **Handover** (`setup.handover`). Any member forwards it to the main. The main asks the target, by
   peer mail, to confirm the same setup and epoch. If the target can't confirm, the old main stays.
   To unlink the main while members remain, hand over first.

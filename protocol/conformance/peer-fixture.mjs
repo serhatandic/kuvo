@@ -18,8 +18,8 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
     const signer = identity(seed, "302e020100300506032b657004220420");
     const row = { key: noise.pub, address: relayAddress(secret).toString("base64url"),
       name: ["Studio", "Lab", "Spare"][number - 1], kind: "machine", sign: signer.pub };
-    const signed = (kind, body) => {
-      const document = Buffer.from(JSON.stringify({ v: 1, kind, origin: signer.pub, n: 1, body }));
+    const signed = (kind, body, n = 1) => {
+      const document = Buffer.from(JSON.stringify({ v: 1, kind, origin: signer.pub, n, body }));
       const signature = sign(null, Buffer.concat([Buffer.from("kuvo-link doc v1\0"), document]), signer.key);
       return { d: document.toString("base64url"), s: signature.toString("base64url") };
     };
@@ -43,7 +43,7 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
     setup: { ...setup, managed: true, checkpointed: true, role: own === 1 ? "primary" : "member", sign: main.row.sign },
     sharedSetup: id, shared, leadership: { 1: main.signed("leadership", { setup, relayTerm: 1, checkpoint: hash }) },
   });
-  return { main: main.row, member: member.row, spare: computers[2]?.row, save };
+  return { main: main.row, member: member.row, spare: computers[2]?.row, save, signHere: here.signed };
 }
 
 export function seedAwaySession(home, relay) {

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
+
 - Leaving the Work Queue saves the field you were editing. Clearing a description also survives a restart.
 
 - Quick changes to a Work Queue item’s properties and text save in turn. You can still change its priority or status if an agent edits it while you type. Reopening a description after attaching a file uses the saved text.

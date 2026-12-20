@@ -443,6 +443,7 @@ impl Owner {
         };
 
         if let Some(previous) = self.link.shared_outcomes.get(operation) {
+            let previous = previous.known().ok_or(Error::Conflict)?;
             if previous.kind != SharedKind::MembershipAndAccess
                 || previous.status != Status::Committed
                 || previous.epoch != setup.position.epoch
@@ -535,6 +536,7 @@ impl Owner {
         )?;
         next.shared_outcomes
             .get_mut(operation)
+            .and_then(|o| o.known_mut())
             .expect("device change recorded an outcome")
             .mutation_digest = Some(digest);
         let receipt = bind(unbound, &own.seed, member)?;

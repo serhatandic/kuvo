@@ -1,11 +1,13 @@
 // Changing the main computer (`kuvo/setup/handover`): what the handover sheet reads when it can't.
 // Real residents on the in-memory relay; one member stays stopped so a handover to it waits.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, until } from "./adapter.mjs";
+import { readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 
 const fromMac = { "x-kuvo-from": "mac" };
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
@@ -119,4 +121,128 @@ test("a chosen computer confirming with a changed signing key is refused at once
   assert.equal(refused.status, 409, refused.text);
   assert.equal(refused.json.message, "The chosen computer's signing key changed. Refresh your setup and try again.");
   assert.equal(leases.leaseFor(setup).holder, (await primary("GET", "kuvo/setup")).json.you.key);
+});
+
+// Lab's signed epoch 2 comes from a future release. Studio was away at epoch 1.
+// Both real residents run the reader under test, including on restart.
+test("an unfamiliar setup operation survives catching up, restarting and becoming main", {
+  timeout: 180000,
+}, async t => {
+  const { computer, relay, leases } = await bench(t, { handover: true, presenceEvents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  seedPeerSetup(studio.home, relay.url);
+  const { main, member, save, signHere } = seedPeerSetup(lab.home, relay.url, 2);
+  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const future = link(lab);
+  const id = future.setup.id;
+  const setup = { id, epoch: 2, primary: member.key };
+  Object.assign(future.setup, setup, { sign: member.sign, role: "primary" });
+  const operation = "A".repeat(22), later = "B".repeat(22);
+  const entry = { sequence: 1, value: { data: ["one", null, 3] }, extra: { future: true }, offlineEdits: null };
+  const result = { kind: "setupFuture", epoch: 1, sequence: 1, baseRevision: 0, proposal: "p",
+    status: "committed", extra: [false, 4], offlineEdit: null };
+  future.shared.setupFuture = entry;
+  const pending = "C".repeat(22);
+  const futureStatus = { ...result, kind: "membershipAndAccess", status: "pendingReview" };
+  const page = { archive: true, id, outcomes: { [operation]: result, [pending]: futureStatus } };
+  const archive = signHere("setup-checkpoint", page);
+  const reference = createHash("sha256").update("outcomes\0").update(JSON.stringify(page)).digest("base64url");
+  const manifest = signHere("setup-checkpoint", { id, shared: future.shared, archives: [reference] }, 2);
+  const checkpoint = createHash("sha256").update(manifest.d).digest("base64url");
+  const file = hash => "run/setup-checkpoints/" + hash + ".json";
+  save(file(reference), archive);
+  save(file(checkpoint), manifest);
+  future.leadership[2] = signHere("leadership", { setup, previous: main.key, relayTerm: 2, checkpoint }, 2);
+  // A second kind added after the checkpoint can arrive only by ordinary replication.
+  const newer = { ...result, kind: "setupLater", epoch: 2 };
+  future.shared.setupLater = entry;
+  future.sharedOutcomes = { ...page.outcomes, [later]: newer };
+  save("run/link.json", future);
+  const lease = leases.seed(future.setup, { [main.key]: main.sign, [member.key]: member.sign }, 500);
+  lease.term = 2;
+  recordRelayLease(path.join(lab.home, "run"), future.setup, { relay: lease });
+
+  const clock = (box, offset) => write(path.join(box.home, "run/test-setup-clock.json"), JSON.stringify({ offset }));
+  for (const box of [lab, studio]) clock(box, 0);
+  save("setup-takeover.json", { alwaysOn: true });
+  const onLab = lab.connect(await lab.start().ready());
+  let resident = studio.start();
+  await resident.ready();
+  const follows = (box, key, epoch) => {
+    const state = link(box).setup;
+    return state.primary === key && state.epoch === epoch;
+  };
+  await until(() => follows(studio, member.key, 2), "Studio missed Lab's checkpoint.", 30000);
+  const saved = hash => readJSON(path.join(studio.home, file(hash)));
+  assert.deepEqual(saved(reference), archive);
+  assert.deepEqual(saved(checkpoint), manifest);
+  await until(() => link(studio).sharedOutcomes[later], "Studio missed the later replica.", 30000);
+  const route = "kuvo/settings/instructions";
+  const at = (await onLab("GET", route)).json.groups[0].rows[0];
+  const change = await onLab("PATCH", route, { row: at.id, was: at.revision, value: "Keep the tests." });
+  assert.equal(change.status, 200, change.text);
+  await until(() => link(studio).shared.setupInstructions?.value.text === "Keep the tests.",
+    "Studio missed the instructions after the handover.", 30000);
+  await resident.stop();
+  resident = studio.start();
+  const onStudio = studio.connect(await resident.ready());
+  assert.equal((await onStudio("GET", route)).json.groups[0].rows[0].value, "Keep the tests.");
+  assert.deepEqual(link(studio).shared.setupFuture, entry);
+  assert.deepEqual(link(studio).shared.setupLater, entry);
+  assert.deepEqual(link(studio).sharedOutcomes[operation], result);
+  assert.deepEqual(link(studio).sharedOutcomes[later], newer);
+
+  const moved = await onLab("POST", "kuvo/setup/handover", { primary: main.key, epoch: 2 }, fromMac, 30000);
+  assert.equal(moved.status, 202, moved.text);
+  await until(() => follows(studio, main.key, 3) && follows(lab, main.key, 3), "The computers disagree on epoch 3.", 30000);
+  assert.equal(leases.leaseFor(id).holder, main.key);
+  assert.deepEqual([link(studio).setup.role, link(lab).setup.role], ["primary", "member"]);
+  // Inspect the new signed documents accepted by Lab, independently of its own saved history.
+  const body = envelope => JSON.parse(Buffer.from(envelope.d, "base64url")).body;
+  const accepted = hash => body(readJSON(path.join(lab.home, file(hash))));
+  const next = accepted(body(link(lab).leadership[3]).checkpoint);
+  assert.deepEqual(next.shared.setupFuture, entry);
+  assert.deepEqual(next.shared.setupLater, entry);
+  const outcomes = Object.assign({}, ...next.archives.map(hash => accepted(hash).outcomes));
+  assert.deepEqual(outcomes[operation], result);
+  assert.deepEqual(outcomes[pending], futureStatus);
+  assert.deepEqual(outcomes[later], newer);
+
+  // An unplanned takeover must advance from the same epoch on both sides.
+  await resident.stop();
+  leases.advance(125000);
+  for (const box of [lab, studio]) clock(box, 125000);
+  await until(() => follows(lab, member.key, 4), "Lab did not take over after expiry.", 40000);
+  await studio.start().ready();
+  await until(() => follows(studio, member.key, 4), "Studio missed the takeover.", 30000);
+  assert.equal(leases.leaseFor(id).holder, member.key);
+  assert.deepEqual([link(studio).setup.role, link(lab).setup.role], ["member", "primary"]);
+  assert.deepEqual(link(studio).sharedOutcomes[later], newer);
+  assert.deepEqual(link(studio).shared.setupLater, entry);
+});
+
+test("a member forwards an unfamiliar setup value with Chief and notices while the main is away", {
+  timeout: 45000,
+}, async t => {
+  const { computer, relay } = await bench(t);
+  const studio = await computer("Studio"), lab = await computer("Lab"), desk = await computer("Desk");
+  const { signHere } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  const { main, save } = seedPeerSetup(lab.home, relay.url, 2, 3);
+  seedPeerSetup(desk.home, relay.url, 3, 3);
+  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const cached = link(lab);
+  Object.assign(cached.shared, {
+    setupPrimaryBotReports: { sequence: 1, value: { [main.key]: { welcomed: false } } },
+    setupUsageNotices: { sequence: 1, value: { units: {} } },
+    setupFuture: { value: { text: "Kept" }, data: [null, 1] },
+    setupInstructions: { sequence: 1, value: { text: "From Studio" } },
+  });
+  cached.setupReplica = signHere("setup-shared", { id: cached.setup.id, epoch: 1, replica: cached.shared });
+  save("run/link.json", cached);
+  await lab.start().ready();
+  await desk.start().ready();
+  await until(() => link(desk).shared.setupInstructions?.value.text === "From Studio",
+    "Desk never received Studio's instructions from Lab.", 30000);
+  assert.deepEqual(link(desk).setupReplica, cached.setupReplica);
+  assert.deepEqual(link(desk).shared.setupFuture, cached.shared.setupFuture);
 });

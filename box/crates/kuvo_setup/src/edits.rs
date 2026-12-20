@@ -800,6 +800,7 @@ pub(crate) fn apply(
     let kind = edit.reference.kind;
     let digest = fingerprint(&json!(edit));
     if let Some(previous) = link.shared_outcomes.get(&edit.operation) {
+        let previous = previous.known().ok_or(Error::Conflict)?;
         if let Some(record) = &previous.offline_edit {
             if record["digest"] == digest {
                 return Ok((None, record["decision"].clone()));
@@ -904,6 +905,7 @@ pub(crate) fn apply(
     let outcome = next
         .shared_outcomes
         .get_mut(&edit.operation)
+        .and_then(|o| o.known_mut())
         .expect("saved outcome");
     outcome.offline_edit = Some(json!({"digest": digest, "decision": result}));
     outcome.mutation_digest = None;

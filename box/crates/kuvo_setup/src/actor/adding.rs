@@ -194,6 +194,7 @@ impl Owner {
         let mut roster = self.roster()?;
         if roster.left.contains(&receipt.key)
             && self.link.shared_outcomes.iter().any(|(id, outcome)| {
+                let Some(outcome) = outcome.known() else { return false };
                 outcome.kind == SharedKind::MembershipAndAccess
                     && outcome.status == Status::Committed
                     && *id == receipt.operation(outcome.epoch)
@@ -729,7 +730,7 @@ impl Owner {
                 })).await;
                 return Ok(());
             }
-            if !self.link.shared_outcomes.get(id).is_some_and(|entry| {
+            if !self.link.shared_outcomes.get(id).and_then(|o| o.known()).is_some_and(|entry| {
                 entry.kind == SharedKind::MembershipAndAccess && entry.status == Status::Committed
             }) || (claim.extra.get("recoveryBound") == Some(&Value::Bool(true))
                 && !recoveries
