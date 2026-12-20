@@ -579,10 +579,10 @@ fn headers_stay_through_a_refused_check_and_go_with_the_link(cx: &mut TestAppCon
     cx.simulate_input("Authorization");
     click(cx, "market-add-pair-value-0");
     cx.simulate_input("Bearer abc");
-    // A check now: the header refused, still there to fix.
-    click(cx, "market-add-input");
-    cx.simulate_input("x");
-    cx.simulate_keystrokes("backspace");
+    // Ask for a check by editing the name, keeping the same destination.
+    click(cx, "market-add-name");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("mcp-example-com");
     assert!(shown(cx, "market-add-check-problem") && shown(cx, "market-add-pair-value-0") && shown(cx, "market-add-web"));
     click(cx, "market-add-pair-value-0");
     cx.simulate_keystrokes("cmd-a backspace");
@@ -2049,4 +2049,89 @@ fn importing_skills_lists_a_cannot_import_row_with_its_reason_and_keeps_it_unpic
     let sent = bodies(&stand_in, "POST", "kuvo/marketplace/skill-import");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["picks"], json!([{ "agent": "cursor", "skill": "component-tests" }]));
+}
+
+fn refused_with_extra(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_key_refused(true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-api-key");
+    cx.simulate_input("fixture");
+    click(cx, "market-add-submit");
+    click(cx, "market-key-add-header");
+    click(cx, "market-add-pair-key-0");
+    cx.simulate_input("X-Tenant");
+    click(cx, "market-add-pair-value-0");
+    cx.simulate_input("fixture");
+    (stand_in, workspace, cx)
+}
+
+#[gpui::test]
+fn integration_key_headers_never_follow_a_link_change(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = refused_with_extra(cx);
+    click(cx, "market-add-input");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("https://other.example.com/api/mcp");
+    assert!(!shown(cx, "market-key-header-needed"));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let next = sent.iter().filter(|body| body["input"] == "https://other.example.com/api/mcp").collect::<Vec<_>>();
+    assert!(next.iter().any(|body| body["check"] == false));
+    assert!(next.iter().all(|body| body["apiKey"].is_null() && body["headers"]["X-Tenant"].is_null()));
+}
+
+#[gpui::test]
+fn integration_key_clearing_the_key_drops_the_header_prompt(cx: &mut TestAppContext) {
+    let (_, _, cx) = refused_with_extra(cx);
+    click(cx, "market-api-key");
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert!(!shown(cx, "market-key-header-needed") && !shown(cx, "market-key-name"));
+}
+
+#[gpui::test]
+fn integration_key_draft_ends_on_cancel_escape_and_leaving_marketplace(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = refused_with_extra(cx);
+    click(cx, "market-sheet-cancel");
+    for leave in [false, true] {
+        click(cx, "market-add-integration");
+        assert!(!shown(cx, "market-key-header-needed"));
+        click(cx, "market-add-input");
+        cx.simulate_input("https://stats.example.com/api/mcp");
+        assert!(!shown(cx, "market-key-name"));
+        click(cx, "market-api-key");
+        cx.simulate_input("fixture");
+        click(cx, "market-add-submit");
+        assert!(shown(cx, "market-key-header-needed"));
+        if leave {
+            workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).add_sheet_words().is_none()), "leave = {leave}");
+    }
+}
+
+#[gpui::test]
+fn integration_key_refusal_cannot_reopen_headers_in_a_new_sheet(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_key_refused(true);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    click(cx, "market-api-key");
+    cx.simulate_input("fixture");
+    let release = hold_read(&workspace, cx);
+    click(cx, "market-add-submit");
+    assert!(!shown(cx, "market-key-header-needed"));
+    click(cx, "market-sheet-cancel");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://stats.example.com/api/mcp");
+    release(cx);
+    assert!(shown(cx, "market-add-sheet") && !shown(cx, "market-key-header-needed"));
 }

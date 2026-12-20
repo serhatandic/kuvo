@@ -71,6 +71,14 @@ fn row_height(line: &WrappedLine, body: Pixels) -> Pixels {
     if line.unwrapped_layout.font_size == TypeSize::Title.size() { TypeSize::Title.line_height() } else { body }
 }
 
+impl Drop for Layout {
+    fn drop(&mut self) {
+        if self.masked {
+            zeroize::Zeroize::zeroize(&mut self.text);
+        }
+    }
+}
+
 impl Layout {
     pub fn height_at(&self, y: Pixels) -> Pixels {
         let ix = self.tops.partition_point(|top| *top <= y).saturating_sub(1);
@@ -96,6 +104,9 @@ impl Layout {
             self.starts = starts;
             self.tops = tops;
             self.content_height = height;
+        }
+        if self.masked {
+            zeroize::Zeroize::zeroize(&mut self.text);
         }
         self.text = text.to_string();
     }

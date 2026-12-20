@@ -311,3 +311,27 @@ fn back_straight_after_typing_keeps_what_was_typed(cx: &mut TestAppContext) {
     click(cx, "market-action-create");
     assert_eq!(written(&workspace, cx).0, "quick-notes");
 }
+
+#[gpui::test]
+fn a_skill_conflict_on_an_older_computer_keeps_the_draft_and_refreshes_the_revision(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, &[kuvo_box::marketplace::SKILL_EDITOR]);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    click(cx, "market-item-release");
+    click(cx, "market-skill-edit");
+    type_into(cx, "market-field-instructions", "draft");
+    let other = BoxClient::new(stand_in.clone());
+    other.edit_skill("release", "new description", "remote", Some("rev-release")).unwrap();
+    click(cx, "market-sheet-submit");
+    assert!(shown(cx, "market-form-sheet"));
+    let requests = || stand_in.seen_at("PATCH", "kuvo/marketplace/skills/release");
+    assert_eq!(requests().len(), 2);
+    click(cx, "market-sheet-submit");
+    assert!(!shown(cx, "market-form-sheet"));
+    let sent = requests().into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>();
+    assert_eq!(sent.len(), 3);
+    assert_ne!(sent[2]["was"], sent[1]["was"]);
+    assert_eq!(sent[2]["description"], "new description");
+    assert_eq!(sent[2]["instructions"], sent[1]["instructions"]);
+    assert!(sent[2]["instructions"].as_str().unwrap().contains("draft"));
+}

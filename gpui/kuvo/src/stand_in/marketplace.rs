@@ -776,7 +776,7 @@ impl Market {
         }
         shown.as_object_mut().map(|skill| (skill.remove("onlyHere"), skill.remove("ownHere")));
         shown["installed"] = json!(mine.is_some());
-        shown["revision"] = json!(format!("rev-{id}"));
+        if shown["revision"].is_null() { shown["revision"] = json!(format!("rev-{id}")); }
         if let Some(available) = self.updates.get(id) {
             shown["available"] = available.clone();
         } else if mine.is_none() && let Some(listed) = &listed {
@@ -1233,11 +1233,16 @@ impl Market {
             },
             ("PATCH", ["skills", id]) => {
                 let Some(skill) = self.skills.iter_mut().find(|each| each["id"] == json!(id)) else { return missing() };
+                let revision = skill["revision"].as_str().map(str::to_owned).unwrap_or_else(|| format!("rev-{id}"));
+                if body["was"] != revision {
+                    return json_answer(409, json!({"message":"This skill changed."}));
+                }
                 let description = body["description"].as_str().unwrap_or_default().trim().to_owned();
                 if description.is_empty() {
                     return json_answer(400, json!({ "message": "Give the skill a description and instructions." }));
                 }
                 let text = skill_md(id, &description, body["instructions"].as_str().unwrap_or_default());
+                skill["revision"] = json!(format!("{revision}~"));
                 skill["summary"] = json!(description);
                 skill["files"] = json!([file("SKILL.md", &text)]);
                 json_answer(200, json!({ "installed": true }))

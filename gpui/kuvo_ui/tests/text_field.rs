@@ -260,6 +260,26 @@ fn text_set_from_code_follows_the_same_rules_as_typing(cx: &mut TestAppContext) 
     assert_eq!(text(&one_line, cx), "first second  third");
 }
 
+#[gpui::test]
+fn a_secret_stays_out_of_submit_events_and_undo(cx: &mut TestAppContext) {
+    let (field, _, cx) = field(cx, |f| f.masked().without_history());
+    let submits = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = submits.clone();
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&field, move |_, event: &TextFieldEvent, _| {
+            if let TextFieldEvent::Submit(text) = event {
+                seen.set(Some(text.is_empty()));
+            }
+        })
+    });
+    cx.simulate_input("fixture");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(submits.get(), Some(true));
+    assert!(!text(&field, cx).is_empty());
+    cx.simulate_keystrokes("cmd-a backspace cmd-z");
+    assert!(text(&field, cx).is_empty());
+}
+
 /// A key's field: typed and edited as any, drawn as dots, and never copied or cut out of it.
 #[gpui::test]
 fn a_masked_field_takes_a_key_but_never_gives_it_back(cx: &mut TestAppContext) {

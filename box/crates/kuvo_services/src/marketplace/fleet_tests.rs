@@ -171,6 +171,7 @@ struct Provider {
     initializers: AtomicUsize,
     accept: Mutex<AcceptedKey>,
     seen: Mutex<Vec<SeenRequest>>,
+    fail_method: Mutex<Option<(&'static str, u16)>>,
     redirect_x_api_key: Mutex<Option<String>>,
     redirected: AtomicUsize,
     refuse_calls: AtomicBool,
@@ -265,6 +266,15 @@ impl Provider {
                 let bytes = req.into_body().collect().await.unwrap().to_bytes();
                 let message: Value = serde_json::from_slice(&bytes).unwrap_or_default();
                 let mcp_method = message["method"].as_str().map(str::to_owned);
+                if let Some((method, status)) = *self.fail_method.lock().unwrap()
+                    && mcp_method.as_deref() == Some(method)
+                {
+                    self.record(&path, &http_method, &headers, &mcp_method, status);
+                    if status == 302 {
+                        return Response::builder().status(status).header("location", format!("{}/redirected", self.origin)).body(Full::default()).unwrap();
+                    }
+                    return reply(status, json!({}));
+                }
                 if header("x-api-key").is_some()
                     && let Some(location) = self.redirect_x_api_key.lock().unwrap().clone()
                 {
@@ -449,6 +459,7 @@ async fn provider_with_recording(cloudflare_recording: bool) -> (Arc<Provider>, 
         initializers: AtomicUsize::new(0),
         accept: Mutex::new(AcceptedKey::Bearer),
         seen: Mutex::new(Vec::new()),
+        fail_method: Mutex::new(None),
         redirect_x_api_key: Mutex::new(None),
         redirected: AtomicUsize::new(0),
         refuse_calls: AtomicBool::new(false),
@@ -1987,6 +1998,13 @@ async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_
     assert_eq!(rows(&listed(b.clone()).await), [("Token example".into(), "Desk".into(), true), ("Token example".into(), "Studio".into(), false)]);
     assert_eq!(rows(&listed(c.clone()).await), [("Token example".into(), "Studio".into(), false), ("Token example".into(), "Desk".into(), false)]);
     assert!(!on_studio.to_string().contains(secret), "never the token itself");
+    // Replacing one computer's token preserves the local item ID there.
+    provider.issued.lock().unwrap().push("fixture-rotation".into());
+    let (status, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":"fixture-rotation","computers":["Desk"]}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(saved["computers"][0]["state"], "signed-in");
+    assert_eq!(listed(b.clone()).await["tokens"][0]["item"], desk_item);
+    assert!(!listed(b.clone()).await.to_string().contains("fixture-rotation"));
     // Sign Out in Integrations, for Desk from Studio: its entry goes, everywhere.
     desk_page.borrow_and_update();
     let (status, out) = ask(&a, http::Method::POST, "token-example/sign-out", Some(json!({"computer":"Desk"}))).await;
@@ -3769,6 +3787,55 @@ async fn marketplace_vault_key_refused_by_both_headers_asks_for_a_header_and_sav
     }
     a_relay.stop().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_vault_key_only_retries_refusals_and_never_saves_a_collision() {
+    for (method, failure) in [("initialize", 403), ("tools/list", 401), ("tools/list", 403), ("initialize", 302), ("collision", 400)] {
+        let root = tempfile::tempdir().unwrap();
+        let (provider, client, server) = provider().await;
+        let (a, vault, relay) = computer(root.path(), "Studio", network(false), client, None).await;
+        let mut form = json!({
+            "input": format!("{}/mcp", provider.origin),
+            "name": "Stats",
+            "apiKey": {"name": "Stats read only", "value": "fixture-probe"},
+        });
+        provider.issued.lock().unwrap().push("fixture-probe".into());
+        if method == "collision" {
+            *provider.accept.lock().unwrap() = AcceptedKey::XApiKey;
+            form["headers"] = json!({"x-Api-Key":"fixed"});
+        } else {
+            *provider.fail_method.lock().unwrap() = Some((method, failure));
+        }
+        let (status, answer) = ask(&a, http::Method::POST, "custom", Some(form)).await;
+        let seen = provider.seen.lock().unwrap().clone();
+        let starts: Vec<_> = seen.iter().filter(|r| r.mcp_method.as_deref() == Some("initialize")).collect();
+        match failure {
+            400 => assert_eq!(status, 400),
+            302 => {
+                assert_eq!(status, 502);
+                assert_eq!(starts.len(), 1);
+                assert_eq!(starts[0].status, 302);
+                assert_eq!(provider.redirected.load(Ordering::SeqCst), 0);
+            }
+            _ => {
+                assert_eq!(status, 422);
+                assert_eq!(answer["reason"], "headerNeeded");
+                assert_eq!(starts.len(), 2);
+                assert!(starts[0].header("authorization").is_some() && starts[0].header("x-api-key").is_none());
+                assert!(starts[1].header("authorization").is_none() && starts[1].header("x-api-key").is_some());
+                if method == "tools/list" {
+                    assert_eq!(starts[0].status, 200);
+                    assert!(seen.iter().any(|r| r.mcp_method.as_deref() == Some(method) && r.status == failure));
+                }
+            }
+        }
+        assert!(!answer.to_string().contains("fixture-probe"));
+        assert!(!vault.with_vault(|v| Ok(v.made())).await.unwrap());
+        assert!(a.read_state().unwrap().apps.is_empty());
+        relay.stop().await;
+        server.abort();
+    }
 }
 
 #[tokio::test]

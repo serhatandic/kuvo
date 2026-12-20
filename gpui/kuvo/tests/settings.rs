@@ -2554,6 +2554,12 @@ fn a_shown_token_goes_once_the_page_read_again_no_longer_keeps_it(cx: &mut TestA
     read_again(cx);
     assert!(!shown(cx, "row-integration-sentry-lokum-key"));
     assert_eq!(token(cx), Some(json!("stand-in-token-github0000")));
+    // Rotated in place. Only the form revision changes.
+    stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_github0000"));
+    read_again(cx);
+    assert!(token(cx).is_none() && !shown(cx, "settings-form"));
+    show(cx);
+    assert!(token(cx).is_some());
     // Kept as another now.
     stand_in.with_vault(|vault| vault.token_kept_as(KEPT, "v_another000"));
     read_again(cx);

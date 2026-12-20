@@ -241,6 +241,35 @@ fn token_form(kept: &Value, local_caller: bool) -> Value {
     json!({"title":title,"line":format!("Kept on {computer}"),"submit":"Done","fields":[field]})
 }
 
+/// The fleet listing may be cached. Bind Show to the local Vault's current
+/// item stamp on every verified page read, without reading any saved value.
+async fn integration_rows(vault: &crate::vault::Resident, tokens: &[Value], local_caller: bool) -> Vec<Value> {
+    let local_item = |token: &Value| local_caller && token["here"] == true && token["item"].is_string();
+    let stamps = if tokens.iter().any(local_item) {
+        vault.with_vault(|v| {
+            if v.locked() { return Ok(BTreeMap::new()); }
+            Ok(v.items()?.into_iter().filter(|item| item.integration_credential())
+                .map(|item| (item.id, item.changed)).collect::<BTreeMap<_, _>>())
+        }).await.unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    tokens.iter().map(|token| {
+        if !local_item(token) {
+            return integration_row(token, local_caller);
+        }
+        let Some(stamp) = stamps.get(text(&token["item"])) else {
+            // A cached item may be gone or no longer readable.
+            let mut unavailable = token.clone();
+            unavailable["item"] = Value::Null;
+            return integration_row(&unavailable, local_caller);
+        };
+        let mut row = integration_row(token, local_caller);
+        row["actions"][0]["itemChanged"] = json!(stamp);
+        row
+    }).collect()
+}
+
 /// One integration's token (or sign-in) on one computer (`kuvo/marketplace/tokens`): named for the
 /// integration and the computer, its value hidden, opening its own sheet here (`token_form`).
 /// Nothing here changes or deletes it: that's Integrations'.
@@ -1237,7 +1266,7 @@ pub async fn read(ctx: &Context) -> Value {
     if let Some((kept, age)) = integration_tokens {
         let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
         token_titles = tokens.iter().map(|kept| (text(&kept["app"]).to_owned(), text(&kept["title"]).to_owned())).collect();
-        let items = tokens.iter().map(|kept| integration_row(kept, local_caller)).collect::<Vec<_>>();
+        let items = integration_rows(&ctx.settings.vault, &tokens, local_caller).await;
         if !items.is_empty() {
             let title = if items.len() == 1 { "1 integration token".to_owned() } else { format!("{} integration tokens", items.len()) };
             let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"folded":true,"aside":"Managed in Integrations","empty":"No integration tokens."});
@@ -1982,6 +2011,35 @@ mod tests {
         let mut state = json!({"made":true,"locked":false,"paused":false,"pausedBots":{},"agents":true});
         state.as_object_mut().unwrap().extend(kept.as_object().unwrap().clone());
         serde_json::from_value(state).unwrap()
+    }
+
+    #[tokio::test]
+    async fn replacing_a_token_in_place_changes_its_show_revision_even_with_a_cached_listing() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let vault = crate::vault::Resident::new_fixture(home, home.into(), home, None);
+        let item = vault.with_vault(|v| {
+            v.make()?;
+            let given = json!({"kind":"key","name":"Marketplace · stats · 0123456789abcdef","values":{"token":"fixture-first"}});
+            v.add(given.as_object().unwrap().clone(), 10)
+        }).await.unwrap();
+        let tokens = [json!({"app":"stats","title":"Stats","auth":"token","computer":"k1","computerName":"Desk","here":true,"item":item.id})];
+        let form = |rows: Vec<Value>| super::super::kit::row(rows[0].clone())["actions"][0]["form"].clone();
+        let opened = form(integration_rows(&vault, &tokens, true).await);
+        assert!(opened["fields"][0]["shows"].is_object());
+        assert_eq!(opened, form(integration_rows(&vault, &tokens, true).await));
+        vault.with_vault(move |v| {
+            let given = json!({"values":{"token":"fixture-second"}});
+            v.change(&item.id, given.as_object().unwrap().clone(), 10)
+        }).await.unwrap();
+        let now = form(integration_rows(&vault, &tokens, true).await);
+        assert_eq!(opened["fields"], now["fields"]);
+        assert_ne!(opened["revision"], now["revision"]);
+        assert!(!now.to_string().contains("fixture-"));
+        assert!(form(integration_rows(&vault, &tokens, false).await)["fields"][0]["shows"].is_null());
+        let mut missing = tokens;
+        missing[0]["item"] = json!("v_missing000");
+        assert!(form(integration_rows(&vault, &missing, true).await)["fields"][0]["shows"].is_null());
     }
 
     /// An integration's token is listed by the integration and the computer keeping it, its value

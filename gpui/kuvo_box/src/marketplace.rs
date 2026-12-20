@@ -636,6 +636,20 @@ pub struct AddIntegration {
     pub sign_in_all: bool,
 }
 
+fn wipe_pasted_key(key: &mut Value) {
+    if let Some(Value::String(value)) = key.get_mut("value") {
+        zeroize::Zeroize::zeroize(value);
+    }
+}
+
+impl Drop for AddIntegration {
+    fn drop(&mut self) {
+        if let Some(key) = &mut self.key {
+            wipe_pasted_key(key);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KeySuggestion {
     pub id: String,
@@ -1191,7 +1205,12 @@ impl BoxClient {
         if !check && let Some(key) = &add.key {
             body["apiKey"] = key.clone();
         }
-        let response = self.send(&Request::post(format!("{ROOT}/apps/custom"), body))?;
+        let mut request = Request::post(format!("{ROOT}/apps/custom"), body);
+        let result = self.send(&request);
+        if let Some(key) = request.body.as_mut().and_then(|body| body.get_mut("apiKey")) {
+            wipe_pasted_key(key);
+        }
+        let response = result?;
         if response.status == 409 && let Ok(answer) = serde_json::from_slice::<IntegrationAdded>(&response.body)
             && (answer.needs_key || answer.saved_key.is_some()) {
             return Ok(answer);

@@ -1080,6 +1080,16 @@ test("the Vault page's Add… adds for only the bots picked, and Give… on a bo
   const stripeItem = (await items()).find(item => item.name === "Stripe Live");
   assert.deepEqual(await grants(stripeItem.id), [{ bot: "bot_other" }], "only the bot picked, never My Bots first");
 
+  // Older clients send the list revision. Another addition since opening cannot conflict.
+  assert.notEqual((await rows()).find(row => row.id === "items").revision, list.revision);
+  const later = await ask("POST", "kuvo/settings/vault/items/add-key", {
+    was: list.revision, values: { name: "Second fixture", value: value(), who: "nobody" },
+  }, header);
+  assert.equal(later.status, 200);
+  const laterItems = (await items()).filter(item => item.name === "Second fixture");
+  assert.equal(laterItems.length, 1);
+  assert.deepEqual(await grants(laterItems[0].id), []);
+
   // A bot asks for an API key by name: Give… opens the key sheet, named, for only that bot.
   const post = (name, args) => ask("POST", vault + "/tools", { session: session.id, name, arguments: args });
   const need = { need: "an OpenAI key", why: "Run the evals.", kind: "api-key", name: "OPENAI_API_KEY" };

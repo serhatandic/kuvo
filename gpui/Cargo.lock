@@ -3197,6 +3197,7 @@ dependencies = [
  "tungstenite",
  "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -3267,6 +3268,7 @@ dependencies = [
  "tree-sitter-typescript",
  "unicode-segmentation",
  "usvg",
+ "zeroize",
 ]
 
 [[package]]

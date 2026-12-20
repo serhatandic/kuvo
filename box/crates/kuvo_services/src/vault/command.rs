@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use kuvo_os::platform::{Environment, Platform};
 use kuvo_os::process::{Spawn, Stdio};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -490,32 +491,42 @@ fn safe_file_name(name: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
-pub fn command_environment() -> kuvo_os::platform::Environment {
-    let original: kuvo_os::platform::Environment = env::vars_os().collect();
-    let mut environment = original
-        .iter()
-        .filter(|(key, _)| {
-            let key = key.to_string_lossy();
-            !key.starts_with("KUVO_")
-                && !key.starts_with("OPENCODE_")
-                && !matches!(
-                    key.as_ref(),
-                    "BUN_BE_BUN" | "BUN_RUNTIME_TRANSPILER_CACHE_PATH"
-                )
-        })
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<kuvo_os::platform::Environment>();
-    for (key, value) in &original {
-        if let Some(name) = key
-            .to_str()
-            .and_then(|key| key.strip_prefix("KUVO_OWN_"))
-            .filter(|name| !name.is_empty())
+pub fn command_environment() -> Environment {
+    inherited(Platform::current(), env::vars_os().collect())
+}
+
+fn inherited(platform: Platform, original: Environment) -> Environment {
+    // Windows treats names case-insensitively, including when restoring a
+    // user variable shadowed by the launcher. Keep the user's spelling.
+    let windows = platform == Platform::Windows;
+    let allowed = |key: &std::ffi::OsStr| {
+        let mut key = key.to_string_lossy();
+        if windows {
+            key.to_mut().make_ascii_uppercase();
+        }
+        !key.starts_with("KUVO_") && !key.starts_with("OPENCODE_")
+            && !matches!(key.as_ref(), "BUN_BE_BUN" | "BUN_RUNTIME_TRANSPILER_CACHE_PATH")
+    };
+    let mut environment = Environment::new();
+    let mut restore = Vec::new();
+    for (key, value) in original {
+        if allowed(&key) {
+            environment.insert(key, value);
+        } else if let Some((prefix, name)) = key.to_str().and_then(|k| k.split_at_checked("KUVO_OWN_".len()))
+            && (prefix == "KUVO_OWN_" || windows && prefix.eq_ignore_ascii_case("KUVO_OWN_"))
+            && !name.is_empty() && allowed(name.as_ref())
         {
-            if value.is_empty() {
-                environment.remove(std::ffi::OsStr::new(name));
-            } else {
-                environment.insert(name.into(), value.clone());
-            }
+            restore.push((OsString::from(name), value));
+        }
+    }
+    for (name, value) in restore {
+        if windows {
+            environment.retain(|key, _| !key.eq_ignore_ascii_case(&name));
+        } else {
+            environment.remove(&name);
+        }
+        if !value.is_empty() {
+            environment.insert(name, value);
         }
     }
     environment
@@ -657,6 +668,24 @@ impl Zeroize for Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_commands_inherit_only_user_variables_in_any_case() {
+        let original: Environment = [
+            ("Kuvo_Test", "a"), ("OpenCode_Test", "b"), ("bun_be_bun", "c"),
+            ("KUVO_OWN_Opencode_Other", "d"), ("Xdg_Data_Home", "e"),
+            ("KuVo_Own_XDG_DATA_HOME", "f"), ("Path", "g"),
+            ("npm_config_cache", "h"), ("KUVO_OWN_NPM_CONFIG_CACHE", ""),
+        ].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let windows = inherited(Platform::Windows, original.clone());
+        assert_eq!(windows, Environment::from([
+            ("XDG_DATA_HOME".into(), "f".into()), ("Path".into(), "g".into()),
+        ]));
+        let unix = inherited(Platform::Linux, original);
+        assert!(unix.contains_key(std::ffi::OsStr::new("Kuvo_Test")));
+        assert!(unix.contains_key(std::ffi::OsStr::new("OpenCode_Test")));
+        assert!(unix.contains_key(std::ffi::OsStr::new("npm_config_cache")));
+    }
 
     /// #5655: a copy keeps its file's own name where every system takes it, else a plain one.
     #[test]

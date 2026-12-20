@@ -8,6 +8,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A side chat stays in its original tab if you switch conversations while it starts.
 - If Kuvo can’t read a bot while another computer is trying to delete it, its wake-ups and watches wait. Other bots keep running.
+- Vault closes a visible integration token when a refresh finds that the token was replaced, even if it’s still saved under the same name.
+
+- Changing an integration’s link clears its key and headers. Closing the form or leaving Marketplace discards the draft and any late reply.
+
+- On Windows, background commands and commands using Vault values no longer inherit Kuvo’s internal variables under different capitalization.
+
+- If a skill changes on another computer, you can review your draft and save again on older versions of Kuvo. Settings fields that become locked while you edit now stay locked after a refresh.
 
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.
 - Shared .env files now refresh with your project. Clean projects still clone and update from their Git remote, with only the shared files sent from your other computer. Kuvo keeps local edits and tells you when it skips an update. Only the computer the project comes from offers to share those files.

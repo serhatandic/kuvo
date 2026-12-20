@@ -221,6 +221,8 @@ impl Vault {
     pub fn token_kept_as(&mut self, id: &str, item: &str) {
         rows_mut(&mut self.page, &mut |row| {
             if row["id"] == json!(id) {
+                changed(&mut row["actions"][0]["form"]);
+                changed(row);
                 row["actions"][0]["form"]["fields"][0]["shows"]["route"] = json!(format!("kuvo/vault/items/{item}/values"));
             }
         });

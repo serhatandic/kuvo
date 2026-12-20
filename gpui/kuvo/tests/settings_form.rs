@@ -759,3 +759,22 @@ fn the_line_says_what_changed_and_what_became_of_what_was_typed() {
     assert_eq!(words(&["Username", "Name"], &["Name"], true, true).as_deref(), Some("Changed while this was open: Username and Name. What you typed in Name is kept; the rest is shown as it is now."), "in the form's order");
     assert_eq!(words(&[], &[], false, true), None, "nothing shown changed, nothing saved: read again quietly");
 }
+
+#[gpui::test]
+fn a_field_locked_on_reread_stops_accepting_edits(cx: &mut TestAppContext) {
+    let (vault, sheet, cx) = open_vault(cx, Appearance::Light, vault_page("l1", Some(("Example", "old", "e1")), 0), "item-v_abcdefghij", "edit");
+    let mut fresh = vault_page("l2", Some(("Example", "old", "e2")), 0);
+    fresh["groups"][0]["rows"][0]["items"][0]["actions"][0]["form"]["fields"][1]["can"] = json!({"why":"Locked"});
+    vault.becomes(fresh);
+    type_in(&sheet, cx, "name", "Mine");
+    click(cx, "settings-form-username-field");
+    cx.simulate_input("more");
+    assert_eq!(value(&sheet, cx, "username"), "old");
+    assert_eq!(value(&sheet, cx, "name"), "Mine");
+    vault.becomes(vault_page("l3", Some(("Example", "old", "e3")), 0));
+    type_in(&sheet, cx, "name", "Still mine");
+    click(cx, "settings-form-username-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("editable");
+    assert_eq!(value(&sheet, cx, "username"), "editable");
+}

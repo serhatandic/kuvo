@@ -243,7 +243,7 @@ impl Item {
     }
 
     /// Integration tokens have their own per-computer sign-in lifecycle.
-    pub(super) fn integration_credential(&self) -> bool {
+    pub(crate) fn integration_credential(&self) -> bool {
         crate::marketplace::connections::is_cred_name(&self.name) && self.fields.iter().any(|field| field == "oauth" || field == "token")
     }
 
