@@ -131,6 +131,7 @@ pub struct Areas {
     pub setup_code: Option<(String, f64)>,
     /// How many setup codes it made.
     pub setup_codes: usize,
+    pub desktop_join: Option<Value>,
     pub legacy_setup_codes: bool,
     pub setup_applicant: Option<String>,
     /// Why it refuses to make a setup code, in its words; none: it does.
@@ -487,6 +488,18 @@ fn add_steps(done: usize, now: Option<Value>) -> Vec<Value> {
 /// changed. An unknown host is asked about; Trust goes on to the engine's copy, where it waits
 /// for `adding_goes_on`; a host named `nowhere…` can't be reached.
 pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f64) -> Option<((u16, Value), bool)> {
+    if route == "kuvo/computers/join" && method == "POST" {
+        let ready = json!({"state":"ready","name":"Workshop"});
+        match body["action"].as_str() {
+            Some("reset") => areas.desktop_join = None,
+            Some("request") if body["code"] == "k7qf2mxdab2g" => {
+                areas.desktop_join = Some(json!({"state":"waiting","name":"Workshop","number":"583 924"}));
+            }
+            Some("request") => return Some(((200,json!({"state":"invalid","name":"Workshop"})),false)),
+            _ => {}
+        }
+        return Some(((200,areas.desktop_join.clone().unwrap_or(ready)),false));
+    }
     let said = |areas: &Areas| {
         let hosts: Vec<&str> = if areas.add_cannot.is_some() { Vec::new() } else { SSH_HOSTS.iter().copied().filter(|host| !areas.added.iter().any(|added| added == host)).collect() };
         let mut said = json!({ "can": areas.add_cannot.is_none(), "hosts": hosts, "tries": areas.tries });

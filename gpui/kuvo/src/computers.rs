@@ -33,6 +33,7 @@ use kuvo_ui::{
 };
 
 use crate::areas::{Reading, reading};
+use crate::join_setup::{JoinEvent, JoinSetup};
 use crate::settings::page::sheet;
 use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 
@@ -374,6 +375,7 @@ pub struct ComputersView {
     details: bool,
     /// Add a Computer: your own computer was picked over a computer from Kuvo, so its form shows.
     connecting: bool,
+    add_entry: Option<Entity<JoinSetup>>,
     /// Add a Computer's way picked: a setup code or SSH.
     add_way: AddWay,
     /// Add a Computer with a setup code (`computers_setup_code.rs`).
@@ -450,6 +452,7 @@ impl ComputersView {
             offer_sandbox: false,
             details: false,
             connecting: false,
+            add_entry: None,
             add_way: AddWay::Code,
             setup_code: setup_code::Code::new(),
             shown_sandbox: None,
@@ -581,7 +584,13 @@ impl ComputersView {
     /// update chip), left for you to add.
     pub fn type_host(&mut self, address: &str, cx: &mut Context<Self>) {
         self.host.update(cx, |host, cx| host.set_text(address, cx));
-        self.rebuild(cx);
+        self.add_way = AddWay::Ssh;
+        if self.shown == Shown::Add {
+            self.add_entry = None;
+            self.connect_own(cx);
+        } else {
+            self.rebuild(cx);
+        }
     }
 
     /// The box's tries may have changed (something was asked of it elsewhere): read again where
@@ -746,7 +755,7 @@ impl ComputersView {
     /// a sandbox instead, where the box holds the account.
     fn add_items(&self, cx: &App) -> Vec<Item> {
         let this = &self.this_box;
-        let mut items = vec![Item::Title { title: "Add a Computer".into(), line: format!("A Mac or Linux server you already have, like a Mac mini or a VPS, added with a setup code or over SSH. Its sessions, bots and agents run there, and show here beside {this}’s."), add: false }];
+        let mut items = vec![Item::Title { title: "Add a Computer".into(), line: format!("Add a Mac, Windows or Linux computer with a setup code or over SSH. Its sessions, bots and agents run there, and show here beside {this}’s."), add: false }];
         let adding = match &self.adding {
             Reading::NotYet => {
                 items.push(Item::Note { key: "add-loading".into(), words: format!("Asking {this}…"), busy: true });
@@ -821,15 +830,34 @@ impl ComputersView {
             self.shown = shown;
             self.details = false;
             self.connecting = false;
+            self.add_entry = None;
             self.confirm = None;
             self.sheet = None;
             self.sheet_problem = None;
             self.renaming = None;
             if self.shown == Shown::Add {
-                self.add_way = if self.host.read(cx).text().trim().is_empty() { AddWay::Code } else { AddWay::Ssh };
-                self.restart_finished_setup_code();
-                self.open_setup_code(cx);
+                if self.add_way == AddWay::Ssh {
+                    self.connect_own(cx);
+                } else {
+                    let entry = cx.new(|cx| JoinSetup::settings(self.client.clone(), self.live, cx));
+                    cx.subscribe(&entry, |this, _, event, cx| match event {
+                        JoinEvent::AddAnother => {
+                            this.add_entry = None;
+                            this.restart_finished_setup_code();
+                            this.open_setup_code(cx);
+                            this.rebuild(cx);
+                        }
+                        JoinEvent::ShowComputers => {
+                            cx.emit(ComputersEvent::ReadAgain);
+                            cx.emit(ComputersEvent::Select(None));
+                        }
+                        JoinEvent::Back => {}
+                    }).detach();
+                    self.add_entry = Some(entry);
+                }
             } else {
+                // Only an explicit SSH shortcut skips the two choices on the next visit.
+                self.add_way = AddWay::Code;
                 self.close_setup_code();
             }
             // (What the box said of a removal is said once, on this computer's Overview.)
@@ -884,7 +912,13 @@ impl ComputersView {
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         if self.now != Some(now) {
             self.now = Some(now);
-            if !self.live && self.shown == Shown::Add { self.poll_setup_request(cx); }
+            if !self.live && self.shown == Shown::Add {
+                if let Some(entry) = &self.add_entry {
+                    entry.update(cx, |form, cx| form.tick(cx));
+                } else {
+                    self.poll_setup_request(cx);
+                }
+            }
             self.rebuild(cx);
         }
     }
@@ -2672,6 +2706,9 @@ pub(crate) fn dot_words(computer: &Computer) -> String {
 impl Render for ComputersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        if let Some(entry) = &self.add_entry {
+            return div().id("computers-page").debug_selector(|| "add-machine-page".into()).relative().size_full().bg(c.sidebar).child(entry.clone());
+        }
         if let (Shown::Plans(_), Some(plans)) = (&self.shown, &self.plans) {
             return div().id("computers-page").debug_selector(|| "plans-shown".into()).relative().size_full().bg(c.sidebar).child(plans.clone());
         }

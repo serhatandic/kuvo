@@ -940,6 +940,12 @@ impl StandIn {
         self.state().areas.setup_code.clone()
     }
 
+    pub fn desktop_join_state(&self, state: &str) {
+        self.state().areas.desktop_join = Some(serde_json::json!({
+            "state":state,"name":"Workshop","primary":"Studio","message":"Already in a setup.","number":"583 924"
+        }));
+    }
+
     /// An older computer ignores the short code request and returns a bare invitation.
     pub fn legacy_setup_codes(&self, legacy: bool) {
         self.state().areas.legacy_setup_codes = legacy;

@@ -2201,3 +2201,29 @@ mod ring_pin_tests {
         assert!(receipt(200, other).is_err(), "another change's receipt says nothing of this one");
     }
 }
+
+/// Local desktop enrollment. Only the resident can confirm membership.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum DesktopJoin {
+    Ready { name: String },
+    Blocked { message: String },
+    Invalid { name: String },
+    Requesting,
+    Waiting { name: String, number: String },
+    Approved { name: String },
+    Joined { name: String, primary: String },
+    Denied,
+    Expired,
+    Offline,
+}
+
+impl BoxClient {
+    pub fn desktop_join(&self, action: &str, code: Option<&str>) -> Result<DesktopJoin> {
+        let mut body = serde_json::json!({"action":action});
+        if let Some(code) = code {
+            body["code"] = code.into();
+        }
+        self.value(&Request::post("kuvo/computers/join", body))
+    }
+}

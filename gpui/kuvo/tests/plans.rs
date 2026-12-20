@@ -813,11 +813,13 @@ fn adding_a_computer_offers_your_own_or_one_from_kuvo_first(cx: &mut TestAppCont
     let (workspace, page, cx) = open(cx, stand_in);
     to_settings(cx);
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "add-own") && shown(cx, "add-kuvo") && !shown(cx, "add-form"));
     click(cx, "add-kuvo-go");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
     cx.run_until_parked();
+    click(cx, "add-another");
     assert!(shown(cx, "add-own-go"));
     click(cx, "add-own-go");
     assert!(shown(cx, "add-ways") && shown(cx, "add-code") && !shown(cx, "add-own") && !shown(cx, "add-kuvo"));
@@ -825,6 +827,7 @@ fn adding_a_computer_offers_your_own_or_one_from_kuvo_first(cx: &mut TestAppCont
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
     cx.run_until_parked();
+    click(cx, "add-another");
     assert!(shown(cx, "add-own") && !shown(cx, "add-form"));
 }
 

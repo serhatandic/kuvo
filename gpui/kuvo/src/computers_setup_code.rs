@@ -93,7 +93,7 @@ impl ComputersView {
     /// from Kuvo).
     fn add_form_shown(&self, cx: &App) -> bool {
         let ways = self.account.as_ref().is_some_and(|account| account.read(cx).supported) && !self.connecting;
-        !ways
+        self.add_entry.is_none() && !ways
     }
 
     /// Add a Computer opened with the setup-code way: a code already live is kept; else the main
@@ -320,7 +320,7 @@ impl ComputersView {
                 .action("Try Again", cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.mint_setup_code(cx)))
                 .into_any_element(),
             Drawn::Expired => Notice::inline("setup-code-expired", NoticeTone::Warning, "This setup code has expired")
-                .detail("Make a new one to add the server.")
+                .detail("Make a new one to add the computer.")
                 .callout()
                 .trailing(div().debug_selector(|| "setup-code-again".into()).child(Button::new("setup-code-again-button", "Generate New Code").primary().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.mint_setup_code(cx)))))
                 .into_any_element(),
@@ -330,20 +330,22 @@ impl ComputersView {
                 .detail("This code can’t be used again. Make a new one to add your computer.")
                 .action("Generate New Code", cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.mint_setup_code(cx))).callout().into_any_element(),
             Drawn::Approved(name) => Notice::inline("setup-code-approved", NoticeTone::Info, format!("Waiting for {name} to join…"))
-                .detail("You approved this request. Check the terminal for progress.").callout().into_any_element(),
+                .detail("You approved this request. Check the other computer for progress.").callout().into_any_element(),
             Drawn::Request { name, system, source, number, left } => div()
                 .flex().flex_col().gap(space::S3)
                 .child(Notice::inline("setup-code-request", NoticeTone::Warning, format!("Add {name} to your computers?"))
                     .detail(format!("{system} · {source} · Expires in {left}")).callout())
-                .child(div().text_ui(TypeSize::Body).child(format!("Approve only if the new computer’s terminal shows {number}. If it doesn’t match, deny the request.")))
+                .child(div().text_ui(TypeSize::Title).medium().tabular().child(number))
+                .child(div().text_ui(TypeSize::Body).child(format!("Approve only if {name} shows this number. If anything looks wrong, deny the request.")))
                 .child(div().flex().gap(space::S2)
                     .child(div().debug_selector(|| "setup-code-deny".into()).child(Button::new("deny-request", "Deny").on_click(cx.listener(|this, _, _, cx| this.setup_action("deny", cx)))))
                     .child(div().debug_selector(|| "setup-code-approve".into()).child(Button::new("approve-request", "Approve").primary().on_click(cx.listener(|this, _, _, cx| this.setup_action("approve", cx))))))
                 .into_any_element(),
             Drawn::Waiting { code, left } => div().debug_selector(|| "setup-code-ready".into()).flex().flex_col().gap(space::S3)
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Run this on the new computer. Enter the setup code, then come back here to approve."))
-                .child(CodeBlock::new("setup-code-command", INSTALL_COMMAND).language("Terminal").wrap(true))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("On the new computer, open Settings › Add a Computer and choose Enter a code. Then come back here to approve."))
                 .child(CodeBlock::new("setup-code-value", code).language("Setup code").wrap(true))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("On a server without the app, run this command and enter the code when asked."))
+                .child(CodeBlock::new("setup-code-command", INSTALL_COMMAND).language("Terminal").wrap(true))
                 .child(Notice::inline("setup-code-status", NoticeTone::Info, format!("Expires in {left}")).leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)))
                 .into_any_element(),
             Drawn::Unavailable(problem) => Notice::inline("setup-code-unavailable", NoticeTone::Warning, "Short codes are unavailable")

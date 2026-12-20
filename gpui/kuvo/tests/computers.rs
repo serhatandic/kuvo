@@ -162,6 +162,7 @@ fn adding_a_machine_asks_about_its_key_then_shows_each_step_until_its_one_of_you
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "add-machine-page") && shown(cx, "add-ways") && shown(cx, "add-way-code") && shown(cx, "add-way-ssh") && !shown(cx, "add-form"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("Add a Computer"));
     click(cx, "add-way-ssh");
@@ -222,6 +223,7 @@ fn a_machine_that_cant_be_added_says_why_and_can_be_tried_again(cx: &mut TestApp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Add);
     click(cx, "add-way-ssh");
     click(cx, "add-form");
@@ -402,6 +404,7 @@ fn a_box_that_doesnt_add_machines_says_where_to_add_them(cx: &mut TestAppContext
     stand_in.cannot_add("Add and remove computers from Studio.");
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert_eq!(said(&page, cx, "add-cannot"), Some(("Computers aren’t added from This Mac".into(), "Add and remove computers from Studio.".into())));
     assert!(!shown(cx, "add-hosts"));
     click(cx, "add-way-ssh");
@@ -422,6 +425,7 @@ fn adding_by_setup_code_shows_the_command_and_code_then_updates_when_the_server_
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "add-way-code") && shown(cx, "add-way-ssh"));
     assert!(shown(cx, "setup-code-ready") && shown(cx, "setup-code-command-copy") && shown(cx, "setup-code-value-copy") && shown(cx, "setup-code-status"));
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add/code").len(), 1);
@@ -461,6 +465,7 @@ fn denying_a_setup_code_hides_the_request_and_spent_code(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     stand_in.request_setup_approval("unknown");
     page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
     cx.run_until_parked();
@@ -475,6 +480,7 @@ fn a_setup_code_without_an_approval_ticket_is_never_offered(cx: &mut TestAppCont
     stand_in.legacy_setup_codes(true);
     let (_, _, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "setup-code-unavailable"));
     assert!(!shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-long"));
     stand_in.legacy_setup_codes(false);
@@ -488,6 +494,7 @@ fn an_expired_setup_code_says_so_and_can_be_made_again(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, _page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-expired"));
     let first = stand_in.setup_code_now().unwrap().0;
     let later = NOW + 15.0 * 60_000.0 + 1000.0;
@@ -508,6 +515,7 @@ fn the_setup_code_countdown_reaches_expired_after_a_fleet_update(cx: &mut TestAp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-expired"));
     page.update(cx, |page, cx| page.set_fleet(std::collections::HashMap::new(), cx));
     cx.run_until_parked();
@@ -524,6 +532,7 @@ fn an_add_update_after_setup_code_approval_keeps_the_joined_screen(cx: &mut Test
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "setup-code-ready"));
     stand_in.request_setup_approval("lokum");
     page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
@@ -548,6 +557,7 @@ fn a_setup_code_that_cant_be_made_says_why_and_can_be_tried_again(cx: &mut TestA
     stand_in.setup_code_refused(Some("This computer can't reach your relay yet."));
     let (_workspace, _page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
+    click(cx, "add-another");
     assert!(shown(cx, "setup-code-error") && !shown(cx, "setup-code-ready"));
     stand_in.setup_code_refused(None);
     click(cx, "setup-code-error-action");
@@ -775,7 +785,12 @@ fn an_older_machine_to_set_up_over_ssh_opens_add_a_machine_at_its_address(cx: &m
     click(cx, "notice-update-action");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), kuvo::computers::Shown::Add);
     assert_eq!(page.read_with(cx, |page, cx| page.typed_host(cx)), "devbox");
+    assert!(shown(cx, "add-form"));
     assert!(stand_in.seen_at("POST", "kuvo/computers/add").is_empty());
+    click(cx, "settings-computer-here");
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "add-another") && shown(cx, "join-this"));
+    assert!(stand_in.setup_code_now().is_none());
 }
 
 /// What was sent last to `route`, as its body.
@@ -1086,4 +1101,70 @@ fn a_computers_page_has_no_backup_row_even_from_a_computer_that_still_says_one(c
     assert!(shown(cx, "computer-page"), "its page is drawn");
     assert!(said(&page, cx, "computer-backup").is_none() && !shown(cx, "computer-backup") && !shown(cx, "computer-backup-action"));
     assert!(stand_in.seen_at("GET", "kuvo/box/backups/status").is_empty(), "never asked");
+}
+
+#[gpui::test]
+fn desktop_join_opens_without_making_a_code(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, _, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    assert!(stand_in.setup_code_now().is_none());
+    click(cx, "join-this");
+    assert!(shown(cx, "join-request"));
+    click(cx, "join-back");
+    assert!(shown(cx, "add-another"));
+}
+
+#[gpui::test]
+fn desktop_join_requires_a_valid_code_and_confirmed_membership(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    click(cx, "join-this");
+    cx.simulate_input("K7QF-2MXD-AB2H");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "join-invalid"));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("k7qf2mxdab2g");
+    cx.run_until_parked();
+    click(cx, "join-request");
+    assert!(shown(cx, "join-waiting"));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
+    cx.run_until_parked();
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "join-waiting"));
+    stand_in.desktop_join_state("offline");
+    page.update(cx, |page,cx| page.set_now(NOW + 2000.,cx));
+    cx.run_until_parked();
+    assert!(shown(cx,"join-check") && !shown(cx,"join-show") && !shown(cx,"join-denied"));
+    stand_in.desktop_join_state("approved");
+    click(cx, "join-check");
+    assert!(shown(cx,"join-approved") && !shown(cx,"join-show"));
+    stand_in.desktop_join_state("joined");
+    page.update(cx, |page,cx| page.set_now(NOW + 4000.,cx));
+    cx.run_until_parked();
+    click(cx, "join-show");
+    assert!(!shown(cx,"join-show"));
+    assert!(stand_in.setup_code_now().is_none());
+}
+
+#[gpui::test]
+fn desktop_join_denied_expired_and_blocked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    for state in ["denied","expired","blocked"] {
+        stand_in.desktop_join_state(state);
+        click(cx, "settings-add-machine");
+        if state == "blocked" {
+            click(cx, "join-this");
+            assert!(!shown(cx, "join-request"));
+        } else {
+            assert!(shown(cx, &format!("join-{state}")));
+            click(cx, "join-retry");
+            assert!(shown(cx,"join-request"));
+        }
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
+        cx.run_until_parked();
+    }
 }
