@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo remembers stopped work and pending notices even if you disconnect while it saves them.
+
 - A side chat stays in its original tab if you switch conversations while it starts.
 
 - Computers can follow a change of main computer and keep shared settings added by a newer version of Kuvo.

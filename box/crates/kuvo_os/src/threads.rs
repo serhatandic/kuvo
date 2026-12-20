@@ -92,14 +92,20 @@ type Job = Box<dyn FnOnce() + Send>;
 /// (behind one lock) and may wait long. Started by the first job; it ends when the lane is dropped.
 pub struct Lane {
     name: &'static str,
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Jobs>,
+}
+
+enum Jobs {
+    Idle,
+    Running(mpsc::Sender<Job>, thread::JoinHandle<()>),
+    Closed,
 }
 
 impl Lane {
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
-            jobs: Mutex::new(None),
+            jobs: Mutex::new(Jobs::Idle),
         }
     }
 
@@ -110,10 +116,27 @@ impl Lane {
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> io::Result<T> {
+        self.run_job(work, true).await
+    }
+
+    /// For writes whose effects are needed even if nobody waits for the result.
+    /// Never use this to take a value out of a store on behalf of a caller.
+    pub async fn run_to_end<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<T> {
+        self.run_job(work, false).await
+    }
+
+    async fn run_job<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        cancel_on_drop: bool,
+    ) -> io::Result<T> {
         let (answer, answered) = oneshot::channel();
         let runtime = Handle::try_current().ok();
         self.send(Box::new(move || {
-            if answer.is_closed() {
+            if cancel_on_drop && answer.is_closed() {
                 return;
             }
             let _entered = runtime.as_ref().map(Handle::enter);
@@ -127,15 +150,16 @@ impl Lane {
     fn send(&self, job: Job) -> io::Result<()> {
         let mut jobs = self.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // (A lane whose thread has gone starts another.)
-        let job = match jobs.as_ref() {
-            Some(sender) => match sender.send(job) {
+        let job = match &*jobs {
+            Jobs::Running(sender, _) => match sender.send(job) {
                 Ok(()) => return Ok(()),
                 Err(mpsc::SendError(job)) => job,
             },
-            None => job,
+            Jobs::Idle => job,
+            Jobs::Closed => return Err(io::Error::other(format!("{} closed", self.name))),
         };
         let (sender, receiver) = mpsc::channel::<Job>();
-        thread::Builder::new().name(self.name.into()).spawn(move || {
+        let worker = thread::Builder::new().name(self.name.into()).spawn(move || {
             for job in receiver {
                 let _ = catch_unwind(AssertUnwindSafe(job));
             }
@@ -143,8 +167,21 @@ impl Lane {
         sender
             .send(job)
             .map_err(|_| io::Error::other(format!("{} stopped", self.name)))?;
-        *jobs = Some(sender);
+        *jobs = Jobs::Running(sender, worker);
         Ok(())
+    }
+
+    /// Stop accepting jobs and wait for the lane to empty. Call once from the
+    /// owning thread, after stopping producers, for jobs independent of Tokio.
+    pub fn shutdown(&self) {
+        let running = {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::replace(&mut *jobs, Jobs::Closed)
+        };
+        if let Jobs::Running(sender, worker) = running {
+            drop(sender);
+            let _ = worker.join();
+        }
     }
 }
 
@@ -191,6 +228,34 @@ mod tests {
         assert!(busy.await.unwrap().unwrap());
         lane.run(|| ()).await.unwrap();
         assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn shutdown_finishes_accepted_writes_before_the_home_can_be_erased() {
+        let lane = Lane::new("kuvo-test-writes");
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("saved");
+        let write = path.clone();
+        let (release, gate) = mpsc::channel();
+        let runtime = runtime().unwrap();
+        runtime.block_on(async {
+            let job = lane.run_to_end(move || {
+                gate.recv().unwrap();
+                std::fs::write(write, "done").unwrap();
+            });
+            tokio::select! {
+                biased;
+                _ = job => unreachable!(),
+                () = std::future::ready(()) => {}
+            }
+        });
+        drop(runtime);
+        release.send(()).unwrap();
+        lane.shutdown();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "done");
+        home.close().unwrap();
+        let later = lane.run_to_end(move || std::fs::write(path, "late"));
+        assert!(super::runtime().unwrap().block_on(later).is_err());
     }
 
     #[tokio::test]
