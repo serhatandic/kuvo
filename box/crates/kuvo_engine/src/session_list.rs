@@ -548,7 +548,12 @@ impl LocalSessions {
             .and_then(|source| source.running_changes());
         let ownership = engine.ownership.clone();
         let list = tokio::spawn(async move {
-            let kept = load(&engine.home).await;
+            let files = WatchHub::default();
+            let bots = engine.home.join("bots");
+            let mut bot_edits = kuvo_os::watch::FileSet::new(files.clone());
+            bot_edits.set_child_files(bots.clone(), ["bot.json", "session"]);
+            let (kept, bot_sessions) = tokio::join!(load(&engine.home), saved_bot_sessions(&bots));
+            let mut bot_sessions = Arc::new(bot_sessions);
             let existed = kept.is_some();
             let mut last = kept.unwrap_or_else(Snapshot::new);
             // PR facts need the current owner's gh account; the old restart seed is not a new observation.
@@ -562,9 +567,12 @@ impl LocalSessions {
             crate::conversation::moments(events, engine.queues.clone(), seed, moments, following);
             last.owner = Some(std::process::id());
             last.started = Some(format!("{:x}-{:x}", crate::disk::now(), std::process::id()));
-            // Older checkpoints put a bot's asks in the user's rows and
-            // project totals. Wait for the first live list in that case.
-            if existed && !last.sessions.asking.keys().any(|id| last.sessions.get(id).is_some_and(|row| row.ask_for_bot)) {
+            // Older checkpoints could put bots in Chats or put their asks in
+            // the user's rows. Keep their stop facts but wait for the live list.
+            let misplaced = bot_sessions.keys().any(|id| {
+                last.sessions.get(id).is_some_and(|row| matches!(row.facts.kind, Kind::Chat | Kind::Project))
+            });
+            if existed && !misplaced && !last.sessions.asking.keys().any(|id| last.sessions.get(id).is_some_and(|row| row.ask_for_bot)) {
                 let mut cached = last.clone();
                 // (The coding agents' rows come with the first read.)
                 cached.pending = vec!["bridge".to_owned()];
@@ -572,7 +580,6 @@ impl LocalSessions {
             }
             let mut first = true;
             let mut state = engine.states();
-            let files = WatchHub::default();
             let mut edits = files
                 .subscribe(
                     engine.home.join("box"),
@@ -714,6 +721,11 @@ impl LocalSessions {
                         read_again = true;
                         continue;
                     },
+                    _ = bot_edits.changed() => {
+                        let current = saved_bot_sessions(&bots).await;
+                        if *bot_sessions == current { continue; }
+                        bot_sessions = Arc::new(current);
+                    },
                     changed = project_changes(&mut edits) => match changed {
                         None => { edits = None; continue; },
                         Some(()) => {},
@@ -776,6 +788,7 @@ impl LocalSessions {
                     &engine.home,
                     &projects,
                     &worktrees.filed,
+                    &bot_sessions,
                     facts,
                     &book,
                     engine.bot_starter.as_ref(),
@@ -2252,6 +2265,42 @@ struct Project {
     removed: bool,
 }
 
+/// The old Mac app wrote kuvo.bot best-effort, and its coding-agent
+/// headers can still name the former workspace. The session link moves
+/// with the bot. Read it before showing a restart seed and whenever
+/// those records change.
+pub(crate) async fn saved_bot_sessions(folder: &Path) -> BTreeMap<String, String> {
+    let mut sessions = BTreeMap::new();
+    let Ok(mut folders) = tokio::fs::read_dir(folder).await else {
+        return sessions;
+    };
+    while let Ok(Some(bot)) = folders.next_entry().await {
+        let name = bot.file_name();
+        let Some(id) = name.to_str() else {
+            continue;
+        };
+        if !id.strip_prefix("bot_").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_alphanumeric())
+        }) {
+            continue;
+        }
+        let stored = tokio::fs::read(bot.path().join("bot.json"))
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if let Some(stored) = stored
+            && stored["kuvo"] == 1
+            && stored["id"] == id
+            && stored["name"].is_string()
+            && let Ok(session) = tokio::fs::read_to_string(bot.path().join("session")).await
+            && !session.trim().is_empty()
+        {
+            sessions.insert(session.trim().to_owned(), id.to_owned());
+        }
+    }
+    sessions
+}
+
 async fn read_projects(home: &Path) -> Vec<Project> {
     crate::disk::read::<kuvo_store::projects::ProjectList<Project>>(&home.join("box/projects.json"))
         .await
@@ -2404,6 +2453,7 @@ fn hidden(path: &Path) -> bool {
 }
 
 struct Filing<'a> {
+    bot_sessions: &'a BTreeMap<String, String>,
     saved: &'a BTreeMap<String, String>,
     engine: &'a EngineFacts,
     other_folders: BTreeMap<&'a str, &'a str>,
@@ -2415,6 +2465,7 @@ impl<'a> Filing<'a> {
     fn new(
         projects: &'a [Project],
         saved: &'a BTreeMap<String, String>,
+        bot_sessions: &'a BTreeMap<String, String>,
         engine: &'a EngineFacts,
     ) -> Self {
         let own = projects
@@ -2434,6 +2485,7 @@ impl<'a> Filing<'a> {
         }
         Self {
             saved,
+            bot_sessions,
             engine,
             other_folders,
             listed: projects
@@ -2500,6 +2552,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .and_then(|notes| notes.get(key))
             .unwrap_or(&Value::Null)
     };
+    let own_bot = session.own_bot(filing.bot_sessions);
     let mut held = None;
     let kind = if session.parent.as_ref().is_some_and(|id| !id.is_empty()) {
         Kind::Subagent
@@ -2510,7 +2563,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     {
         // (A side chat is listed only with its conversation: `sideOf`, `SessionCatalog::sides`.)
         Kind::Hidden
-    } else if Path::new(directory).starts_with(home.join("bots")) {
+    } else if own_bot.is_some() || Path::new(directory).starts_with(home.join("bots")) {
         Kind::Bot
     } else if note("chat").as_str() == Some(directory)
         || Path::new(directory).starts_with(home.join("chats"))
@@ -2594,15 +2647,12 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     } else if let Some(starter) = note("startedBy").as_str().filter(|id| !id.is_empty()) {
         set("line", json!([starter]));
     }
-    let bot = note("bot")
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .or_else(|| {
-            if kind == Kind::Subagent {
-                return None;
-            }
-            note("by")["bot"].as_str().filter(|id| !id.is_empty())
-        });
+    let bot = own_bot.or_else(|| {
+        if kind == Kind::Subagent {
+            return None;
+        }
+        note("by")["bot"].as_str().filter(|id| !id.is_empty())
+    });
     if let Some(bot) = bot {
         set("bot", json!(bot));
     }

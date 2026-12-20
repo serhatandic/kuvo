@@ -123,6 +123,7 @@ impl Typed {
 /// What every conversation's own facts are read with: when it changes, all are made again.
 #[derive(PartialEq)]
 struct Filed {
+    bot_sessions: Arc<BTreeMap<String, String>>,
     projects: Vec<Project>,
     worktrees: BTreeMap<String, String>,
     engine: (BTreeMap<PathBuf, PathBuf>, BTreeMap<PathBuf, PathBuf>),
@@ -249,11 +250,13 @@ impl Derive {
         home: &Path,
         projects: &[Project],
         worktrees: &BTreeMap<String, String>,
+        bot_sessions: &Arc<BTreeMap<String, String>>,
         engine: &EngineFacts,
         asks: &crate::asks::Book,
         bot_starter: &dyn Fn(&str) -> bool,
     ) -> Measured {
         let filed = Filed {
+            bot_sessions: Arc::clone(bot_sessions),
             projects: projects.to_vec(),
             worktrees: worktrees.clone(),
             engine: engine.filing(),
@@ -262,7 +265,7 @@ impl Derive {
         self.filed = Some(filed);
         self.generation += 1;
         let generation = self.generation;
-        let filing = Filing::new(projects, worktrees, engine);
+        let filing = Filing::new(projects, worktrees, bot_sessions, engine);
         if all {
             self.listed = projects
                 .iter()

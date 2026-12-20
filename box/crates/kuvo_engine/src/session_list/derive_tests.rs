@@ -525,3 +525,40 @@ async fn a_stalled_row_carries_the_stalled_fact_and_clears_it_after() {
     })
     .await;
 }
+
+/// The bot's first header can arrive before its descriptor. Only its
+/// own conversation is a bot, even when its work carries the same bot ID.
+#[tokio::test]
+async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
+    let home = tempfile::tempdir().unwrap();
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_lead", "Lead", "/work/app", json!({
+        "metadata":{"kuvo":{"bot":"bot_lead"}}
+    })));
+    stand.write(header("ses_work", "Work", "/work/app", json!({
+        "metadata":{"kuvo":{"by":{"bot":"bot_lead"},"startedBy":"ses_lead"}}, "userFollows":true
+    })));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
+    let list = LocalSessions::start(engine);
+    let catalog = until(&list, "the bot and its work", |list| list.row("ses_work").is_some()).await;
+    assert_eq!(catalog.row("ses_lead").unwrap().kind(), "bot");
+    assert_eq!(said(&catalog)["chats"]["shown"], json!(["ses_work"]));
+}
+
+#[tokio::test]
+async fn a_saved_bot_link_reclassifies_a_live_chat_and_prevents_moving_it_into_a_project() {
+    let home = tempfile::tempdir().unwrap();
+    let stand = Arc::new(Stand::new());
+    let info = header("ses_lead", "Lead", "/former/workspace", json!({}));
+    let session = serde_json::from_value(info.clone()).unwrap();
+    stand.write(info);
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
+    let list = LocalSessions::start(engine.clone());
+    until(&list, "initial chat", |list| list.row("ses_lead").is_some_and(|row| row.kind() == "chat")).await;
+    let bot = home.path().join("bots/bot_lead");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("bot.json"), br#"{"kuvo":1,"id":"bot_lead","name":"Lead"}"#).unwrap();
+    std::fs::write(bot.join("session"), "ses_lead\n").unwrap();
+    assert!(matches!(crate::start_session::standalone_chat(&engine, &session).await, Ok(false)));
+    until(&list, "linked bot", |list| list.row("ses_lead").is_some_and(|row| row.kind() == "bot")).await;
+}

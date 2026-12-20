@@ -217,42 +217,17 @@ async fn queue_waiting(
 }
 
 async fn bot_count(folder: &Path, list: Option<&Snapshot>, peers: &[PeerWaiting]) -> usize {
-    let Ok(mut folders) = tokio::fs::read_dir(folder).await else {
-        return 0;
-    };
     let mut asking = 0;
-    while let Ok(Some(bot)) = folders.next_entry().await {
-        let name = bot.file_name();
-        let Some(id) = name.to_str() else {
-            continue;
-        };
-        if !id.strip_prefix("bot_").is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.bytes().all(|ch| ch.is_ascii_alphanumeric())
-        }) {
-            continue;
-        }
-        let stored = tokio::fs::read(bot.path().join("bot.json"))
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        if let Some(stored) = stored
-            && stored["kuvo"] == 1
-            && stored["id"] == id
-            && stored["name"].is_string()
-            && let Ok(session) = tokio::fs::read_to_string(bot.path().join("session")).await
-            && !session.trim().is_empty()
-        {
-            let session = session.trim();
-            let local = list.is_some_and(|list| list.bot_waits(session, id));
-            let away = peers.iter().any(|activity| {
-                !list.is_some_and(|list| list.has_local(&activity.session))
-                    && (activity.session == session
-                        || activity.line.iter().any(|root| root == session)
-                        || activity.bot.as_deref() == Some(id))
-            });
-            if local || away {
-                asking += 1;
-            }
+    for (session, id) in crate::session_list::saved_bot_sessions(folder).await {
+        let local = list.is_some_and(|list| list.bot_waits(&session, &id));
+        let away = peers.iter().any(|activity| {
+            !list.is_some_and(|list| list.has_local(&activity.session))
+                && (activity.session == session
+                    || activity.line.contains(&session)
+                    || activity.bot.as_deref() == Some(&id))
+        });
+        if local || away {
+            asking += 1;
         }
     }
     asking
