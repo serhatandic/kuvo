@@ -244,6 +244,7 @@ fn another_computers_memory_saves_only_the_selected_file(cx: &mut TestAppContext
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("An unsaved index");
     click(cx, "bot-file-memory/releases.md");
+    assert!(shown(cx, "bot-draft-MEMORY.md"));
     click(cx, "bot-memory-field");
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Ship on Monday.");
@@ -1594,7 +1595,14 @@ mod live {
         click(cx, "bot-memory-field");
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("My index");
+        click(cx, "bot-file-MEMORY.md");
+        assert!(!shown(cx, "bot-memory-field"));
+        assert!(shown(cx, "bot-draft-MEMORY.md"));
+        assert!(!shown(cx, "bot-draft-memory/releases.md"));
+        click(cx, "bot-file-MEMORY.md");
+        assert!(shown(cx, "bot-memory-save") && !shown(cx, "bot-draft-MEMORY.md"));
         click(cx, "bot-file-memory/releases.md");
+        assert!(shown(cx, "bot-draft-MEMORY.md"));
         click(cx, "bot-memory-field");
         cx.simulate_keystrokes("cmd-a backspace");
         cx.run_until_parked();
@@ -1615,11 +1623,17 @@ mod live {
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
         click(cx, "bot-tab-memory");
+        // A restored deletion is a draft even before its file is first opened.
+        assert!(shown(cx, "bot-draft-memory/releases.md"));
+        assert!(!shown(cx, "bot-draft-MEMORY.md"));
         click(cx, "bot-memory-save");
         assert!(shown(cx, "bot-memory-error"));
         click(cx, "bot-memory-reload");
         click(cx, "bot-file-memory/releases.md");
+        assert!(!shown(cx, "bot-draft-MEMORY.md") && !shown(cx, "bot-draft-memory/releases.md"));
         click(cx, "bot-memory-save");
+        click(cx, "bot-file-memory/releases.md");
+        assert!(!shown(cx, "bot-draft-memory/releases.md"));
         assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_mira")[1..], vec![
             json!({"memory":{"file":"MEMORY.md","text":"My index","revision":"revision-# Notes"}}),
             json!({"memory":{"file":"memory/releases.md","text":"","revision":"revision-Ship on Friday."}})

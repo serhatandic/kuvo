@@ -14,7 +14,16 @@ impl BotsView {
         let mut row = ListRow::new(SharedString::from(id.clone()), file.clone())
             .selector(id)
             .in_card(first, last);
-        if open
+        if !open && self.has_memory_draft(&file, cx) {
+            let selector = format!("bot-draft-{file}");
+            row = row.end_slot(
+                div()
+                    .debug_selector(move || selector)
+                    .text_ui(TypeSize::Small)
+                    .text_color(cx.theme().colors.text_muted)
+                    .child("Draft"),
+            );
+        } else if open
             && let Some(draft) = self.memory_draft()
             && draft.changed(cx)
             && (saving || !draft.field.read(cx).is_read_only())

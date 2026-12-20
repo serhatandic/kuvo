@@ -2405,39 +2405,56 @@ fn shell_run(run: &kuvo_box::messages::ShellRun, open: &HashSet<Fold>, toggle: i
         .into_any_element()
 }
 
-/// A turn that ended at its agent's usage limit (#5631), as a step's row: its title, the account
-/// (which shortens first in a narrow window), and how it goes on, never cut; it opens to the
-/// agent's own words, where it said any.
+/// A turn that ended at its agent's usage limit. Keep the account with the title and
+/// let the reset time or continuation wrap below. Open to the agent's own words.
 #[allow(clippy::too_many_arguments)]
 fn limit_row(id: &str, title: &str, account: Option<&str>, detail: Option<&str>, words: Option<&str>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let fold = Fold::Group(format!("limit-{id}"));
     let opened = open.contains(&fold);
     let selector = format!("limit-{id}");
-    let line = div()
-        .id(SharedString::from(format!("limit-{id}")))
-        .debug_selector(move || selector)
+    let label = div()
         .flex()
         .items_center()
-        .gap(space::S1_5)
+        .gap(space::S1)
         .min_w_0()
-        .text_ui(TypeSize::Small)
-        .child(div().flex_none().w(px(16.)).flex().justify_center().child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_faint)))
-        .child(
-            // (A narrow window shortens the plan's name first, never what happens next.)
+        .child(div().debug_selector(|| "limit-title".into()).flex_none().max_w_full().truncate().text_color(c.text_muted).child(title.to_owned()))
+        .children(account.map(|account| {
+            div().debug_selector(|| "limit-account".into()).min_w_0().truncate().child(format!("· {account}"))
+        }));
+    // Let the actual space between clock and disclosure decide where to break.
+    // The separator sits in the gap, clipped off the left edge on a new line.
+    let body = div()
+        .flex()
+        .flex_wrap()
+        .gap_x(space::S3)
+        .overflow_hidden()
+        .child(label)
+        .children(detail.map(|detail| {
             div()
-                .flex()
-                .items_center()
-                .gap(space::S1)
+                .debug_selector(|| "limit-detail".into())
+                .relative()
                 .min_w_0()
-                .child(div().flex_none().text_color(c.text_muted).child(title.to_owned()))
-                .children(account.map(|account| div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {account}"))))
-                .children(detail.map(|detail| div().flex_none().text_color(c.text_faint).child(format!("· {detail}")))),
-        )
-        .children(words.map(|_| div().flex_none().child(kuvo_ui::Disclosure::new(opened).nav())))
+                .child(div().absolute().left(-space::S3).w(space::S3).flex().justify_center().child("·"))
+                .child(detail.to_owned())
+        }));
+    let icon_slot = || div().flex().items_center().h(TypeSize::Small.line_height());
+    let line = TextRow::wrapping(SharedString::from(selector.clone()), "")
+        .debug_selector(selector)
+        .text_size(TypeSize::Small)
+        .text_color(c.text_faint)
+        .gap(space::S1_5)
+        .leading_slot(space::S4, icon_slot().child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_faint)))
+        .body(body)
+        .when(words.is_some(), |row| {
+            row.trailing(icon_slot().debug_selector(|| "limit-arrow".into()).child(kuvo_ui::Disclosure::new(opened).nav()))
+        })
+        .into_div(cx)
+        .w_auto()
+        .max_w_full()
+        .self_start()
         .when(words.is_some(), |line| {
-            let toggle_fold = fold.clone();
-            line.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |_, _, cx| toggle(toggle_fold.clone(), cx))
+            line.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |_, _, cx| toggle(fold.clone(), cx))
         });
     div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line)
         .children(opened.then(|| words.map(|words| div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.to_owned()))).flatten())

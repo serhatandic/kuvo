@@ -267,11 +267,20 @@ pub(crate) fn words(key: &str, cx: &App) -> Option<String> {
     Some(cx.try_global::<Unsent>()?.waits.get(key)?.written.words.clone())
 }
 
-/// The first draft under `prefix`, with the rest of its key.
-pub(crate) fn draft_under(prefix: &str, cx: &App) -> Option<(String, Written)> {
+fn first_draft<'a>(prefix: &str, cx: &'a App) -> Option<(&'a str, &'a Written)> {
     let waits = &cx.try_global::<Unsent>()?.waits;
     let (key, kept) = waits.range(prefix.to_owned()..).next().filter(|(key, _)| key.starts_with(prefix))?;
-    Some((key[prefix.len()..].to_owned(), kept.written.clone()))
+    Some((&key[prefix.len()..], &kept.written))
+}
+
+/// Check a collapsed row without copying the contents of its file.
+pub(crate) fn has_draft_under(prefix: &str, cx: &App) -> bool {
+    first_draft(prefix, cx).is_some()
+}
+
+/// The first draft under `prefix`, with the rest of its key.
+pub(crate) fn draft_under(prefix: &str, cx: &App) -> Option<(String, Written)> {
+    first_draft(prefix, cx).map(|(since, written)| (since.to_owned(), written.clone()))
 }
 
 pub(crate) fn keep_words(key: String, words: &str, cx: &mut App) {
