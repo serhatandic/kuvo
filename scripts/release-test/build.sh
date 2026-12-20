@@ -53,7 +53,7 @@ build-desktop-app.sh)
     plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$app/Info.plist"
     tar -czf "$media/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$OUT" "./bin/Kuvo Helper.app"
     frame="$app/Frameworks/Sparkle.framework"
-    ditto --arch arm64 "$SPARKLE/Sparkle.framework" "$frame"
+    ditto --arch arm64 "$TEST_SPARKLE/Sparkle.framework" "$frame"
     rm -rf "$frame/XPCServices" "$frame/Versions/B/XPCServices" ;;
 build-desktop-pc.sh)
     commit=$2 out=$4 release=$6

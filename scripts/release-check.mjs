@@ -196,12 +196,16 @@ function feedItem(text) {
   const enclosure = /<enclosure ([^>]*)\/>/.exec(item)?.[1] ?? "";
   const attribute = name => new RegExp(`${name}="([^"]*)"`).exec(enclosure)?.[1];
   return { version: /<sparkle:shortVersionString>([^<]+)</.exec(item)?.[1], url: attribute("url"),
+    build: /<sparkle:version>([^<]+)</.exec(item)?.[1], channel: /<sparkle:channel>([^<]*)</.exec(item)?.[1],
     length: Number(attribute("length")), signature: attribute("sparkle:edSignature") };
 }
 
 function checkFeed(text, version, dmg, address, sparkleKey, where) {
   const item = feedItem(text);
   if (item.version !== version) fault(`${where}: the Mac's feed offers ${item.version}, not ${version}.`);
+  if (item.build !== version.replace("-beta.", "b") || item.channel !== (isStable(version) ? undefined : "beta")) {
+    fault(`${where}: wrong Sparkle build or channel for ${version}.`);
+  }
   if (item.url !== `${address}/download/v${version}/KuvoCode.dmg`) fault(`${where}: the Mac's feed downloads ${item.url}.`);
   if (dmg) {
     if (item.length !== dmg.length) fault(`${where}: the Mac's feed says the disk image is ${item.length} bytes; it's ${dmg.length}.`);
@@ -438,6 +442,19 @@ async function served(address, version, folder) {
     if (record) checkManifest(signed(record, keys, own("boxes-release.json")), version, address, keys, own("boxes-release.json"));
   }
   const appcast = await fetched(channel(live.appcast));
+  // Shipped 0.7.x and beta.1 Macs use the old repository name even with betas on.
+  if (address === GITHUB && lanes.lane !== "after") {
+    const legacy = "https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml";
+    const xml = await fetched(legacy);
+    if (xml && lanes.lane === "before") {
+      const items = xml.toString().match(/<item>[\s\S]*?<\/item>/g) ?? [];
+      const stable = feedItem(items[1] ?? "");
+      if (items.length !== 2 || !appcast?.toString().includes(items[0]) ||
+          stable.build !== "0.7.2" || stable.channel !== undefined || !stable.signature) {
+        fault(`${legacy} must offer the current beta and the signed 0.7.2 release.`);
+      }
+    } else if (xml && appcast && !sameBytes(xml, appcast)) fault(`${legacy} isn't ${STONE}'s feed.`);
+  }
   // What every computer before 0.8.0 reads, where it reads it: 0.8.0's own, pinned, and nothing newer.
   await frozen(channel, lanes, live, version, keys);
   if (lanes.stable) {

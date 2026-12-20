@@ -46,6 +46,16 @@ windows_signing() {
     fi
 }
 
+# Repository write access alone doesn't let us replace an immutable release asset.
+# A retry between deletion and rename can have just the checked .next file.
+check_latest_appcast() {
+    "$GH" api "repos/$REPO/releases/latest" | node -e '
+const latest = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const feed = latest.assets?.some(a => ["appcast.xml", "appcast.xml.next"].includes(a.name) && a.state === "uploaded");
+process.exit(latest.tag_name === "v0.7.2" && latest.immutable === false && !latest.draft && !latest.prerelease && feed ? 0 : 1);
+' 2>/dev/null || die "Before 0.8.0, gh needs access to the editable appcast.xml on v0.7.2 as Latest."
+}
+
 preflight() {
     local id
     if [[ -z "$TEST" ]]; then
@@ -70,6 +80,7 @@ const repo = JSON.parse(body);
 const writable = repo.permissions?.push && !repo.archived && !repo.disabled;
 process.exit(writable && (!scopes || scopes[1].split(",").some(s => ["repo", "public_repo"].includes(s.trim()))) ? 0 : 1);
 ' 2>/dev/null || die "gh needs release rights on $REPO (Contents write)."
+    if [[ "$LANE" == before ]]; then check_latest_appcast; fi
     [[ -n "${KUVO_WIN_HOST:-}" ]] || die "Set KUVO_WIN_HOST to the Windows build PC."
     local host=$KUVO_WIN_HOST
     [[ "$host" == *@* ]] || host=kuvo@$host

@@ -5,7 +5,7 @@
 // those two are 0.8.0's for good, so they never offer anything newer. Every release after it puts
 // those very bytes on its own tag again before it's published. Computers past 0.8.0 read the live
 // feeds beside them, appcast-current.xml and boxes-current.json. A release's own signed record, for
-// repair, is boxes-release.json on its own tag from 0.8.0 on. No file of a published release changes.
+// repair, is boxes-release.json on its own tag from 0.8.0 on. Only v0.7.2's shared Mac feed changes while it is Latest.
 //
 //   node scripts/release-lanes.mjs lane <version>                    before, stone or after
 //   node scripts/release-lanes.mjs staged <version> appcast|boxes    the name it's staged under

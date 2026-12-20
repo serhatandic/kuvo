@@ -89,10 +89,9 @@ esac
 # private half of this key, the one every Kuvo app shares (0.7 read the release feed with the same
 # key, so it updates into this app). A release reads the newest release's feed; a beta (VERSION like
 # 0.8.0-beta.N) the fixed beta tag's, since GitHub's latest skips prereleases (the keeper's rule
-# too: CHANNELS in box/crates/kuvo_keeper/src/updater.rs). Both carry the newest release and the
-# newest newer beta, in the "beta" channel (scripts/merge-appcast.py), so "Get beta updates" works
-# from either: publishing refreshes the beta tag's with each beta and each release, and the newest
-# full release's with each beta. (No build carries either yet: public builds are parked.)
+# too: CHANNELS in box/crates/kuvo_keeper/src/updater.rs).
+# 0.7.x and beta.1 always read Latest. Until 0.8.0, publishing also merges each beta into
+# v0.7.2's appcast.xml alongside its stable item for those Macs.
 # From 0.8.0 on, a build also names the live feed beside it (appcast-current.xml, KuvoCurrentFeedURL):
 # appcast.xml stays 0.8.0's for good, so every app before it updates to 0.8.0 first, and Sparkle reads
 # the live one only once Kuvo on its Mac says it runs 0.8.0, confirmed and moved (gpui updates/sparkle.rs;

@@ -58,7 +58,7 @@ class Ship(unittest.TestCase):
     def setup_tools(self, address):
         home, repo = self.home, self.repo
         self.ok("scripts/release.sh", "test-keys", str(home/"keys"), address)
-        self.env["SPARKLE"] = subprocess.check_output([ROOT/"scripts/sparkle.sh"], text=True).strip()
+        self.env["TEST_SPARKLE"] = subprocess.check_output([ROOT/"scripts/sparkle.sh"], text=True).strip()
         shutil.copy(repo/"scripts/release-test/gh.py", home/"gh")
         (home/"gh").chmod(0o700)
         executable(home/"bin/ssh", '[[ ${FAIL:-} != pc ]]')
@@ -80,13 +80,26 @@ fi
 """)
         executable(home/"bin/sign_update", """
 [[ ${FAIL:-} != sparkle ]] || exit 1
-exec "$SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.seed"
+exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.seed"
 """)
         keys = json.loads((home/"keys/keys.json").read_text())
         manifest = repo/"box/crates/kuvo_keeper/src/manifest.rs"
         manifest.parent.mkdir(parents=True)
         manifest.write_text(f'pub const RELEASE_UPDATE_KEY: &str = "{keys["release"]}";\npub const UPDATE_KEYS: &[&str] = &[RELEASE_UPDATE_KEY];\n')
         (repo/"scripts/build-desktop-app.sh").write_text(f'REAL_UPDATE_PUBLIC_KEY="{keys["sparkle"]}"\n')
+        # Both old Mac clients read this shared feed, including when they allow betas.
+        gh = str(home/"gh")
+        self.ok(gh, "release", "create", "v0.7.2", "--draft", "--target", "main")
+        self.ok(gh, "release", "edit", "v0.7.2", "--draft=false", "--latest")
+        dmg, feed = home/"KuvoCode.dmg", home/"appcast.xml"
+        dmg.write_text("0.7.2")
+        self.ok(gh, "release", "upload", "v0.7.2", str(dmg))
+        for version in ["0.7.2", "0.8.0-beta.1"]:
+            dmg.write_text(version)
+            xml = self.ok("scripts/appcast.sh", version, str(dmg), f"{address}/download/v{version}/KuvoCode.dmg")
+            (home/version).write_text(xml)
+        feed.write_text(self.ok("python3", "scripts/merge-appcast.py", str(home/"0.8.0-beta.1"), str(home/"0.7.2")))
+        self.ok(gh, "release", "upload", "v0.7.2", str(feed))
 
     def test_preflight(self):
         self.setup_tools("http://127.0.0.1:9999")
@@ -94,7 +107,8 @@ exec "$SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.seed"
         for missing, message in [("identity", "Developer ID"), ("private", "private key"),
                                  ("notary", "notarization"), ("release", "release key"),
                                  ("sparkle", "Sparkle"), ("auth", "gh auth"), ("rights", "Contents"),
-                                 ("scopes", "Contents"), ("pc", "build PC")]:
+                                 ("scopes", "Contents"), ("latest-access", "Latest"),
+                                 ("immutable", "Latest"), ("pc", "build PC")]:
             result = self.call(*ship, FAIL=missing)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(message, result.stdout, result.stdout)
@@ -124,7 +138,7 @@ exec "$SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.seed"
         self.setup_tools(address)
         for name in ["codesign", "xcrun"]:
             (home/"bin"/name).unlink()
-        executable(repo/"scripts/sparkle.sh", 'echo "$SPARKLE"')
+        executable(repo/"scripts/sparkle.sh", 'echo "$TEST_SPARKLE"')
         for name in ["build-desktop-app.sh", "rust-release.sh", "build-desktop-pc.sh", "build-dmg.sh"]:
             script = repo/"scripts"/name
             shutil.copy(repo/"scripts/release-test/build.sh", script)
@@ -168,6 +182,11 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         ship = ["scripts/release.sh", "ship", "0.8.0", "--test", str(home/"keys"), "--trial", str(home)]
         self.assertEqual(self.ok(*ship, stdin="0.8.0\n").count("Type the version"), 1)
         self.assertTrue((home/"keys/release-gateway.json").exists())
+        self.assertEqual((home/"site/download/v0.7.2/appcast.xml").read_bytes(), (home/"appcast.xml").read_bytes())
+        self.assertFalse((home/"test-releases/0.8.0/done/latest-appcast").exists())
+        beta = self.call(*ship[:2], VERSION, *ship[3:])
+        self.assertIn("Stopped at preflight", beta.stdout)
+        self.assertIn("Latest", beta.stdout)
         address = (home/"keys/address").read_text().strip()
         self.ok("scripts/release.sh", "test-keys", str(home/"other"), address)
         for changed in [str(home/"other"), str(home/"keys")]:
@@ -202,15 +221,35 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
             (home/"installed").mkdir()
             (home/"installed/gh").symlink_to(shutil.which("gh"))
             self.assertIn("installed gh", self.call(*ship[:-1], str(home/"installed"), FAIL="pc").stdout)
+        # Older publishers could finish without updating Latest. A retry must still
+        # check permission for that stage, even if everything else was complete.
+        done = stage/"done"
+        done.mkdir(parents=True)
+        for marker in ["upload", "publish"]:
+            (done/marker).write_text("earlier publisher")
+            result = self.call(*ship, FAIL="immutable")
+            self.assertIn("Stopped at preflight", result.stdout, result.stdout)
+            self.assertIn("Latest", result.stdout)
+        for marker in ["upload", "publish"]:
+            (done/marker).unlink()
         times = {}
+        latest = home/"site/latest/download/appcast.xml"
+        previous = (home/"releases.json").read_bytes()
         for step in ["rust", "mac", "packs", "sign-box", "carried", "pc-windows-x64", "pc-windows-arm64",
                      "pc-linux-x64", "pc-linux-arm64", "install-sh", "pc-checked", "sign-apps", "assemble", "release-check",
-                     "release-target", "publish-plan", "publish", "upload", "check"]:
+                     "release-target", "publish-plan", "publish", "upload", "latest-appcast", "interrupted", "check"]:
             result = self.call(*ship, FAIL=step, stdin="incorrect\n" if step == "publish" else VERSION+"\n")
             if step == "publish":
-                self.assertFalse((home/"releases.json").exists())
+                self.assertEqual((home/"releases.json").read_bytes(), previous)
             self.assertNotEqual(result.returncode, 0, result.stdout)
-            self.assertIn("Stopped at "+("publish" if step == "upload" else step), result.stdout, result.stdout)
+            phase = {"upload": "publish", "interrupted": "latest-appcast"}.get(step, step)
+            self.assertIn("Stopped at "+phase, result.stdout, result.stdout)
+            if step == "latest-appcast":
+                self.assertEqual(latest.read_bytes(), (home/"appcast.xml").read_bytes())
+            if step == "interrupted":
+                self.assertFalse(latest.exists())
+                self.assertTrue(latest.with_suffix(".xml.next").is_file())
+                self.assertFalse((stage/"done/upload").exists())
             if step in ("upload", "check"):
                 self.assertEqual(result.stdout.count("Type the version"), 1)
             self.assertFalse((stage/"done"/step).exists())
@@ -220,6 +259,13 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         self.assertNotIn("Type the version", self.ok(*ship))
         self.assertTrue((stage/"done/publish").exists())
         self.assertTrue(json.loads((home/"releases.json").read_text())["v"+VERSION]["prerelease"])
-        self.assertFalse((home/"site/latest").exists())
+        self.assertTrue((stage/"done/latest-appcast").exists())
+        self.assertEqual(latest.resolve(), home/"site/download/v0.7.2/appcast.xml")
+        self.assertEqual(latest.with_name("KuvoCode.dmg").read_text(), "0.7.2")
+        self.assertFalse(latest.with_suffix(".xml.next").exists())
+        items = latest.read_text().split("<item>")[1:]
+        self.assertEqual([item.split("</item>")[0] for item in items], [
+            file.read_text().split("<item>")[1].split("</item>")[0]
+            for file in [stage/"release/appcast.xml", home/"0.7.2"]])
         self.assertNotIn("Type the version", self.ok(*ship))
         self.ok("scripts/test_release_mac.sh", str(stage))
