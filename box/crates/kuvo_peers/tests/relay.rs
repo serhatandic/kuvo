@@ -2904,6 +2904,108 @@ mod reconnect {
         }
     }
 
+    async fn minute(wire: &mut TestRelay, clock: &AtomicI64) {
+        clock.fetch_add(60_001, Ordering::SeqCst);
+        tokio::time::pause();
+        wire.advance_alive(Duration::from_secs(60)).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn older_delta_reader_receives_an_empty_delta_every_minute() {
+        tokio::time::timeout(Duration::from_secs(200), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            let mut base = seed(&resident, &mut wire).await;
+            for _ in 0..3 {
+                // Echo each revision. Its ACK fences processing our ACK before advancing time.
+                let field = if base.get("base").is_some() { "setupListsDelta" } else { "setupLists" };
+                wire.send(mail(json!({(field):base,"setupListsAck":base["at"]}))).await;
+                assert_eq!(wire.mailed("setupListsAck").await, base["at"]);
+                minute(&mut wire, &clock).await;
+                let delta = wire.mailed("setupListsDelta").await;
+                assert_eq!(delta, json!({"base":base["at"],"at":clock.load(Ordering::SeqCst)}));
+                base = delta;
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_activity_cannot_block_the_document_check() {
+        tokio::time::timeout(Duration::from_secs(80), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            resident.local(Local {
+                list: Some(serde_json::from_value(json!({
+                    "epoch":"e","seq":1,"projects":{},"gone":{},"needsYou":[],
+                    "sessions":{"ses_large":{"place":"bridge","facts":{
+                        "kind":"chat","directory":"/scratch","created":1,"updated":1,
+                        "running":true,"title":"x".repeat(kuvo_wire::mail::MAX_PLAINTEXT)
+                    }}}
+                })).unwrap()),
+                ..Local::default()
+            }).await;
+            wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
+                "features":["notices.retained","line.activity-revisions"]}}))).await;
+            wire.mailed("noticeMarks").await;
+            resident.reader().confirm_documents(Some("revision".into()));
+            minute(&mut wire, &clock).await;
+            assert_eq!(wire.mailed("docs").await, json!({"same":"revision"}));
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_activity_confirms_copies_and_a_missing_revision_recovers() {
+        tokio::time::timeout(Duration::from_secs(200), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+            wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
+                "features":["line.merged-archives","line.archive-revision","line.merged-notices",
+                            "notices.retained","line.activity-revisions"]}}))).await;
+            wire.mailed("agents").await;
+            let mut copies = json!({});
+            while ["activity","archiveCopy","noticeCopy","noticeMarks"].iter().any(|key| copies[*key].is_null()) {
+                let (_, _, body) = wire.frame().await;
+                copies.as_object_mut().unwrap().extend(Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap().0);
+            }
+            wire.send(mail(copies.clone())).await;
+            resident.reader().confirm_documents(Some("revision".into()));
+            resident.reader().confirm_queue(Some(kuvo_peers::setup_lists::QueueRevision {
+                setup: "setup".into(), term: 2, seq: 9, members: [public(PEER_KEY)].into(),
+            }));
+            for _ in 0..2 {
+                minute(&mut wire, &clock).await;
+                loop {
+                    let sent = tokio::time::timeout(Duration::from_secs(5), wire.binary()).await.unwrap();
+                    if sent.get(1..17) != Some(PEER_ADDRESS.as_slice()) { continue; }
+                    let Some((Kind::Mail, _, body)) = frames::read_frame(&sent[17..]) else { continue };
+                    let fields = Value::Object(Envelope::open(body, &PEER_KEY, &public(RUST_KEY)).unwrap().0);
+                    if fields.get("moving").is_some() { continue; }
+                    assert!(fields.get("archiveCopy").is_none() && fields.get("noticeMarks").is_none()
+                        && fields.get("noticeCopy").is_none() && fields.get("ask").is_none(), "{fields}");
+                    assert_eq!(fields["activity"], json!({"same":copies["activity"]["at"]}), "{fields}");
+                    assert_eq!(fields["docs"], json!({"same":"revision"}));
+                    assert_eq!(fields["workQueue"]["copyAt"], json!({"setup":"setup","term":2,"seq":9,"check":true}));
+                    assert_eq!(fields["archiveAt"], copies["archiveCopy"]["at"]);
+                    assert_eq!(fields["noticeAt"], copies["noticeCopy"]["at"]);
+                    assert_eq!(fields["noticeMarksAt"], copies["noticeMarks"]["at"]);
+                    wire.send(mail(fields)).await;
+                    break;
+                }
+            }
+            for missing in [json!({"activity":{"same":42}}), json!({"noticeAt":42}), json!({"noticeMarksAt":42})] {
+                wire.send(mail(missing)).await;
+                assert_eq!(wire.mailed("ask").await, "copies");
+            }
+            wire.send(mail(json!({"ask":"copies"}))).await;
+            assert!(wire.mailed("noticeMarks").await["at"].as_i64().unwrap() > 1_000_000);
+        }).await.unwrap();
+    }
+
     #[tokio::test]
     async fn idle_lists_stay_live_on_activity_alone_and_the_next_edit_uses_the_same_base() {
         tokio::time::timeout(Duration::from_secs(320), async {

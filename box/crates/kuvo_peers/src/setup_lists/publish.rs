@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub const ACTIVITY_REVISIONS: &str = "line.activity-revisions";
 pub(super) const ARCHIVE_REVISION: &str = "line.archive-revision";
 pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
@@ -100,7 +101,7 @@ impl Drop for Publisher {
 }
 
 impl Publisher {
-    pub(super) fn start(relay: relay::Sender, run: PathBuf, sent_agents: watch::Sender<AgentMail>, clock: Clock, held: bool) -> Self {
+    pub(super) fn start(relay: relay::Sender, run: PathBuf, sent_agents: watch::Sender<AgentMail>, clock: Clock, held: bool, revisions: Arc<Mutex<Heartbeat>>) -> Self {
         let held = Arc::new(AtomicBool::new(held));
         let holding = held.clone();
         let pending = Arc::new(Mutex::new(None::<PendingPublication>));
@@ -173,6 +174,7 @@ impl Publisher {
                                 &mut deltas,
                                 &sent_agents,
                                 &mut digests,
+                                &revisions,
                             ).await;
                             if announce && !before {
                                 // A fresh/asked peer must hear the agent announcement first.
@@ -249,11 +251,12 @@ async fn publish_round(
     view: View,
     now: Millis,
     refresh: RefreshBatch,
-    previous: &mut BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>,
+    previous: &mut Sent,
     announcements: &mut BTreeMap<ComputerKey, ToldAnnouncement>,
     deltas: &mut BTreeMap<ComputerKey, delta::SendState>,
     sent_agents: &watch::Sender<AgentMail>,
     digests: &mut HashMap<String, String>,
+    heartbeat: &Mutex<Heartbeat>,
 ) {
     // The saved list is useful here, but must not replace a peer's last complete copy.
     let ready = view.local.knows_its_own();
@@ -507,86 +510,68 @@ async fn publish_round(
                 state.publish_legacy(relay, &host, content, now, forced).await;
             }
         }
-        let activity_key = (peer.key, "activity");
-        let before = previous.get(&activity_key);
-        if forced
-            || before.is_none_or(|(hash, at)| {
-                *hash != activity_digest || now.saturating_sub(*at) >= 60_000
-            })
-        {
-            let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
-            let mut sent = false;
-            for (index, part) in activity::split(&activity, at).enumerate() {
-                let mut fields = json!({"at":now,"activity":part});
-                if index == 0 && let Some(revision) = lists_at {
-                    fields["setupListsAt"] = json!(revision);
-                }
-                sent = relay
-                    .mail(host.clone(), envelope(fields))
-                    .await
-                    .is_ok();
-                if !sent {
-                    break;
-                }
-            }
-            if sent {
-                previous.insert(activity_key, (activity_digest, at));
-            }
+        let revisions = view.supports_activity_revisions(&peer.key);
+        let mut fields = json!({"at": now});
+        if let Some(at) = lists_at {
+            fields["setupListsAt"] = json!(at);
         }
-        let Some(known) = known else {
-            continue;
+        let activity_key = (peer.key, "activity");
+        let before = previous.get(&activity_key).copied();
+        let changed = forced || before.is_none_or(|(hash, _)| hash != activity_digest);
+        let due = changed || if revisions {
+            refresh.heartbeat
+        } else {
+            before.is_some_and(|(_, at)| now.saturating_sub(at) >= 60_000)
         };
+        // Keep the original publication order for older readers. New readers
+        // can check all complete copies in the first activity part.
+        if !revisions && due {
+            send_activity(relay, &host, &activity, activity_digest, now, fields.clone(), previous).await;
+        }
+        let Some(known) = known else { continue };
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &view.local_archives
+            && let Some(at) = publish_copy(relay, &host, "archiveCopy",
+                serde_json::to_value(archives.as_ref()).expect("archives serialize"),
+                now, forced, revisions || known.supports(ARCHIVE_REVISION), previous).await
         {
-            publish_copy(
-                relay,
-                &host,
-                Publication {
-                    field: "archiveCopy",
-                    revision: known.supports(ARCHIVE_REVISION).then_some(refresh.heartbeat),
-                    content: serde_json::to_value(archives.as_ref()).expect("archives serialize"),
-                    now,
-                    forced,
-                    spacing: 0,
-                },
-                previous,
-            )
-            .await;
+            if revisions {
+                fields["archiveAt"] = json!(at);
+            } else if refresh.heartbeat {
+                let _ = relay.mail(host.clone(), envelope(json!({"at":now,"archiveAt":at}))).await;
+            }
         }
-        // Don't replace a peer's good copy with the history from before the
-        // native resident has attached its live (and restoring) requests.
-        if known.supports(notices::FEATURE) && !view.awaiting_live_requests {
-            publish_copy(
-                relay,
-                &host,
-                Publication {
-                    field: "noticeCopy",
-                    revision: None,
-                    content: notice.clone(),
-                    now,
-                    forced,
-                    spacing: 0,
-                },
-                previous,
-            )
-            .await;
+        // Never confirm a history from before live requests have been restored.
+        if known.supports(notices::FEATURE) && !view.awaiting_live_requests
+            && let Some(at) = publish_copy(relay, &host, "noticeCopy", notice.clone(),
+                now, forced, revisions, previous).await
+        {
+            fields["noticeAt"] = json!(at);
         }
-        // Keep the old noticeCopy shape valid for older computers.
-        if known.supports("notices.retained") {
-            publish_copy(
-                relay,
-                &host,
-                Publication {
-                    field: "noticeMarks",
-                    revision: None,
-                    content: bell.clone(),
-                    now,
-                    forced,
-                    spacing: 0,
-                },
-                previous,
-            ).await;
+        if known.supports("notices.retained")
+            && let Some(at) = publish_copy(relay, &host, "noticeMarks", bell.clone(),
+                now, forced, revisions, previous).await
+        {
+            fields["noticeMarksAt"] = json!(at);
+        }
+        if revisions && due {
+            if refresh.heartbeat {
+                let hints = heartbeat.lock().unwrap();
+                if let Some(revision) = &hints.documents {
+                    fields["docs"] = json!({"same":revision});
+                }
+                if let Some(queue) = hints.queue.as_ref().filter(|q| q.members.contains(&peer.key)) {
+                    fields["workQueue"] = json!({"copyAt":{
+                        "setup":queue.setup,"term":queue.term,"seq":queue.seq,"check":true
+                    }});
+                }
+            }
+            if let Some((_, at)) = before.filter(|_| !changed) {
+                fields["activity"] = json!({"same":at});
+                let _ = relay.mail(host, envelope(fields)).await;
+            } else {
+                send_activity(relay, &host, &activity, activity_digest, now, fields, previous).await;
+            }
         }
     }
 }
@@ -669,46 +654,48 @@ pub(super) fn fit_announcement(mut state: Value) -> Value {
     state
 }
 
-pub(super) struct Publication {
-    pub(super) field: &'static str,
-    pub(super) content: Value,
-    pub(super) now: Millis,
-    pub(super) forced: bool,
-    pub(super) spacing: Millis,
-    /// For archives on a peer that accepts the revision alone, whether a heartbeat is due.
-    pub(super) revision: Option<bool>,
-}
-pub(super) type Sent = BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>;
+type Sent = BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>;
 
-pub(super) async fn publish_copy(relay: &relay::Sender, host: &Host, item: Publication, previous: &mut Sent) {
-    let Publication {
-        field,
-        mut content,
-        now,
-        forced,
-        spacing,
-        revision,
-    } = item;
+async fn send_activity(
+    relay: &relay::Sender, host: &Host, rows: &[activity::Fact], digest: [u8; 32],
+    now: Millis, mut fields: Value, previous: &mut Sent,
+) {
+    let key = (host.key, "activity");
+    let at = previous.get(&key).map_or(now, |(_, at)| now.max(at.saturating_add(1)));
+    let mut parts = activity::split(rows, at);
+    // The other owners still need their periodic checks when activity
+    // exceeds its part limit or cannot share the first mail.
+    let checks = fields.as_object().is_some_and(|fields| fields.len() > 1);
+    let Some(first) = parts.next() else {
+        if checks { let _ = relay.mail(host.clone(), envelope(fields)).await; }
+        return;
+    };
+    fields["activity"] = first;
+    let mut mail = envelope(fields);
+    if checks && mail.encode().len() > MAX_PLAINTEXT {
+        let first = mail.0.remove("activity").expect("first activity part");
+        if relay.mail(host.clone(), mail).await.is_err() { return; }
+        mail = envelope(json!({"at":now,"activity":first}));
+    }
+    if relay.mail(host.clone(), mail).await.is_err() { return; }
+    for part in parts {
+        let mail = envelope(json!({"at":now,"activity":part}));
+        if relay.mail(host.clone(), mail).await.is_err() { return; }
+    }
+    previous.insert(key, (digest, at));
+}
+
+/// Return only a revision of identical content sent in full. A failed or
+/// interrupted publication stays eligible for retry on the next round.
+async fn publish_copy(
+    relay: &relay::Sender, host: &Host, field: &'static str, mut content: Value,
+    now: Millis, forced: bool, revisions: bool, previous: &mut Sent,
+) -> Option<Millis> {
     let key = (host.key, field);
     let digest: [u8; 32] = Sha256::digest(content.to_string()).into();
-    if let Some((old, at)) = previous.get(&key) {
-        // A heartbeat confirms the last complete archive. A receiver missing
-        // that revision asks for it, which forces a whole copy.
-        if !forced
-            && old == &digest
-            && let Some(heartbeat) = revision
-        {
-            if heartbeat {
-                let _ = relay
-                    .mail(host.clone(), envelope(json!({"at":now,"archiveAt":at})))
-                    .await;
-            }
-            return;
-        }
-        let age = now.saturating_sub(*at);
-        if !forced && (age < spacing || (age < 60_000 && old == &digest)) {
-            return;
-        }
+    if !forced && let Some((old, at)) = previous.get(&key) && old == &digest {
+        if revisions { return Some(*at); }
+        if now.saturating_sub(*at) < 60_000 { return None; }
     }
     let at = previous
         .get(&key)
@@ -717,6 +704,7 @@ pub(super) async fn publish_copy(relay: &relay::Sender, host: &Host, item: Publi
     if send_content(relay, host, field, &content, now).await {
         previous.insert(key, (digest, at));
     }
+    None
 }
 
 pub(super) async fn send_content(relay: &relay::Sender, host: &Host, field: &str, content: &Value, now: Millis) -> bool {

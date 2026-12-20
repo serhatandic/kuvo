@@ -6156,7 +6156,10 @@ async fn projects_lists_large_worktrees_before_checking_them() {
 async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
     // A later leadership count asks the real main for a reply digest, fencing each round.
     async fn exchange(peer: &mut Relay, have: &[Value]) -> Vec<documents::Document> {
-        let mail = json!({"docs":{"have":have},"at":system_clock()});
+        inventory(peer, json!({"have":have})).await
+    }
+    async fn inventory(peer: &mut Relay, docs: Value) -> Vec<documents::Document> {
+        let mail = json!({"docs":docs,"at":system_clock()});
         peer.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
         let mut given = Vec::new();
         loop {
@@ -6188,9 +6191,24 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
         have.extend([known[&Kind::Phones].clone(), known[&Kind::Peers].clone()]);
         let missing = exchange(&mut peer, &have).await;
         assert_eq!(missing.iter().map(|doc| doc.kind).collect::<Vec<_>>(), [Kind::SetupShared]);
+        // An unchanged inventory still asks the main to repair a lost document.
+        let revision = encode(&Sha256::digest(serde_json::to_vec(&have).unwrap()));
+        let retry = inventory(&mut peer, json!({"same":revision})).await;
+        assert_eq!(retry.iter().map(|doc| doc.kind).collect::<Vec<_>>(), [Kind::SetupShared]);
         let replica = &missing[0];
         have.push(json!([encode(&replica.origin), replica.kind, replica.n, replica.digest()]));
         assert_eq!(exchange(&mut peer, &have).await.len(), 0);
+        // That old revision can no longer confirm the new inventory.
+        let check = json!({"docs":{"same":revision},"at":system_clock()});
+        peer.sender.mail(host(1), Envelope(check.as_object().unwrap().clone())).await.unwrap();
+        loop {
+            if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap()
+                && let Some(docs) = envelope.0.get("docs")
+            {
+                assert_eq!(docs, &json!({"ask":true}));
+                break;
+            }
+        }
     }).await.unwrap();
 }
 
@@ -6444,6 +6462,26 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
             |seq, base, rows: Value| json!({"setup":setup,"term":1,"seq":seq,"base":base,"rows":rows,"gone":[]});
         send(&main, delta(7, 6, json!([]))).await;
         assert_eq!(held(&mut main).await, 7);
+        // The activity check replaces a separate question. Only a member
+        // further on in this term should report a position back to the main.
+        for seq in [7, 6] {
+            let check = json!({"at":system_clock(),"activity":{"same":12},
+                "workQueue":{"copyAt":{"setup":setup,"term":1,"seq":seq,"check":true}}});
+            main.sender.mail(host(2), Envelope(check.as_object().unwrap().clone())).await.unwrap();
+        }
+        for frame in kuvo_peers::work_queue_mails(json!({"copyState":{"setup":setup,"term":2}}), system_clock()).unwrap() {
+            main.sender.mail(host(2), frame).await.unwrap();
+        }
+        for term in [1, 2] {
+            loop {
+                if let Event::Mail { envelope, .. } = main.events.recv().await.unwrap()
+                    && let Some(has) = envelope.0.get("workQueue").and_then(|q| q.get("copyHas"))
+                {
+                    assert_eq!(has, &json!({"setup":setup,"term":term,"has":{"term":1,"seq":7}}));
+                    break;
+                }
+            }
+        }
         let from = fs::metadata(&log).unwrap().len() as usize;
         for _ in 0..12 {
             send(

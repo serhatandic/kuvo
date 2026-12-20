@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Idle computers use less relay traffic when both run the latest Kuvo.
+- Computers running the latest Kuvo use less relay traffic while idle, even with shared notices and a large Work Queue.
 
 - In narrow conversations, the usage limit reset time moves below the account so both stay clear of the arrow.
 

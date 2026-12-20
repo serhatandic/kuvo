@@ -209,9 +209,17 @@ establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A
 `setupListsDelta` names `base` and `at`, changed session rows in `sessions`, deleted
 IDs in `gone`, and replacement sections (projects, waiting, queues, catalog, bots) only
 where changed. The receiver applies it only to the exact base, acknowledges the result,
-or asks for a full copy with `setupListsAck: 0`. Reconnects and missing acknowledgements
-fall back to full copies; old peers keep receiving the original full format. Client topics
-are unchanged.
+or asks for a full copy with `setupListsAck: 0`. A reconnect can resume the last
+acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confirms
+that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
+still get an empty delta each minute, and whole-list readers still get full copies.
+
+With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
+(`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
+(`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
+check a signed document inventory (`docs.same`) and the main computer’s Work Queue
+position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
+Client topics are unchanged.
 
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule

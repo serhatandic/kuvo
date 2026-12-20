@@ -89,8 +89,24 @@ pub type Clock = Arc<dyn Fn() -> Millis + Send + Sync>;
 
 pub use kuvo_store::now_ms as system_clock;
 
+/// The setup and queue owners supply the last position to check. These
+/// hints never authorize a write or acknowledge a delivery.
+#[derive(Default)]
+struct Heartbeat {
+    documents: Option<String>,
+    queue: Option<QueueRevision>,
+}
+
+pub struct QueueRevision {
+    pub setup: String,
+    pub term: u64,
+    pub seq: u64,
+    pub members: BTreeSet<ComputerKey>,
+}
+
 #[derive(Clone)]
 pub struct Reader {
+    heartbeat: Arc<Mutex<Heartbeat>>,
     views: watch::Receiver<Arc<View>>,
     agent_mail: watch::Receiver<AgentMail>,
     clock: Clock,
@@ -98,6 +114,14 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub fn confirm_queue(&self, revision: Option<QueueRevision>) {
+        self.heartbeat.lock().unwrap().queue = revision;
+    }
+
+    pub fn confirm_documents(&self, revision: Option<String>) -> Option<String> {
+        std::mem::replace(&mut self.heartbeat.lock().unwrap().documents, revision)
+    }
+
     pub fn view(&self) -> Arc<View> {
         self.views.borrow().clone()
     }
@@ -234,6 +258,7 @@ impl ReachAgain {
 }
 
 struct PublishedViews {
+    heartbeat: Arc<Mutex<Heartbeat>>,
     views: watch::Sender<Arc<View>>,
     sent_agents: watch::Sender<AgentMail>,
 }
@@ -337,10 +362,12 @@ impl ResidentPeers {
         let (changes, change_rx) = mpsc::channel(16);
         let (move_waiting, waiting_updates) = watch::channel(resident.view.move_waiting.clone());
         let handle = relay.as_ref().map(Relay::handle);
+        let heartbeat = Arc::default();
         let task = tokio::spawn(resident.run(
             relay,
             devices,
             PublishedViews {
+                heartbeat: Arc::clone(&heartbeat),
                 views: publish,
                 sent_agents,
             },
@@ -351,6 +378,7 @@ impl ResidentPeers {
         ));
         Ok(Self {
             reader: Reader {
+                heartbeat,
                 views,
                 agent_mail,
                 clock,
@@ -609,6 +637,8 @@ struct Resident {
     list_journals: delta::Journals,
     notice_parts: BTreeMap<ComputerKey, Parts>,
     bell_parts: BTreeMap<ComputerKey, Parts>,
+    // The saved bell is a merge, so no sender revision survives a restart.
+    bell_revisions: BTreeMap<ComputerKey, Millis>,
     archive_parts: BTreeMap<ComputerKey, Parts>,
     activity_parts: BTreeMap<ComputerKey, activity::Receiving>,
     move_parts: crate::moves::transfer::Receiving,
@@ -681,6 +711,7 @@ impl Resident {
             list_journals,
             notice_parts: BTreeMap::new(),
             bell_parts: BTreeMap::new(),
+            bell_revisions: BTreeMap::new(),
             archive_parts: BTreeMap::new(),
             activity_parts: BTreeMap::new(),
             move_parts: crate::moves::transfer::Receiving::default(),
@@ -698,6 +729,7 @@ impl Resident {
         wait_for_routes: bool,
     ) {
         let PublishedViews {
+            heartbeat: revisions,
             views: publish,
             sent_agents,
         } = publication;
@@ -712,7 +744,7 @@ impl Resident {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut publisher = relay
             .as_ref()
-            .map(|relay| Publisher::start(relay.sender.clone(), self.run.clone(), sent_agents, clock.clone(), wait_for_routes));
+            .map(|relay| Publisher::start(relay.sender.clone(), self.run.clone(), sent_agents, clock.clone(), wait_for_routes, revisions));
         let mut grants = devices.as_ref().map_or_else(HashMap::new, Devices::grants);
         let mut legacy = devices.as_ref().map(Devices::legacy_watch);
         if let Some(legacy) = &legacy {
@@ -1220,7 +1252,9 @@ impl Resident {
                 ) {
                     let mut marks = (*self.view.bell_marks).clone();
                     marks.merge(&given.value.marks, now);
-                    keep_bell(&self.run, &mut self.view.bell_marks, marks)?
+                    let changed = keep_bell(&self.run, &mut self.view.bell_marks, marks)?;
+                    self.bell_revisions.insert(key, given.at);
+                    changed
                 } else { false };
                 let _ = take_copy(
                     &self.run,
@@ -1231,6 +1265,16 @@ impl Resident {
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
                 )?;
+                let mut missing = payload.get("noticeMarksAt").and_then(Value::as_i64)
+                    .is_some_and(|at| self.bell_revisions.get(&key) != Some(&at));
+                if let Some(at) = payload.get("noticeAt").and_then(Value::as_i64) {
+                    if let Some(copy) = self.view.notice_copies.get_mut(&key).filter(|copy| copy.at == at) {
+                        Arc::make_mut(copy).seen = now;
+                        kept::write(&copy_path(&self.run, &key, NOTICE_FILE), copy.as_ref())?;
+                    } else {
+                        missing = true;
+                    }
+                }
                 let mut missing_archive = false;
                 if let Some(at) = payload.get("archiveAt").and_then(Value::as_i64) {
                     if let Some(copy) = self.view.archive_copies.get_mut(&key).filter(|copy| copy.at == at) {
@@ -1239,7 +1283,14 @@ impl Resident {
                         missing_archive = true;
                     }
                 }
-                if let Some(value) = payload.remove("activity") {
+                if let Some(at) = payload.get("activity").and_then(|v| v.get("same")).and_then(Value::as_i64) {
+                    if let Some(copy) = self.view.activities.get_mut(&key).filter(|copy| copy.at == at) {
+                        Arc::make_mut(copy).heard = now;
+                        activity::save(&self.run, &key, copy)?;
+                    } else {
+                        missing = true;
+                    }
+                } else if let Some(value) = payload.remove("activity") {
                     activity::take(
                         &self.run,
                         key,
@@ -1260,7 +1311,9 @@ impl Resident {
                 }
                 let full_directory = payload.get("ask").and_then(Value::as_str) == Some("agentsFull");
                 let ask = full_directory || payload.get("ask").and_then(Value::as_str) == Some("agents");
-                let reply = if missing_archive {
+                let reply = if missing {
+                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"copies"}))))
+                } else if missing_archive {
                     peer.host()
                         .map(|host| (host, envelope(json!({"at":now,"ask":"archive"}))))
                 } else if agents_at.is_some() && !confirmed {
@@ -1279,7 +1332,7 @@ impl Resident {
                     None
                 };
                 return Ok(Received {
-                    refresh: (back || was_quiet || ask || payload.get("ask").is_some_and(|ask| ask == "archive"))
+                    refresh: (back || was_quiet || ask || payload.get("ask").is_some_and(|ask| ask == "archive" || ask == "copies"))
                         .then_some(key),
                     full_directory,
                     bot_names_changed,
@@ -1480,7 +1533,7 @@ pub(crate) fn controlled_reader(run: PathBuf, roster: Roster, bridge: BridgeAdmi
     view.bridge = Some(Arc::new(bridge));
     let (publish, views) = watch::channel(Arc::new(view));
     let (_, agent_mail) = watch::channel(AgentMail::new());
-    (Reader { views, agent_mail, clock: Arc::new(move || clock), run: Arc::new(run) }, publish)
+    (Reader { heartbeat: Arc::default(), views, agent_mail, clock: Arc::new(move || clock), run: Arc::new(run) }, publish)
 }
 
 #[cfg(test)]
@@ -1829,6 +1882,35 @@ mod announced_tests {
     }
 
     #[test]
+    fn a_restart_keeps_confirmed_activity_and_notices_but_rechecks_merged_marks() {
+        let run = tempfile::tempdir().unwrap();
+        let start = || Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail {
+            from: [8; 16], key: [7; 32], envelope: envelope(value),
+        };
+        let mut resident = start();
+        resident.receive(mail(json!({
+            "activity":{"at":10,"part":0,"total":1,"rows":[
+                {"session":"ses_task","state":"working","title":"Check"}
+            ]},
+            "noticeCopy":{"at":11,"notices":[],"telling":true},
+            "noticeMarks":{"at":12,"marks":{"ntc_one":{"state":"seen"}}}
+        })), 12).unwrap();
+        let now = 12 + 31 * 60_000;
+        let check = json!({"activity":{"same":10},"noticeAt":11,"noticeMarksAt":12});
+        assert!(resident.receive(mail(check.clone()), now).unwrap().reply.is_none());
+        let mut restarted = start();
+        assert_eq!(restarted.view.activity(Some("ses_task"), None, false, now).working, 1);
+        let other = restarted.view.merged_notices(now).origins.into_iter()
+            .find(|o| o.computer.name == "Other").unwrap();
+        assert!(other.telling && !other.away);
+        let reply = restarted.receive(mail(check.clone()), now).unwrap().reply.unwrap();
+        assert_eq!(reply.1.0["ask"], "copies");
+        restarted.receive(mail(json!({"noticeMarks":{"at":12,"marks":{"ntc_one":{"state":"seen"}}}})), now).unwrap();
+        assert!(restarted.receive(mail(check), now).unwrap().reply.is_none());
+    }
+
+    #[test]
     fn an_archive_heartbeat_confirms_only_the_copy_we_have() {
         let run = tempfile::tempdir().unwrap();
         let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
@@ -1925,7 +2007,7 @@ mod announced_tests {
         let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         let (views, watched) = watch::channel(Arc::new(view.clone()));
         let (told, agent_mail) = watch::channel(AgentMail::new());
-        let mut reader = Reader { views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        let mut reader = Reader { heartbeat: Arc::default(), views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
         drop(told);
         assert!(reader.changed_or_agents_told().now_or_never().is_none(), "still waiting");
         views.send_replace(Arc::new(view));
@@ -1942,7 +2024,7 @@ mod announced_tests {
         let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         let (views, watched) = watch::channel(Arc::new(view.clone()));
         let (_, agent_mail) = watch::channel(AgentMail::new());
-        let reader = Reader { views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        let reader = Reader { heartbeat: Arc::default(), views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
         let mut changed = view.clone();
         changed.relay_connected = !view.relay_connected;
         views.send_replace(Arc::new(changed));
