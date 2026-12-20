@@ -125,9 +125,9 @@ it("a granted sandbox that can't be made gets no refund and no refund words, and
   await setCapacity(2);
   assert.equal((await admin("POST", "/grants", { email: "granted@example.com", plan: "starter", note: "test" })).status, 201);
   const token = await signIn("granted@example.com");
+  boat().refuseCreates = forbidden;
   const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: "set_grantedgrantedgranted1" } });
   assert.equal(held.status, 201, held.text);
-  boat().refuseCreates = forbidden;
   const creemCalls = creem().calls.length;
   await minute();
   const sandbox = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].sandbox;

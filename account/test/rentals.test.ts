@@ -806,3 +806,21 @@ it("a limits check that remains unavailable retries a missed pause mail", async 
   await minuteJob();
   assert.equal((await overview()).providerPauses.filter((p: any) => p.endedAt === null).length, 0);
 });
+
+it("a create in the last two hours can retry unchanged without extending its lease past expiry", async () => {
+  await setCapacity(2);
+  const rental = await bound("late-create@example.com");
+  const end = clock.now() + HOUR;
+  db().run("UPDATE subscriptions SET period_end = ?, status = 'scheduled_cancel'", end);
+  boat().refuseCreates = { status: 503, code: "service_unavailable" };
+  await minuteJob();
+  assert.equal(creates(), 1);
+  boat().refuseCreates = null;
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(creates(), 2);
+  const bodies = boat().calls.filter(c => c.method === "POST" && c.path === "/sandboxes").map(c => c.body);
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.ok(clock.now() + bodies[1].ttlSeconds * 1000 <= end);
+  await registerMachine(rental.sandboxId);
+});

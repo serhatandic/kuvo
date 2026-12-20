@@ -376,6 +376,14 @@ export class Rentals {
     else void this.reconcile(id);
     return { accepted: true };
   }
+  /** A completed grant needs no webhook. Start just those machines after the
+   * sale commits, sharing in-flight work with the minute job. */
+  startGranted(hold: string) {
+    this.syncRows();
+    for (const row of this.deps.db.all<{ id: string }>("SELECT id FROM sandboxes WHERE hold_id=?", hold)) {
+      void this.reconcile(row.id);
+    }
+  }
   async tick() {
     this.syncRows();
     const rows = this.deps.db.all<{ sandbox_id: string }>("SELECT sandbox_id FROM rentals WHERE deleted_at IS NULL ORDER BY heart_at DESC");
@@ -468,7 +476,12 @@ export class Rentals {
   private async make(id: string, row: Row, provider: SandboxProvider, now: number) {
     if (!row.create_body) {
       const until = now + CLAIM_LIFE;
-      const createBody = JSON.stringify({ plan: row.plan, ttl: this.ttl(row), attempt: randomBytes(8).toString("hex") });
+      // The provider requires an identical TTL on replay. Allow retries
+      // within this claim without pushing auto-stop past the paid period.
+      const remaining = (row.period_end ?? now) - now;
+      const reserve = Math.min(CLAIM_LIFE, remaining / 2);
+      const ttl = Math.max(1, Math.floor(Math.min(LEASE, remaining - reserve) / 1000));
+      const createBody = JSON.stringify({ plan: row.plan, ttl, attempt: randomBytes(8).toString("hex") });
       const hash = sha256Hex(this.claim({ ...row, claim_until: until, create_body: createBody }));
       this.update(id, "claim_until=?, create_body=?, claim_hash=?", until, createBody, hash);
       row = this.row(id);

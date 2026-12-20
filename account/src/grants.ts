@@ -12,6 +12,7 @@ import { productId } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
+import { paidSalesOpen } from "./owner-settings.ts";
 import type { Billing, PlanId } from "./plans.ts";
 import { createHold, endSandbox, recordSale, requestErase, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
@@ -29,7 +30,7 @@ export interface GrantView {
   email: string;
   plan: PlanId;
   count: number;
-  /** Sandboxes made from it so far (each one uses it up, whatever became of it; one brought back counts once). */
+  /** Places in use, including disks kept for resubscription. Revoked grants retain their final count. */
   used: number;
   note: string | null;
   createdAt: string;
@@ -37,7 +38,11 @@ export interface GrantView {
   sandboxes: { id: string; state: "live" | "ended"; phase: string | null }[];
 }
 
-const USED = "(SELECT COALESCE(SUM(h.quantity), 0) FROM holds h WHERE h.grant_id = g.id AND h.state IN ('open', 'sold') AND h.resumes IS NULL)";
+// A resubscribe moves the sandbox to a new hold. Count each disk under
+// its current hold, including the export window until deletion is confirmed.
+const USED = `(SELECT COUNT(*) FROM sandboxes s JOIN holds h ON h.id = s.hold_id
+  LEFT JOIN rentals r ON r.sandbox_id = s.id WHERE h.grant_id = g.id
+  AND (g.revoked_at IS NOT NULL OR s.state = 'live' OR r.deleted_at IS NULL))`;
 
 function view(deps: Deps, row: GrantRow): GrantView {
   const used = deps.db.get<{ n: number }>(`SELECT ${USED} AS n FROM grants g WHERE g.id = ?1`, row.id)?.n ?? 0;
@@ -105,7 +110,13 @@ export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Bill
     const grant = resumes
       ? (grantStands(deps, resumes.grantId, plan) ? resumes.grantId : null)
       : standingGrant(deps, who.email, plan, quantity);
-    if (!grant) return null;
+    if (!grant) {
+      // A larger quantity must never silently convert a grant into a paid order.
+      if (!resumes && quantity > 1 && standingGrant(deps, who.email, plan)) {
+        throw new ApiError(paidSalesOpen(deps, who.accountId) ? "sandbox_limit" : "sales_paused");
+      }
+      return null;
+    }
     const now = deps.clock.now();
     const hold = createHold(deps, who, plan, billing, "", rentalSetup, grant, resumes, quantity);
     recordSale(deps, hold.id);

@@ -67,6 +67,10 @@ it("a count is held against capacity and the account's ten, one at a time for a 
   assert.equal((await admin("POST", "/grants", { email: "granted@example.com", plan: "starter", count: 3 })).status, 201);
   const granted = await signIn("granted@example.com");
   const calls = creem().calls.length;
+  assert.equal((await holdMany(granted, "starter", 4)).status, 409);
+  assert.equal(creem().calls.length, calls);
+  const offers = (await call("GET", "/v1/availability", { token: granted })).json;
+  assert.equal(offers.plans.find((p: any) => p.id === "starter").most, 3);
   const taken = await holdMany(granted, "starter", 3);
   assert.equal(taken.status, 201, taken.text);
   assert.equal(taken.json.state, "paid");

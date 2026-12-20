@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Granted sandboxes start getting ready right away. A request over the remaining grant limit can no longer open a paid checkout. Once a cancelled sandbox is deleted, its place on the grant is available again.
+
 - Sandboxes can take work again when their clock is out of sync or the provider refuses standby.
 
 - A side chat stays in its original tab if you switch conversations while it starts.
