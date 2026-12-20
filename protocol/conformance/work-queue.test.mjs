@@ -1123,9 +1123,50 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   await lab.agents.holdTurn(editor, { name: "queue_update", args });
   const unlinked = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: editor });
   assert.equal(unlinked.json.isError, false, unlinked.text);
-  assert.equal((await read()).status, "in-progress");
+  const restored = await read();
+  assert.equal(restored.status, "todo");
+  assert.deepEqual(restored.sessions.map(link => link.session), [first]);
+  const move = restored.events.filter(e => e.kind === "moved").at(-1);
+  assert.deepEqual([move.from, move.to, move.by.session], ["needs-you", "todo", editor]);
   await dismiss(second);
   await lab.agents.finishTurn(editor);
+});
+
+test("explicit unlink restores automatic progress while a manual choice and working false keep it", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const worker = "ses_UnlinkWorker", editor = "ses_UnlinkEditor";
+  for (const id of [worker, editor]) lab.agents.seed(id, { title: id, directory: lab.home });
+  const stamp = { at: 1, by: { user: true } };
+  const items = ["waiting", "todo", "backlog"].map((status, i) => ({
+    id: "wqi_" + String(i + 1).repeat(20), owner: "usr_you", title: status, number: i + 1, status, order: i,
+    created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session: worker, since: 1, onIt: true }],
+  }));
+  write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items }));
+  const ask = await connectQueue(lab, await lab.start().ready());
+  const route = "kuvo/work-queue/items/";
+  const read = () => Promise.all(items.map(async ({ id }) => (await ask("GET", route + id)).json.item));
+  const update = async (session, args) => {
+    const reply = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", session, arguments: args });
+    assert.equal(reply.json.isError, false, reply.text);
+  };
+  const stop = { item: items[2].id, working: false };
+  await lab.agents.holdTurn(worker, { name: "queue_update", args: stop });
+  await until(async () => (await read()).every(item => item.status === "in-progress"), "Worker did not start all three items");
+  const manual = await ask("PATCH", route + items[1].id, { status: "in-progress" }, { "x-kuvo-from": "app" });
+  assert.equal(manual.status, 200, manual.text);
+  await update(worker, stop);
+  for (const { id } of items.slice(0, 2)) {
+    const args = { item: id, unlink: [worker] };
+    await lab.agents.holdTurn(editor, { name: "queue_update", args });
+    await update(editor, args);
+  }
+  const rows = await read();
+  assert.deepEqual(rows.map(row => row.sessions), [[], [], []]);
+  assert.deepEqual(rows.map(row => row.status), ["waiting", "in-progress", "in-progress"]);
+  await lab.agents.finishTurn(editor);
+  await lab.agents.finishTurn(worker);
 });
 
 test("unlinking a session that asked leaves the status to restore with the one still working", { timeout: 45000 }, async t => {
