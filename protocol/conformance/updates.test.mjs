@@ -237,10 +237,19 @@ test("a release tried while the Mac's Keychain is locked is confirmed once it's 
   return macHelperRelease(t, swift, true, "locked");
 });
 
+for (const [ends, program] of [["without an error", "/usr/bin/true"], ["with an error", "/usr/bin/false"]]) {
+  test(`a release whose Mac Helper ends at once ${ends} goes back by itself, and a later one still installs`, { timeout: 2 * releaseReturnMs + 2 * keeperTrialMs + firstPreparationMs }, t => {
+    const swift = process.env.KUVO_UPDATE_HELPER_BIN;
+    if (!swift) return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
+    return macHelperRelease(t, swift, true, "readable", program);
+  });
+}
+
+// `endsAtOnce`: the program the next release's Helper is instead, which never starts its keeper.
 // `keys`: what the next release's Helper finds. It can read the items (`readable`), they trust only
 // the build before it, as after a change of signing certificate (`refused`), or the Keychain is
 // locked as it starts (`locked`).
-async function macHelperRelease(t, swift, renew = false, keys = "readable") {
+async function macHelperRelease(t, swift, renew = false, keys = "readable", endsAtOnce = undefined) {
   const binary = boxBinary();
   if (process.platform !== "darwin") return t.skip("This is the Mac Helper's native foreground resident.");
   const { computer, relay } = await bench(t);
@@ -255,8 +264,8 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
   const executable = "Contents/MacOS/Kuvo Helper";
   const helperID = "run.kuvo.code.updatetrial.box";
   // (Without the real one, a shell stands in for it: what counts is which release's bundle it's in.)
-  const signHelper = build => {
-    write(path.join(helperBundle, executable), fs.readFileSync(swift ?? "/bin/bash"), { mode: 0o700 });
+  const signHelper = (build, program = swift ?? "/bin/bash") => {
+    write(path.join(helperBundle, executable), fs.readFileSync(program), { mode: 0o700 });
     write(path.join(helperBundle, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
   <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>${helperID}</string>
@@ -298,11 +307,18 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
   const expired = new Date(Date.now() - 31 * 86_400_000);
   fs.utimesSync(backup, expired, expired);
   const release = path.join(here.env.HOME, "release"), tree = path.join(release, "tree");
-  if (renew || !swift) bundleFiles = signHelper(2);
-  writeTree(tree, next);
-  const tar = path.join(release, "signed.tar");
-  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
-  const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
+  if (renew || !swift) bundleFiles = signHelper(2, endsAtOnce);
+  const packed = (folder, version) => {
+    writeTree(folder, version);
+    const tar = path.join(release, `signed-${version}.tar`);
+    assert.equal(spawnSync("tar", ["cf", tar, "-C", folder, "box.json", "bin"], { timeout: 90000 }).status, 0);
+    return gzipSync(fs.readFileSync(tar), { level: 1 });
+  };
+  const packBytes = packed(tree, next);
+  // The release after one whose Helper doesn't start, with a Helper that does.
+  const later = "0.8.2", laterTree = path.join(release, "later");
+  if (endsAtOnce) bundleFiles = signHelper(3);
+  const laterBytes = endsAtOnce && packed(laterTree, later);
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
   let offered = false, signed, checks = 0;
@@ -312,6 +328,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
       return offered ? res.end(signed) : res.writeHead(404).end();
     }
     if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
+    if (req.url === "/later.tar.gz" && offered) return res.end(laterBytes);
     res.writeHead(404).end();
   });
   feed.listen(0, "127.0.0.1");
@@ -319,14 +336,27 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
   t.after(() => { feed.close(); feed.closeAllConnections(); });
   const url = `http://127.0.0.1:${feed.address().port}`;
   const pack = { url: `${url}/next.tar.gz`, sha256: digest(packBytes) };
-  signed = encode(envelope({ kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
+  const offer = (version, pack) => encode(envelope({ kuvo: "box/1", version, engine: engineVersion, spreads: true, launch: "rust", pack,
     packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
+  signed = offer(next, pack);
   const tools = path.join(here.env.HOME, "tools");
-  write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
+  // The test is launchd: it starts the Helper. Where it's asked to, it hears of it in this file.
+  const kicked = path.join(here.env.HOME, "launchd-kicked"), warped = path.join(here.env.HOME, "clock-warped");
+  write(path.join(tools, "launchctl"), endsAtOnce
+    ? '#!/bin/sh\ncase "$1" in kickstart|bootstrap) echo kicked >>"$HOME/launchd-kicked" ;; print) ;; *) exit 1 ;; esac\n'
+    : '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
+  // While that file is there, the trial's clock runs five times as fast from when it says.
+  if (endsAtOnce) write(path.join(tools, "date"), `#!/bin/sh
+if [ "$*" = +%s ] && read -r from 2>/dev/null <"$HOME/clock-warped"; then
+  now=$(/bin/date +%s); echo $((from + (now - from) * 5))
+else exec /bin/date "$@"; fi
+`, { mode: 0o700 });
   write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  // The keeper's real round where the Helper before leaves, and its keeper with it, within one.
+  const round = endsAtOnce ? "15" : "1";
   const env = { ...here.env, HOME: here.env.HOME, KUVO_HOME: home, PATH: `${tools}:${here.env.PATH}`,
     KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`,
-    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: "1", KUVO_TEST_UNINSTALL_TOOLS: tools };
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: round, KUVO_TEST_UNINSTALL_TOOLS: tools };
   const shell = path.join(home, "bin/kuvo-start");
   const startHelperChild = () => {
     const child = launch(path.join(home, "bin/Kuvo Helper.app", executable), ["-c", '/bin/sh "$0" serve; exit $?', shell], env, home);
@@ -346,7 +376,8 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
   let given = password;
   // How often it looks for a new build of it: at once here, but for the Helper before a refused one,
   // which stays some seconds after the switch as a real one does (it looks every ten).
-  let looks = keys === "refused" ? "30" : "0.2";
+  // One before a Helper that ends at once leaves two seconds after it, once the switch is over.
+  let looks = keys === "refused" ? "30" : endsAtOnce ? "2" : "0.2";
   const startRealHelper = () => launch(path.join(home, "bin/Kuvo Helper.app", executable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
   let keychainCreated = false, helperChild, judge;
   const serve = path.join(run, "serve.json");
@@ -393,6 +424,59 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
     helperChild.child.kill("SIGTERM");
     assert.equal((await helperChild.exited).code, 0, diagnostics());
   };
+  // The next release's Helper ends each time it's started: the release before comes back, started by
+  // this Mac's launchd as Kuvo asks it to, says so, and installs the release after it.
+  const goesBackThenOn = async ({ before, identity, nextTarget }) => {
+    const bin = () => fs.readlinkSync(path.join(home, "bin"));
+    const told = () => { try { return fs.readFileSync(path.join(run, "update-start.log"), "utf8"); } catch { return ""; } };
+    const kicks = () => { try { return fs.readFileSync(kicked, "utf8").split("\n").length - 1; } catch { return 0; } };
+    // As launchd does: again a while after an error, after 0 only where it's asked.
+    let stopped = false, heard = 0;
+    const launchd = (async () => {
+      while (!stopped) {
+        const asked = kicks(), { exitCode, signalCode } = helperChild.child;
+        if (exitCode !== null || signalCode !== null) {
+          if (asked > heard || exitCode !== 0) helperChild = startRealHelper();
+        }
+        heard = asked;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    })();
+    try {
+      write(warped, `${Math.floor(Date.now() / 1000)}\n`);
+      await until(() => bin() === selected, () => `the release before should come back\n${told()}\n${diagnostics()}`, keeperTrialMs);
+      fs.rmSync(warped);
+      const back = await until(() => {
+        try { const record = readJSON(serve); return record.pid !== before.pid && record; } catch { return false; }
+      }, () => `the release before should start again\n${told()}\n${diagnostics()}`, 40000);
+      await until(async () => { try { return (await request(back, "GET", "kuvo/info")).status === 200; } catch { return false; } }, diagnostics, 25000);
+      assert.equal((await request(back, "GET", "kuvo/setup")).json.you?.key, identity);
+      const failed = await until(async () => {
+        const said = (await request(back, "GET", "kuvo/update")).json;
+        return said.last?.result === "failed" && said;
+      }, "the failed update must be reported");
+      assert.deepEqual([failed.version, failed.last.from, failed.last.to], [current, current, next]);
+      assert.doesNotMatch(failed.last.message, /Keychain/);
+      assert.match(fs.readFileSync(path.join(run, "update-cannot-reason"), "utf8"), /Kuvo Helper wasn't running/);
+      assert.equal(fs.existsSync(path.join(run, "previous")), false);
+
+      const laterPack = { url: `${url}/later.tar.gz`, sha256: digest(laterBytes) };
+      signed = offer(later, laterPack);
+      // (Its own check may have found that release already, and be installing it: 409.)
+      const manual = await request(back, "POST", "kuvo/update", { now: true });
+      assert.ok([202, 409].includes(manual.status), manual.text);
+      const laterTarget = `versions/${later}-${laterPack.sha256.slice(0, 12)}/bin`;
+      await until(() => bin() === laterTarget, () => `a later release must still install\n${told()}\n${diagnostics()}`, releaseReturnMs);
+      await until(() => !fs.existsSync(path.join(run, "previous")), () => `the later release must be confirmed\n${told()}\n${diagnostics()}`, keeperTrialMs);
+      assert.equal(bin(), laterTarget);
+      t.diagnostic(told().trim());
+    } finally {
+      stopped = true;
+      await launchd;
+    }
+    helperChild.child.kill("SIGTERM");
+    assert.equal((await helperChild.exited).code, 0, diagnostics());
+  };
   try {
     if (swift) {
       // A debug Helper uses only this explicit disposable keychain, with no launchd job.
@@ -413,7 +497,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
           return rule;
         };
         assert.notEqual(requirement(beforeBundle), requirement(nextBundle));
-        const trusted = ["-T", beforeBundle, ...(keys === "refused" ? [] : ["-T", nextBundle])];
+        const trusted = ["-T", beforeBundle, ...(keys === "refused" ? [] : ["-T", nextBundle]), ...(endsAtOnce ? ["-T", path.join(laterTree, "bin/Kuvo Helper.app")] : [])];
         const fileKey = JSON.stringify({ key: Buffer.alloc(32, 4).toString("base64url"), generations: {} });
         for (const [service, account, secret] of [
           ["phone-link", "key", "k".repeat(32)], ["phone-link", "secret", "s".repeat(32)],
@@ -422,8 +506,12 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
           assert.equal(security("add-generic-password", "-s", `${helperID}.${service}`, "-a", account, "-w", secret, ...trusted, keychain).status, 0);
         }
       }
-      write(path.join(run, "helper-fixture.env"), ["KUVO_SANDBOX=off", "RUST_BACKTRACE=1", "KUVO_TEST_KEEP_ROUND=1", `KUVO_TEST_RELAY=${relay.url}`, `KUVO_RELAY_URL=${relay.url}`, `KUVO_TEST_RELEASE_FEED=${url}/boxes.json`, `KUVO_TEST_RELEASE_KEY=${key.key}`, `KUVO_TEST_UNINSTALL_TOOLS=${tools}`,
+      write(path.join(run, "helper-fixture.env"), ["KUVO_SANDBOX=off", "RUST_BACKTRACE=1", `KUVO_TEST_KEEP_ROUND=${round}`, `KUVO_TEST_RELAY=${relay.url}`, `KUVO_RELAY_URL=${relay.url}`, `KUVO_TEST_RELEASE_FEED=${url}/boxes.json`, `KUVO_TEST_RELEASE_KEY=${key.key}`, `KUVO_TEST_UNINSTALL_TOOLS=${tools}`,
         `KUVO_TEST_KEYCHAIN=${keychain}`, `KUVO_TEST_KEYCHAIN_PASSWORD=${keys === "locked" ? "not-its-password" : password}`].join("\n") + "\n");
+      if (endsAtOnce) {
+        const job = spawnSync(path.join(home, "bin/kuvo-box"), ["helper", "install"], { env, cwd: home, encoding: "utf8" });
+        assert.equal(job.status, 0, job.stdout + job.stderr);
+      }
       helperChild = startRealHelper();
     } else {
       helperChild = startHelperChild();
@@ -436,7 +524,8 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
     assert.equal(fs.readFileSync(rollback, "utf8"), "the trial's saved data");
     if (!swift) {
       assert.equal(fs.readFileSync(path.join(run, "previous"), "utf8").trim(), old);
-      judge = launch("/bin/sh", [shell, "keep"], env, home);
+      // (Its parent is a Helper to it, as on a Mac's own Kuvo.)
+      judge = launch("/bin/sh", ["-c", '/bin/sh "$1" keep & keeper=$!; trap "kill $keeper" TERM; wait', path.join(home, "bin/Kuvo Helper.app", executable), shell], env, home);
     }
     await until(() => fs.existsSync(path.join(run, "box.pid")), diagnostics);
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
@@ -459,7 +548,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
     await until(() => fs.readlinkSync(path.join(home, "bin")) === nextTarget, "the signed switch should select the next native release", releaseReturnMs);
     if (renew) {
       const prior = helperChild.child.pid;
-      looks = "0.2";
+      if (!endsAtOnce) looks = "0.2";
       if (keys === "refused") {
         // The Helper from before starts the new release's server, which reads the keys through it.
         const under = await ready(before.pid);
@@ -469,6 +558,10 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
       await until(() => helperChild.child.exitCode !== null || helperChild.child.signalCode !== null,
         "the old Helper must leave for the newly selected signed bundle", keeperTrialMs);
       assert.equal((await helperChild.exited).code, 75, diagnostics());
+      if (endsAtOnce) {
+        await goesBackThenOn({ before, identity, nextTarget });
+        return;
+      }
       if (keys === "locked") {
         given = "not-its-password";
         assert.equal(security("lock-keychain", keychain).status, 0);
@@ -2932,13 +3025,15 @@ echo '{"locked":false,"refused":{"${item}":-25293}}'; exit 1
 echo >>"${times}"; n=$(wc -l <"${times}"); at=$((1000 + n * 10)); [ "$n" -lt 26 ] || at=$((at + 3600)); echo "$at"
 `, { mode: 0o700 });
   for (const quiet of ["sleep", "sync"]) write(path.join(tools, quiet), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  const keeper = launch(process.execPath, ["-e", "process.stdin.resume()", keep, "keep"], env, home);
+  // A keeper whose parent is the Helper that started it.
+  const helper = launch("/bin/sh", ["-c", '"$1" -e "setInterval(() => {}, 1000)" "$2" keep & echo $! >"$3"; trap "kill $!" TERM; wait',
+    path.join(home, "bin/Kuvo Helper.app/Contents/MacOS/Kuvo Helper"), process.execPath, keep, path.join(run, "box.pid")], env, home);
+  const recorded = () => { try { return fs.readFileSync(path.join(run, "box.pid"), "utf8").trim(); } catch { return ""; } };
   try {
-    await until(() => spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(keeper.child.pid)], {
+    await until(() => recorded() && spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", recorded()], {
       encoding: "utf8",
     }).stdout?.includes(keep), "the stand-in keeper must own the trial");
-    write(path.join(run, "box.pid"), String(keeper.child.pid) + "\n");
-    const judged = spawnSync("/bin/sh", [keep, "start-guard", selected, String(keeper.child.pid)], {
+    const judged = spawnSync("/bin/sh", [keep, "start-guard", selected, recorded()], {
       cwd: home, env: { ...env, PATH: `${tools}:${env.PATH}` }, encoding: "utf8", timeout: 60000,
     });
     assert.ifError(judged.error);
@@ -2955,7 +3050,80 @@ echo >>"${times}"; n=$(wc -l <"${times}"); at=$((1000 + n * 10)); [ "$n" -lt 26 
     assert.ok(reason.includes(`${item} (OSStatus -25293)`), reason);
     assert.equal(reason.endsWith("\nkeychain-refused\n"), blamed, reason);
   } finally {
+    await helper.stop();
+  }
+});
+
+// A Mac's keeper leaves with the Helper that started it, or stays without one where the switch
+// started it. The trial goes on: the next
+// Helper's keeper takes it over, and only one that was started and brought none is said to fail.
+for (const [what, { helper = "ends", signedIn = 0, tries, bare, mark, back }] of Object.entries({
+  "one that was only quit is started again, and its keeper takes the trial over": { helper: "starts", back: false },
+  "nobody signed in is waited for": { helper: "starts", signedIn: 20, back: false },
+  "one that never starts Kuvo is gone back from": { back: true },
+  "one that never starts is gone back from though a keeper runs without it": { bare: true, back: true },
+  "Kuvo stopped meanwhile is no verdict": { mark: "paused", back: false },
+  "Kuvo turned off meanwhile is no verdict": { mark: "off", back: false },
+  "one that keeps ending soon after it starts is gone back from": { helper: "starts", tries: 5, back: true },
+})) test(`a Mac's trial whose Kuvo Helper is gone: ${what}`, async t => {
+  if (process.platform !== "darwin") return t.skip("Only a Mac's own Kuvo has a Helper.");
+  const binary = boxBinary();
+  const root = fs.realpathSync(scratch());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code"), run = path.join(home, "run");
+  const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", "2.2.6");
+  const previous = "versions/0.8.0-000000000000/bin", selected = "versions/0.8.1-123456789abc/bin";
+  for (const relative of [previous, selected]) {
+    write(path.join(home, relative, "kuvo-start"), starter, { mode: 0o700 });
+    write(path.join(home, relative, "..", "box.json"), '{"launch":"rust"}');
+    fs.symlinkSync(releaseProgram(binary), path.join(home, relative, "kuvo-box"));
+    write(path.join(home, relative, "Kuvo Helper.app/Contents/MacOS/Kuvo Helper"),
+      "#!/bin/sh\necho '{\"locked\":false,\"refused\":{}}'\n", { mode: 0o700 });
+  }
+  write(path.join(home, "box/kind"), "mac\n");
+  fs.symlinkSync(selected, path.join(home, "bin"));
+  const keep = path.join(home, "bin/kuvo-start");
+  write(path.join(run, "previous"), previous + "\n");
+  const tools = path.join(env.HOME, "tools"), times = path.join(root, "times"), started = path.join(root, "started"), looked = path.join(root, "looked");
+  write(path.join(tools, "date"), `#!/bin/sh\necho >>"${times}"; echo $((1000 + $(wc -l <"${times}") * 10))\n`, { mode: 0o700 });
+  for (const quiet of ["sleep", "sync"]) write(path.join(tools, quiet), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  // Its Helper, started: the release's name, and with a Helper that starts Kuvo, its keeper's record.
+  const next = launch(process.execPath, ["-e", "process.stdin.resume()", keep, "keep"], env, home);
+  write(path.join(tools, "launchctl"), `#!/bin/sh
+case "$1" in
+print)
+  [ "$2" = "gui/$(id -u)" ] || exit 0
+  echo >>"${looked}"; [ "$(wc -l <"${looked}")" -gt ${signedIn} ] || exit 113 ;;
+kickstart)
+  readlink "${home}/bin" >>"${started}"
+  ${helper === "starts" ? `echo ${next.child.pid} >"${run}/box.pid"` : ":"} ;;
+*) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  // The keeper of the Helper before the update: gone as the trial begins, its record left.
+  const keeper = launch(process.execPath, ["-e", bare ? "process.stdin.resume()" : "", keep, "keep"], env, home);
+  try {
+    if (!bare) await keeper.exited;
+    write(path.join(run, "box.pid"), String(keeper.child.pid) + "\n");
+    if (mark) write(path.join(run, mark), "");
+    if (tries) write(path.join(run, "update-trial"), `${selected} ${tries} 1000\n`);
+    const theirs = { ...env, KUVO_HOME: home, KUVO_TEST_UNINSTALL_TOOLS: tools, PATH: `${tools}:${env.PATH}` };
+    const job = spawnSync(path.join(home, "bin/kuvo-box"), ["helper", "install"], { cwd: home, env: theirs, encoding: "utf8", timeout: 30000 });
+    assert.equal(job.status, 0, job.stdout + job.stderr);
+    const judged = spawnSync("/bin/sh", [keep, "start-guard", selected, String(keeper.child.pid)], { cwd: home, env: theirs, encoding: "utf8", timeout: 60000 });
+    assert.ifError(judged.error);
+    assert.equal(judged.status, 0, judged.stdout + judged.stderr);
+    const starts = fs.existsSync(started) ? fs.readFileSync(started, "utf8").trim().split("\n") : [];
+    assert.equal(fs.readlinkSync(path.join(home, "bin")), back ? previous : selected, judged.stderr);
+    assert.equal(fs.existsSync(path.join(run, "previous")), !back, judged.stderr);
+    assert.equal(fs.existsSync(path.join(run, "update-cannot")), back, judged.stderr);
+    // The release on trial is started once at most, and the one gone back to always.
+    assert.deepEqual(starts, [...(mark || tries ? [] : [selected]), ...(back ? [previous] : [])], judged.stderr);
+    if (back) assert.match(fs.readFileSync(path.join(run, "update-cannot-reason"), "utf8"), /Kuvo Helper wasn't running/);
+  } finally {
     await keeper.stop();
+    await next.stop();
   }
 });
 
