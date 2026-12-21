@@ -90,6 +90,49 @@ fn changed(row: &mut Value) {
 }
 
 impl Vault {
+    /// A current access sheet. The default page still exercises an older computer's form.
+    pub fn access_list(&mut self, count: usize, paused: bool) {
+        self.on = true;
+        let names = ["Kuvo Foreman", "VPS Manager", "Kuvo Watchman", "Growth", "boxbot",
+            "Support", "Accounts", "Backups", "Analytics", "Release manager", "Design", "Translations"];
+        let choice = |id: &str, title: &str, value: &str| json!({
+            "id":id, "title":title, "kind":"choice", "value":value,
+            "choices":[{"id":"own","title":"Without asking","verified":value!="own"},
+                {"id":"ask","title":"Ask each time","verified":value=="no"},
+                {"id":"no","title":"Remove"}]
+        });
+        let mut fields = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let mode = if i >= count { "no" } else if i == 0 { "own" } else { "ask" };
+            let mut bot = choice(&format!("bot-bot_{i}"), name, mode);
+            bot["face"] = json!({"bot":format!("bot_{i}"),"color":(["indigo","mint","amber","pink","sky"][i%5]),
+                "shape":(["squircle","dome","round","bloom","loaf"][i%5]),"face":"calm"});
+            fields.push(bot);
+        }
+        if count > 0 {
+            let mut project = choice("project-/work/kuvo-web","Agents in kuvo-web","ask");
+            project["line"] = json!("/work/kuvo-web · mini-local");
+            fields.push(project);
+        }
+        for (id, title, line) in [("bots","My bots","Includes future bots"), ("everyone","Every agent","Includes all bots and projects")] {
+            let mut group = choice(id,title,"no");
+            group["line"] = json!(line);
+            fields.push(group);
+        }
+        fields.push(json!({"id":"paused","kind":"switch","title":"Pause access for all agents","value":paused,
+            "line":"Offline computers pause when they reconnect."}));
+        rows_mut(&mut self.page, &mut |row| {
+            if row["title"] != "GitHub" { return; }
+            row["line"] = json!("Sign-in · octo@example.com · github.com");
+            row["tags"] = if count == 0 { json!(["Only you"]) } else { json!(["Asks first",format!("{count} bots, 1 project")]) };
+            if paused { row["badge"] = json!({"words":"Paused","tone":"warning"}); }
+            for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().filter(|a| a["id"]=="who") {
+                action["form"] = json!({"title":"Who can use GitHub?","accessTitle":"Add access to GitHub", "line":"Kuvo signs in on github.com without showing agents the password.",
+                    "submit":"Save","fields":fields,"revision":"access1"});
+            }
+        });
+    }
+
     /// The page as a box with keys, files, notes, import and export draws it: `three`, `many` or
     /// `empty` (#5656).
     pub fn drawn(&mut self, which: &str) {

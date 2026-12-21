@@ -1383,7 +1383,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-item", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_item) },
     // GitHub edited while it changed on another computer: read again, what was typed kept (#5844).
     Screen { slug: "settings-vault-edit-collided", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_edit_collided) },
-    Screen { slug: "settings-vault-who", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
+    Screen { slug: "settings-vault-who", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
+    Screen { slug: "settings-vault-who-many", width: 880., height: 480., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
+    Screen { slug: "settings-vault-who-empty", width: 880., height: 620., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
+    Screen { slug: "settings-vault-who-paused", width: 880., height: 680., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
     Screen { slug: "settings-vault-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_add) },
     Screen { slug: "settings-vault-locked", width: 1280., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-search", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_search) },
@@ -6074,6 +6077,13 @@ fn main() -> anyhow::Result<()> {
                 };
                 stand_in.with_vault(|vault| {
                     vault.rehome = rehome;
+                    match screen.slug {
+                        "settings-vault-who" => vault.access_list(2, false),
+                        "settings-vault-who-many" => vault.access_list(12, false),
+                        "settings-vault-who-empty" => vault.access_list(0, false),
+                        "settings-vault-who-paused" => vault.access_list(2, true),
+                        _ => {}
+                    }
                     if screen.slug == "settings-vault-empty" {
                         vault.empty();
                     }

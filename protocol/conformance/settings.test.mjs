@@ -2280,7 +2280,7 @@ test("Storage Refresh measures again, saying so at once", async t => {
 const VAULT_SECRET="hunter2-correct-horse";
 const vaultHere=process.platform==="darwin"?"this Mac":"this computer";
 const CONFIRMS={"x-kuvo-from":"app","x-kuvo-confirms-you":"1"};
-const vaultBox=async(t,name,{env,bots={}}={})=>{
+const vaultBox=async(t,name,{env,bots={},startWith}={})=>{
   const {computer}=await bench(t);
   const {randomBytes,generateKeyPairSync}=await import("node:crypto");
   const box=await computer(name,boxBinary(),env);
@@ -2294,7 +2294,7 @@ const vaultBox=async(t,name,{env,bots={}}={})=>{
     write(path.join(box.home,"bots",bid,"bot.json"),JSON.stringify({kuvo:1,id:bid,name:bname,look:{color:"sky",shape:"gem",face:"wink"},created:at,updated:at}));
     write(path.join(box.home,"bots",bid,"session"),`ses_${bid}`);
   }
-  let proc=box.start();
+  let proc=box.start(startWith);
   let record=await proc.ready();
   let plain=box.connect(record);
   const v={box,client:{"x-kuvo-from":"app"}};
@@ -2546,6 +2546,53 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
   assert.equal((await v.items()).some(i=>i.id===github.id),false);
 });
 
+test("Vault access list loads existing grants and keeps new choices across restart", async t => {
+  // Run the first save on the previous release when supplied. Restart opens
+  // that same Vault with the program under test.
+  const v = await vaultBox(t, "Vault access list", {
+    startWith:boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN),
+    bots:{bot_scout:"Scout",bot_ranger:"Ranger",bot_fixture:"bot_fixture"}
+  });
+  v.client = CONFIRMS;
+  const key = await v.github();
+  const id = `item-${key.id}`;
+  const grant = (who, how) => v.ask("POST","kuvo/vault/grants",{item:key.id,who,how});
+  // Grants kept by earlier clients, including a project which asks even when the bot needn't.
+  assert.equal((await grant({bot:"bot_scout"},"own")).status,200);
+  assert.equal((await grant({project:"/work/web"},"ask")).status,200);
+  await v.restart();
+  const before = item(await v.page(),id);
+  const form = action(before,"who").form;
+  assert.ok(!JSON.stringify(form).includes("bot_fixture"));
+  assert.equal(form.accessTitle,"Add access to GitHub");
+  // The app follows the whole tab. Its typed stream must carry the same
+  // recipient fields as the standalone settings request.
+  const tab = await openLine(v.record(),"","kuvo/settings/tabs/vault/events",CONFIRMS);
+  try {
+    const first = (await tab.frames().next()).value;
+    const streamed = action(item(first.sections.find(s=>s.id==="vault"),id),"who").form;
+    assert.equal(streamed.accessTitle,form.accessTitle);
+    assert.deepEqual(streamed.fields,form.fields);
+  } finally { tab.close(); }
+  assert.equal(form.fields.find(f=>f.id==="project-/work/web").title,"Agents in web");
+  const check = await v.check(before,"who",opened(before,"who"));
+  assert.equal(check.status,200,check.text);
+  assert.equal(check.json.fields.find(f=>f.id==="bot-bot_scout").words,"My bots · Without asking");
+  assert.equal(form.fields.find(f=>f.id==="bot-bot_scout").face.bot,"bot_scout");
+  assert.deepEqual(opened(before,"who"),{
+    "bot-bot_scout":"own","bot-bot_ranger":"no","project-/work/web":"ask",bots:"own",everyone:"no",paused:false
+  });
+  const changes = {...opened(before,"who"),"bot-bot_ranger":"own","bot-bot_scout":"no",
+    "project-/work/web":"own",bots:"ask",everyone:"ask",paused:true};
+  const sent = await v.act(before,"who",changes);
+  assert.equal(sent.status,200,sent.text);
+  await v.restart();
+  const after = item(await v.page(),id);
+  assert.deepEqual(opened(after,"who"),changes);
+  assert.equal((await v.act(after,"who",{...changes,paused:false})).status,200);
+  assert.deepEqual(opened(item(await v.page(),id),"who"),{...changes,paused:false});
+});
+
 test("Vault Who Can Use It takes access away from any client and gives more only from one that makes sure it's you", async t => {
   const v=await vaultBox(t,"Vault Who",{bots:{bot_scout:"Scout",bot_ranger:"Ranger"}});
   const github=await v.github();
@@ -2554,9 +2601,9 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   let r=item(await v.page(),`item-${github.id}`);
   let who=action(r,"who").form;
   assert.deepEqual(who.fields.filter(f=>f.kind==="choice"&&f.id!=="bots").map(f=>[f.id,f.value,f.choices.map(c=>c.id),f.can?.why??null]),[
-    ["bot-bot_scout","ask",["ask","no"],null],["everyone","no",["no"],why],["add-bot","none",["none","bot_ranger"],why]]);
-  assert.match(who.note,/No Separate Rule removes a rule; the broader permissions still apply/);
-  assert.equal(who.fields.find(f=>f.id==="bot-bot_scout").choices.find(c=>c.id==="no").title,"No Separate Rule");
+    ["bot-bot_ranger","no",["no"],why],["bot-bot_scout","ask",["ask","no"],null],["everyone","no",["no"],why]]);
+  assert.ok(who.line.includes("github.com"));
+  assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_ranger":"ask"})).status,403);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"own"})).json.message,why);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"add-bot":"bot_ranger"})).status,403);
   const grants=async()=>(await v.ask("GET","kuvo/vault/grants")).json.grants;
@@ -2567,9 +2614,10 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   r=item(await v.page(),`item-${github.id}`);
   who=action(r,"who").form;
   assert.deepEqual(who.fields.filter(f=>f.kind==="choice"&&f.id!=="bots").map(f=>[f.id,f.title,f.can??null,f.choices.map(c=>[c.id,c.verified??false])]),[
-    ["everyone","Every agent",null,[["own",true],["ask",true],["no",false]]],
-    ["add-bot","Let a Bot Use It",null,[["none",false],["bot_ranger",true],["bot_scout",true]]]]);
-  assert.deepEqual(who.fields.find(f=>f.id==="add-bot").choices.map(c=>c.title),["No One Else","Ranger","Scout"]);
+    ["bot-bot_ranger","Ranger",null,[["own",true],["ask",true],["no",false]]],
+    ["bot-bot_scout","Scout",null,[["own",true],["ask",true],["no",false]]],
+    ["everyone","Every agent",null,[["own",true],["ask",true],["no",false]]]]);
+  // Old clients can still submit their single Add choice.
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"add-bot":"bot_scout"})).status,200);
   r=item(await v.page(),`item-${github.id}`);
   assert.deepEqual(r.tags,["Asks first","Scout"]);
