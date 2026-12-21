@@ -236,7 +236,7 @@ impl ToolServer {
         if !bot { return self.definitions.routes_plain.clone() }
         let mut routes = self.definitions.routes_bot.clone();
         if self.rooms_enabled.get() == Some(&true) {
-            routes.push_str("\n- Use room_open to bring bots or sessions together for a discussion and a written result.");
+            routes.push_str("\n- Use room_open to bring bots or sessions together in a group chat for a discussion and a written result.");
         }
         routes
     }

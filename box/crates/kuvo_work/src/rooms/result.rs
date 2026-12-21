@@ -16,7 +16,7 @@ fn citations(room: &Room, c: &Citations) -> Reply<()> {
                         )
                 })
             }),
-        "Cite a message or check result that the room has received.",
+        "Cite a message or check result that the group chat has received.",
     )
 }
 
@@ -126,7 +126,7 @@ fn fill(room: &Room, r: &mut RoomResult) {
 pub(super) fn finish(room: &mut Room, f: Finish, host: &dyn Host) -> Reply<RoomResult> {
     require(
         !f.summary.trim().is_empty(),
-        "Write a summary for the room.",
+        "Write a summary for the group chat.",
     )?;
     let known = |id: &str| {
         !id.trim().is_empty()
@@ -224,7 +224,7 @@ fn close(room: &mut Room, r: RoomResult) {
     for m in &mut room.members {
         if m.answer_by.take().is_some() {
             m.admission.status = Admission::Failed;
-            m.admission.reason = Some("The room ended before this member joined.".into());
+            m.admission.reason = Some("The group chat ended before this member joined.".into());
         }
     }
     for d in &mut room.outbox {
@@ -234,7 +234,7 @@ fn close(room: &mut Room, r: RoomResult) {
         ) && d.status == DeliveryStatus::Pending
         {
             d.status = DeliveryStatus::Failed;
-            d.reason = Some("The room ended.".into());
+            d.reason = Some("The group chat ended.".into());
         }
     }
     let author = (!r.fallback).then(|| room.leader_id());
@@ -265,7 +265,7 @@ pub fn note(room: &Room) -> Reply<String> {
     };
     let mut lines = vec![
         format!("{} — {end}", room.name),
-        format!("Room {}", room.room.id),
+        format!("Group Chat {}", room.room.id),
         r.summary.clone(),
     ];
     for d in &r.decided {

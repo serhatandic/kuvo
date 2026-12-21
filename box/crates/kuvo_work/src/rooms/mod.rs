@@ -11,15 +11,15 @@ use tokio::sync::watch;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoomError {
-    #[error("Rooms are unavailable on this computer")]
+    #[error("Group chats are unavailable on this computer")]
     Unsupported,
-    #[error("Room not found")]
+    #[error("Group chat not found")]
     Missing,
-    #[error("Room is held for restore review")]
+    #[error("Group chat is held for restore review")]
     Held,
-    #[error("Unsupported room format {0}")]
+    #[error("Unsupported group chat format {0}")]
     Version(u64),
-    #[error("Room operation conflicts with the saved revision or receipt")]
+    #[error("This group chat changed. Check the latest messages and try again.")]
     Conflict,
     #[error("{0}")]
     Refused(String),

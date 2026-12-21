@@ -305,14 +305,14 @@ impl Work {
                 };
                 if open.name.trim().is_empty() || open.purpose.trim().is_empty() {
                     return Err(RoomError::Refused(
-                        "Give the room a name and a purpose.".into(),
+                        "Give the group chat a name and a purpose.".into(),
                     ));
                 }
                 if first["metadata"]["kuvo"]["roomGrant"].is_object()
                     || engine.turn_group(&conversation).await.is_some()
                 {
                     return Err(RoomError::Refused(
-                        "Open a room from the bot's own conversation.".into(),
+                        "Open a group chat from the bot's own conversation.".into(),
                     ));
                 }
                 None

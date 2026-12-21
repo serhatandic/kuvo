@@ -151,7 +151,7 @@ impl Native {
             && !work::accepts_bot(&self.home, leader, bot, conversation)
         {
             return Err(RoomError::Refused(
-                "This bot doesn’t take work from the room leader.".into(),
+                "This bot doesn’t take work from the group chat leader.".into(),
             ));
         }
         Ok(())
@@ -170,8 +170,8 @@ impl Native {
                 session,
                 BoxMessage {
                     id: task_prompt(part)?,
-                    text: format!("[Room assignment] {}", part.assignment.task),
-                    from: "Room",
+                    text: format!("[Group chat assignment] {}", part.assignment.task),
+                    from: "Group Chat",
                     words: &part.assignment.task,
                     steer: false,
                     metadata: Some(json!({"kuvo":{"roomTask":part.task,"informationOnly":false}})),

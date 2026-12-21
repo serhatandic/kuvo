@@ -268,7 +268,7 @@ fn populate(home: &Path, studio: bool) -> (Local, Vec<String>) {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("bot.json"),json!({"kuvo":1,"id":bot,"name":name,"offlineJob":{"line":"Build","details":"Check the screenshot"}}).to_string()).unwrap();
             std::fs::write(dir.join("session"), session).unwrap();
-            local.bots.as_mut().unwrap().insert(bot.into(),serde_json::from_value(json!({"session":session,"name":name,"now":{"asking":0,"working":0,"state":"idle","since":1}})).unwrap());
+            local.bots.as_mut().unwrap().insert(bot.into(),serde_json::from_value(json!({"session":session,"name":name,"look":{"color":"sky","shape":"round","face":"calm"},"now":{"asking":0,"working":0,"state":"idle","since":1}})).unwrap());
             local.ownership.held.insert((RecordScope::Bot, bot.into()));
         }
         local
@@ -857,6 +857,8 @@ fn design_critique_recovers_draft_and_prompt_then_a_mention_supersedes_the_propo
         let mut a = Machine::boot(home, true, false).await.0;
         let waiting = a.rooms.detail(r.clone(), 0).await.unwrap();
         assert_eq!(waiting.borrow().summary.state, RoomState::AwaitingPurpose);
+        let leader = waiting.borrow().members[0].person.clone();
+        assert_eq!(serde_json::to_value(&leader.look).unwrap(), json!({"color":"sky","shape":"round","face":"calm"}));
         assert!(a.messages.try_recv().is_err());
         a.send(&r, "Review the layout.", json!([])).await;
         a.send(&r, "Review the layout.", json!([])).await;

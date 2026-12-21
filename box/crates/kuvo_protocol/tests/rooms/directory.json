@@ -7,7 +7,7 @@
       "computers":[{"key":"keyA","name":"Studio","freshness":"fresh"}],
       "rooms":[{
         "room":{"host":"keyA","id":"room_wait"},"hostName":"Studio","leader":"bot_ivy",
-        "name":"New Room","revision":1,"state":"awaitingPurpose","activityAt":1800000000000,
+        "name":"New Group Chat","revision":1,"state":"awaitingPurpose","activityAt":1800000000000,
         "activity":"Waiting for your first message","timeWords":"Now","unread":false,"freshness":"fresh"
       }]
     },

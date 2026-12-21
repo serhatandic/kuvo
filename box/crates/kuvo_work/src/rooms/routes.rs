@@ -13,7 +13,7 @@ fn refusal(error: RoomError) -> Refusal {
         _ => {
             return Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Couldn’t read or save the room.",
+                "Couldn’t read or save the group chat.",
             );
         }
     };
@@ -24,7 +24,7 @@ fn older(path: &str) -> Result<Option<RoomRef>, Refusal> {
     let Some((_, query)) = path.split_once('?') else {
         return Ok(None);
     };
-    let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the room link.");
+    let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the group chat link.");
     let mut host = None;
     let mut before = None;
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -41,7 +41,7 @@ fn older(path: &str) -> Result<Option<RoomRef>, Refusal> {
 }
 
 fn reference(call: &RouteCall<()>) -> Result<(RoomRef, u64), Refusal> {
-    let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the room link.");
+    let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the group chat link.");
     let id = call
         .param("id")
         .ok_or_else(invalid)?
@@ -78,8 +78,8 @@ pub fn register_resident(
     here: String,
 ) {
     let service = service.map_err(|error| {
-        eprintln!("Couldn’t start Rooms. {error}");
-        "Rooms couldn’t open their saved conversations on this computer."
+        eprintln!("Couldn’t start group chats. {error}");
+        "Couldn’t open saved group chats on this computer."
     });
     let unavailable = |message| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message);
     macro_rules! write {

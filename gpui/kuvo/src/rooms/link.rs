@@ -52,8 +52,8 @@ impl RenderOnce for RoomLink {
                     .flex_wrap()
                     .child(icon(I::Bots, cx))
                     .child(prose(d.summary.name.clone()).medium())
-                    .child(div().flex_1())
-                    .child(data.status(d, cx)),
+                    .when(d.result.is_some() && data.fresh(), |row| row.child(note(d.status.clone(), cx)))
+                    .when(!data.fresh(), |row| row.child(note("Last saved copy", cx))),
             );
             if let Some(result) = &d.result {
                 body = body
@@ -69,7 +69,7 @@ impl RenderOnce for RoomLink {
             }
             card = card.child(body);
         } else if data.problem.is_none() {
-            card = card.child(LoadingLabel::new("room-link-loading", "Loading room…"));
+            card = card.child(LoadingLabel::new("room-link-loading", "Loading group chat…"));
         }
         if let Some(why) = &data.problem {
             card = card.child(prose(self.fallback)).child(Projection::retry(&view, why));
@@ -83,7 +83,7 @@ impl RenderOnce for RoomLink {
                 .child(div().flex_1())
                 .child(
                     div().debug_selector(|| "open-room".into()).child(
-                        Button::new("room-open", "Open Room")
+                        Button::new("room-open", "Open Group Chat")
                             .size(ButtonSize::Small)
                             .icon_after(I::ChevronRight)
                             .on_click(move |_, window, cx| {

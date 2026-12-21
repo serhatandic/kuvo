@@ -86,7 +86,7 @@ pub(super) fn plan(room: &mut Room, mut plan: Plan) -> Reply<Vec<Point>> {
                         .member
                         .as_ref()
                         .is_none_or(|m| room.member(m).is_some()),
-                "Give each source a different ID and a role. Only name members of this room.",
+                "Give each source a different ID and a role. Only name members of this group chat.",
             )?;
             for stage in [Stage::Gather, Stage::Propose] {
                 needs.push(obligation(

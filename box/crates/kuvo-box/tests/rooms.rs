@@ -307,7 +307,7 @@ impl RoomActor for Script {
                     ..
                 } => {
                     let room: Room = serde_json::from_value(json!({
-                        "kuvo":1,"room":r,"creator":"user","leader":body.leader,"name":"New Room","createdAt":NOW,"updatedAt":NOW,"revision":1,
+                        "kuvo":1,"room":r,"creator":"user","leader":body.leader,"name":"New Group Chat","createdAt":NOW,"updatedAt":NOW,"revision":1,
                         "state":"awaitingPurpose","members":[],"agenda":[],"messages":[],"viewedThrough":0,"mentions":[],"requests":[],"checks":[],"tasks":[],"outbox":[],"receipts":[]
                     }))?;
                     self.commit(&room)?;
@@ -399,7 +399,7 @@ async fn a_released_peer_is_named_but_never_offered_a_room() {
         let picker = a.route("kuvo/rooms/candidates", None, 200).await;
         assert_eq!(
             picker["computers"][1]["notice"],
-            "Update Atlas to join rooms."
+            "Update Atlas to join group chats."
         );
         let room = json!({"host":encode(&public(ATLAS)),"id":"room_beta"});
         let err = a
@@ -409,7 +409,7 @@ async fn a_released_peer_is_named_but_never_offered_a_room() {
                 503,
             )
             .await;
-        assert!(err.to_string().contains("Update Atlas to join rooms."));
+        assert!(err.to_string().contains("Update Atlas to join group chats."));
         assert!(a.script.store.journals().unwrap().is_empty());
         relay.abort();
     })

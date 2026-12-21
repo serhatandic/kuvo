@@ -189,7 +189,7 @@ impl Rooms {
         })
         .await
         .map_err(|_| {
-            RoomError::Unavailable("Couldn’t reach the room’s computer. Try again.".into())
+            RoomError::Unavailable("Couldn’t reach the group chat’s computer. Try again.".into())
         })?
     }
 
@@ -320,7 +320,7 @@ impl Rooms {
         })
         .await
         .map_err(|_| {
-            RoomError::Unavailable("Couldn’t reach the room’s computer. Try again.".into())
+            RoomError::Unavailable("Couldn’t reach the group chat’s computer. Try again.".into())
         })??;
         let (tx, out) = watch::channel(Arc::new(initial));
         tokio::spawn(async move {

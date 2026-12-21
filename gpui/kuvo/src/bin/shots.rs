@@ -1017,7 +1017,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-narrow", width: 550., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_narrow) },
     Screen { slug: "bot-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // Group chats (`kuvo/src/groups`): one mid-discussion, "@" offering its bots, one paused with
-    // a wrap-up and a bot that left, an empty one, its editor, New Group and what the box turns down.
+    // a wrap-up and a bot that left, an empty one, its editor and deletion.
     Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     // #5321: what's pasted long in a chat's message, in a box of its own as in a conversation's.
     Screen { slug: "group-pasted", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
@@ -1026,8 +1026,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-empty", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_empty) },
     Screen { slug: "group-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_edit) },
     Screen { slug: "group-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_delete) },
-    Screen { slug: "group-new", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_new) },
-    Screen { slug: "group-new-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_new_refused) },
     Screen { slug: "group-narrow", width: 760., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     // A bot finishing a task of its own before it answers the chat.
     Screen { slug: "group-busy", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
@@ -1986,28 +1984,6 @@ fn group_edit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 fn group_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     group_edit(workspace, window, cx);
     groups_view(workspace, cx).update(cx, |view, cx| view.act(GroupAct::Delete, cx));
-}
-/// New Group, named, two bots picked.
-fn group_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new-group", window, cx);
-    let view = groups_view(workspace, cx);
-    let field = view.read(cx).name_field().clone();
-    field.update(cx, |field, cx| field.set_text("Support desk", cx));
-    view.update(cx, |view, cx| {
-        view.act(GroupAct::Toggle("bot_inbox".into()), cx);
-        view.act(GroupAct::Toggle("bot_mira".into()), cx);
-    });
-}
-/// New Group with one bot: the box's words.
-fn group_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new-group", window, cx);
-    let view = groups_view(workspace, cx);
-    let field = view.read(cx).name_field().clone();
-    field.update(cx, |field, cx| field.set_text("Support desk", cx));
-    view.update(cx, |view, cx| {
-        view.act(GroupAct::Toggle("bot_inbox".into()), cx);
-        view.act(GroupAct::Save, cx);
-    });
 }
 /// A bot with nothing under way and no sessions.
 fn bot_quiet(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
