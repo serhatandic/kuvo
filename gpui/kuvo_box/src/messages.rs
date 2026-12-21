@@ -785,6 +785,8 @@ pub struct Conversation {
     pub working_title: Option<String>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
+    /// The last page shown here, still awaiting a complete newest read.
+    pub cached: bool,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
     pub away: Option<Away>,
     pub wake: Option<RentalWake>,
@@ -877,6 +879,7 @@ impl Conversation {
             away: None,
             wake: None,
             project: None,
+            cached: false,
             paged: false,
             models_changed: 0,
             revisions: HashMap::new(),

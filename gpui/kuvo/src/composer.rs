@@ -1852,10 +1852,24 @@ impl Composer {
     /// What it says, for its conversation's notice slot (#5103): a note said once, and its quiet
     /// line, each as its own notice.
     pub fn notices(&self) -> Vec<kuvo_ui::Said> {
+        self.notices_with_retry(None, false)
+    }
+
+    pub(crate) fn notices_with_retry(&self, retry: Option<AnyElement>, saved: bool) -> Vec<kuvo_ui::Said> {
         let tone = |note: &Note| if note.warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
-        self.note.iter().map(|note| kuvo_ui::Said::new("composer-note", tone(note), note.text.clone()))
-            .chain(self.quiet.iter().map(|note| kuvo_ui::Said::new("composer-quiet", tone(note), note.text.clone())))
-            .collect()
+        let mut notices: Vec<_> = self.note.iter().map(|note| kuvo_ui::Said::new("composer-note", tone(note), note.text.clone())).collect();
+        // A delivery notice can occupy the quiet line too. Retry belongs
+        // only to the conversation's own away notice.
+        let away = retry.zip(self.away_line.as_ref());
+        if let Some(note) = &self.quiet && (away.is_none() || self.unanswered || self.delivery_line.is_some()) {
+            notices.push(kuvo_ui::Said::new("composer-quiet", tone(note), note.text.clone()));
+        }
+        if let Some((button, line)) = away {
+            let words = if saved { format!("Showing a saved copy · {line}") } else { line.clone() };
+            let id = if self.unanswered || self.delivery_line.is_some() { "conversation-away-status" } else { "composer-quiet" };
+            notices.push(kuvo_ui::Said::new(id, kuvo_ui::Tone::Warning, words).trailing(button));
+        }
+        notices
     }
 
     /// The next message to go, where none is on its way.

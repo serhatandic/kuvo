@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - The payment confirmation page now shows the Kuvo logo after you pay for a sandbox.
 - Bots keep working while you answer a Vault request. Kuvo shows a matching saved item first. You can search for another, add a new one or fold the request above your message.
+- Reopened conversations show when you’re reading a saved copy. New messages from another computer appear even if older history fails to load, and you can retry a failed refresh.
 
 - Bots now show when their sandbox is asleep or waking up.
 - Library items from another computer now appear even if it was still starting when Kuvo first asked for them. Kuvo skips sending a second copy when nothing changed.

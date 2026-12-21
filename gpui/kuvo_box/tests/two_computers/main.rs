@@ -2099,3 +2099,54 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
         matches!(deleted.updates().try_recv(), Ok(ConversationUpdate::Gone(_))).then_some(())
     });
 }
+
+/// A comes back to a bot after a limit failure. Its saved copy can be
+/// read at once, but must be distinguishable from a reply from B.
+#[test]
+fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live() {
+    let two = TwoComputers::start();
+    let (id, session) = ("bot_watcher", "ses_watcher");
+    a_bot_on_b(&two, id, session);
+    let _watched = watched_on_a(&two, id, session);
+    let (app, on_b) = (two.app(), two.on_b());
+    two.agents("B", "agents.script", json!(["first check", [{"end":"rate_limit"}]]));
+    two.agents("B", "agents.script", json!(["next check", [words("recovered")]]));
+    two.agents("B", "agents.script", json!(["live check", [words("still live")]]));
+    start_turn(&on_b, session, "first check");
+    let wait = Duration::from_secs(30);
+    until("a failed turn on B", wait, || on_b.queue(session).ok()?.limit);
+    let open = || app.follow_conversation_on(session, Some(&two.b.key), FollowTiming::default());
+    let first = open();
+    let failed = until("A to show the failed turn", wait, || {
+        let ConversationUpdate::Conversation(shown) = first.updates().try_recv().ok()? else { return None };
+        matches!(shown.messages.last(), Some(Message::Idle { outcome, .. }) if outcome == "failed").then_some(shown)
+    });
+    first.stop();
+    until("the first follow to end", wait, || first.updates().is_closed().then_some(()));
+
+    start_turn(&on_b, session, "next check");
+    let item = until("the next check queued on B", wait, || on_b.queue(session).ok()?.items?.into_iter().find(|item| item.words == "next check"));
+    on_b.send_queued_now(session, &item.id).unwrap();
+    let newest = until("the new turn finished on B", wait, || {
+        let opened = on_b.open_conversation(session, 100).ok()?;
+        matches!(opened.page.data.first(), Some(Message::Idle { outcome, .. }) if outcome == "succeeded")
+            .then(|| opened.page.data.iter().rev().map(|message| message.id().to_owned()).collect::<Vec<_>>())
+    });
+
+    let follow = open();
+    let next = || until("a transcript update on A", wait, || match follow.updates().try_recv().ok()? {
+        ConversationUpdate::Conversation(shown) => Some(shown),
+        other => panic!("could not open B's conversation: {other:?}"),
+    });
+    let saved = next();
+    assert!(saved.cached);
+    assert_eq!(saved.messages, failed.messages);
+    let fresh = next();
+    assert!(!fresh.cached);
+    assert_eq!(fresh.messages.iter().map(Message::id).collect::<Vec<_>>(), newest);
+    start_turn(&on_b, session, "live check");
+    until("the next reply live on A", wait, || {
+        let ConversationUpdate::Conversation(shown) = follow.updates().try_recv().ok()? else { return None };
+        last_words(&shown).filter(|words| words == "still live")
+    });
+}
