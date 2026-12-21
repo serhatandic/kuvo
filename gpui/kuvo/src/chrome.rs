@@ -140,8 +140,58 @@ pub fn menu_button() -> AnyElement {
 }
 
 mod menu {
-    use gpui::{App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Window, div};
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{
+        App, AppContext as _, DispatchPhase, Entity, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement as _,
+        RenderOnce, ScrollEvent, Styled as _, Window, div,
+    };
     use kuvo_ui::menu::{Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle};
+
+    /// Whether the Alt being held did something else: switched windows (Alt+Tab and Alt+Esc go to
+    /// the system, so no other key is seen) or was held for a click. Letting it go then isn't an
+    /// Alt pressed alone.
+    #[derive(Clone, Default)]
+    struct AltAlone {
+        used: Rc<Cell<bool>>,
+    }
+
+    impl AltAlone {
+        /// A key came, or a lone Alt was let go: whether it stands alone. Ends that use of Alt.
+        fn key(&self, key: &str) -> bool {
+            let used = self.used.replace(false);
+            key != "alt" || !used
+        }
+
+        /// The window was left or came back. An Alt still down as it comes back is the switcher's;
+        /// one let go meanwhile was reported before this.
+        fn activation(&self, active: bool, alt: bool) {
+            self.used.set(!active || alt);
+        }
+
+        /// Follows the whole window's mouse for the next frame.
+        fn follow_mouse(&self, window: &mut Window) {
+            let clicked = self.used.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture && event.modifiers.alt {
+                    clicked.set(true);
+                }
+            });
+            let scrolled = self.used.clone();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture && event.modifiers.alt {
+                    scrolled.set(true);
+                }
+            });
+            // (An Alt let go with another modifier isn't reported as a key.)
+            let moved = self.used.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture && !event.modifiers.alt && window.is_window_active() {
+                    moved.set(false);
+                }
+            });
+        }
+    }
 
     #[derive(IntoElement)]
     pub(super) struct MenuButton;
@@ -149,14 +199,20 @@ mod menu {
     impl RenderOnce for MenuButton {
         fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
             // Keep the shortcut listener only while this window has the trigger.
-            // GPUI delivers a bare Alt on release, after ruling out a chord.
+            // GPUI delivers a bare Alt on release, after ruling out another key.
             let state = window.use_state(cx, |window, cx| {
                 let handle = PopoverMenuHandle::default();
                 let toggle = handle.clone();
                 let id = window.window_handle().window_id();
+                let alt = AltAlone::default();
+                let held = alt.clone();
                 let keys = cx.intercept_keystrokes(move |event, window, cx| {
+                    if window.window_handle().window_id() != id {
+                        return;
+                    }
                     let key = &event.keystroke;
-                    if window.window_handle().window_id() == id && !key.modifiers.modified() && matches!(key.key.as_str(), "alt" | "f10") {
+                    let alone = held.key(&key.key);
+                    if alone && !key.modifiers.modified() && matches!(key.key.as_str(), "alt" | "f10") {
                         if toggle.is_open() {
                             toggle.close(window, cx);
                         } else {
@@ -167,12 +223,18 @@ mod menu {
                         cx.stop_propagation();
                     }
                 });
-                (handle, keys)
+                let left = alt.clone();
+                let activation = cx.observe_window_activation(window, move |_, window, _| {
+                    left.activation(window.is_window_active(), window.modifiers().alt);
+                });
+                (handle, alt, keys, activation)
             });
+            let alt = state.read(cx).1.clone();
             let handle = state.read(cx).0.clone();
             let button = kuvo_ui::caption::menu_button(handle.is_open(), cx);
             div()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(gpui::canvas(|_, _, _| (), move |_, _, window, _| alt.follow_mouse(window)).absolute().size_0())
                 .child(PopoverMenu::button("app-menu-popover", button, build).with_handle(handle))
         }
     }
