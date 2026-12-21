@@ -12,14 +12,11 @@ use std::{
 
 pub(crate) fn is_rental(home: &Path) -> bool { super::account_plans::is_rental(home) }
 
-/// Which rented computers' plans are live, by key, from the account's rows: ready or running, a
-/// stopped one is on standby and wakes by itself; paused, ended, failed or still being made, it's
-/// away like any other computer.
+/// The rented computers' plans, by key, from the account's rows.
 pub(crate) fn plans(rows: &[kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemSandbox]) -> kuvo_peers::setup_lists::RentalPlans {
-    use kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemSandboxState as State;
     rows.iter()
         .filter_map(|rental| match &rental.computer_key {
-            Some(kuvo_protocol::json::Nullable::Value(key)) => Some((decode_exact::<32>(key)?, matches!(rental.state, State::Ready | State::Live | State::RenewalFailed))),
+            Some(kuvo_protocol::json::Nullable::Value(key)) => Some((decode_exact::<32>(key)?, kuvo_peers::setup_lists::RentalPlan::of(rental))),
             _ => None,
         })
         .collect()

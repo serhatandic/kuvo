@@ -286,7 +286,7 @@ fn role(p: &Person) -> String {
         _ => format!("Session on {}", p.computer.name),
     }
 }
-pub(crate) fn computer_notice(computer: &Computer) -> Option<String> {
+fn computer_notice(computer: &Computer) -> Option<String> {
     computer.notice.clone().or_else(|| match computer.freshness {
         Freshness::Fresh => None,
         Freshness::Unsupported => Some(format!("Update {} to join group chats.", computer.name)),

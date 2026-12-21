@@ -1218,3 +1218,44 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_sleeping_sandbox_is_said_asleep_as_its_bots_say_it() {
+    timeout(LIMIT, async {
+        let (a, _b, relay) = machines().await;
+        let r = a.open("Review", json!([{"session":NEON}])).await;
+        // Its row in the picker, a session on it there, and its seat in an open group chat.
+        let said = async || {
+            let list = a.group_chats.candidates().await.unwrap();
+            let there = list.candidates.iter().find(|c| c.person.computer.name == "Atlas").unwrap();
+            let detail = request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}?host={}&after=0", r.id, a.here()), None, 200).await;
+            let seat = detail["members"].as_array().unwrap().iter().find(|m| m["person"]["computer"]["name"] == "Atlas").unwrap().clone();
+            let computer = list.computers.iter().find(|c| c.name == "Atlas").unwrap();
+            assert!(!there.can_join || computer.notice.is_none());
+            [computer.notice.clone(), there.reason.clone(), seat["person"]["computer"]["notice"].as_str().map(str::to_owned)]
+        };
+        assert_eq!(said().await, [None, None, None]);
+        relay.abort();
+        a.clock.fetch_add(31 * 60_000, Ordering::SeqCst);
+        let mut reader = a.peers.reader();
+        while reader.view().relay_connected {
+            reader.changed().await.unwrap();
+        }
+        // Offline, like any computer.
+        assert_eq!(said().await, [(); 3].map(|()| Some("Reconnecting to Atlas…".to_owned())));
+        let mut rental = json!({"id":"sb_1","plan":"pro","billing":"monthly","state":"ready","sleeping":true,
+            "computerKey":encode(&public(ATLAS)),"pendingPlan":null,"pendingBilling":null,"overCapacity":false,
+            "subscriptionId":"sub_1","renews":null,"status":"active"});
+        for (sleeping, words) in [(true, "Asleep on Atlas"), (false, "Reconnecting to Atlas…")] {
+            rental["sleeping"] = sleeping.into();
+            let plan = kuvo_peers::setup_lists::RentalPlan::of(&serde_json::from_value(rental.clone()).unwrap());
+            a.peers.rental_plans([(public(ATLAS), plan)].into()).await;
+            while said().await[0].as_deref() != Some(words) {
+                reader.changed().await.unwrap();
+            }
+            assert_eq!(said().await, [(); 3].map(|()| Some(words.to_owned())));
+        }
+    })
+    .await
+    .unwrap();
+}

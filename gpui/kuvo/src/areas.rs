@@ -1308,17 +1308,12 @@ impl AreaView {
                 header = header.action(action);
             }
         }
-        if !compact {
-            rows.push(header.into_any_element());
-        }
         let chats = self.group_chats.as_ref().filter(|_| enabled).map(|view| view.read(cx));
+        // (How another computer stands is said on its bots' rows and in Settings, not here.)
         if !compact && let Some(group_chats) = chats {
             if let Some(why) = &group_chats.problem {
                 rows.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats.", why, cx));
-            } else if let Some(list) = &group_chats.list {
-                rows.extend(list.computers.iter().filter_map(group_chats::computer_notice).map(|text|
-                    div().px(space::S2).text_role(TextRole::RowDetail).text_color(cx.theme().colors.text_muted).child(text).into_any_element()));
-            } else {
+            } else if group_chats.list.is_none() {
                 rows.push(loading("group-chats-loading", "Loading group chats…"));
             }
         }
@@ -1329,6 +1324,11 @@ impl AreaView {
             .flat_map(|list| list.group_chats.iter()).map(ChatRow::Led);
         for chat in led.chain(bots.groups.iter().map(ChatRow::Existing)) {
             rows.push(self.group_chat_row(chat, bots, compact, cx));
+        }
+        // With none, its heading stays for its + as Projects' and Chats' do; without a +, it goes
+        // as On Other Computers' does.
+        if !compact && (enabled || !rows.is_empty()) {
+            rows.insert(0, div().debug_selector(|| "header-groups".into()).child(header).into_any_element());
         }
         rows
     }

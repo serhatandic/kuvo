@@ -730,7 +730,7 @@ fn tools(
 
 /// How a peer stands, and whether it's being reached again: Connect asked a moment ago, and
 /// not heard from since.
-fn peer_reach(
+pub(crate) fn peer_reach(
     view: &View,
     key: &crate::directory::ComputerKey,
     now: Millis,
@@ -1034,7 +1034,8 @@ fn computers(
     };
     for rental in rentals.into_iter().flatten() {
         let mut rental = rental.clone();
-        let sleeping = rental.sleeping.take() == Some(true);
+        let plan = crate::setup_lists::RentalPlan::of(&rental);
+        rental.sleeping = None;
         // An ended plan stays listed while its data can still be exported: the account gives it
         // its banner and line then (`kuvo-box`'s account), and nothing once it's gone.
         let ended = rental.state == RentalState::Ended;
@@ -1045,7 +1046,7 @@ fn computers(
             row.actions.retain(|action| !matches!(action.id, Action::Remove | Action::Uninstall));
             row.notice = None;
             row.settings_notice = None;
-            let status = kuvo_wire::keys::decode_exact::<32>(&row.key).and_then(|key| wake.wake_status(key));
+            let status = plan.said(row.reach, kuvo_wire::keys::decode_exact::<32>(&row.key).and_then(|key| wake.wake_status(key)), &row.name);
             if ended {
                 // (Said by its line: "Ended · 12 days to export", or when it deletes.)
                 if let Some(line) = &rental.line {
@@ -1053,20 +1054,16 @@ fn computers(
                     row.reach_titles.insert("away".into(), line.words.clone());
                 }
                 row.detail = None;
-            } else if row.reach != Reach::Connected
-                && let Some(waking) = status.filter(|status| *status != crate::ownership::WakeStatus::Retry)
-            {
+            } else if status.as_ref().is_some_and(|status| !status.asleep) {
                 // Waking where someone opened it or sent it work: quietly, here, until it's live.
-                rental.bot_status = Some(GetKuvoComputersStatus200ComputersItemSandboxBotStatus {
-                    asleep: false, words: waking.words(&row.name).1,
-                });
+                rental.bot_status = status;
                 let words = crate::ownership::WakeStatus::ROW;
                 row.title = words.into();
                 row.reach_titles.insert("connecting".into(), words.into());
                 row.reach_titles.insert("away".into(), words.into());
                 row.detail = None;
                 row.reach = Reach::Connecting;
-            } else if row.reach == Reach::Away && matches!(rental.state, RentalState::Ready | RentalState::Live | RentalState::RenewalFailed) {
+            } else if row.reach == Reach::Away && plan.live() {
                 // Stopped while idle, it's on standby, not away: it wakes by itself when used, so
                 // it's available. (One that couldn't be woken says so only where it was used.)
                 row.title = STANDBY_ROW.into();
@@ -1074,13 +1071,7 @@ fn computers(
                 row.detail = Some(STANDBY.into());
                 row.last_seen = None;
                 rental.standby = Some(GetKuvoComputersStatus200ComputersItemSandboxStandby { words: STANDBY.into() });
-                // Standby promises automatic wake even for an unexplained drop. Only
-                // confirmed sleep replaces the bots' unreachable state.
-                if sleeping {
-                    rental.bot_status = Some(GetKuvoComputersStatus200ComputersItemSandboxBotStatus {
-                        asleep: true, words: format!("Asleep on {}", row.name),
-                    });
-                }
+                rental.bot_status = status;
             }
             row.sandbox = Some(rental);
         } else {
@@ -1546,7 +1537,7 @@ mod stale_tests {
             "computerKey":id, "pendingPlan":null, "pendingBilling":null, "overCapacity":false,
             "subscriptionId":"sub_1", "renews":null, "status":"active" })).unwrap();
         assert!(view.wakes_by_itself(&key));
-        view.rental_plans = Some(Arc::new([(key, true)].into()));
+        view.rental_plans = Some(Arc::new([(key, crate::setup_lists::RentalPlan::of(&rental))].into()));
         let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(std::slice::from_ref(&rental)), &wake);
         assert!(list.computers.iter().any(|row| row.key == id && on_standby(row)));
         assert!(list.setup_update.unwrap().away.is_empty());

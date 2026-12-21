@@ -27,6 +27,9 @@ struct State {
     directory: Value,
     detail: Value,
     writes: Vec<Request>,
+    /// Its box offers group chats with a leader; it has some made before them.
+    offers: bool,
+    earlier: bool,
 }
 const NOW: f64 = 1_794_650_000_000.;
 fn fixture() -> Value {
@@ -58,6 +61,8 @@ impl Host {
             directory,
             detail,
             writes: vec![],
+            offers: true,
+            earlier: true,
         };
         Self {
             base: StandIn::at(Replies::Never, NOW),
@@ -78,7 +83,10 @@ impl Host {
 impl Transport for Host {
     fn send(&self, r: &Request) -> Result<Response> {
         let path = r.route();
-        if path == "kuvo/info" {
+        if path == "kuvo/groups" && !self.state.lock().unwrap().earlier {
+            return Ok(Response { status: 200, body: br#"{"groups":[]}"#.to_vec(), content_type: Some("application/json".into()) });
+        }
+        if path == "kuvo/info" && self.state.lock().unwrap().offers {
             let mut response = self.base.send(r)?;
             let mut info: Value = serde_json::from_slice(&response.body).unwrap();
             info["features"].as_array_mut().unwrap().push("group_chats".into());
@@ -293,6 +301,52 @@ fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut Te
     assert!(cx.debug_bounds("group-chat").is_some());
     assert!(cx.debug_bounds("new-group-chat").is_none());
     assert!(host.seen_at("GET", "kuvo/group_chats").is_empty());
+}
+
+#[gpui::test]
+fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let first = |host: &Host, cx: &mut TestAppContext| {
+        let (_, cx) = open(cx, host.clone(), Appearance::Light);
+        let (header, chat) = (cx.debug_bounds("header-groups").unwrap(), cx.debug_bounds("group-group_chat_search").unwrap());
+        (header, chat, cx.debug_bounds("group-grp_launch").unwrap())
+    };
+    let alone = first(&host, cx);
+    {
+        let mut state = host.state.lock().unwrap();
+        let list = &mut state.directory["list"];
+        for (key, name, freshness, notice) in [
+            ("keyB", "Sandbox", "unavailable", "Asleep on Sandbox"),
+            ("keyC", "Atlas", "unavailable", "Reconnecting to Atlas…"),
+            ("keyD", "Mini", "unsupported", "Update Mini to join group chats."),
+            ("keyE", "Lab", "checking", "Checking Lab…"),
+        ] {
+            list["computers"].as_array_mut().unwrap().push(json!({"key":key,"name":name,"freshness":freshness,"notice":notice}));
+        }
+        // What's known of a chat on one of them stays listed.
+        let chat = &mut list["groupChats"][0];
+        chat["freshness"] = "stale".into();
+        chat["notice"] = "Asleep on Sandbox".into();
+    }
+    assert_eq!(first(&host, cx), alone, "the chats come right under their heading");
+}
+
+#[gpui::test]
+fn with_no_group_chats_the_heading_stays_only_for_its_add_button(cx: &mut TestAppContext) {
+    for offers in [true, false] {
+        let host = Host::new();
+        {
+            let mut state = host.state.lock().unwrap();
+            state.directory["list"]["groupChats"] = json!([]);
+            (state.offers, state.earlier) = (offers, false);
+        }
+        if !offers {
+            host.base.set_lacks(&["group_chats"]);
+        }
+        let (_, cx) = open(cx, host, Appearance::Light);
+        assert_eq!(cx.debug_bounds("header-groups").is_some(), offers);
+        assert_eq!(cx.debug_bounds("new-group-chat").is_some(), offers);
+    }
 }
 
 #[gpui::test]
