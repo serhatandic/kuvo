@@ -18,6 +18,39 @@ pub struct Receipt {
     pub release_fill: Option<f32>,
     pub release_problem: Option<String>,
     pub rolled_back_to: Option<String>,
+    /// How its last look for a newer release went (`Looked`); none from an older computer.
+    pub release_check: Option<String>,
+    /// When it last looked (Unix milliseconds).
+    pub release_checked: Option<f64>,
+    /// Why it can't take the release it found.
+    pub release_check_problem: Option<String>,
+}
+
+/// How a computer's last look for a newer release went, as it says it (`releaseCheck`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Looked {
+    /// It's looking now.
+    Checking,
+    Never,
+    NothingNewer,
+    /// It found a newer release and isn't downloading it now.
+    Found,
+    Failed,
+    /// It can't take the release it found.
+    Blocked,
+}
+
+impl Looked {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Checking => "checking",
+            Self::Never => "never",
+            Self::NothingNewer => "nothing-newer",
+            Self::Found => "found",
+            Self::Failed => "failed",
+            Self::Blocked => "blocked",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -518,5 +551,23 @@ mod tests {
         assert_eq!(menu.title, format!("Restart Kuvo for {NEXT}"));
         assert_eq!(menu.detail, app.detail);
         assert_eq!(menu.detail.as_deref(), Some("Restart now or let Kuvo update next time you open it."));
+    }
+
+    /// Computers and apps of different versions read each other: one from before `releaseCheck` says
+    /// nothing of its checks, and what a newer one adds doesn't stop the rest from being read.
+    #[test]
+    fn an_answer_from_an_older_or_a_newer_computer_is_read() {
+        let mut said = json!({"runningRelease":OLD,"serverGeneration":"start-1","features":[],"releaseTarget":NEXT,"releaseStep":"getting-ready"});
+        let older: Receipt = serde_json::from_value(said.clone()).unwrap();
+        assert_eq!((&older.release_check, older.release_checked, &older.release_check_problem), (&None, None, &None));
+        said["releaseCheck"] = json!("found");
+        said["releaseChecked"] = json!(1_797_882_855_000_i64);
+        said["releaseStep"] = json!("found");
+        said["addedLater"] = json!({"any":"thing"});
+        let newer: Receipt = serde_json::from_value(said).unwrap();
+        assert_eq!((newer.release_check.as_deref(), newer.release_checked), (Some(Looked::Found.word()), Some(1_797_882_855_000.)));
+        let label = |answer: Receipt| Read::Answer(answer).status("Studio", NEXT).label;
+        assert_eq!(label(older), "beta.64 · Preparing…");
+        assert_eq!(label(newer), "beta.64", "a release it only found isn't one it's preparing");
     }
 }

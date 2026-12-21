@@ -612,3 +612,25 @@ fn release_follows_new_bot_destination(cx: &mut TestAppContext) {
     click(cx, "menu-item-devbox");
     assert!(!shown(cx, "fleet-chip-check"));
 }
+
+/// This Mac's box answers once, then stops: its list is kept, and known to be only what it last
+/// said until it answers again.
+#[gpui::test]
+fn what_a_stopped_box_last_said_isnt_current(cx: &mut TestAppContext) {
+    let server = StandIn::at(Replies::Never, NOW);
+    server.fleet_phase(2);
+    let (home, cx) = open(cx, server.clone());
+    let read = |home: &Entity<Home>, cx: &mut VisualTestContext| {
+        workspace(home, cx).read_with(cx, |workspace, _| (workspace.computers_current(), workspace.fleet_rows().len()))
+    };
+    let (current, listed) = read(&home, cx);
+    assert!(current && listed > 1);
+
+    server.set_down(true);
+    read_again(&home, cx);
+    assert_eq!(read(&home, cx), (false, listed));
+
+    server.set_down(false);
+    read_again(&home, cx);
+    assert_eq!(read(&home, cx), (true, listed));
+}

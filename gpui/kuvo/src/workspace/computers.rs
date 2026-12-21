@@ -597,6 +597,12 @@ impl Workspace {
         }
     }
 
+    /// Whether the kept list, and what was said with it, is what the box says now. While it isn't
+    /// answering, they're only what it last said.
+    pub fn computers_current(&self) -> bool {
+        self.computers_reachability == Reachability::Reached
+    }
+
     /// Your rented computers, by key, as the box lists them.
     pub(super) fn rentals(&self) -> Vec<(String, kuvo_box::plans::Rental)> {
         match &self.computers {

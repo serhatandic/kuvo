@@ -1073,6 +1073,11 @@ test("the live update status reports checks, downloading and their actual saved 
     let resident = await child.ready();
     const status = async () => (await request(resident, "GET", "kuvo/update")).json;
     const sendNow = async () => request(resident, "POST", "kuvo/update", { now: true });
+    // What the update menu on another computer reads of this one: how its last look went, and when.
+    const look = async () => {
+      const { releaseCheck: check, releaseChecked: at, releaseCheckProblem: problem } = (await request(resident, "GET", "kuvo/info")).json;
+      return { check, at, problem };
+    };
     const begin = async manual => {
       if (manual) {
         const answer = await sendNow();
@@ -1088,6 +1093,7 @@ test("the live update status reports checks, downloading and their actual saved 
     await begin(false);
     await until(() => checks.length === 1, "the first automatic check is in flight");
     assert.deepEqual(await status(), expectedBase);
+    assert.deepEqual(await look(), { check: "checking", at: undefined, problem: undefined });
     const busy = await sendNow();
     assert.equal(busy.status, 409, busy.text);
     assert.deepEqual(busy.json, { message: "It's updating already." });
@@ -1097,24 +1103,28 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "current", version }, updating: null });
     assert.ok(empty.last.at >= at && empty.last.at <= Date.now());
     const round = readJSON(state).round;
+    assert.deepEqual(await look(), { check: "nothing-newer", at: empty.last.at, problem: undefined }, "nothing to prepare, and it says so");
     await begin(true);
     await until(() => checks.length === 2, "the manual check is in flight");
     checks[1].end(encode(envelope(body, keypair())));
     const refused = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "untrusted release has a saved failure");
     assert.deepEqual(refused.last, { at: refused.last.at, result: "failed", message: "It isn't signed with a key this machine trusts." });
     assert.equal(refused.latest, null);
+    assert.deepEqual(await look(), { check: "failed", at: refused.last.at, problem: undefined });
     assert.equal(readJSON(state).round, round);
     await begin(true);
     await until(() => checks.length === 3, "the next manual check is in flight");
     checks[2].end(encode(envelope({ ...body, version: older }, key)));
     const current = await waitStatus(s => s.latest === older && s.last?.result === "current" && s.updating === null, "older signed release does not update");
     assert.deepEqual(current.last, { at: current.last.at, result: "current", version });
+    assert.equal((await look()).check, "nothing-newer", "an older release on the feed is nothing newer");
     await begin(true);
     await until(() => checks.length === 4, "fresh signed check is in flight");
     checks[3].end(encode(envelope(body, key)));
     await until(() => packs.length === 1, "pack response is held open");
     const downloading = await waitStatus(s => s.updating === "downloading", "actual pack download is underway");
     assert.equal(downloading.latest, fresh);
+    assert.equal((await look()).check, "found");
     assert.equal((await sendNow()).status, 409);
     assert.equal(checks.length, 4);
     assert.equal(packs.length, 1);
@@ -1290,6 +1300,44 @@ test("a sandbox on the current release without an updater is not behind", async 
   assert.deepEqual(sandbox.status, { tone: "quiet" });
   assert.equal(sandbox.fleetUpdate.line.phase, "done");
   assert.equal(list.fleetUpdate.done, 2);
+});
+
+test("a computer is getting a release ready only while its updater works on it", async t => {
+  const { computer } = await bench(t);
+  const here = await computer("Studio");
+  const { body, key } = box(t);
+  const version = "0.8.0-beta.67", next = "0.8.0-beta.68";
+  const release = { ...body, version, launch: "rust", packs: { [target]: body.pack } };
+  const selected = `versions/${version}-${body.pack.sha256.slice(0, 12)}`;
+  write(path.join(here.home, "active-release"), selected + "/bin");
+  write(path.join(here.home, selected, "boxes.json"), encode(envelope(release, key)));
+  // (It names what it runs only where it was started from that release's own folder.)
+  const program = path.join(here.home, selected, "bin", process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box");
+  write(program, fs.readFileSync(boxBinary().file), { mode: 0o700 });
+  // The next release's pack is held open, then breaks off.
+  const packs = [];
+  const feed = createServer((req, res) => {
+    if (req.url !== "/boxes.json") return packs.push(res);
+    const pack = { url: `${url}/pack.tar.gz`, sha256: digest("the next pack") };
+    res.end(encode(envelope({ ...release, version: next, pack, packs: { [target]: pack } }, key)));
+  });
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.closeAllConnections(); feed.close(); });
+  const url = `http://127.0.0.1:${feed.address().port}`;
+  const child = here.start(boxBinary(program), { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key });
+  const resident = await child.ready();
+  const says = async () => (await request(resident, "GET", "kuvo/info")).json;
+  const known = await until(async () => {
+    const info = await says();
+    return packs.length && info.releaseTarget === next && info;
+  }, () => child.log());
+  assert.equal(known.runningRelease, version);
+  assert.equal(known.releaseStep, "getting-ready", "its pack is being downloaded");
+  packs[0].writeHead(404).end();
+  const idle = await until(async () => (await request(resident, "GET", "kuvo/update")).json.updating === null && says(), () => child.log());
+  assert.equal(idle.releaseTarget, next, "it still knows which release is next");
+  assert.equal(idle.releaseStep, "found", "nothing is under way until it tries again");
 });
 
 test("a member preparing a release prompts the main to check its own signed feed", { timeout: 240000 }, async t => {

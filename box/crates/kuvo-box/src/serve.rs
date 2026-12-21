@@ -1378,6 +1378,7 @@ pub async fn run(
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
     let info_updates = peers.reader();
+    let looks_for_updates = updates.is_some();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
@@ -1387,15 +1388,25 @@ pub async fn run(
         let updates = info_updates.clone();
         async move {
             let state = engine.state().await;
+            let doing = kuvo_keeper::updater::doing(&home);
+            if looks_for_updates {
+                let (check, checked, problem) = crate::updates::last_look(&home, doing);
+                match &mut info {
+                    info::Status200::Mac(mac) => {
+                        (mac.release_check, mac.release_checked, mac.release_check_problem) = (check, checked, problem);
+                    }
+                    info::Status200::Machine(machine) => {
+                        (machine.release_check, machine.release_checked, machine.release_check_problem) = (check, checked, problem);
+                    }
+                }
+            }
             // Keeper keeps the previous pack until startup is confirmed. Read
             // that decision anew, together with this generation's capabilities.
             if let Some(pack) = pack
                 && let Ok((_, Some(working))) = kuvo_keeper::fleet::installed(&home)
                 && kuvo_keeper::fleet::selected(&home).ok().flatten().as_ref() == Some(&pack)
             {
-                use kuvo_protocol::routes::types::{
-                    PostKuvoUpdateRetryStatus202 as Row, PostKuvoUpdateRetryStatus202ObjectState as Step,
-                };
+                use kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202 as Row;
                 macro_rules! fields {
                     ($row:ident) => {
                         (&mut $row.running_release, &mut $row.starting_release, &mut $row.release_target,
@@ -1414,11 +1425,7 @@ pub async fn run(
                     match updates.view().local_update_row() {
                         Some(Row::Object(row)) => {
                             *target = Some(row.target.clone());
-                            *step = Some(match row.state {
-                                Step::Ready => "ready",
-                                Step::GettingReady => "getting-ready",
-                                Step::Off => "off",
-                            }.into());
+                            *step = Some(crate::updates::release_step(row.state, doing).into());
                             fill.clone_from(&row.fill);
                         }
                         Some(Row::Cannot(row)) => {
