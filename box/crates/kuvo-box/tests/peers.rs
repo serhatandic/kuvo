@@ -1129,7 +1129,20 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
             json!([pending(2), pending(3)])
         );
         let _relay = run_relay(listener);
-        let peer = connecting_client(&url, 2, vec![host(1)]).await;
+        // The sender's welcome says nothing about Computer 1. Once Computer 1
+        // hears from the relay that Computer 3 is away, it can receive both mails.
+        let (status, mut computers) =
+            request_start(&record, "GET", "kuvo/computers/events", None, false).await;
+        assert_eq!(status, 200);
+        loop {
+            let state = next_line(&mut computers).await;
+            let never_heard = &state["computers"][2];
+            if never_heard["reach"] == "away" {
+                assert!(never_heard.get("working").is_none());
+                break;
+            }
+        }
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
         let at = system_clock();
         let send = |at, computer| {
             let sender = peer.sender.clone();
@@ -1154,23 +1167,35 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
         .await;
         // An older message can refresh reach, but must never replace computer facts.
         send(at - 1, json!({"version":"old","working":9})).await;
+        // A check for an unknown revision gets a reply after both announcements
+        // have been processed. The first connected row alone could precede the older one.
+        let check = json!({"at":at,"agentsAt":at - 2});
+        peer.sender
+            .mail(host(1), Envelope(check.as_object().unwrap().clone()))
+            .await
+            .unwrap();
         loop {
-            let (_, state) = request(&record, "GET", "kuvo/computers", None, false).await;
-            let row = &state["computers"][1];
-            if row["reach"] == "connected" {
-                assert_eq!(row["version"], "1.0.0");
-                assert_eq!(row["engine"], "1.19.2");
-                assert_eq!(row["system"], "Ubuntu 24.04.1 LTS");
-                assert_eq!(row["working"], 2);
-                assert_eq!(row["agents"], json!({"state":"down","why":"outdated"}));
-                // (A computer that says it serves only the setup's lists is older than this app;
-                // this one, serving what its kuvo/info says, isn't.)
-                assert_eq!(row["compatibility"]["state"], "held");
-                assert!(row["compatibility"]["missing"].as_array().unwrap().contains(&json!("messages.send")));
-                assert_eq!(state["computers"][0]["compatibility"], json!({"state": "open"}));
-                break;
+            match peer.events.recv().await.unwrap() {
+                Event::Mail { envelope, .. } if envelope.0.get("ask") == Some(&json!("agentsFull")) => break,
+                Event::Unreachable(_) => panic!("the relay couldn't deliver to Computer 1"),
+                _ => {}
             }
         }
+        let (status, state) = request(&record, "GET", "kuvo/computers", None, false).await;
+        assert_eq!(status, 200);
+        let row = &state["computers"][1];
+        assert_eq!(row["reach"], "connected");
+        assert_eq!(row["version"], "1.0.0");
+        assert_eq!(row["engine"], "1.19.2");
+        assert_eq!(row["system"], "Ubuntu 24.04.1 LTS");
+        assert_eq!(row["working"], 2);
+        assert_eq!(read(home.path(), "run/peer-agents.json")[encode(&public(2))]["at"], at);
+        assert_eq!(row["agents"], json!({"state":"down","why":"outdated"}));
+        // (A computer that says it serves only the setup's lists is older than this app;
+        // this one, serving what its kuvo/info says, isn't.)
+        assert_eq!(row["compatibility"]["state"], "held");
+        assert!(row["compatibility"]["missing"].as_array().unwrap().contains(&json!("messages.send")));
+        assert_eq!(state["computers"][0]["compatibility"], json!({"state": "open"}));
         send(
             at + 1,
             json!({
@@ -1180,8 +1205,9 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
         )
         .await;
         loop {
-            let (_, state) = request(&record, "GET", "kuvo/computers", None, false).await;
+            let state = next_line(&mut computers).await;
             let row = &state["computers"][1];
+            assert_ne!(row["version"], "old");
             if row["version"] == "1.0.1" {
                 for omitted in ["system", "engine", "working"] {
                     assert!(row.get(omitted).is_none(), "{row}");
@@ -1197,14 +1223,6 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
                 "version":"1.0.1","agents":{"state":"down"}
             })
         );
-        loop {
-            let (_, state) = request(&record, "GET", "kuvo/computers", None, false).await;
-            let never_heard = &state["computers"][2];
-            if never_heard["reach"] == "away" {
-                assert!(never_heard.get("working").is_none());
-                break;
-            }
-        }
         let (status, mut listing) =
             request_start(&record, "GET", "kuvo/setup/sessions/events", None, false).await;
         assert_eq!(status, 200);
