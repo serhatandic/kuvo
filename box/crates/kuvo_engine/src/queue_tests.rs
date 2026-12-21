@@ -742,6 +742,32 @@ async fn configured_plan_cap_holds_the_automatic_continuation_after_a_provider_r
 }
 
 #[tokio::test]
+async fn routine_wakes_do_not_offer_queue_controls_beside_a_persons_message() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    let wake = engine.agents_wake_engine().unwrap();
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok());
+    wake.deliver_routine(SESSION, "background-command:held", "held", None).await.unwrap();
+    let saved = engine.queues.get(SESSION).await.unwrap();
+    assert_eq!(saved.kept_ids().count(), 1);
+    let inbox = serde_json::from_value::<Vec<super::Inbox>>(json!([
+        {"id":"msg_busy","delivery":"steer","payload":{"text":"[Wake-up] result",
+            "metadata":{"kuvo":{"routineAt":1,"wake":{"occurrence":"background-command:busy"}}}}},
+        {"id":"msg_scheduled","delivery":"queue","payload":{"text":"[Wake-up] scheduled",
+            "metadata":{"kuvo":{"routineAt":1,"wake":{"occurrence":"scheduled"}}}}},
+        {"id":"msg_person","delivery":"queue","payload":{"text":"[Wake-up] my own message"}}
+    ])).unwrap();
+    let shown = super::with_items(&engine, super::Target(agents.as_ref()), SESSION, saved, &inbox)
+        .await.ok().unwrap();
+    let items = shown["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "msg_person");
+    assert!(items[0]["actions"]["running"]["go"].is_object());
+}
+
+#[tokio::test]
 async fn preparing_a_queued_start_keeps_it_in_the_queue_until_confirmed() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();

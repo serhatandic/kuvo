@@ -1082,6 +1082,14 @@ fn file_names(files: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Routine wake-ups belong to the scheduler. Keep their receipts in delivery
+/// order. Only messages a person can act on belong in the composer.
+fn routine_wake(metadata: Option<&Value>) -> bool {
+    metadata.and_then(|data| data.get("kuvo")).is_some_and(|kuvo| {
+        kuvo["routineAt"].is_u64() && kuvo["wake"]["occurrence"].is_string()
+    })
+}
+
 async fn with_items(
     engine: &Engine,
     target: Target<'_>,
@@ -1100,6 +1108,9 @@ async fn with_items(
                 .waiting_prompt(waiting)
                 .await
                 .map_err(save_failed)?;
+            if routine_wake(payload.as_ref().and_then(|message| message.metadata.as_ref())) {
+                continue;
+            }
             let delivery = payload
                 .as_ref()
                 .map_or(Delivery::Queue, |message| message.delivery);
@@ -1125,6 +1136,10 @@ async fn with_items(
             }
             items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
+            // An uncertain handoff still needs its recovery action.
+            if !item.unconfirmed && routine_wake(item.metadata()) {
+                continue;
+            }
             let (words, from) = item.shown();
             let (words, from) = if from.is_none()
                 && let Some(summary) =

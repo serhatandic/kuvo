@@ -34,6 +34,12 @@ fn next_edit_lease(previous: u64) -> u64 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SteerMode {
+    CurrentTurn,
+    ResumeRoutine,
+}
+
 /// An answer whose handoff was in flight at Stop. Keep its receipt until the
 /// native agent proves acceptance or refusal; only the latter may discard it.
 const STOPPED_ANSWER: &str = "askAnswerStopped";
@@ -956,13 +962,15 @@ impl Service {
             }
         }
         let id = input.id.clone();
-        let (line, leave_queued) = if state.closing && input.delivery == Delivery::Queue {
+        let background = input.is_background_result();
+        let handover = state.closing && input.delivery == Delivery::Queue;
+        let (line, held, leave_queued) = if background || handover {
             // A late arrival must follow the same order as the handover.
-            let (line, _, in_turn) = self.store.admitted_line(session).await?
+            let (line, held, in_turn) = self.store.admitted_line(session).await?
                 .ok_or_else(|| missing(session))?;
-            (line, in_turn)
+            (line, held, handover && in_turn)
         } else {
-            (self.store.line(session).await?.ok_or_else(|| missing(session))?, false)
+            (self.store.line(session).await?.ok_or_else(|| missing(session))?, Vec::new(), false)
         };
         // Sent twice (a retry after a timeout): once is enough.
         let starting = match &state.conversation(session).doing {
@@ -998,12 +1006,37 @@ impl Service {
             input.keep_for_next();
         }
         let routine = input.is_routine();
+        let closing = state.closing;
         let conversation = state.conversation(session);
+        // Decide here, alongside turn changes. Between native turns a question
+        // may still be open, and only a routine continuation can resume it.
+        let live_result = background && !closing
+            && conversation.between_turns.upgrade().is_none()
+            && match &conversation.doing {
+                Doing::Starting { .. } => true,
+                Doing::Running(live) => !live.turn.is_finishing(),
+                _ => false,
+            };
+        if live_result {
+            input.delivery = Delivery::Steer;
+        }
+        // Never append to a copy already being handed to an agent.
+        let batch = if background {
+            line.iter().find(|waiting| {
+                waiting.is_background_result()
+                    && waiting.steer_receipt.is_none()
+                    && !waiting.edit_hold
+                    && !held.contains(&waiting.id)
+                    && !conversation.handing.contains_key(&waiting.id)
+            }).map(|waiting| waiting.id.clone())
+        } else {
+            None
+        };
         let into = match &conversation.doing {
             Doing::Running(live)
                 if input.can_steer_now()
                     && !input.held
-                    && !routine
+                    && (!routine || live_result)
                     && input.delivery != Delivery::Queue
                     && live.turn.accepts_steers()
                     && live.turn.control().thread.takes_steers() =>
@@ -1041,18 +1074,26 @@ impl Service {
         {
             saved.keep_for_next();
         }
-        let accepted = self
+        let (accepted, merged) = self
             .store
             .edit_line(session, move |line| {
                 if let Some(token) = &token
                     && line.cancelled_handoffs.get(token).and_then(Value::as_str)
                         == Some(saved.id.as_str())
                 {
-                    return (false, false);
+                    return ((false, None), false);
+                }
+                if let Some(batch) = batch.and_then(|id| line.find_mut(&id)) {
+                    batch.append_background_result(&saved);
+                    if live_result {
+                        batch.delivery = Delivery::Steer;
+                        batch.held = false;
+                    }
+                    return ((true, Some(batch.clone())), true);
                 }
                 let at = crate::inbox::place_in_line(&line.inputs, &saved);
                 line.inputs.insert(at, saved);
-                (true, true)
+                ((true, None), true)
             })
             .await?
             .ok_or_else(|| missing(session))?;
@@ -1062,6 +1103,7 @@ impl Service {
                 "That handoff was cancelled.",
             ));
         }
+        let input = merged.unwrap_or(input);
         let delivery = input.delivery;
         if input.can_steer_now() && delivery == Delivery::Steer && !nothing_runs && into.is_none() {
             state.conversation(session).step_waiting = true;
@@ -1075,10 +1117,14 @@ impl Service {
             if let Some(at) = input.routine_at() {
                 self.arm_routine(state, session, at);
             }
-        } else if input.send_now {
+            if into.is_none() {
+                return Ok(None);
+            }
+        }
+        if input.send_now {
             self.set_delivery(state, session, &id, Delivery::Steer, true, true, false).await?;
         } else if let Some(live) = into {
-            self.steer_now(state, session, live, input);
+            self.steer_now(state, session, live, input, SteerMode::CurrentTurn);
         } else if delivery == Delivery::Steer && !input.held {
             let conversation = state.conversation(session);
             if ended || after_stop {
@@ -1326,7 +1372,7 @@ impl Service {
 
     /// Hand a message to the turn under way, at its next step. One the agent
     /// takes is sent even if its turn ends then or you cancel it meanwhile.
-    fn steer_now(&self, state: &mut State, session: &str, live: Live, input: Input) {
+    fn steer_now(&self, state: &mut State, session: &str, live: Live, input: Input, mode: SteerMode) {
         if self.store.background().completion_routed(session) && agent_letter(&input) {
             // Automatic queue release can mark the lead's next letter Steer while
             // the gathered completion is answering. Keep it a distinct request.
@@ -1348,14 +1394,16 @@ impl Service {
             } else {
                 None
             };
-            let prompt = input.prompt();
+            let mut prompt = input.prompt();
+            // An automatic result is never a person's answer to an open question.
+            prompt.synthetic |= input.is_background_result();
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
             if handed {
                 let mut native = live.turn.steer_receipt(&prompt, control.replay_from).await;
                 // A routine continuation will start a new native turn. Its ID
                 // isn't known until acceptance, so require positive evidence.
-                if input.is_routine() && let Some(receipt) = &mut native {
+                if mode == SteerMode::ResumeRoutine && let Some(receipt) = &mut native {
                     receipt.turn.clear();
                 }
                 let unconfirmed = native.as_ref().is_none_or(|receipt| receipt.turn.is_empty());
@@ -1410,10 +1458,9 @@ impl Service {
                 }
             }
             let answer = if handed {
-                let result = if input.is_routine() {
-                    live.turn.resume_routine(prompt, control.replay_from).await
-                } else {
-                    live.turn.steer(prompt, control.replay_from).await
+                let result = match mode {
+                    SteerMode::CurrentTurn => live.turn.steer(prompt, control.replay_from).await,
+                    SteerMode::ResumeRoutine => live.turn.resume_routine(prompt, control.replay_from).await,
                 };
                 result.unwrap_or_else(|_| {
                     // A transport error after handing off is not a refusal.
@@ -2103,7 +2150,7 @@ impl Service {
             && live.turn.accepts_steers()
         {
             let live = live.clone();
-            self.steer_now(state, session, live, input);
+            self.steer_now(state, session, live, input, SteerMode::CurrentTurn);
         } else if now && (matches!(conversation.doing, Doing::Starting { .. })
             || conversation.doing.live().is_some_and(|live| live.turn.awaiting_start()))
         {
@@ -2410,10 +2457,10 @@ impl Service {
                     && !input.edit_hold
                     && input.steer_receipt.is_none()
                     && input.start_state.is_none()
-                    && !input.is_routine()
+                    && (!input.is_routine() || input.is_background_result())
             }) {
                 if !state.conversation(session).handing.contains_key(&input.id) {
-                    self.steer_now(state, session, live.clone(), input);
+                    self.steer_now(state, session, live.clone(), input, SteerMode::CurrentTurn);
                 }
             }
         }
@@ -2894,7 +2941,7 @@ impl Service {
         }
         if let Some(live) = parked {
             if input.is_routine() {
-                self.steer_now(state, session, live, input);
+                self.steer_now(state, session, live, input, SteerMode::ResumeRoutine);
             }
             return;
         }

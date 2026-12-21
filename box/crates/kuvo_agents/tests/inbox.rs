@@ -3200,6 +3200,82 @@ async fn a_paused_native_result_waits_through_restart_and_appears_on_resume() {
     assert!(case.inbox(&id).await.is_empty());
 }
 
+fn background_result(index: usize, at: u64) -> Input {
+    let mut input = Input::new(
+        format!("msg_command{index}"),
+        format!("[Wake-up] Note: test {index}\nExit status: {index}\nLog: /logs/{index}"),
+        vec![],
+        Delivery::Queue,
+    );
+    input.metadata = json!({"kuvo":{"routineAt":at,"wake":{
+        "occurrence":format!("background-command:bg_{index}"),"summary":"Background command ended"
+    }}}).as_object().cloned();
+    input
+}
+
+#[tokio::test]
+async fn background_commands_reach_the_running_turn_and_leave_no_queue() {
+    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode] {
+        let mut case = Case::new_on(kind).await;
+        let session = case.create_on("ses_busy_commands", provider_for(kind));
+        case.with(|script| {
+            script.mode = Mode::Works;
+            script.steering = Steering::Takes;
+        });
+        case.send(&session, "work", Delivery::Steer).await;
+        turn_started(&mut case.events, &session).await;
+        let mut events = case.runs.events();
+        let mut expected = Vec::new();
+        for index in 1..=3 {
+            let input = background_result(index, kuvo_store::message_origin::routine_at());
+            expected.push(input.text.clone());
+            case.runs.prompt(session.clone(), input, None).await.unwrap();
+        }
+        assert!(case.inbox(&session).await.iter().all(|row| row.delivery == Delivery::Steer));
+        for _ in 0..3 {
+            answered(said_delivered(&mut events)).await;
+        }
+        // Replaying an acknowledged command after a lost reply is harmless.
+        case.runs.prompt(session.clone(), background_result(2, 0), None).await.unwrap();
+        let mut delivered = case.with(|script| script.steered.clone());
+        delivered.sort();
+        assert_eq!(delivered, expected);
+        assert!(case.inbox(&session).await.is_empty());
+        case.release(Outcome::Succeeded);
+        case.settled(&session, 1).await;
+        assert_eq!(case.runs(), ["work"]);
+    }
+}
+
+#[tokio::test]
+async fn background_commands_share_one_pending_wake_and_keep_each_receipt() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_idle_commands");
+    let at = kuvo_store::now_ms_u64() + 45_000;
+    let results = [1, 2, 3].map(|index| background_result(index, at + index as u64 * 100));
+    for result in results.iter().chain(results.iter()) {
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    let waiting = case.inbox(&session).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].metadata.as_ref().unwrap()["kuvo"]["wake"]["summary"], "3 background commands ended");
+    assert!(case.runs().is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(46)).await;
+    tokio::time::resume();
+    case.settled(&session, 1).await;
+    let prompts = case.runs();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].matches("[Wake-up]").count(), 1);
+    assert!(prompts[0].starts_with("[Wake-up] 3 background commands ended\n"));
+    for result in results {
+        let note = result.text.strip_prefix("[Wake-up] ").unwrap();
+        assert_eq!(prompts[0].matches(note).count(), 1);
+        assert!(case.runs.confirm_prompt(session.clone(), result.id).await.unwrap());
+    }
+    assert!(case.inbox(&session).await.is_empty());
+}
+
 /// A batch's constituent IDs stay acknowledged after its one turn.
 #[tokio::test]
 async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wait() {

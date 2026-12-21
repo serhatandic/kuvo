@@ -375,7 +375,7 @@ impl BackgroundCommands {
             record.woken = false;
             let _ = write_record(&record_path, &record);
             done.send_replace(true);
-            let woke = self.wake_finished(&engine, &record).await;
+            let woke = self.wake(&engine, &record).await;
             record.woken = woke;
             let _ = write_record(&record_path, &record);
             if !woke {
@@ -470,7 +470,7 @@ impl BackgroundCommands {
                     record.exit = None;
                     record.woken = false;
                     let _ = write_record(&path, &record);
-                    let woke = self.wake_interrupted(engine, &record).await;
+                    let woke = self.wake(engine, &record).await;
                     record.woken = woke;
                     let _ = write_record(&path, &record);
                     if !woke {
@@ -507,63 +507,25 @@ impl BackgroundCommands {
     }
 
     async fn wake(&self, engine: &Engine, record: &Record) -> bool {
-        match record.state {
-            State::Interrupted => self.wake_interrupted(engine, record).await,
-            _ => self.wake_finished(engine, record).await,
-        }
-    }
-
-    async fn wake_finished(&self, engine: &Engine, record: &Record) -> bool {
         let Some(wake) = engine.agents_wake_engine() else {
             return false;
         };
         if wake.stopped_by_you(&record.session).await {
             return true;
         }
-        let message = finished_message(record);
-        let occurrence = format!("background-command:{}", record.id);
-        match wake
-            .deliver_routine(
-                &record.session,
-                &occurrence,
-                &message,
-                Some("Background command ended"),
-            )
-            .await
-        {
-            Ok(_) => true,
-            Err(error) => {
-                eprintln!(
-                    "Kuvo could not wake {} when its background command ended: {error}",
-                    record.session
-                );
-                false
-            }
-        }
-    }
-
-    async fn wake_interrupted(&self, engine: &Engine, record: &Record) -> bool {
-        let Some(wake) = engine.agents_wake_engine() else {
-            return false;
+        let (message, summary) = match record.state {
+            State::Interrupted => (interrupted_message(record), "Background command interrupted"),
+            _ => (finished_message(record), "Background command ended"),
         };
-        if wake.stopped_by_you(&record.session).await {
-            return true;
-        }
-        let message = interrupted_message(record);
-        let occurrence = format!("background-command:{}", record.id);
+        let occurrence = format!("{}{}", kuvo_store::message_origin::BACKGROUND_COMMAND, record.id);
         match wake
-            .deliver_routine(
-                &record.session,
-                &occurrence,
-                &message,
-                Some("Background command interrupted"),
-            )
+            .deliver_routine(&record.session, &occurrence, &message, Some(summary))
             .await
         {
             Ok(_) => true,
             Err(error) => {
                 eprintln!(
-                    "Kuvo could not wake {} about its interrupted background command: {error}",
+                    "Kuvo could not wake {} about its background command: {error}",
                     record.session
                 );
                 false
