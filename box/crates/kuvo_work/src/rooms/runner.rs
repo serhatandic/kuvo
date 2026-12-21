@@ -408,43 +408,15 @@ pub async fn voice_delivery(
     Ok(())
 }
 
-// Real actor, command receipts, deadlines and dispatch. The storage slice
-// supplies the disk implementation separately. Only the directory, agents,
-// event owner, time and atomic store are scripted here.
+// Exercise the actor and sealed store together. Restart drops the actor
+// and opens a new store in the same scratch home. The directory, agents,
+// event owner and clock are scripted.
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    #[derive(Default)]
-    struct Memory(Mutex<Option<Room>>);
-    impl RoomStore for Memory {
-        fn list(&self) -> Reply<Vec<RoomId>> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|r| r.room.id.clone())
-                .collect())
-        }
-        fn load(&self, _: &RoomId) -> Reply<Room> {
-            self.0.lock().unwrap().clone().ok_or(RoomError::Missing)
-        }
-        fn save(&self, room: &Room, previous: Option<u64>) -> Reply<()> {
-            let mut saved = self.0.lock().unwrap();
-            assert_eq!(previous, saved.as_ref().map(|r| r.revision));
-            *saved = Some(serde_json::from_slice(&serde_json::to_vec(room)?)?);
-            Ok(())
-        }
-        fn journals(&self) -> Reply<Vec<PeerJournal>> {
-            Ok(vec![])
-        }
-        fn save_journal(&self, _: &PeerJournal) -> Reply<()> {
-            unreachable!()
-        }
-    }
     #[derive(Default)]
     struct Directory {
         moved: AtomicBool,
@@ -509,7 +481,7 @@ mod tests {
     }
     struct Script {
         key: RoomRef,
-        store: Arc<Memory>,
+        home: tempfile::TempDir,
         directory: Arc<Directory>,
         actor: Runner,
         mail: mpsc::UnboundedReceiver<(Arc<Room>, Delivery)>,
@@ -517,12 +489,13 @@ mod tests {
     }
     impl Script {
         fn new() -> Self {
-            let store = Arc::new(Memory::default());
+            let home = tempfile::tempdir().unwrap();
+            let store = Arc::new(store::Store::new(home.path()));
             let directory = Arc::new(Directory::default());
             let (tx, mail) = mpsc::unbounded_channel();
-            let actor = Runner::new(store.clone(), Arc::new(Mail(tx)), directory.clone());
+            let actor = Runner::new(store, Arc::new(Mail(tx)), directory.clone());
             Self {
-                store,
+                home,
                 directory,
                 actor,
                 mail,
@@ -535,11 +508,9 @@ mod tests {
         }
         async fn restart(&mut self) {
             let (tx, mail) = mpsc::unbounded_channel();
-            self.actor = Runner::new(
-                self.store.clone(),
-                Arc::new(Mail(tx)),
-                self.directory.clone(),
-            );
+            let store = Arc::new(store::Store::new(self.home.path()));
+            assert_eq!(store.list().unwrap(), [self.key.id.clone()]);
+            self.actor = Runner::new(store, Arc::new(Mail(tx)), self.directory.clone());
             self.mail = mail;
             self.send(Command::Resume).await;
         }
@@ -550,7 +521,9 @@ mod tests {
                 .unwrap()
         }
         fn room(&self) -> Room {
-            self.store.load(&self.key.id).unwrap()
+            store::Store::new(self.home.path())
+                .load(&self.key.id)
+                .unwrap()
         }
         fn grant(&self) -> Grant {
             self.room().grant.unwrap()
