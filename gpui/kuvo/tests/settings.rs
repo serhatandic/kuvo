@@ -4030,6 +4030,25 @@ fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn agents_retries_an_older_computers_unavailable_defaults(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let peer = stand.peer_box("key_devbox").unwrap();
+    let old = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
+    peer.refuse_config_read(Some(old));
+    let (workspace, cx) = open(cx, stand);
+    let view = side(&workspace, cx, Side::Computer);
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-new-model"));
+    assert!(!shown(cx, "row-defaults-unavailable"));
+    assert!(!view.read_with(cx, |view, _| view.page_words()).contains(old));
+    peer.refuse_config_read(None);
+    click(cx, "note-models-0-action");
+    assert!(shown(cx, "row-new-model") && shown(cx, "row-subagent-model"));
+    assert!(!shown(cx, "note-models-0-action"));
+}
+
+#[gpui::test]
 fn flow_new_sessions_shows_the_confirmed_account_start_separately_from_the_fallback(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     stand.set_offered_answer(json!({
