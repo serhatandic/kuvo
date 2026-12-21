@@ -27,7 +27,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StepCount, StyledType, TextRow, Tone, TypeSize, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
     bot::MarkKind,
     markdown::{self, Markdown, Selectable},
     output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
@@ -1240,12 +1240,17 @@ fn with_items(words: Markdown, looks: &Looks) -> Markdown {
     }
 }
 
+/// Muted words in your bubble, kept readable on its fill in every theme.
+fn muted_on_bubble(c: &kuvo_ui::theme::Colors) -> gpui::Hsla {
+    kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, c.bubble, kuvo_ui::theme::APCA_MUTED)
+}
+
 /// Plain text `plain` (yours) drawn with the items it names as their chips, their numbers muted,
 /// and its files' names (`names`, in row `ix`: each " name " standing for "[name]") as the composer
 /// drew them ([`kuvo_ui::selection::name_chip`]).
 fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::InlineItems>, (ix, names): (usize, &[Range<usize>]), cx: &App) -> SelectableText {
     let c = &cx.theme().colors;
-    let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, c.text_muted));
+    let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, muted_on_bubble(c)));
     let mut items: Vec<(Range<usize>, kuvo_ui::selection::ItemOverlay)> = match (inline, &runs) {
         (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| draw(&label, cx).map(|overlay| (label.range, overlay))).collect(),
         _ => Vec::new(),
@@ -1324,7 +1329,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
                 .border_l_2()
                 .border_color(c.border_strong)
                 .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
+                .text_color(muted_on_bubble(c))
                 .child(quote)
                 .into_any_element(),
             Said::Words { text, unit } => {
@@ -1352,7 +1357,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
     });
     let words = match long {
         Some((whole, fold)) => {
-            let line = TypeSize::Body.line_height();
+            let line = TextRole::Reading.line_height();
             let toggle = toggle.clone();
             vec![
                 div()
@@ -1364,14 +1369,14 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
                     .when(!whole, |d| d.max_h(line * output::FOLDED as f32).overflow_hidden())
                     .children(blocks)
                     .when(!whole, |d| {
-                        d.child(kuvo_ui::ScrollFade::bottom(c.sunken).size(line * 2.))
+                        d.child(kuvo_ui::ScrollFade::bottom(c.bubble).size(line * 2.))
                     })
                     .into_any_element(),
                 div()
                     .id(("long-toggle", ix))
                     .debug_selector(move || format!("long-{ix}-toggle"))
                     .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
+                    .text_color(muted_on_bubble(c))
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(move |_, _, cx| toggle(fold.clone(), cx))
@@ -1409,11 +1414,11 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
                             // (A box at its end sits as far from its edge as from its sides.)
                             .when(ends_in_box, |d| d.pb(space::S4))
                             .rounded(radius::CARD)
-                            .bg(c.sunken)
+                            .bg(c.bubble)
                             .flex()
                             .flex_col()
                             .gap(space::S2)
-                            .text_ui(TypeSize::Body)
+                            .text_role(TextRole::Reading)
                             .text_color(c.text)
                             .children(words),
                     )

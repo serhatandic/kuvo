@@ -223,13 +223,21 @@ pub enum TextRole {
     RowLabel,
     /// A section's label in a sidebar, and counts and times at a row's end: 12 regular.
     Meta,
+    /// What's read at length (an agent's reply, your message, a document): 14 regular, its lines
+    /// a step further apart (22) than the interface's.
+    Reading,
+    /// A heading in what's read, from the largest: 17 medium, then 15, both on reading's lines.
+    /// (The third is reading's own size, medium.)
+    ReadingTitle,
+    ReadingHeading,
 }
 
 impl TextRole {
     /// Its size, at the text size picked.
     pub fn size(self) -> Pixels {
         match self {
-            Self::PaneTitle => scaled(px(17.)),
+            Self::PaneTitle | Self::ReadingTitle => scaled(px(17.)),
+            Self::ReadingHeading => scaled(px(15.)),
             other => other.type_size().size(),
         }
     }
@@ -237,7 +245,7 @@ impl TextRole {
     /// The size on the brief's scale it's nearest (a heading's 17 is set as its own).
     pub fn type_size(self) -> TypeSize {
         match self {
-            Self::WindowTitle | Self::PaneTitle | Self::RowTitle => TypeSize::Body,
+            Self::WindowTitle | Self::PaneTitle | Self::RowTitle | Self::Reading | Self::ReadingTitle | Self::ReadingHeading => TypeSize::Body,
             Self::WindowContext | Self::RowLabel => TypeSize::Small,
             Self::RowDetail | Self::Meta => TypeSize::Caption,
         }
@@ -245,7 +253,7 @@ impl TextRole {
 
     pub fn weight(self) -> FontWeight {
         match self {
-            Self::WindowTitle | Self::PaneTitle | Self::RowTitle => MEDIUM,
+            Self::WindowTitle | Self::PaneTitle | Self::RowTitle | Self::ReadingTitle | Self::ReadingHeading => MEDIUM,
             _ => REGULAR,
         }
     }
@@ -255,7 +263,7 @@ impl TextRole {
         match self {
             Self::RowTitle => scaled(px(18.)),
             Self::RowDetail => scaled(px(15.)),
-            Self::PaneTitle => scaled(px(22.)),
+            Self::PaneTitle | Self::Reading | Self::ReadingTitle | Self::ReadingHeading => scaled(px(22.)),
             other => other.type_size().line_height(),
         }
     }

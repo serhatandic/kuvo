@@ -43,6 +43,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The sidebar’s **Group Chats** no longer lists computers it’s reconnecting to, checking or waiting to update. Where a group chat needs a sleeping sandbox, it says “Asleep on Sandbox”, as the sandbox’s bots do.
 - Marks mean the same thing everywhere: a green dot is at work, an amber dot is waiting on you, and a blue dot is new. In the Work Queue, “In progress” is grey, with a green dot while someone works on the item.
 - In the sessions list, sessions waiting on you stay at the top while you scroll. With many waiting, it shows three and “N more”. A pull request has colour only when you need to act on it, and titles line up under their project’s name.
+- Long replies are easier to read: headings step down in size more evenly, lines sit further apart, and your own messages stand out.
 
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.
 

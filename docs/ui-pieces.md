@@ -94,7 +94,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes.

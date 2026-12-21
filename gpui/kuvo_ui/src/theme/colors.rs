@@ -20,6 +20,8 @@ pub struct Colors {
     pub card: Hsla,
     pub elevated: Hsla,
     pub sunken: Hsla,
+    /// Behind your own message in a conversation: a selected row's fill on the page, solid.
+    pub bubble: Hsla,
     pub element: Hsla,
     pub element_raised: Hsla,
     pub border: Hsla,
@@ -257,6 +259,7 @@ impl Colors {
             card: p.card,
             elevated: p.elevated,
             sunken: p.sunken,
+            bubble: p.surface.blend(p.selected),
             element: p.element,
             element_raised: p.element_raised,
             border: p.border,
