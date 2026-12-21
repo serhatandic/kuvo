@@ -462,6 +462,15 @@ impl Registry {
         Self::default()
     }
 
+    /// Feature names on the routes installed so far. A service can advertise these
+    /// together when all of its routes are available as soon as they are registered.
+    pub fn route_features(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.entries
+            .iter()
+            .map(|entry| entry.route.feature)
+            .filter(|name| !name.is_empty())
+    }
+
     /// The number of admitted client requests/streams still being served. A short
     /// request releases its interest with its response; a followed line holds it
     /// until disconnected. Internal box/agent calls do not keep periodic work alive.

@@ -13,6 +13,7 @@ type RoomFactory = for<'a> fn(
 pub(super) const ROOMS: Option<RoomFactory> = None;
 
 pub(super) fn advertised(
+    enrollment: impl IntoIterator<Item = &'static str>,
     is_mac: bool,
     permits_pairing: bool,
     agent_accounts: bool,
@@ -161,12 +162,10 @@ pub(super) fn advertised(
         "update.fleet",
     ]);
     // setup, pairing and roster (kuvo_setup/routes.rs and actor/view.rs; kuvo_peers).
+    features.extend(enrollment);
     features.extend([
         "clients.kind",
         "computers.add",
-        "computers.add.credentials",
-        "computers.add.from-any-client",
-        "computers.add.short-code",
         "computers.facts",
         "computers.reach",
         "computers.reach-words",
@@ -297,11 +296,23 @@ pub(super) fn advertised(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_release_menu_accepts_the_features_served_on_both_kinds_of_computer() {
+    async fn served(mac: bool) -> Vec<&'static str> {
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Studio".into(), mac, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let mut routes = kuvo_server::Registry::new();
+        setup.handle().register_enrollment(&mut routes);
+        super::advertised(routes.route_features(), mac, true, true, false)
+    }
+
+    #[tokio::test]
+    async fn the_release_menu_accepts_the_features_served_on_both_kinds_of_computer() {
         use kuvo_protocol::update_menu::{Mark, Read, Receipt};
         for mac in [false,true] {
-            let features = super::advertised(mac, true, true, false);
+            let features = served(mac).await;
             let proof:Receipt=serde_json::from_value(serde_json::json!({
                 "features": features,
                 "runningRelease": "0.8.0-beta.65",
@@ -315,10 +326,10 @@ mod tests {
     /// What a computer announces to the others is this list and a few dozen peer-only names
     /// (`kuvo_peers`' view): a peer given more than it reads marks the list cut and shows none of
     /// it (#5590). Half the limit leaves room for those and for growth.
-    #[test]
-    fn what_a_computer_announces_fits_what_its_peers_read() {
+    #[tokio::test]
+    async fn what_a_computer_announces_fits_what_its_peers_read() {
         for is_mac in [true, false] {
-            let served = super::advertised(is_mac, true, true, false);
+            let served = served(is_mac).await;
             assert!(
                 served.len() * 2 <= kuvo_peers::directory::ANNOUNCED_FEATURES,
                 "{} features served; peers read {}",

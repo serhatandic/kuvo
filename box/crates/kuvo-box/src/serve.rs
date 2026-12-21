@@ -223,7 +223,12 @@ pub async fn run(
         agents::tools::take_up(&tools, runtime).await;
     }
     steps.push(("agents", std::time::Instant::now()));
+    // Enrollment is available on every computer. Use its registered routes for
+    // both kuvo/info and the feature list peers need when they start.
+    let mut routes = Registry::new();
+    setup.handle().register_enrollment(&mut routes);
     let served = features::advertised(
+        routes.route_features(),
         kind == ComputerKind::Mac,
         devices.permits_local_pairing(),
         resident_agents.is_some(),
@@ -364,7 +369,6 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
-    let mut routes = Registry::new();
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
         &mut routes,
@@ -671,7 +675,7 @@ pub async fn run(
         );
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
-    setup_routes.register_with_record_edits(&mut routes, Some(work_queue.record_edits()));
+    setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_ssh(&mut routes, home);
     let archives = kuvo_services::settings::register(
         &mut routes,
