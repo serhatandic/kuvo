@@ -1,8 +1,8 @@
 //! Public facts only. A peer's last snapshot never confers authority.
 use super::*;
 use kuvo_peers::{
-    directory::{AgentKind, RecordScope},
-    setup_lists::Reader,
+    directory::{AgentKind, ComputerKey, RecordScope},
+    setup_lists::{Reader, View},
 };
 use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItem as Candidate,
@@ -98,6 +98,44 @@ pub fn computers(reader: &Reader) -> Vec<Computer> {
     all
 }
 
+/// Use the coding agent the session's computer reports. Neither account names
+/// nor model guesses belong in the shared directory.
+fn session_provider(view: &View, peer: Option<&ComputerKey>, session: &str) -> Option<String> {
+    let agent = match peer {
+        None => {
+            let row = view.local.list.as_ref()?.sessions.get(session)?;
+            kuvo_peers::lists::coding_agent(row.work_provider.as_deref()?)?
+        }
+        Some(key) => view.peer_sessions(key)?.iter().find(|s| s.id == session)?.agent.as_deref()?,
+    };
+    kuvo_engine::session_provider::resolve_session_provider(Some(agent), None, None)
+}
+
+/// Recompute on directory changes too, including when a member's computer
+/// finishes sending its session list after the chat first appears.
+pub(super) fn session_faces(summary: &mut GroupChatSummary, reader: &Reader) {
+    let view = reader.view();
+    let providers: std::collections::BTreeMap<_, _> = summary.other_members.iter().flatten()
+        .filter_map(|member| {
+            let Pick::Session(s) = member else { return None };
+            let owner = view.owner_of(RecordScope::Session, &s.session, reader.now())?;
+            let peer = if owner.local { None } else { Some(owner.key.as_ref()?) };
+            Some((s.session.clone(), session_provider(&view, peer, &s.session)?))
+        })
+        .collect();
+    summary.session_providers = (!providers.is_empty()).then_some(providers);
+}
+
+pub(super) fn detail_faces(detail: &mut GroupChatDetail, reader: &Reader) {
+    session_faces(&mut detail.summary, reader);
+    for seat in &mut detail.members {
+        if let Pick::Session(s) = &seat.person.member {
+            seat.person.provider = detail.summary.session_providers.as_ref()
+                .and_then(|providers| providers.get(&s.session)).cloned();
+        }
+    }
+}
+
 pub fn candidates(reader: &Reader) -> Candidates {
     let v = reader.view();
     let computers = computers(reader);
@@ -131,6 +169,10 @@ pub fn candidates(reader: &Reader) -> Candidates {
                     member: pick(&member),
                     name: a.name,
                     job: a.about,
+                    provider: match &member {
+                        MemberId::Session(id) => session_provider(&v, key.as_ref(), id),
+                        MemberId::Bot(_) => None,
+                    },
                     conversation: Some(a.session),
                     model: None,
                     look: a
@@ -182,6 +224,7 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         .map(pick)
         .collect();
     GroupChatSummary {
+        session_providers: None,
         other_members: (!others.is_empty()).then_some(others),
         group_chat: link(&group_chat.group_chat),
         host_name,
@@ -340,6 +383,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
                         MemberId::Session(_) => None,
                     },
                     computer,
+                    provider: None,
                     model: m.model.clone(),
                     job: None,
                 },

@@ -199,6 +199,7 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert_eq!(sent[0]["text"], "What works offline?");
     assert!(cx.debug_bounds("group-chat-message-2").is_some());
     assert!(cx.debug_bounds("group-chat-status").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
+    assert!(cx.debug_bounds("working-row").is_some());
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).1.unwrap().to_string()), "Group Chat");
     cx.simulate_input("@");
     cx.run_until_parked();
@@ -312,6 +313,7 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-stale").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
     assert!(cx.debug_bounds("group-chat-message-2").is_some());
+    assert!(cx.debug_bounds("working-row").is_none());
     cx.simulate_keystrokes("enter");
     click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
@@ -350,6 +352,20 @@ fn an_older_candidate_is_visible_but_cannot_lead(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
+    let host = StandIn::at(Replies::Never, NOW);
+    host.live_group_chat();
+    let (_workspace, cx) = open(cx, host, Appearance::Dark);
+    click(cx, "group-group_chat_search");
+    let message = cx.debug_bounds("group-chat-message-2").unwrap();
+    let badge = cx.debug_bounds("group-session-ses_neon-codex").expect("session author");
+    assert!(message.contains(&badge.center()));
+    let status = cx.debug_bounds("working-row").unwrap();
+    assert_eq!(status.left(), message.left());
+    assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
+}
+
+#[gpui::test]
 fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
     let host = Host::new();
     {
@@ -357,11 +373,13 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         let d = &mut state.detail;
         d["summary"]["state"] = "waitingForEvidence".into();
         d["summary"]["otherMembers"] = json!([{"session":"ses_neon"}]);
+        d["summary"]["sessionProviders"] = json!({"ses_neon":"codex"});
         d["status"] = "Waiting for the offline test".into();
         d["wait"] =
             json!({"reason":"The offline test is running.","neededBy":1800000000000u64,"computer":{"key":"keyB","name":"Atlas","freshness":"fresh"}});
         d["purpose"] = "What should people be able to find without Wi-Fi?".into();
         d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["members"][1]["person"]["provider"] = "codex".into();
         d["page"] = json!({"after":0,"through":2,"more":false,"messages":[
             {"sequence":1,"at":123,"timeWords":"Now","kind":"request","author":{"session":"ses_neon"},"text":"Neon wants to add something."},
             {"sequence":2,"at":124,"timeWords":"Now","kind":"pass","author":{"session":"ses_neon"},"text":"Neon passed."}
@@ -376,7 +394,8 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
     assert_eq!(group_chat.size.height, legacy.size.height);
     let first = cx.debug_bounds("group-group_chat_search-face-bot_mira").unwrap();
     let second = cx.debug_bounds("group-group_chat_search-face-ses_neon").unwrap();
-    assert!(first.origin.x < second.origin.x);
+    assert!(first.origin.x < second.origin.x && second.origin.x < first.right());
+    assert_eq!(cx.debug_bounds("group-stack-ses_neon-codex").expect("session provider in sidebar").size, first.size);
     assert_eq!(
         cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
         cx.debug_bounds("group-grp_launch-faces").unwrap().size
@@ -389,10 +408,12 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-status").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
+    assert!(cx.debug_bounds("working-row").is_some());
     let roster = cx.debug_bounds("group-chat-roster").unwrap();
     assert!(roster.origin.y <= cx.debug_bounds("window-title").unwrap().bottom());
     click(cx, "group-chat-roster");
     assert!(cx.debug_bounds("group-chat-choice-1").is_some());
+    assert!(cx.debug_bounds("group-session-ses_neon-codex").is_some());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("group-chat-choice-1").is_none());

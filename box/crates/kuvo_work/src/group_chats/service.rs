@@ -562,10 +562,16 @@ impl GroupChatService for GroupChats {
         Box::pin(async { self.lists() })
     }
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList> {
-        Box::pin(self.older_group_chats(cursor))
+        Box::pin(async move {
+            let mut list = self.older_group_chats(cursor).await?;
+            for row in &mut list.group_chats {
+                view::session_faces(row, &self.0.reader);
+            }
+            Ok(list)
+        })
     }
     fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
-        Box::pin(self.details(group_chat, after))
+        Box::pin(self.details(group_chat, after, true))
     }
 }
 

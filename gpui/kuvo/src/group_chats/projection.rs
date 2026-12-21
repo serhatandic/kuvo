@@ -177,38 +177,27 @@ impl Projection {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
         let closed = d.summary.state == GroupChatState::Closed;
-        let waiting = matches!(d.summary.state, GroupChatState::WaitingForEvidence | GroupChatState::AwaitingPurpose);
+        let idle = d.summary.state == GroupChatState::AwaitingPurpose;
         let attention = d.summary.attention.is_some();
-        let tone = if stale || attention {
-            c.warning_text
-        } else if waiting || closed {
-            c.text_muted
-        } else {
-            c.accent_text
-        };
         let text = self.status_words(d);
-        let mark = if stale || waiting {
-            Some(I::Clock)
-        } else if attention {
-            Some(I::Hand)
-        } else if closed {
-            Some(I::Check)
-        } else {
-            None
-        };
-        line()
+        let row = div()
             .id("group-chat-status")
             .when(stale, |row| row.debug_selector(|| "group-chat-stale".into()))
             .when(!stale && d.wait.is_some(), |row| row.debug_selector(|| "group-chat-wait".into()))
             .role(gpui::Role::Status)
-            .aria_label(text.clone())
-            .text_color(tone)
-            .when_some(mark, |row, i| row.child(Icon::new(i).size(IconSize::Nav).color(tone)))
-            .when(mark.is_none(), |row| {
-                row.child(kuvo_ui::StatusDot::new(c.accent).size(kuvo_ui::DotSize::Small).halo())
-            })
-            .child(label(text).flex_1().min_w_0().debug_selector(|| "group-chat-status".into()))
-            .into_any_element()
+            .aria_label(text.clone());
+        if !stale && !idle && !closed && !attention {
+            return row.child(crate::entries::working(&text, cx)).into_any_element();
+        }
+        let tone = if stale || attention { c.warning_text } else { c.text_muted };
+        let mark = if stale || idle { I::Clock } else if attention { I::Hand } else { I::Check };
+        row.child(
+            line()
+                .text_color(tone)
+                .child(Icon::new(mark).size(IconSize::Nav).color(tone))
+                .child(label(text).flex_1().min_w_0()),
+        )
+        .into_any_element()
     }
     pub fn retry(view: &Entity<Self>, why: &str) -> AnyElement {
         let view = view.clone();
