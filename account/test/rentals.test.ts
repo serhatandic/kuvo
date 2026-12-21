@@ -91,6 +91,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   await minuteJob();
   assert.equal(machine.state, "archived");
   assert.equal((await read()).phase, "sleeping");
+  assert.equal((await subscription()).sleeping, true);
   const relay = { "x-real-ip": "" }; // the relay comes over the private network, not through a proxy
   assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token, body: { setupId:"setup-test", computerKey }, headers: relay })).status, 401);
   assert.equal((await call("POST", "/v1/rentals/wake-from-relay", { token:"test-wake-secret-0123456789abcdefgh", body: { setupId:"setup-test", computerKey } })).status, 404, "a proxied wake is refused, whatever its key");
@@ -98,6 +99,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   await minuteJob();
   assert.equal(machine.state, "ready");
   assert.equal((await read()).phase, "starting");
+  assert.equal((await subscription()).sleeping, false);
   // A heartbeat created before the wake must not acknowledge its demand generation.
   await heartbeat(true);
   await minuteJob();

@@ -1005,6 +1005,7 @@ fn computers(
     };
     for rental in rentals.into_iter().flatten() {
         let mut rental = rental.clone();
+        let sleeping = rental.sleeping.take() == Some(true);
         // An ended plan stays listed while its data can still be exported: the account gives it
         // its banner and line then (`kuvo-box`'s account), and nothing once it's gone.
         let ended = rental.state == RentalState::Ended;
@@ -1023,8 +1024,13 @@ fn computers(
                     row.reach_titles.insert("away".into(), line.words.clone());
                 }
                 row.detail = None;
-            } else if row.reach != Reach::Connected && status.is_some_and(|status| status != crate::ownership::WakeStatus::Retry) {
+            } else if row.reach != Reach::Connected
+                && let Some(waking) = status.filter(|status| *status != crate::ownership::WakeStatus::Retry)
+            {
                 // Waking where someone opened it or sent it work: quietly, here, until it's live.
+                rental.bot_status = Some(GetKuvoComputersStatus200ComputersItemSandboxBotStatus {
+                    asleep: false, words: waking.words(&row.name).1,
+                });
                 let words = crate::ownership::WakeStatus::ROW;
                 row.title = words.into();
                 row.reach_titles.insert("connecting".into(), words.into());
@@ -1039,6 +1045,13 @@ fn computers(
                 row.detail = Some(STANDBY.into());
                 row.last_seen = None;
                 rental.standby = Some(GetKuvoComputersStatus200ComputersItemSandboxStandby { words: STANDBY.into() });
+                // Standby promises automatic wake even for an unexplained drop. Only
+                // confirmed sleep replaces the bots' unreachable state.
+                if sleeping {
+                    rental.bot_status = Some(GetKuvoComputersStatus200ComputersItemSandboxBotStatus {
+                        asleep: true, words: format!("Asleep on {}", row.name),
+                    });
+                }
             }
             row.sandbox = Some(rental);
         } else {
@@ -1500,14 +1513,54 @@ mod stale_tests {
         let features = Some(vec![crate::manage::RENTAL_GUEST_FEATURE.into()]);
         Arc::make_mut(&mut view.announced).insert(id.clone(), Announcement { heard: Some(now), features, ..Default::default() });
         Arc::make_mut(&mut view.reach).unreachable(&home.path().join("run"), &id, now + 1).unwrap();
-        let rental = serde_json::from_value(json!({ "id":"sb_1", "plan":"pro", "billing":"monthly", "state":"ready",
+        let mut rental: GetKuvoComputersStatus200ComputersItemSandbox = serde_json::from_value(json!({ "id":"sb_1", "plan":"pro", "billing":"monthly", "state":"ready", "sleeping":true,
             "computerKey":id, "pendingPlan":null, "pendingBilling":null, "overCapacity":false,
             "subscriptionId":"sub_1", "renews":null, "status":"active" })).unwrap();
         assert!(view.wakes_by_itself(&key));
         view.rental_plans = Some(Arc::new([(key, true)].into()));
-        let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(&[rental]), &wake);
+        let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(std::slice::from_ref(&rental)), &wake);
         assert!(list.computers.iter().any(|row| row.key == id && on_standby(row)));
         assert!(list.setup_update.unwrap().away.is_empty());
+        let row = list.computers.iter().find(|row| row.key == id).unwrap();
+        let status = row.sandbox.as_ref().unwrap().bot_status.as_ref().unwrap();
+        assert!(status.asleep);
+        assert_eq!(status.words, "Asleep on Other");
+        for sleeping in [Some(false), None] {
+            rental.sleeping = sleeping;
+            let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(std::slice::from_ref(&rental)), &wake);
+            let row = list.computers.iter().find(|row| row.key == id).unwrap();
+            assert!(row.sandbox.as_ref().unwrap().bot_status.is_none());
+        }
+        // The relay accepts a message while the service still says sleeping.
+        // The same wake that changes the Computers row takes precedence for its bots.
+        use crate::directory::ComputerKey;
+        use crate::ownership::{Action, Custody, CustodyFuture, CustodyStatus, Handle, Request, SetupState, Submitter};
+        struct Relay;
+        impl Custody for Relay {
+            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
+                Box::pin(async { CustodyStatus::Held })
+            }
+            fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>> { unreachable!() }
+            fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
+        }
+        let devices = Devices::load(home.path(), "Here".into(), ComputerKind::Machine).await.unwrap().devices;
+        let setup = format!("set_{}", encode(&[1; 16]));
+        let message = Request {
+            setup: setup.clone(), session: "ses_rented".into(), operation: encode(&[2; 32]),
+            submitter: Submitter::Computer, action: Action::Submit { draft: json!({"id":"msg_held"}) },
+        };
+        let handle = Handle::new(peers.reader(), None, devices, move || SetupState {
+            id: Some(setup.clone()), grants_current: true, ..Default::default()
+        }).with_custody(Some(Arc::new(Relay)), false, move |_, peer| peer == &key);
+        assert_eq!(handle.hold_if_rental(key, &message).await, CustodyStatus::Held);
+        rental.sleeping = Some(true);
+        let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(&[rental]), &wake.with_rentals(handle));
+        let row = list.computers.iter().find(|row| row.key == id).unwrap();
+        assert_eq!(row.reach, Reach::Connecting);
+        let status = row.sandbox.as_ref().unwrap().bot_status.as_ref().unwrap();
+        assert!(!status.asleep);
+        assert_eq!(status.words, "Waking Other…");
+
         view.rental_plans = Some(Arc::default());
         assert!(!view.wakes_by_itself(&key));
     }

@@ -471,6 +471,10 @@ runs under a revoked grant. Envelopes that carry the device go only to owners th
 
 ### Rented computers
 
+For a bot whose computer is away, draw the matching computer's `sandbox.botStatus`
+when present. Its words and sleeping or waking face replace the offline mark and last
+seen time. Standby alone only says the computer wakes automatically.
+
 A rented computer stopped while idle is on standby, never away or offline: its Computers row says
 `sandbox.standby` (its `title` "Available"; `reach` stays `away` for older clients), its rows in the
 setup lists aren't `away` and carry no `lastSeen`, and a conversation read through the nearest box

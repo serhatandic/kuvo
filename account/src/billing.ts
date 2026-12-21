@@ -624,6 +624,8 @@ export interface SandboxView {
   billing: Billing;
   /** `failed`: it couldn't be made, and the admin has been told; a restart of the service tries again. */
   state: "live" | "ended" | "starting" | "ready" | "failed";
+  /** A joined sandbox keeps its ready subscription while the provider has it asleep. */
+  sleeping?: boolean;
   /** Getting ready for longer than it ever should (SLOW_AFTER): it's still being tried. */
   slow?: boolean;
   /** Failed, and Creem confirmed its payment refunded (its plan has ended). */
@@ -700,6 +702,7 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
         plan: sandbox.plan,
         billing: sandbox.billing,
         state,
+        ...(state === "ready" && rental ? { sleeping: rental.phase === "sleeping" } : {}),
         ...(state === "starting" && rentals && deps.clock.now() - making > SLOW_AFTER ? { slow: true } : {}),
         ...(state === "failed" && rental?.refund === "done" ? { refunded: true } : {}),
         ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt,

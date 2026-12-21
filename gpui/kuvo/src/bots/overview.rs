@@ -32,6 +32,14 @@ pub(super) struct MemorySelection {
 }
 
 impl BotsView {
+    pub(crate) fn set_sandbox_bots(&mut self, statuses: crate::bot_face::SandboxBots, cx: &mut Context<Self>) {
+        let changed = self.owner().is_some_and(|owner| self.sandbox_bots.get(&owner.id) != statuses.get(&owner.id));
+        self.sandbox_bots = statuses;
+        if changed {
+            self.rebuild(cx);
+        }
+    }
+
     pub(super) fn owner(&self) -> Option<&Elsewhere> {
         let Shown::Elsewhere(id) = &self.shown else { return None };
         self.listed_there(id)
@@ -248,7 +256,7 @@ impl BotsView {
 
     pub(super) fn overview_items(&self, bot: &Bot) -> Vec<Item> {
         let mut items = vec![];
-        if let Some(line) = self.offline_line() {
+        if let Some(line) = self.offline_line().filter(|_| !self.sandbox_bots.contains_key(&bot.id)) {
             items.push(Item::Away(line));
         }
         items.push(Item::Head(Box::new(bot.clone())));

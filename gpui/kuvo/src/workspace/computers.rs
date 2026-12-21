@@ -570,7 +570,13 @@ impl Workspace {
             self.computers_reachability = reachability;
             cx.notify();
         }
-        let computers = areas::reading(read, &self.computers);
+        let mut computers = areas::reading(read, &self.computers);
+        // Keep the list on a failed read, but don't replay a past sleep or wake.
+        if reachability != Reachability::Reached && let Reading::Ready(rows) = &mut computers {
+            for sandbox in rows.iter_mut().filter_map(|row| row.sandbox.as_mut()) {
+                sandbox.bot_status = None;
+            }
+        }
         if self.computers != computers {
             self.computers = computers.clone();
             // (Bots: a bot on a computer that's away is drawn offline.)

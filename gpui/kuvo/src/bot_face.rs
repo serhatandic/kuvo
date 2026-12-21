@@ -327,12 +327,21 @@ impl Creature {
     }
 }
 
+/// The Computers list's subtitles for sleeping and waking bots, shared by
+/// their rows, pages and the @ picker just like their faces.
+pub(crate) type SandboxBots = Rc<HashMap<String, kuvo_box::plans::RentalBotStatus>>;
+
+pub(crate) fn sandbox_words(id: &str, cx: &App) -> Option<String> {
+    cx.try_global::<BotFaces>()?.0.borrow().sandboxes.get(id).map(|status| status.words.clone())
+}
+
 /// Every bot's creature, the states told, and each view's frame and timer: kept as a global,
 /// reached through [`faces`] (a shared cell, so drawing a face notifies no global's observers).
 #[derive(Default)]
 pub struct Faces {
     creatures: HashMap<String, Rc<RefCell<Creature>>>,
     told: HashMap<String, State>,
+    pub(crate) sandboxes: SandboxBots,
     /// Views already scheduled on the display's next frame.
     asked: HashSet<EntityId>,
     /// One timer per view, for its copies' next event: when it's due, and the timer.

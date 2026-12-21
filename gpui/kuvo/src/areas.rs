@@ -172,6 +172,7 @@ pub struct AreaView {
     moves: Option<gpui::Entity<crate::moves::MovesView>>,
     live: bool,
     bots: Reading<Bots>,
+    sandbox_bots: crate::bot_face::SandboxBots,
     queue: Reading<QueueSaid>,
     /// Your computers, as the box lists them: the window's, handed here as it reads them.
     computers: Reading<Vec<Computer>>,
@@ -378,7 +379,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -461,12 +462,34 @@ impl AreaView {
         self.take(Read::Bots(bots), cx);
     }
 
+    /// Either list can arrive first or change on its own. Use the owning computer's
+    /// key, never its name or the time since it last answered.
+    fn refresh_sandbox_bots(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.page else { return };
+        let mut statuses = std::collections::HashMap::new();
+        if let (Some(bots), Some(computers)) = (ready(&self.bots), ready(&self.computers)) {
+            for computer in computers {
+                let Some(status) = computer.sandbox.as_ref().and_then(|rental| rental.bot_status.as_ref()) else { continue };
+                for bot in &bots.elsewhere {
+                    if bot.away && bot.computer_key == computer.key {
+                        statuses.insert(bot.id.clone(), status.clone());
+                    }
+                }
+            }
+        }
+        if *self.sandbox_bots != statuses {
+            self.sandbox_bots = std::rc::Rc::new(statuses);
+            page.update(cx, |page, cx| page.set_sandbox_bots(self.sandbox_bots.clone(), cx));
+        }
+    }
+
     /// Only the shown workspace writes to the window's shared bot faces.
     fn tell_faces(&mut self, cx: &mut Context<Self>) {
         if !self.shown {
             return;
         }
         let Reading::Ready(bots) = &self.bots else { return };
+        crate::bot_face::faces(cx).borrow_mut().sandboxes = self.sandbox_bots.clone();
         for bot in &bots.bots {
             crate::bot_face::tell(&bot.id, self.bot_state(bot), cx);
         }
@@ -483,7 +506,9 @@ impl AreaView {
     }
 
     fn elsewhere_state(&self, listed: &Elsewhere) -> State {
-        if listed.away {
+        if let Some(status) = self.sandbox_bots.get(&listed.id) {
+            if status.asleep { State::Asleep } else { State::Idle }
+        } else if listed.away {
             State::Offline
         } else {
             listed.now.as_ref().map_or(State::Idle, crate::bot_face::state_of)
@@ -705,6 +730,7 @@ impl AreaView {
                 settings.update(cx, |settings, cx| settings.set_computers(computers, cx));
             }
             self.computers = computers;
+            self.refresh_sandbox_bots(cx);
             self.tell_faces(cx);
             cx.notify();
         }
@@ -808,6 +834,7 @@ impl AreaView {
                     }
                     _ => None,
                 };
+                self.refresh_sandbox_bots(cx);
                 self.tell_faces(cx);
                 // The same reading, handed to the page.
                 let said = match &self.bots {
@@ -1131,8 +1158,11 @@ impl AreaView {
                 || crate::bot_face::still_avatar(&there.id, &unknown_bot_look(), state, COMPACT_FACE),
                 |look| bot_face(&there.id, look, COMPACT_FACE),
             );
-            let mark = SidebarMark::elsewhere(listed);
-            let tooltip = if there.waiting && state == State::Offline {
+            let status = self.sandbox_bots.get(&listed.id);
+            let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
+            let tooltip = if let Some(status) = status {
+                format!("{} · {}", there.name, status.words)
+            } else if there.waiting && state == State::Offline {
                 format!("{} · Waiting for {}", there.name, there.computer)
             } else if there.refused && state == State::Offline {
                 format!("{} · Change declined on {}", there.name, there.computer)
@@ -1317,10 +1347,15 @@ impl AreaView {
                 let selector = format!("elsewhere-{}", there.id);
                 // What waits for it or was refused; else what it's doing, as its computer last
                 // said, with where it lives after it ("1 at work · lab").
-                let (line, waiting) = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(line_parts).unwrap_or_default();
-                let (line, waiting) = if bots.is_chief(&there.id) { main_words((line, waiting)) } else { (line, waiting) };
-                // Its computer away: the box's word on its name, muted, never a pill.
-                let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
+                let status = self.sandbox_bots.get(&listed.id);
+                let (line, waiting, away) = if let Some(status) = status {
+                    (status.words.clone(), None, None)
+                } else {
+                    let (line, waiting) = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(line_parts).unwrap_or_default();
+                    let (line, waiting) = if bots.is_chief(&there.id) { main_words((line, waiting)) } else { (line, waiting) };
+                    let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
+                    (line, waiting, away)
+                };
                 let target = MoveTarget::new(MoveKind::Bot, &there.id);
                 let move_status = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
                 let face = match &there.look {
@@ -1328,11 +1363,12 @@ impl AreaView {
                     Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
                     None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
                 };
-                let mark = SidebarMark::elsewhere(listed);
+                let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
                 let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let there_row_bg = selected.then(|| c.sidebar.blend(selected_bg));
                 let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
-                let avatar = crate::bot_face::sidebar_avatar(&there.id, &there.name, face, mark.as_ref());
+                let tooltip = status.map(|status| format!("{} · {}", there.name, status.words));
+                let avatar = crate::bot_face::sidebar_avatar(&there.id, tooltip.as_deref().unwrap_or(&there.name), face, mark.as_ref());
                 let trailing = mark.as_ref().map(|mark| mark.trailing(&there.id, &c, there_row_bg, cx));
                 let detail = move_status.unwrap_or_else(|| {
                     div().min_w_0().flex().items_center().gap(px(4.))
