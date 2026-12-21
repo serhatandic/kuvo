@@ -3,7 +3,6 @@
 use std::{collections::HashMap, fs, io, path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::{SinkExt, StreamExt};
 use kuvo_peers::{
     relay::{Config, Event, Relay},
     session::{self, BoxHello, ClientHello, ComputerKind},
@@ -13,8 +12,7 @@ use kuvo_server::{Caller, LocalOrigin, Transport, ssh::Pairings};
 use kuvo_setup::{ManagedDeviceChange, ManagedDeviceGrant, SetupRuntime};
 use kuvo_wire::{
     documents::{self, Kind},
-    frames,
-    keys::{Address, Host, Identity, address_of, encode},
+    keys::{Host, address_of, encode},
     mail::Envelope,
 };
 use serde_json::{Value, json};
@@ -23,11 +21,13 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, Command},
-    sync::{Mutex, mpsc},
+    sync::mpsc,
     task::JoinSet,
     time,
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+#[path = "support/peer_relay.rs"]
+mod peer_relay;
+use peer_relay::{Destinations, host, public, relay, relay_socket, relay_url, run_relay, run_relay_with, stand_in};
 
 mod support;
 
@@ -54,10 +54,6 @@ async fn until_file(file: std::path::PathBuf, mut ready: impl AsyncFnMut() -> bo
     while !ready().await {
         files.changed().await;
     }
-}
-
-fn public(key: u8) -> [u8; 32] {
-    Identity::from_bytes([key; 32], [0; 32]).public()
 }
 
 fn signing_key(byte: u8) -> String {
@@ -281,77 +277,6 @@ async fn next_line(reader: &mut BufReader<TcpStream>) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
-type Destinations = std::sync::Arc<Mutex<HashMap<Address, mpsc::UnboundedSender<Vec<u8>>>>>;
-
-async fn relay(socket: TcpStream, peers: Destinations) -> Option<()> {
-    let mut socket = accept_async(socket).await.ok()?;
-    let hello = socket.next().await?.ok()?.into_data();
-    let secret = hello.strip_prefix(&[1])?.try_into().ok()?;
-    let sender = address_of(&secret);
-    let (out, mut incoming) = mpsc::unbounded_channel();
-    peers.lock().await.insert(sender, out.clone());
-    socket
-        .send(Message::Binary([&[1], &sender[..]].concat().into()))
-        .await
-        .ok()?;
-    loop {
-        tokio::select! {
-            Some(bytes) = incoming.recv() => if socket.send(Message::Binary(bytes.into())).await.is_err() { break; },
-            message = socket.next() => {
-                let Some(Ok(Message::Binary(bytes))) = message else { break; };
-                let Some((2, data)) = bytes.split_first() else { continue; };
-                let Some((address, payload)) = data.split_at_checked(16) else { continue; };
-                let address: Address = address.try_into().ok()?;
-                let target = peers.lock().await.get(&address).cloned();
-                if target.is_none_or(|target| target.send(frames::relay_send(&sender, payload)).is_err())
-                    && socket.send(Message::Binary([&[3], &address[..]].concat().into())).await.is_err() { break; }
-            }
-        }
-    }
-    let mut peers = peers.lock().await;
-    if peers
-        .get(&sender)
-        .is_some_and(|current| current.same_channel(&out))
-    {
-        peers.remove(&sender);
-    }
-    Some(())
-}
-
-async fn relay_socket() -> TcpListener {
-    TcpListener::bind(("127.0.0.1", 0)).await.unwrap()
-}
-
-fn relay_url(listener: &TcpListener) -> String {
-    format!("ws://{}", listener.local_addr().unwrap())
-}
-
-fn run_relay(listener: TcpListener) -> JoinSet<io::Result<()>> {
-    run_relay_with(listener, Destinations::default())
-}
-
-fn run_relay_with(listener: TcpListener, peers: Destinations) -> JoinSet<io::Result<()>> {
-    let mut task = JoinSet::new();
-    task.spawn(async move {
-        let mut connections = JoinSet::new();
-        loop {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let (socket, _) = accepted?;
-                    connections.spawn(relay(socket, peers.clone()));
-                }
-                _ = connections.join_next(), if !connections.is_empty() => {}
-            }
-        }
-    });
-    task
-}
-
-async fn stand_in() -> (String, JoinSet<io::Result<()>>) {
-    let listener = relay_socket().await;
-    (relay_url(&listener), run_relay(listener))
-}
-
 async fn leased_relay(socket: TcpStream, peers: Destinations, high: u64) -> io::Result<()> {
     let mut first = [0];
     if socket.peek(&mut first).await? == 0 {
@@ -520,13 +445,6 @@ async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_t
     .expect("the leased main commits and replicates signed device changes from a member");
 }
 
-fn host(key: u8) -> Host {
-    Host {
-        key: public(key),
-        address: address_of(&[key + 50; 32]),
-    }
-}
-
 async fn wait_for_roster(record: &Value, keys: &[String]) {
     loop {
         let (status, value) = request(record, "GET", "kuvo/phones", None, true).await;
@@ -571,49 +489,7 @@ async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
 }
 
 async fn start_peer_projection_with(home: &Path, url: &str, others: &[u8]) -> ResidentPeers {
-    use kuvo_peers::directory::{Member, Roster};
-    let peers = others.iter().copied().map(host).collect::<Vec<_>>();
-    let relay = Relay::start(Config {
-        url: url.into(),
-        grants: HashMap::new(),
-        key: [2; 32],
-        secret: [52; 32],
-        peers: peers.clone(),
-        legacy_enrollers: vec![],
-        hello: BoxHello {
-            v: 1,
-            name: "Computer 2".into(),
-            app: "test".into(),
-            kind: ComputerKind::Machine,
-            engine: None,
-        },
-    });
-    let resident = ResidentPeers::start(
-        home,
-        Roster {
-            here: Some(public(2)),
-            main: Some(public(1)),
-            name: "Computer 2".into(),
-            members: others.iter().zip(&peers).map(|(number, peer)| Member {
-                id: None,
-                key: peer.key,
-                address: Some(peer.address),
-                name: format!("Computer {number}"),
-                kind: ComputerKind::Machine,
-            }).collect(),
-        },
-        Some(relay),
-        None,
-        Arc::new(system_clock),
-    )
-    .await
-    .unwrap();
-    // Modern peers wait for an authoritative bot projection before publishing
-    // their session list; this fixture has no bots, rather than unread bots.
-    let mut local = kuvo_peers::lists::Local::load(&home.join("run"));
-    local.bots = Some(Default::default());
-    resident.local(local).await;
-    resident
+    peer_relay::projection(home, url, 2, others).await
 }
 
 async fn open_desktop(relay: &mut Relay, target: Host, pairing: String) -> Option<session::Id> {
