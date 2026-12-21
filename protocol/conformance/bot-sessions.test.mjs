@@ -1409,16 +1409,10 @@ function idleLead(verdict, window = 45000) {
 
 describe("idle lead gathering across a restart", () => {
   const h = idleLead("WAKE");
-  test("three watches, two session reports and a schedule survive a crash in one turn", { timeout: 120000 }, async () => {
-    const workers = [];
-    for (const task of ["Build", "Check"]) workers.push(await h.start(task, [say(task), result(["$UUID"])]));
+  test("three watches and a schedule survive a crash in one turn", { timeout: 120000 }, async () => {
     for (const n of [1, 2, 3]) h.watch("Watch" + n, "echo " + n);
     h.schedule();
-    const line = await h.waiting(items => {
-      const sessions = items.flatMap(i => i.metadata.kuvo.note?.sessions ?? []);
-      return sessions.length === workers.length && workers.every(id => sessions.includes(id))
-        && items.filter(i => i.metadata.kuvo.wake).length === 4;
-    });
+    const line = await h.waiting(items => items.filter(i => i.metadata.kuvo.wake).length === 4);
     const ids = line.map(i => i.id).sort();
     await h.claude.crash();
     h.listener = await h.claude.start();
@@ -1434,7 +1428,51 @@ describe("idle lead gathering across a restart", () => {
     assert.ok(batch.time.created >= Math.min(...line.map(i => i.metadata.kuvo.routineAt)));
     assert.equal(batch.metadata.kuvo.routineApproved, true);
     assert.deepEqual([batch.id, ...batch.metadata.kuvo.routineAliases].sort(), ids);
-    for (const id of workers) assert.equal(batch.text.split(id).length, 2);
+    assert.deepEqual(h.pending(), []);
+  });
+});
+
+// A finished session's row is in the bot's chat as soon as it's sent, so its turn starts then: a
+// wake-up gathering there (its time still 45 s off) shows that no window was waited out.
+describe("idle lead session reports", () => {
+  const h = idleLead("WAKE");
+  // (Longer than the window, so a report that waits for it fails on its time, not on this.)
+  const turnsBy = async count => (await until(async () => {
+    const rows = await h.claude.rows(h.bot.session);
+    return rows.filter(row => row.type === "idle").length >= count && rows;
+  }, "The report's turn never finished", 65000, 100)).filter(row => row.type === "user");
+  const reports = (turns, session) => turns.filter(row => row.text?.includes(`(address ${session})`));
+  test("a finished session starts the idle bot's turn at once, with the news that was gathering", { timeout: 120000 }, async () => {
+    h.schedule();
+    const [wake] = await h.waiting(line => line.length === 1);
+    const worker = await h.start("Build", [say("Built."), result(["$UUID"])]);
+    const turns = await turnsBy(2);
+    assert.ok(turns[1].time.created < wake.metadata.kuvo.routineAt, "The report waited out the gathering window");
+    assert.deepEqual(turns[1].metadata.kuvo.note?.sessions, [worker]);
+    assert.deepEqual(turns[1].metadata.kuvo.routineAliases, [wake.id]);
+    assert.equal(reports(turns, worker).length, 1);
+    assert.deepEqual(h.pending(), []);
+  });
+
+  test("one that finishes during the bot's turn is read right after it, once, across a crash", { timeout: 120000 }, async () => {
+    h.claude.script("Stay busy", [say("Busy."), { until: "lead-free" }, say("Free."), result(["$UUID"])]);
+    await h.claude.prompt(h.bot.session, "Stay busy");
+    const worker = await h.start("Check", [say("Checked."), result(["$UUID"])]);
+    await until(() => h.pending().some(i => i.metadata?.kuvo?.note?.sessions?.includes(worker)), "The report never waited for the turn", 30000);
+    // A wake-up that joins while the bot works still has its window ahead of it as the turn ends.
+    h.schedule();
+    const wake = await until(() => h.pending().find(i => i.metadata?.kuvo?.wake), "The wake-up never waited", 30000);
+    h.claude.go("lead-free");
+    const turns = await turnsBy(4);
+    assert.equal(reports(turns, worker).length, 1);
+    assert.equal(reports(turns.slice(3), worker).length, 1);
+    assert.ok(turns[3].time.created < wake.metadata.kuvo.routineAt, "The report waited out the gathering window");
+    await h.claude.crash();
+    h.listener = await h.claude.start();
+    await h.claude.prompt(h.bot.session, "Continue", { id: "msg_afterReport" });
+    const after = await h.turns(5);
+    assert.equal(after[4].id, "msg_afterReport");
+    assert.equal(reports(after, worker).length, 1);
     assert.deepEqual(h.pending(), []);
   });
 });

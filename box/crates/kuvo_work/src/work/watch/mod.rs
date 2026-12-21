@@ -476,8 +476,12 @@ impl Watcher {
                 }
                 let note = json!({ "from": SESSION_NEWS_FROM, "line": line, "sessions": sessions });
                 let mut metadata = json!({ "kuvo": { "note": note } });
+                // Routine news: a small check may still find that it needs no turn, and other routine
+                // news waiting there goes with it. But due now, not after the window wake-ups gather
+                // in (`routine_at`): its row is in the chat already, and `GATHER` joined what
+                // finished together.
                 if lines.iter().all(|line| line.starts_with("[Session finished]")) {
-                    metadata["kuvo"]["routineAt"] = json!(kuvo_engine::routine_at());
+                    metadata["kuvo"]["routineAt"] = json!(now());
                 }
                 let message = BoxMessage {
                     id: id.clone(),
