@@ -434,6 +434,14 @@ pub fn manage(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opt
     if key == "events" || key.contains('/') {
         return None;
     }
+    if connect && method == "POST"
+        && areas.cloud.as_ref().is_some_and(|cloud| cloud.sandboxes.iter().any(|r| r.key.as_deref() == Some(key) && r.said.get("standby").is_some()))
+    {
+        if let Some(message) = areas.manage_refused.take() {
+            return Some(((503, json!({"message":message})), false));
+        }
+        return Some(((202, json!({})), false));
+    }
     let Some(computer) = listed(areas).into_iter().find(|computer| computer["key"] == json!(key)) else { return Some(((404, json!({ "message": "That isn't one of your computers." })), false)) };
     let offers = |id: &str| computer["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| action["id"] == json!(id)));
     let wanted = match (method, connect) {
@@ -1860,6 +1868,18 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
             let Some(seen) = query("seen").filter(|seen| matches!(seen.as_str(), "failed" | "slow" | "never")) else {
                 return (400, json!({ "message": "Say what was seen: failed, slow or never." }));
             };
+            if computer["sandbox"].get("standby").is_some() {
+                let never = seen == "never";
+                let name = computer["name"].as_str().unwrap();
+                let waking = format!("Waking {name}…");
+                let mut line = json!({"computer":key, "name":name, "writes":!never, "retrying":waking,
+                    "state": if never { "wake" } else { "standby" }, "words": if never { waking.as_str() } else { "Asleep" }});
+                if query("tried").as_deref() == Some("1") {
+                    line["words"] = json!(format!("Couldn’t wake {name}"));
+                    line["retry"] = json!("Retry");
+                }
+                return (200, json!({"lines":[line]}));
+            }
             if says_itself(computer) {
                 return (200, json!({ "lines": [] }));
             }
