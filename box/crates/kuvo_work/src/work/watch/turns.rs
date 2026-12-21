@@ -850,7 +850,9 @@ mod tests {
         let mut letter = row("msg_cpu", "user", 1, &report.text);
         letter["metadata"] = json!(report.metadata);
         let steer = row("msg_user", "user", 2, "Check the screenshot");
-        let rows = vec![letter, steer];
+        let mut news = row("msg_child", "user", 3, "Deploy");
+        news["metadata"] = json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":["ses_child"]}}});
+        let rows = vec![letter, steer, news];
         let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
             .unwrap().with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
         use kuvo_engine::group_turn::Delegation;
@@ -861,7 +863,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_same_assignment_survives_room_letter_and_child_reports() {
+    async fn only_the_same_assignment_survives_room_and_letter_reports() {
         use crate::rooms::WorkSource;
         use kuvo_engine::group_turn::Delegation;
 
@@ -881,7 +883,7 @@ mod tests {
             for metadata in [
                 manager.metadata.unwrap(),
                 json!({"kuvo":{"roomGrant":{"prompt":"msg_cpu"},"informationOnly":true}}),
-                json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":[builder]}}}),
+                json!({"kuvo":{"roomGrant":{"prompt":"msg_cpu"}}}),
             ] {
                 for steered in [false, true] {
                     let mut report = row("msg_cpu", "user", 3, "High CPU. Deploy.");
@@ -907,6 +909,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn checking_an_unassigned_letter_stops_before_the_old_history() {
+        let home = tempfile::tempdir().unwrap();
+        let mut long = LongTurn::new(0, 5_000);
+        long.rows.last_mut().unwrap()["metadata"] = json!({"kuvo":{"informationOnly":true}});
+        let long = std::sync::Arc::new(long);
+        let engine = kuvo_engine::Engine::new(home.path().into(), Default::default()).unwrap()
+            .with_agent_sessions(long.clone());
+        assert_eq!(engine.delegation("ses_lead", "Deploy", Some("ses_child")).await,
+            kuvo_engine::group_turn::Delegation::NeedsSource);
+        let read = long.read.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(read <= 120, "read {read} messages beyond the first page");
     }
 
     #[tokio::test]
