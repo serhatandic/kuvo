@@ -2521,10 +2521,8 @@ fn a_composer_follows_its_conversations_folder_from_the_list(cx: &mut TestAppCon
     assert_eq!(composer.read_with(cx, |composer, _| composer.folder().map(str::to_owned)), Some("/Users/sam/Projects/api-moved".to_owned()));
 }
 
-/// A summary the engine or the agent's tool asked for (never the composer now) shows as its row,
-/// and while it runs the bottom status says so.
 #[gpui::test]
-fn a_compaction_shows_its_row_and_its_running_status(cx: &mut TestAppContext) {
+fn a_compaction_shows_only_the_working_row_until_it_finishes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     open_session(&workspace, "ses_recipes", cx);
@@ -2542,12 +2540,13 @@ fn a_compaction_shows_its_row_and_its_running_status(cx: &mut TestAppContext) {
 
     let mut active = read_now(&client, "ses_recipes").unwrap();
     let running_compaction: Message = serde_json::from_value(json!({
-        "type": "compaction", "id": "msg_cmp_run", "time": { "created": NOW + 100.0 }, "status": "running", "workingTitle": "Summarizing the conversation…", "reason": "auto"
+        "type": "compaction", "id": "msg_cmp_run", "time": { "created": NOW + 100.0 }, "status": "running",
+        "title": "Summarizing the conversation…", "workingTitle": "Summarizing the conversation…", "reason": "auto"
     })).unwrap();
     active.catch_up(vec![running_compaction], None, &[], Some(true));
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(active), cx));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |view, _| view.entries().last().cloned()), Some(Entry::Working { title: "Summarizing the conversation…".into() }));
+    assert_eq!(view.read_with(cx, |view, _| view.entries().to_vec()), [Entry::Working { title: "Summarizing the conversation…".into() }]);
     assert!(bounds(cx, "entry-working").is_some(), "summarizing row rendered");
 }
 
