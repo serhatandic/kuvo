@@ -71,10 +71,15 @@ export interface Config {
 
 export class ConfigError extends Error {}
 
-const MIN_SECRET_LENGTH = 32;
+const MIN_GENERATED_SECRET_LENGTH = 32;
+
+function creemWebhookStatus(secret: string): "unset" | "invalid" | "configured" {
+  if (secret.trim() === "" || /placeholder/i.test(secret)) return "unset";
+  return /^whsec_\S{16,}$/.test(secret) ? "configured" : "invalid";
+}
 
 export function creemWebhookConfigured(secret: string): boolean {
-  return secret.trim() !== "" && !/placeholder/i.test(secret);
+  return creemWebhookStatus(secret) === "configured";
 }
 
 /** Payment settings that can pass parsing but cannot be used for checkout. */
@@ -125,9 +130,9 @@ function parseProducts(value: string, problems: string[]): Map<string, string> {
 
 export function parseConfig(env: Env): Config {
   const problems: string[] = [];
-  const secret = (name: string): string => {
+  const generatedSecret = (name: string): string => {
     const value = env[name] ?? "";
-    if (value.length < MIN_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
+    if (value.length < MIN_GENERATED_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_GENERATED_SECRET_LENGTH} characters`);
     return value;
   };
   const required = (name: string): string => {
@@ -154,8 +159,8 @@ export function parseConfig(env: Env): Config {
     }
   };
 
-  const signinSecret = secret("SIGNIN_SECRET");
-  const adminKey = secret("ADMIN_KEY");
+  const signinSecret = generatedSecret("SIGNIN_SECRET");
+  const adminKey = generatedSecret("ADMIN_KEY");
   const publicBaseUrl = url("PUBLIC_BASE_URL");
 
   const mailer = env.MAILER;
@@ -169,8 +174,11 @@ export function parseConfig(env: Env): Config {
   const creemMode = env.CREEM_MODE ?? "test";
   if (creemMode !== "test" && creemMode !== "live") problems.push('CREEM_MODE must be "test" or "live"');
   const creemApiKey = required("CREEM_API_KEY");
-  // Never use a missing or placeholder secret to verify events. Keep the minimum for real secrets.
-  const creemWebhookSecret = creemWebhookConfigured(env.CREEM_WEBHOOK_SECRET ?? "") ? secret("CREEM_WEBHOOK_SECRET") : "";
+  const webhookSecret = env.CREEM_WEBHOOK_SECRET ?? "";
+  const webhookStatus = creemWebhookStatus(webhookSecret);
+  if (webhookStatus === "invalid") {
+    problems.push("CREEM_WEBHOOK_SECRET must start with whsec_ followed by at least 16 non-whitespace characters");
+  }
   const products = parseProducts(env.CREEM_PRODUCTS ?? "", problems);
   // Unset: the service's own after-payment page.
   const successUrl = url("CHECKOUT_SUCCESS_URL", publicBaseUrl ? new URL(SANDBOX_PAID_PATH, publicBaseUrl).toString() : undefined);
@@ -231,7 +239,7 @@ export function parseConfig(env: Env): Config {
     creem: {
       mode: creemMode as CreemMode,
       apiKey: creemApiKey,
-      webhookSecret: creemWebhookSecret,
+      webhookSecret: webhookStatus === "configured" ? webhookSecret : "",
       products,
       successUrl: successUrl.toString(),
     },
@@ -290,7 +298,9 @@ export function parseRentals(env: Env, account: { signinSecret: string; adminKey
   if (brokerUrl && account.publicBaseUrl && brokerUrl.hostname === account.publicBaseUrl.hostname) problems.push(`${url.name} must use a separate guest-only host`);
   const secret = read("secret");
   const wake = read("relayWakeSecret");
-  for (const { name, value } of [secret, wake]) if (value.length < MIN_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
+  for (const { name, value } of [secret, wake]) {
+    if (value.length < MIN_GENERATED_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_GENERATED_SECRET_LENGTH} characters`);
+  }
   if (new Set([account.signinSecret, account.adminKey, secret.value, wake.value]).size !== 4) problems.push(`${secret.name} and ${wake.name} must differ from each other and from the account's secrets`);
   if (!providers.length && !off.length) problems.push("no provider is set up");
 

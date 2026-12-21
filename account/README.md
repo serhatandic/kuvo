@@ -71,7 +71,7 @@ the service rejects all webhook events. The owner can still sign in to see why p
 | `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
 | `MAILER`, `MAIL_FROM`, `RESEND_API_KEY` | `console` (local: prints mail) or `resend`; the sender, e.g. `Kuvo <no-reply@mail.kuvo.run>` |
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
-| `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers. Use a `creem_test_` key for test mode and a live `creem_` key for live mode. The webhook secret needs at least 32 characters. |
+| `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers. Use a `creem_test_` key for test mode and a live `creem_` key for live mode. The webhook secret must start with `whsec_` followed by at least 16 characters without spaces. |
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
 | `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying. Default: the service's own page, `PUBLIC_BASE_URL` + `/v1/sandbox/paid` |
 | `TURNSTILE_SECRET` | Checks the website's waitlist form with Cloudflare Turnstile. Empty: no check |

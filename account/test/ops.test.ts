@@ -10,14 +10,14 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createService } from "../src/app.ts";
 import { ProviderRegistry } from "../src/providers.ts";
-import { parseConfig } from "../src/config.ts";
-import { CreemClient } from "../src/creem.ts";
+import { ConfigError, creemSetupProblem, parseConfig } from "../src/config.ts";
+import { CreemClient, signatureValid } from "../src/creem.ts";
 import { Hasher } from "../src/crypto.ts";
 import { Db, databasePath } from "../src/db.ts";
 import type { Deps } from "../src/deps.ts";
 import { noHumanCheck } from "../src/human-check.ts";
 import { ResendMailer } from "../src/mail.ts";
-import { clock, creem, dataFolder, db as liveDb, mail, signIn, testEnv, useService } from "./http.ts";
+import { clock, creem, dataFolder, db as liveDb, mail, sign, signIn, testEnv, useService } from "./http.ts";
 
 useService();
 
@@ -143,11 +143,31 @@ describe("mail through Resend", () => {
 });
 
 describe("settings", () => {
+  it("accepts a 28-character Creem webhook secret for checkout and signed events", () => {
+    const secret = "whsec_0123456789abcdef012345";
+    const { creem } = parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: secret }));
+    assert.equal(creemSetupProblem(creem), null);
+    assert.ok(signatureValid("{}", sign("{}", secret), creem.webhookSecret));
+  });
+
+  it("requires whsec_ followed by at least 16 characters for a supplied Creem webhook secret", () => {
+    const { creem } = parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: "whsec_" + "a".repeat(16) }));
+    assert.equal(creemSetupProblem(creem), null);
+    for (const value of ["short", "a".repeat(32), "whsec_" + "a".repeat(15), "whsec_01234567 89abcdef"]) {
+      assert.throws(() => parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: value })),
+        (error: unknown) => error instanceof ConfigError && /CREEM_WEBHOOK_SECRET.*whsec_.*16/.test(error.message));
+      assert.ok(creemSetupProblem({ ...creem, webhookSecret: value }));
+      assert.equal(signatureValid("{}", sign("{}", value), value), false);
+    }
+  });
+
   it("missing or weak settings stop the service from starting, each named", () => {
     assert.throws(
-      () => parseConfig(testEnv({ SIGNIN_SECRET: "short", MAILER: "resend", CREEM_PRODUCTS: "starter_monthly=prod_a,pro_monthly=prod_a", PUBLIC_BASE_URL: "http://kuvo.run" })),
+      () => parseConfig(testEnv({ SIGNIN_SECRET: "s".repeat(31), ADMIN_KEY: "a".repeat(31), MAILER: "resend",
+        CREEM_PRODUCTS: "starter_monthly=prod_a,pro_monthly=prod_a", PUBLIC_BASE_URL: "http://kuvo.run" })),
       (error: Error) =>
         /SIGNIN_SECRET must be at least 32/.test(error.message) &&
+        /ADMIN_KEY must be at least 32/.test(error.message) &&
         /RESEND_API_KEY is missing/.test(error.message) &&
         /CREEM_PRODUCTS is missing licence_yearly/.test(error.message) &&
         /one Creem product twice/.test(error.message) &&

@@ -48,6 +48,7 @@ for (const [problem, settings, reason] of [
   ["an empty webhook secret", { CREEM_WEBHOOK_SECRET: "" }, /webhook secret/i],
   ["a blank webhook secret", { CREEM_WEBHOOK_SECRET: " ".repeat(32) }, /webhook secret/i],
   ["a placeholder webhook secret", { CREEM_WEBHOOK_SECRET: "webhook_placeholder" }, /webhook secret/i],
+  ["a placeholder webhook secret with the right prefix and length", { CREEM_WEBHOOK_SECRET: "whsec_Placeholder_0123456789" }, /webhook secret/i],
 ] as const) describe("Creem with " + problem, () => {
   useService({ ...web, ...settings }, true, true, undefined, false);
   it("closes previously open sales and explains why the owner cannot reopen them", async () => {
