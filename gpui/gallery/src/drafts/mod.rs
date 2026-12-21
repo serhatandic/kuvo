@@ -5,6 +5,8 @@
 //!
 //! `bin/shots.rs` renders each to `shots/sidebar-<option>-<scene>-<light|dark>.png`.
 
+#[cfg(feature = "shots")]
+pub mod checkout;
 mod data;
 mod lists;
 mod main_view;

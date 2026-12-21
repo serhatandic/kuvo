@@ -30,6 +30,9 @@ fn main() -> anyhow::Result<()> {
         bind_keys(cx);
     });
 
+    if only.iter().any(|s| s == "checkout") {
+        kuvo_gallery::drafts::checkout::shots(&mut cx, &out)?;
+    }
     if only.iter().any(|s| s == "tray") {
         kuvo_gallery::drafts::tray::shots(&mut cx, &out)?;
     }

@@ -108,10 +108,12 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert_eq!((now.holds, now.counts), (vec!["pro".to_owned()], vec![2]));
     assert_eq!(opened(&page, cx).as_deref(), Some("https://checkout.example/hold_1"));
     assert_eq!(sheet(&page, cx), Some("paying"));
-    assert!(shown(cx, "plans-paying-Finish paying in your browser") && shown(cx, "checkout-order") && shown(cx, "plans-paying-spinner"));
+    assert!(shown(cx, "plans-paying-Finish checkout in your browser") && shown(cx, "checkout-order") && shown(cx, "plans-paying-spinner"));
     // Paid, as the box says: back among your computers.
     stand_in.checkout_becomes("paid");
-    page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
+    check_payment(&page, cx);
+    assert!(shown(cx, "checkout-confirmed"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(sheet(&page, cx), None);
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
@@ -168,6 +170,100 @@ fn buying_one_asks_for_no_count(cx: &mut TestAppContext) {
     assert_eq!((now.holds, now.counts), (vec!["starter".to_owned()], vec![1]));
 }
 
+fn check_payment(page: &Entity<ComputersView>, cx: &mut VisualTestContext) {
+    page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
+    cx.run_until_parked();
+}
+
+fn checkout_screen(cx: &mut VisualTestContext, title: &str, waiting: bool, retry: bool) {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|_, cx| Theme::set_appearance(appearance, cx));
+        cx.run_until_parked();
+        assert!(shown(cx, &format!("plans-paying-{title}")), "{title} in {appearance:?}");
+        assert!(shown(cx, "checkout-browser") && shown(cx, "checkout-kuvo") && shown(cx, "checkout-order"));
+        assert_eq!(shown(cx, "plans-paying-spinner"), waiting);
+        assert_eq!(shown(cx, "plans-paying-again-away"), waiting);
+        assert_eq!(shown(cx, "plans-paying-again"), waiting || retry);
+        assert_eq!(shown(cx, "plans-paying-cancel"), title != "Payment received");
+        assert_eq!(shown(cx, "checkout-confirmed"), title == "Payment received");
+    }
+}
+
+#[gpui::test]
+fn checkout_reopens_the_same_order_then_shows_payment_before_moving_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-buy-starter");
+    checkout_screen(cx, "Finish checkout in your browser", true, false);
+    click(cx, "plans-paying-again");
+    checkout_screen(cx, "Reopening checkout…", true, false);
+    assert_eq!(opened(&page, cx).as_deref(), Some("https://checkout.example/hold_1"));
+    assert_eq!(stand_in.cloud_now().unwrap().holds, ["starter"]);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    checkout_screen(cx, "Finish checkout in your browser", true, false);
+    click(cx, "plans-paying-again");
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    checkout_screen(cx, "Payment received", false, false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(sheet(&page, cx), None);
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    assert!(stand_in.cloud_now().unwrap().released.is_empty());
+}
+
+#[gpui::test]
+fn checkout_explains_when_to_start_again_and_when_payment_is_unknown(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-buy-starter");
+    for (state, title) in [("cancelled", "Checkout cancelled"), ("expired", "Checkout expired"), ("declined", "Card declined")] {
+        stand_in.checkout_becomes(state);
+        check_payment(&page, cx);
+        checkout_screen(cx, title, false, true);
+        click(cx, "plans-paying-again");
+        checkout_screen(cx, "Finish checkout in your browser", true, false);
+    }
+    assert_eq!(stand_in.cloud_now().unwrap().holds.len(), 4);
+    stand_in.cloud(Cloud::signed_out());
+    check_payment(&page, cx);
+    checkout_screen(cx, "Kuvo can’t confirm payment", false, false);
+    click(cx, "plans-paying-cancel");
+    assert_eq!(sheet(&page, cx), None);
+}
+
+#[gpui::test]
+fn checkout_fits_a_narrow_window_at_the_largest_text_size(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::None));
+    let (workspace, _, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-buy-starter");
+    cx.simulate_resize(size(px(400.), px(456.)));
+    cx.update(|_, cx| kuvo_ui::TextSize::set(kuvo_ui::TextSize::Larger, cx));
+    cx.run_until_parked();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|_, cx| Theme::set_appearance(appearance, cx));
+        cx.run_until_parked();
+        let frame = bounds(cx, "plans-paying").unwrap();
+        assert!(frame.left() >= px(0.) && frame.right() <= px(400.) && frame.top() >= px(0.) && frame.bottom() <= px(456.), "{frame:?}");
+        for id in ["checkout-order", "checkout-privacy", "plans-paying-cancel", "plans-paying-again"] {
+            let item = bounds(cx, id).unwrap_or_else(|| panic!("{id} missing"));
+            assert!(frame.contains(&item.origin) && frame.contains(&item.bottom_right()), "{id} outside the sheet");
+        }
+        assert!(bounds(cx, "plans-paying-cancel").unwrap().right() <= bounds(cx, "plans-paying-again").unwrap().left());
+    }
+    cx.update(|_, cx| kuvo_ui::TextSize::set(kuvo_ui::TextSize::Default, cx));
+}
+
 /// A declined card says so with one next step; Cancel lets the checkout go, and nothing's bought.
 #[gpui::test]
 fn a_declined_card_says_so_and_cancel_lets_the_checkout_go(cx: &mut TestAppContext) {
@@ -182,7 +278,7 @@ fn a_declined_card_says_so_and_cancel_lets_the_checkout_go(cx: &mut TestAppConte
     assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()]);
     page.update_in(cx, |page, _, cx| page.plans().cloned().unwrap().update(cx, |plans, cx| plans.check_now(cx)));
     cx.run_until_parked();
-    assert!(shown(cx, "plans-paying-Your card was declined"));
+    assert!(shown(cx, "plans-paying-Card declined"));
     click(cx, "plans-paying-cancel");
     assert_eq!(sheet(&page, cx), None);
     // (A declined checkout isn't let go again: only one still pending is.)
