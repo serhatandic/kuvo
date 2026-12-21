@@ -119,6 +119,64 @@ describe("rental settings", () => {
   });
 });
 
+describe("snapshot download hosts", () => {
+  const boat = new FakeBoat();
+  const storage = "s3.eu-west-par.io.cloud.ovh.net";
+  const pattern = `ascii-snapshots-par*.${storage}`;
+  const bucket = (shard: string) => `https://ascii-snapshots-par${shard}.${storage}`;
+  let id: string;
+
+  function client(hosts: string) {
+    const { boat: config, problem } = parseBoat({ ...LIVE, BOAT_EXPORT_HOSTS: hosts });
+    assert.equal(problem, null);
+    assert.ok(config);
+    // Keep live download rules, with only the API calls going to the stand-in.
+    return new BoatClient({ ...config, base: new URL(boat.base), apiKey: boat.key });
+  }
+
+  before(async () => {
+    await boat.start();
+    id = (await client(LIVE.BOAT_EXPORT_HOSTS).create("sbx_export", "small", 60, "claim", "https://broker.test/", "sbx_export.1")).id;
+  });
+  after(() => boat.stop());
+
+  it("exports chunks from the base bucket and new numbered shards alongside exact hosts", async () => {
+    const exporter = client(`${pattern}, chunks.example-storage.com`);
+    for (const origins of [[bucket("-1"), bucket("-21")], [bucket(""), "https://chunks.example-storage.com"]]) {
+      boat.exportChunkOrigins = origins;
+      const manifest = await exporter.exportManifest(id);
+      assert.deepEqual(manifest.entries[0]!.chunks.map(chunk => chunk.url),
+        origins.map((origin, index) => `${origin}/export-chunks/${index}?sig=fixture`));
+    }
+  });
+
+  it("keeps a comma-separated list of exact hosts exact", async () => {
+    const exporter = client(`ASCII-SNAPSHOTS-PAR.${storage}, ascii-snapshots-par-1.${storage}`);
+    boat.exportChunkOrigins = [bucket(""), bucket("-1")];
+    assert.equal((await exporter.exportManifest(id)).entries[0]!.chunks.length, 2);
+    boat.exportChunkOrigins = [bucket(""), bucket("-21")];
+    await assert.rejects(exporter.exportManifest(id), /Unexpected snapshot storage origin/);
+  });
+
+  it("refuses the whole export if one chunk uses HTTP, a different bucket or a lookalike host", async () => {
+    const exporter = client(pattern);
+    for (const origin of [
+      bucket("-1").replace("https:", "http:"), "https://evil-s3.eu-west-par.io.cloud.ovh.net.attacker.com",
+      `${bucket("-21")}.attacker.com`, `https://ascii-snapshots-par-1.x${storage}`, `https://x${storage}`,
+      `https://other.${storage}`, `https://xascii-snapshots-par-1.${storage}`, bucket("21"), bucket("-other"), bucket("-1.extra"),
+    ]) {
+      boat.exportChunkOrigins = [bucket("-1"), origin];
+      await assert.rejects(exporter.exportManifest(id), /Unexpected snapshot storage origin/, origin);
+    }
+  });
+
+  it("requires a bucket prefix and a fixed domain for a shard pattern", () => {
+    for (const hosts of [`*.${storage}`, `.${storage}`, `ascii*.*.${storage}`, "ascii-snapshots-par*"]) {
+      assert.match(parseBoat({ ...LIVE, BOAT_EXPORT_HOSTS: hosts }).problem ?? "", /BOAT_EXPORT_HOSTS/, hosts);
+    }
+  });
+});
+
 describe("boat client", () => {
   const boat = new FakeBoat();
   let client: BoatClient;

@@ -512,7 +512,17 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_SETUP_PACK_SIZE` | Interim, with the one above: the pack's size in bytes, as the release names it |
 | `BOAT_SETUP_RELEASE` | Interim, with the one above: the signed release the pack comes from (its `boxes.json`), base64 on one line. Its Linux pack must be the one the three above name, or boat stays off and the log says why |
 | `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
-| `BOAT_EXPORT_HOSTS` | Host names boat's snapshot download links point at. Unset: exports are refused, and the log names the host to add the first time one is tried |
+| `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the first refused host |
+
+For boat's OVH buckets, one pattern covers the base bucket and new numbered shards.
+
+```env
+BOAT_EXPORT_HOSTS=ascii-snapshots-par*.s3.eu-west-par.io.cloud.ovh.net
+```
+
+Place `*` immediately after the bucket name, before the first dot. It matches either nothing
+or a hyphen followed by digits, so this allows `ascii-snapshots-par`, `ascii-snapshots-par-1`
+and `ascii-snapshots-par-21` on that exact domain. Every chunk must match a listed host or pattern.
 
 ### Grants: sandboxes for the owner
 
@@ -768,7 +778,7 @@ unless it says root):
     and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
     lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
-    is `completed`; the download links' host is the one for `BOAT_EXPORT_HOSTS`). Then revoke
+    is `completed` and every download host matches `BOAT_EXPORT_HOSTS`). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
 

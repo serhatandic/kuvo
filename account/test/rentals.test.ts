@@ -163,9 +163,9 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   const expiry = (await read()).exportUntil;
   assert.equal(expiry, clock.now() + 3 * DAY);
   assert.equal((await own("wake")).status, 409);
-  boat().exportWrongHost=true;
+  boat().exportChunkOrigins = ["https://wrong.test"];
   assert.notEqual((await call("GET", `${path}/export`, { token })).status,200);
-  boat().exportWrongHost=false;
+  boat().exportChunkOrigins = [];
   // The export as a box reads it: files, each its chunks in order, naming no provider. A chain of
   // two generations is two archives, base first; boat's inventory (no size, no digest) is left out.
   boat().exportGenerations = 2;
