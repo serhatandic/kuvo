@@ -36,7 +36,9 @@ pub(super) struct Chat {
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
     pub(super) transcript: FocusHandle,
-    composer: Entity<Composer>,
+    pub(super) composer: Entity<Composer>,
+    pub(super) computer: Option<String>,
+    pub(super) files: HashMap<u64, Vec<kuvo_box::attachments::Said>>,
     search: Entity<TextField>,
     roster: bool,
     focus_next: bool,
@@ -54,7 +56,13 @@ pub(super) struct Chat {
 impl EventEmitter<Event> for Chat {}
 impl Focusable for Chat {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.data.read(cx).detail.as_ref().is_some_and(|d| d.summary.state == GroupChatState::Closed) {
+        if self
+            .data
+            .read(cx)
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.summary.state == GroupChatState::Closed)
+        {
             self.transcript.clone()
         } else {
             self.composer.focus_handle(cx)
@@ -91,6 +99,8 @@ impl Chat {
             shown: false,
             data,
             composer,
+            computer: None,
+            files: HashMap::new(),
             search,
             roster: false,
             focus_next: false,
@@ -217,7 +227,7 @@ impl Chat {
             .filter(|m| format!("{} {}", m.person.name, role(&m.person)).to_lowercase().contains(&query))
             .collect()
     }
-    // This route carries text. Include the local file references alongside their chips.
+    // Paths belong to this computer. Only the file name and location go into public history.
     fn message(&self, cx: &App) -> String {
         let composer = self.composer.read(cx);
         let mut text = composer.text(cx);
@@ -225,7 +235,9 @@ impl Chat {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&path.to_string_lossy());
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let computer = self.computer.as_deref().unwrap_or("the sender’s computer");
+            text.push_str(&format!("{name} is on {computer}."));
         }
         text
     }
@@ -367,6 +379,29 @@ impl Chat {
         } else if let ClientCommand::Send(sent) = command
             && self.message(cx) == sent.text
         {
+            let attached = self.composer.read(cx).attached();
+            if !attached.is_empty()
+                && let Some(sequence) = receipt.sequence.as_ref().and_then(|n| n.as_u64())
+            {
+                let files = attached
+                    .iter()
+                    .map(|path| {
+                        let file = kuvo_box::parts::File::at(path);
+                        kuvo_box::attachments::Said {
+                            name: file.name.unwrap_or_default(),
+                            kind: Default::default(),
+                            kind_label: None,
+                            size: None,
+                            file: None,
+                            path: Some(path.to_string_lossy().into_owned()),
+                            uri: Some(Some(file.uri)),
+                            written: None,
+                        }
+                    })
+                    .collect();
+                self.files.insert(sequence, files);
+                self.sync_rows(cx);
+            }
             self.composer.update(cx, |c, cx| c.clear_sent(cx));
         }
         cx.notify();
@@ -408,82 +443,44 @@ impl Chat {
             .into_any_element()
     }
 
-    fn header(&self, d: &GroupChatDetail, compact: bool, cx: &mut Context<Self>) -> Div {
-        let c = &cx.theme().colors;
-        let mut top = line().flex_wrap();
-        let question = d.question.as_ref().or(d.purpose.as_ref());
-        if let Some(q) = question {
-            top = top.child(
-                div()
-                    .id("group-chat-question")
-                    .max_h(T::Body.line_height() * 3.)
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .min_w(S8)
-                    .child(prose(q.clone()).medium()),
-            );
-        }
-        let mut head = col()
+    pub(super) fn members(&self, faces: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        use gpui::MouseButton;
+        use kuvo_ui::menu::OwnTrigger;
+        let trigger = OwnTrigger::new();
+        let button = Button::new("group-chat-members", "")
+            .leading(faces)
+            .ghost()
+            .size(ButtonSize::Small)
+            .tooltip("Members")
+            .selected(self.roster)
+            .on_click(cx.listener(|v, _, _, cx| if v.roster { v.dismiss(cx) } else { v.open(cx) }));
+        let popover = self.data.read(cx).detail.clone().filter(|_| self.roster).map(|d| {
+            let card = div()
+                .id("group-chat-members-popover")
+                .occlude()
+                .w(px(320.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(trigger.outside(cx.listener(|v, _, _, cx| v.dismiss(cx))))
+                .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
+                    let last = v.matches(cx).len().saturating_sub(1);
+                    match e.keystroke.key.as_str() {
+                        "up" => v.highlighted = v.highlighted.saturating_sub(1),
+                        "down" => v.highlighted = (v.highlighted + 1).min(last),
+                        "escape" => v.dismiss(cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(self.picker(&d, cx));
+            crate::session_menu::title_anchored_popover(card.into_any_element())
+        });
+        div()
+            .relative()
             .flex_none()
-            .gap(S3)
-            .px(if compact { S4 } else { S8 })
-            .py(S4)
-            .border_b_1()
-            .border_color(c.border);
-        let mut actions = line().flex_wrap();
-        let fold = compact || d.members.len() > 3;
-        if fold {
-            actions = actions.child(
-                Button::new("group-chat-roster", "Members")
-                    .icon_after(I::ChevronDown)
-                    .ghost()
-                    .size(ButtonSize::Small)
-                    .on_click(cx.listener(|v, _, _, cx| v.open(cx))),
-            );
-        }
-        if compact && question.is_some() {
-            head = head.child(top);
-            top = line().flex_wrap();
-        }
-        if question.is_none()
-            && !fold
-            && let Some(p) = leader(d)
-        {
-            top = top
-                .child(face(p, S8, cx))
-                .child(
-                    col()
-                        .child(line().child(label(p.name.clone())).child(note("Leader", cx)))
-                        .child(note(role(p), cx)),
-                )
-                .child(div().flex_1());
-        }
-        head = head.child(top.child(actions));
-        if !fold {
-            let members = d
-                .members
-                .iter()
-                .filter(|m| question.is_some() || Some(&m.person) != leader(d))
-                .map(|m| {
-                    let p = &m.person;
-                    line().flex_1().child(face(p, S8, cx)).child(
-                        col()
-                            .gap(S0_5)
-                            .child(
-                                line()
-                                    .flex_wrap()
-                                    .child(label(p.name.clone()))
-                                    .when(Some(p) == leader(d), |r| r.child(note("Leader", cx))),
-                            )
-                            .child(note(member_words(m), cx)),
-                    )
-                })
-                .collect::<Vec<_>>();
-            if !members.is_empty() {
-                head = head.child(line().gap(S3).children(members));
-            }
-        }
-        head
+            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).child(button)))
+            .children(popover)
+            .into_any_element()
     }
 
     fn notices(&self, d: &GroupChatDetail, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -562,27 +559,7 @@ impl Render for Chat {
         };
         let compact = window.viewport_size().width < kuvo_ui::theme::scaled(px(1080.)) || kuvo_ui::theme::TextSize::of(cx).scale() > 1.;
         let closed = d.summary.state == GroupChatState::Closed;
-        let mut main = col()
-            .size_full()
-            .debug_selector(|| "group-chat-chat".into())
-            .child(self.header(&d, compact, cx))
-            .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
-                if !v.roster {
-                    return;
-                }
-                let last = v.matches(cx).len().saturating_sub(1);
-                match e.keystroke.key.as_str() {
-                    "up" => v.highlighted = v.highlighted.saturating_sub(1),
-                    "down" => v.highlighted = (v.highlighted + 1).min(last),
-                    "escape" => v.dismiss(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }));
-        if self.roster {
-            main = main.child(self.picker(&d, cx));
-        }
+        let main = col().size_full().debug_selector(|| "group-chat-page".into());
         let waiting = d.summary.state == GroupChatState::AwaitingPurpose && self.data.read(cx).messages.is_empty();
         let body = if waiting {
             let name = leader(&d).map_or("The leader", |p| &p.name);

@@ -104,6 +104,11 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, wi
             .tooltip("Bot Settings")
             .on_click(cx.listener(|this, _, window, cx| this.close_bot_chat(window, cx)))
     });
+    let members = (workspace.area() == Area::Bots && !in_bot_chat && !workspace.client().gate().is_held())
+        .then(|| workspace.area_view(Area::Bots)).flatten().and_then(|area| {
+            let chats = area.read(cx).group_chats()?.clone();
+            crate::group_chats::GroupChats::title_members(&chats, area, cx)
+        });
     let strip = div().id("title-bar")
         .flex()
         .flex_none()
@@ -146,6 +151,7 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, wi
                 .children(beside.map(|beside| div().min_w_0().truncate()
                     .when(!mac && !in_bot_chat, |d| d.max_w(space::S10 * 3.).flex_shrink(0.001))
                     .text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside)))
+                .children(members.map(buttons))
                 .when(archived, |d| d.child(div().flex_none().child(Chip::new("is-archived", "Archived"))))
                 .child(div().flex_1())
                 .children(crate::restart::button(cx).map(buttons))

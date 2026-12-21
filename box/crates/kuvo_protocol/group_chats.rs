@@ -47,6 +47,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // end, activity, unread and attention. Host location stays fixed on moves.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
+        "otherMembers?":{"list":member},
         "revision":"number","state":state,"end?":end,"activityAt":"number",
         "activity":"string","timeWords":"string","unread":"bool","attention?":"string",
         "freshness":freshness,"notice?":"string"

@@ -122,7 +122,7 @@ impl Transport for Host {
                     d["actions"]["startWork"] = false.into();
                     d.as_object_mut().unwrap().remove("speaker");
                 }
-                json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"accepted"})
+                json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"accepted","sequence":1})
             }
             _ => panic!("Unexpected group chat route {r:?}"),
         };
@@ -191,7 +191,7 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
     cx.simulate_input("What works offline?");
     click(cx, "new-group-chat");
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let sent = host.writes("kuvo/group_chats/group_chat_search/send");
@@ -240,7 +240,7 @@ fn handing_out_the_saved_result_uses_the_projected_revision(cx: &mut TestAppCont
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Dark);
     cx.simulate_resize(size(px(860.), px(920.)));
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/viewed")[0]["through"], 3);
     assert!(cx.debug_bounds("group-chat-result").is_some());
     assert!(cx.debug_bounds("group-chat-message-3").is_none());
@@ -294,7 +294,7 @@ fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut Te
 fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floor(cx: &mut TestAppContext) {
     let host = Host::new();
     let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     cx.simulate_input("Which titles?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -309,7 +309,7 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
         detail["actions"]["send"] = false.into();
         detail["actions"]["stop"] = false.into();
     }
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-stale").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
     assert!(cx.debug_bounds("group-chat-message-2").is_some());
     cx.simulate_keystrokes("enter");
@@ -323,7 +323,7 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
         state.detail["summary"]["freshness"] = "stale".into();
         state.detail["summary"]["leader"] = "bot_mira".into();
     }
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-result").is_some());
     assert!(cx.debug_bounds("group-chat-hand-out").is_none());
     assert!(cx.debug_bounds("group-chat-unsent").is_some());
@@ -356,6 +356,7 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         let mut state = host.state.lock().unwrap();
         let d = &mut state.detail;
         d["summary"]["state"] = "waitingForEvidence".into();
+        d["summary"]["otherMembers"] = json!([{"session":"ses_neon"}]);
         d["status"] = "Waiting for the offline test".into();
         d["wait"] =
             json!({"reason":"The offline test is running.","neededBy":1800000000000u64,"computer":{"key":"keyB","name":"Atlas","freshness":"fresh"}});
@@ -365,29 +366,53 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
             {"sequence":1,"at":123,"timeWords":"Now","kind":"request","author":{"session":"ses_neon"},"text":"Neon wants to add something."},
             {"sequence":2,"at":124,"timeWords":"Now","kind":"pass","author":{"session":"ses_neon"},"text":"Neon passed."}
         ]});
+        state.directory["list"]["groupChats"][0] = d["summary"].clone();
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
     let create = cx.debug_bounds("new-group-chat").expect("group chats header");
     let legacy = cx.debug_bounds("group-grp_launch").expect("existing group chat");
-    let group_chat = cx.debug_bounds("group-chat-group_chat_search").expect("leader chat");
+    let group_chat = cx.debug_bounds("group-group_chat_search").expect("leader chat");
     assert_eq!(group_chat.origin.x, legacy.origin.x);
-    assert!(group_chat.origin.y > create.origin.y && legacy.origin.y > group_chat.origin.y, "{create:?} {group_chat:?} {legacy:?}");
+    assert_eq!(group_chat.size.height, legacy.size.height);
+    let first = cx.debug_bounds("group-group_chat_search-face-bot_mira").unwrap();
+    let second = cx.debug_bounds("group-group_chat_search-face-ses_neon").unwrap();
+    assert!(first.origin.x < second.origin.x);
+    assert_eq!(
+        cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
+        cx.debug_bounds("group-grp_launch-faces").unwrap().size
+    );
+    assert!(
+        group_chat.origin.y > create.origin.y && legacy.origin.y > group_chat.origin.y,
+        "{create:?} {group_chat:?} {legacy:?}"
+    );
     click(cx, "group-grp_launch");
     assert!(cx.debug_bounds("group-chat").is_some());
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-status").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
-    for id in ["group-chat-message-1", "group-chat-message-2", "group-chat-wait", "composer-stop", "composer-card"] {
+    let roster = cx.debug_bounds("group-chat-roster").unwrap();
+    assert!(roster.origin.y <= cx.debug_bounds("window-title").unwrap().bottom());
+    click(cx, "group-chat-roster");
+    assert!(cx.debug_bounds("group-chat-choice-1").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("group-chat-choice-1").is_none());
+    for id in [
+        "group-chat-message-1",
+        "group-chat-message-2",
+        "group-chat-wait",
+        "composer-stop",
+        "composer-card",
+    ] {
         assert!(cx.debug_bounds(id).is_some(), "missing {id}");
     }
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
 }
 
-
 #[gpui::test]
 fn stopping_from_the_composer_keeps_a_draft(cx: &mut TestAppContext) {
     let host = Host::new();
     let (_, cx) = open(cx, host.clone(), Appearance::Dark);
-    click(cx, "group-chat-group_chat_search");
+    click(cx, "group-group_chat_search");
     cx.simulate_input("What works offline?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -398,4 +423,28 @@ fn stopping_from_the_composer_keeps_a_draft(cx: &mut TestAppContext) {
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
     assert!(cx.debug_bounds("group-chat-unsent").is_some());
     assert!(cx.debug_bounds("group-chat-result").is_some());
+}
+
+#[gpui::test]
+fn another_computer_gets_the_file_name_and_location_without_a_local_path(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let chat = workspace.read_with(cx, |w, cx| {
+        let area = w.area_view(Area::Bots).unwrap().read(cx);
+        area.group_chats().unwrap().read(cx).active.clone().unwrap()
+    });
+    let composer = chat.read_with(cx, |chat, _| chat.composer.clone());
+    composer.update(cx, |c, cx| {
+        assert!(c.chip_label().is_none());
+        c.attach_named([std::path::PathBuf::from("/local/Booking.pdf")], cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = host.writes("kuvo/group_chats/group_chat_search/send");
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(text.contains("Booking.pdf is on Studio"), "{text}");
+    assert!(!text.contains("/local/"));
+    assert!(chat.read_with(cx, |chat, _| chat.files.contains_key(&1)));
 }

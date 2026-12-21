@@ -1149,6 +1149,12 @@ impl Render for AreaView {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ChatRow<'a> {
+    Led(&'a kuvo_box::group_chats::GroupChatSummary),
+    Existing(&'a Group),
+}
+
 impl AreaView {
     pub(crate) fn set_sidebar_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if self.sidebar_mode != mode {
@@ -1200,13 +1206,7 @@ impl AreaView {
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             rows.push(self.avatar_row(format!("elsewhere:{}", there.id), &there.id, tooltip, face, gutter, RemoteSource::of(listed), cx));
         }
-        rows.extend(self.group_chat_rows(true, cx));
-        for group in &bots.groups {
-            let key = format!("group:{}", group.id);
-            let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
-            rows.push(Button::icon_only(SharedString::from(format!("group-{}", group.id)), kuvo_ui::IconName::Message, group.name.clone())
-                .tooltip(group.name.clone()).ghost().selected(selected).on_click(self.row_click(key, cx)).into_any_element());
-        }
+        rows.extend(self.group_chat_rows(bots, true, cx));
         rows
     }
 
@@ -1281,7 +1281,7 @@ impl AreaView {
             .into_any_element()
     }
 
-    fn group_chat_rows(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn group_chat_rows(&self, bots: &Bots, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use kuvo_ui::IconName as I;
         let mut rows = vec![];
         let mut header = SectionHeader::new("groups", "Group Chats");
@@ -1305,9 +1305,8 @@ impl AreaView {
         if !compact {
             rows.push(header.into_any_element());
         }
-        let Some(view) = self.group_chats.as_ref().filter(|_| enabled) else { return rows };
-        let group_chats = view.read(cx);
-        if !compact {
+        let chats = self.group_chats.as_ref().filter(|_| enabled).map(|view| view.read(cx));
+        if !compact && let Some(group_chats) = chats {
             if let Some(why) = &group_chats.problem {
                 rows.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats.", why, cx));
             } else if let Some(list) = &group_chats.list {
@@ -1317,34 +1316,70 @@ impl AreaView {
                 rows.push(loading("group-chats-loading", "Loading group chats…"));
             }
         }
-        let Some(list) = &group_chats.list else { return rows };
-        for summary in &list.group_chats {
-            let key = group_chats::key(&summary.group_chat);
-            let selected = self.is_selected(&key);
-            let selector = format!("group-chat-{}", summary.group_chat.id);
-            if compact {
-                let text = format!("{} · {}", summary.name, summary.host_name);
-                rows.push(Button::icon_only(SharedString::from(selector), I::Message, text.clone()).tooltip(text).ghost()
-                    .selected(selected).on_click(self.row_click(key, cx)).into_any_element());
-                continue;
-            }
-            let fresh = group_chats.problem.is_none() && summary.freshness == kuvo_box::group_chats::Freshness::Fresh;
-            let mut row = NavRow::new(SharedString::from(selector.clone()), summary.name.clone())
-                .icon(I::Message).selected(selected).on_click(self.row_click(key, cx));
-            let detail = if fresh {
-                summary.attention.as_ref().map_or_else(|| summary.host_name.clone(), |a| format!("{} · {a}", summary.host_name))
-            } else {
-                format!("Last seen on {}", summary.host_name)
-            };
-            row = row.detail(detail, 1);
-            if summary.unread {
-                row = row.trailing(div().text_role(TextRole::RowDetail).text_color(cx.theme().colors.accent_text).child("Unread"));
-            } else if fresh {
-                row = row.trailing(div().text_role(TextRole::Meta).child(summary.time_words.clone()));
-            }
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element());
+        if !compact && bots.groups.is_empty() && let Some(why) = &bots.groups_failed {
+            rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
+        }
+        let led = chats.and_then(|chats| chats.list.as_ref()).into_iter()
+            .flat_map(|list| list.group_chats.iter()).map(ChatRow::Led);
+        for chat in led.chain(bots.groups.iter().map(ChatRow::Existing)) {
+            rows.push(self.group_chat_row(chat, bots, compact, cx));
         }
         rows
+    }
+
+    fn group_chat_row(&self, chat: ChatRow<'_>, bots: &Bots, compact: bool, cx: &Context<Self>) -> AnyElement {
+        use crate::groups::avatars;
+        let (id, key, name, when, unread, asking, target) = match chat {
+            ChatRow::Led(chat) => (
+                &chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name,
+                chat.time_words.clone(), chat.unread, false, None,
+            ),
+            ChatRow::Existing(group) => (
+                &group.id, format!("group:{}", group.id), &group.name,
+                group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default(),
+                group.unread, group.asking, Some(MoveTarget::new(MoveKind::Group, &group.id)),
+            ),
+        };
+        let selected = self.is_selected(&key) || (target.is_some() && self.is_selected(&format!("edit-group:{id}")));
+        let selector = format!("group-{id}");
+        if compact {
+            return Button::icon_only(SharedString::from(selector), kuvo_ui::IconName::Message, name.clone())
+                .tooltip(name.clone()).ghost().selected(selected).on_click(self.row_click(key, cx)).into_any_element();
+        }
+        let c = cx.theme().colors.clone();
+        let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+        let places = match chat {
+            ChatRow::Led(chat) => avatars::participants(chat, bots),
+            ChatRow::Existing(group) => avatars::places(&group.members, bots),
+        };
+        let faces = avatars::faces(id, places, row_bg, cx);
+        let when_color = if selected { ensure_minimum_contrast(c.text_faint, row_bg, APCA_FAINT) } else { c.text_faint };
+        let detail = target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
+        let asking = (asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::needs_you().trailing(&selector, &c, Some(row_bg), cx));
+        let trailing = asking.or(detail).unwrap_or_else(|| {
+            let unread = unread.then(|| {
+                let dot = if selected {
+                    let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
+                    kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
+                } else {
+                    crate::dots::Dot::New.row(cx)
+                };
+                let mark = format!("{selector}-unread");
+                div().id(SharedString::from(format!("{mark}-mark"))).debug_selector(move || mark)
+                    .tooltip(|_, cx| Tooltip::new("New reply").build(cx)).child(dot)
+            });
+            let when_selector = format!("{selector}-when-{when}");
+            div().flex().items_center().gap(space::S1_5)
+                .child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(when_color).child(when))
+                .children(unread).into_any_element()
+        });
+        let row = NavRow::new(SharedString::from(selector.clone()), name.clone())
+            .leading(faces).trailing(trailing).selected(selected).on_click(self.row_click(key.clone(), cx));
+        let row = match target {
+            Some(target) => self.move_menu(&key, row, target, None),
+            None => row.into_any_element(),
+        };
+        div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element()
     }
 
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1509,49 +1544,7 @@ impl AreaView {
                 rows.push(row);
             }
         }
-        rows.extend(self.group_chat_rows(false, cx));
-        // Existing group chats still open their original conversation and editor.
-        if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
-            rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
-        }
-        for group in &bots.groups {
-            let key = format!("group:{}", group.id);
-            let when = group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default();
-            let selector = format!("group-{}", group.id);
-            let when_selector = format!("group-{}-when-{when}", group.id);
-            let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
-            let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
-            let faces = crate::groups::avatars::faces(group, bots, row_bg, cx);
-            let when_color = if selected {
-                ensure_minimum_contrast(c.text_faint, row_bg, APCA_FAINT)
-            } else {
-                c.text_faint
-            };
-            let target = MoveTarget::new(MoveKind::Group, &group.id);
-            let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
-            // (Waiting on you, as the box says it, with a bot's mark: before what's unread.)
-            let asking = (group.asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::needs_you().trailing(&format!("group-{}", group.id), &c, Some(row_bg), cx));
-            let trailing = asking.or(detail).unwrap_or_else(|| {
-                let unread = group.unread.then(|| {
-                    let dot = if selected {
-                        let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
-                        kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
-                    } else {
-                        crate::dots::Dot::New.row(cx)
-                    };
-                    div().id(SharedString::from(format!("group-{}-unread-mark", group.id))).debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") })
-                        .tooltip(|_, cx| Tooltip::new("New reply").build(cx))
-                        .child(dot)
-                });
-                div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(when_color).child(when)).children(unread).into_any_element()
-            });
-            let row = NavRow::new(SharedString::from(selector.clone()), group.name.clone())
-                .leading(faces)
-                .trailing(trailing)
-                .selected(selected)
-                .on_click(self.row_click(key.clone(), cx));
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(self.move_menu(&key, row, target, None)).into_any_element());
-        }
+        rows.extend(self.group_chat_rows(bots, false, cx));
         rows
     }
 

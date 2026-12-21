@@ -62,7 +62,7 @@ impl Chat {
                         metadata: None,
                         read_parts: None,
                         can_edit: false,
-                        attachments: None,
+                        attachments: m.sequence.as_u64().and_then(|n| self.files.get(&n).cloned()),
                     })
                 });
                 Row {

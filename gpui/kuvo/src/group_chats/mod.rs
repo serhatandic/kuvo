@@ -85,6 +85,15 @@ impl GroupChats {
     pub fn title(&self, cx: &App) -> Option<String> {
         self.active.as_ref()?.read(cx).title(cx)
     }
+    pub(crate) fn title_members(view: &Entity<Self>, area: &Entity<crate::areas::AreaView>, cx: &mut App) -> Option<AnyElement> {
+        use crate::groups::avatars;
+        let chat = view.read(cx).active.clone()?;
+        let detail = chat.read(cx).data.read(cx).detail.as_ref()?;
+        let Reading::Ready(bots) = area.read(cx).bots() else { return None };
+        let places = avatars::participants(&detail.summary, bots);
+        let faces = avatars::faces("members", places, cx.theme().colors.sidebar, cx);
+        Some(chat.update(cx, |v, cx| v.members(faces, cx)))
+    }
     pub fn on_screen(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.on_screen == on {
             return;
@@ -126,7 +135,10 @@ impl GroupChats {
                 _ => {}
             }));
             self.links.push(cx.observe(&chat, |_, _, cx| cx.notify()));
-            chat.update(cx, |v, cx| v.show(self.on_screen || !self.live, cx));
+            chat.update(cx, |v, cx| {
+                v.computer = self.list.as_ref().and_then(|list| list.computers.first()).map(|c| c.name.clone());
+                v.show(self.on_screen || !self.live, cx);
+            });
             self.active = Some(chat);
         }
         cx.notify();
@@ -208,6 +220,9 @@ impl GroupChats {
     fn listed(&mut self, answer: kuvo_box::Result<GroupChatList>, cx: &mut Context<Self>) {
         match answer {
             Ok(list) => {
+                if let Some(chat) = &self.active {
+                    chat.update(cx, |v, _| v.computer = list.computers.first().map(|c| c.name.clone()));
+                }
                 self.list = Some(list);
                 self.problem = None;
             }

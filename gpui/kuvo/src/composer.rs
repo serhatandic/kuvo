@@ -1148,6 +1148,7 @@ impl Composer {
     /// What the model chip says: the model's name, "Choose a Model", or (its model not said yet, or
     /// not read) "Model", so one can still be picked; a new conversation waits for its box.
     pub fn chip_label(&self) -> Option<String> {
+        if matches!(self.target, Target::GroupChat { .. }) { return None; }
         let model = self.model();
         if self.models.offered.is_none() && model.is_none() && !matches!(self.target, Target::Session { .. }) {
             return None;

@@ -175,7 +175,14 @@ fn status(group_chat: &GroupChat) -> &'static str {
 pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChatSummary {
     let last = group_chat.messages.last();
     let activity_at = last.map_or(group_chat.created_at, |m| m.at);
+    let others: Vec<_> = group_chat.members.iter()
+        .filter(|m| m.admission.status == Admission::Joined)
+        .filter_map(|m| m.admission.member.as_ref())
+        .filter(|id| !matches!(id, MemberId::Bot(bot) if bot == &group_chat.leader))
+        .map(pick)
+        .collect();
     GroupChatSummary {
+        other_members: (!others.is_empty()).then_some(others),
         group_chat: link(&group_chat.group_chat),
         host_name,
         leader: group_chat.leader.clone(),
