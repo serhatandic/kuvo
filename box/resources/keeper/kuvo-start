@@ -546,7 +546,7 @@ start-guard)
     [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; } &&
       [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ]
   }
-  reason="No resident answered"; keys=; seen=$started_at; asked=$started_at
+  reason="No resident answered"; keys=; refused=; seen=$started_at; asked=$started_at
   while still_selected && now=$(date +%s); do
     if [ -n "$own_helper" ]; then
       # The time a Mac slept isn't the release's.
@@ -555,14 +555,20 @@ start-guard)
       # Whether its Helper can read this Mac's keys. While the Keychain is locked no release could, so
       # the trial waits for as long as that lasts, then has its time again.
       if [ $((now - asked)) -ge 10 ]; then
-        asked=$now
-        if said=$(rust_command helper keys 2>&1 >/dev/null </dev/null); then keys=
-        elif [ $? -eq 3 ]; then
+        asked=$now; refused=
+        said=$(rust_command helper keys 2>&1 >/dev/null </dev/null); can=$?
+        case $can in
+        0) keys= ;;
+        3)
           deadline=$((now + 120))
           [ "$keys" = "$said" ] || echo "$now $said. The trial waits until it's unlocked." >&2
           keys=$said
-        else keys=$(printf '%s' "$said" | tr '\r\n' '  ' | cut -c 1-1000)
-        fi
+          ;;
+        *)
+          keys=$(printf '%s' "$said" | tr '\r\n' '  ' | cut -c 1-1000)
+          [ "$can" -ne 4 ] || refused=1
+          ;;
+        esac
       fi
     fi
     [ "$now" -lt "$deadline" ] || break
@@ -607,8 +613,12 @@ start-guard)
       echo "Couldn't keep the failed trial's log." >&2
   fi
   # Keep the reason beside the unchanged refusal format. A diagnostic write
-  # must never prevent going back to the working release.
-  (umask 077; printf '%s %s %s\nNo resident answered within 120 seconds: %s\n' "$failed_at" "$version" "$digest" "$reason" >"$R/update-cannot-reason.new") &&
+  # must never prevent going back to the working release. A last line of its own says that its Kuvo
+  # Helper was refused the link's keys, for the release gone back to (`update_status`).
+  (umask 077; {
+    printf '%s %s %s\nNo resident answered within 120 seconds: %s\n' "$failed_at" "$version" "$digest" "$reason"
+    [ -z "$refused" ] || echo keychain-refused
+  } >"$R/update-cannot-reason.new") &&
     mv -f "$R/update-cannot-reason.new" "$R/update-cannot-reason" ||
     echo "Couldn't record the failed trial's reason." >&2
   (umask 077; printf '%s %s %s\n' "$failed_at" "$version" "$digest" >"$R/update-cannot.new") &&

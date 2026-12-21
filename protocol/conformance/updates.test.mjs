@@ -382,6 +382,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable") {
     }, "the failed update must be reported");
     assert.equal(status.version, current);
     assert.deepEqual([status.last.from, status.last.to], [current, next]);
+    assert.equal(status.last.message, `${next} couldn't read Kuvo's keys in your Keychain, so this Mac went back to ${current}. Your keys and conversations are safe.`);
     assert.ok(fs.readFileSync(path.join(run, "update-cannot"), "utf8").includes(` ${next} ${pack.sha256.slice(0, 12)}`));
     assert.match(fs.readFileSync(path.join(run, "update-cannot-reason"), "utf8"), /phone-link\/key.*-25\d\d\d/);
     t.diagnostic(fs.readFileSync(path.join(run, "update-cannot-reason"), "utf8").trim());
@@ -2898,7 +2899,8 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
   }
 });
 
-test("a Mac's trial waits while its Keychain is locked or it sleeps, then ends with what its Helper was refused", async t => {
+// Without the link's keys Kuvo can't start, so only they are said to be why it went back.
+for (const [item, blamed] of [["phone-link/key", true], ["vault/files", false]]) test(`a Mac's trial waits while its Keychain is locked or it sleeps, then ends with what its Helper was refused (${item})`, async t => {
   if (process.platform !== "darwin") return t.skip("Only a Mac's own Kuvo has a Helper.");
   const binary = boxBinary();
   const root = fs.realpathSync(scratch());
@@ -2916,8 +2918,8 @@ test("a Mac's trial waits while its Keychain is locked or it sleeps, then ends w
     write(path.join(home, relative, "Kuvo Helper.app/Contents/MacOS/Kuvo Helper"), `#!/bin/sh
 [ "$1 $2 $3 $4" = "keys readable --home ${home}" ] || exit 2
 echo asked >>"${asked}"
-if [ "$(wc -l <"${asked}")" -le 20 ]; then echo '{"locked":true,"refused":{"phone-link/key":-25308}}'; exit 3; fi
-echo '{"locked":false,"refused":{"phone-link/key":-25293}}'; exit 1
+if [ "$(wc -l <"${asked}")" -le 20 ]; then echo '{"locked":true,"refused":{"${item}":-25308}}'; exit 3; fi
+echo '{"locked":false,"refused":{"${item}":-25293}}'; exit 1
 `, { mode: 0o700 });
   }
   write(path.join(home, "box/kind"), "mac\n");
@@ -2948,7 +2950,10 @@ echo >>"${times}"; n=$(wc -l <"${times}"); at=$((1000 + n * 10)); [ "$n" -lt 26 
     const refused = fs.readFileSync(asked, "utf8").trim().split("\n").length - 20;
     assert.ok(refused >= 10 && refused <= 13, `${refused} looks after it was unlocked\n${judged.stderr}`);
     assert.match(fs.readFileSync(path.join(run, "update-cannot"), "utf8"), / 0\.8\.1 123456789abc\n$/);
-    assert.match(fs.readFileSync(path.join(run, "update-cannot-reason"), "utf8"), /No resident process was running\. .*phone-link\/key \(OSStatus -25293\)/);
+    const reason = fs.readFileSync(path.join(run, "update-cannot-reason"), "utf8");
+    assert.match(reason, /No resident process was running\. /);
+    assert.ok(reason.includes(`${item} (OSStatus -25293)`), reason);
+    assert.equal(reason.endsWith("\nkeychain-refused\n"), blamed, reason);
   } finally {
     await keeper.stop();
   }

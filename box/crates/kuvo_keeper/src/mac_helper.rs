@@ -529,7 +529,8 @@ pub fn command(home: &Home, args: &[std::ffi::OsString]) -> io::Result<u8> {
 }
 
 /// Whether the selected release's Kuvo Helper can read this Mac's own items, as the trial of an update
-/// asks (`kuvo-start start-guard`): 0 it can, 3 the Keychain is locked so nothing can be told yet, 1 it
+/// asks (`kuvo-start start-guard`): 0 it can, 3 the Keychain is locked so nothing can be told yet, 4 it's
+/// refused the link's keys, which Kuvo can't start without, 1 it
 /// can't or couldn't be asked, with why on stderr (items by name, never a value).
 fn keys(home: &Home) -> io::Result<u8> {
     #[derive(serde::Deserialize)]
@@ -571,7 +572,8 @@ fn keys(home: &Home) -> io::Result<u8> {
                 "The Keychain refused this release's Kuvo Helper: {}",
                 items.join(", ")
             );
-            Ok(1)
+            let link = |item: &String| item.split('/').next() == Some("phone-link");
+            Ok(if said.refused.keys().any(link) { 4 } else { 1 })
         }
     }
 }
