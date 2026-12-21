@@ -1,0 +1,125 @@
+//! Native routes share the same service and subscriptions as peer reads.
+use super::*;
+use http::StatusCode;
+use kuvo_protocol::routes::*;
+use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteCall, RouteReply};
+
+fn refusal(error: RoomError) -> Refusal {
+    let status = match error {
+        RoomError::Refused(_) => StatusCode::BAD_REQUEST,
+        RoomError::Conflict | RoomError::Held => StatusCode::CONFLICT,
+        RoomError::Missing => StatusCode::NOT_FOUND,
+        RoomError::Unavailable(_) | RoomError::Unsupported => StatusCode::SERVICE_UNAVAILABLE,
+        _ => {
+            return Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Couldn’t read or save the room.",
+            );
+        }
+    };
+    Refusal::new(status, error.to_string())
+}
+
+fn reference(call: &RouteCall<()>) -> Result<(RoomRef, u64), Refusal> {
+    let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the room link.");
+    let id = call
+        .param("id")
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let mut host = None;
+    let mut after = None;
+    let query = call.request.path.split_once('?').ok_or_else(invalid)?.1;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match &*key {
+            "host" if host.is_none() && !value.is_empty() => host = Some(value.into_owned()),
+            "after" if after.is_none() => after = Some(value.parse().map_err(|_| invalid())?),
+            _ => return Err(invalid()),
+        }
+    }
+    Ok((
+        RoomRef {
+            host: host.ok_or_else(invalid)?,
+            id,
+        },
+        after.unwrap_or(0),
+    ))
+}
+
+pub fn register(routes: &mut Registry, service: Arc<dyn RoomService>, here: String) {
+    macro_rules! write {
+        ($route:ident,$action:ident) => {{
+            let service = service.clone();
+            let here = here.clone();
+            routes.register::<$route::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+                let service = service.clone();
+                let here = here.clone();
+                async move {
+                    let path = call.param("id").map(str::to_owned);
+                    let command = ClientCommand::$action(call.body);
+                    let (_, _, room) = service::target(&command).map_err(refusal)?;
+                    if path.as_deref() != room.as_ref().map(|r| r.id.as_str()) {
+                        return Err(refusal(RoomError::Conflict));
+                    }
+                    Ok(RouteReply::json::<200>(
+                        service.client(here, command).await.map_err(refusal)?,
+                    ))
+                }
+            });
+        }};
+    }
+    write!(post_kuvo_rooms, Create);
+    write!(post_kuvo_rooms_id_send, Send);
+    write!(post_kuvo_rooms_id_stop, Stop);
+    write!(post_kuvo_rooms_id_viewed, Viewed);
+    write!(post_kuvo_rooms_id_start_work, StartWork);
+    let picker = service.clone();
+    routes.register::<get_kuvo_rooms_candidates::Spec, _, _>(Access::Any, move |_| {
+        let picker = picker.clone();
+        async move {
+            Ok(RouteReply::json::<200>(
+                picker.candidates().await.map_err(refusal)?,
+            ))
+        }
+    });
+    macro_rules! read {
+        ($route:ident,$stream:ident,$svc:ident,$call:ident,$watch:expr) => {{
+            let source = service.clone();
+            routes.register::<$route::Spec, _, _>(Access::Any, move |$call| {
+                let $svc = source.clone();
+                async move {
+                    let rx = $watch.map_err(refusal)?;
+                    Ok(RouteReply::json::<200>(rx.borrow().as_ref().clone()))
+                }
+            });
+            let source = service.clone();
+            routes.register::<$stream::Spec, _, _>(Access::Any, move |$call| {
+                let $svc = source.clone();
+                async move {
+                    let mut rx = $watch.map_err(refusal)?;
+                    Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                        loop {
+                            let value=rx.borrow_and_update().as_ref().clone();
+                            yield JsonLine::new(value)?;
+                            tokio::select!{
+                                _=$call.cancel.cancelled()=>break,
+                                r=rx.changed()=>if r.is_err(){break},
+                            }
+                        }
+                    }))
+                }
+            });
+        }};
+    }
+    read!(
+        get_kuvo_rooms,
+        get_kuvo_rooms_stream,
+        svc,
+        _call,
+        svc.list().await
+    );
+    read!(get_kuvo_rooms_id, get_kuvo_rooms_id_events, svc, call, {
+        let (room, after) = reference(&call)?;
+        svc.detail(room, after).await
+    });
+}

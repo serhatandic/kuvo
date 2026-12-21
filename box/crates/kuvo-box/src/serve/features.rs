@@ -1,5 +1,16 @@
 //! Capabilities exposed by this resident. The route conformance fixture checks their completeness.
 
+// A single switch gates routes, resumption and both announcements. Bind
+// the concrete store, voice, actor and work adapters together at activation.
+type RoomFactory = for<'a> fn(
+    &'a std::path::Path,
+    &'a kuvo_peers::setup_lists::ResidentPeers,
+    &'a kuvo_work::work::Work,
+    &'a kuvo_work::queue::Runtime,
+    kuvo_agents::session_store::SessionStore,
+) -> kuvo_work::rooms::Pending<'a, std::sync::Arc<dyn kuvo_work::rooms::RoomService>>;
+pub(super) const ROOMS: Option<RoomFactory> = None;
+
 pub(super) fn advertised(
     is_mac: bool,
     permits_pairing: bool,
@@ -60,6 +71,9 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_services::marketplace::FEATURES);
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     features.extend_from_slice(kuvo_work::groups::FEATURES);
+    if ROOMS.is_some() {
+        features.push(kuvo_protocol::rooms::FEATURE);
+    }
     features.extend_from_slice(kuvo_work::asks::FEATURES);
     features.extend_from_slice(kuvo_work::accounts::FEATURES);
     features.push("shell.stop");

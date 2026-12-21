@@ -608,6 +608,9 @@ impl View {
         // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
+        if self.rooms_enabled() {
+            features.push(crate::ROOMS_V1);
+        }
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         features.push(delta::REVISION);
@@ -703,6 +706,26 @@ impl View {
         self.local.list.as_ref().map_or_else(Vec::new, |list| {
             list.asking(|id, facts| self.work_bot(id, facts))
         })
+    }
+
+    pub fn rooms_enabled(&self) -> bool {
+        self.served.contains(&kuvo_protocol::rooms::FEATURE)
+    }
+
+    /// Use the same public directory for the local picker as for another
+    /// computer. Never offer a held, private or legacy seat conversation.
+    pub fn room_candidates(&self, key: Option<&ComputerKey>) -> Vec<AnnouncedAgent> {
+        let (agents, sessions) = match key {
+            Some(key) => (self.told_agents(key), self.peer_sessions(key)),
+            None => (self.announced_agents(), self.local_lists.as_ref().map(|list| list.sessions.as_slice())),
+        };
+        let hidden: std::collections::HashSet<_> = sessions.into_iter().flatten()
+            .filter(|row| row.facts.archived == Some(true) || row.facts.away == Some(true)
+                || row.facts.parent.is_some() || row.actions.is_empty()
+                || matches!(row.facts.kind, lists::Kind::Hidden | lists::Kind::Subagent | lists::Kind::Seat))
+            .map(|row| &row.id).collect();
+        agents.into_iter().filter(|agent| agent.unfinished != Some(true)
+            && !hidden.contains(&agent.session)).collect()
     }
 
     pub(crate) fn announced_agents(&self) -> Vec<AnnouncedAgent> {
