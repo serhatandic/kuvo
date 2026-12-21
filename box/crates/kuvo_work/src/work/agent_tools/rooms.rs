@@ -1,0 +1,413 @@
+//! Bind the tool to a live step and conversation before contacting the room
+//! host. The host owns membership and serializes grants, actions and retries.
+use super::{Caller, Said, Work, refused, said};
+use crate::rooms::*;
+use kuvo_engine::group_turn::Delegation;
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+
+impl Work {
+    /// The resident owns the service, which can itself hold a voice adapter.
+    pub fn attach_rooms(&self, service: &Arc<dyn RoomService>) {
+        let _ = self.rooms.set(Arc::downgrade(service));
+    }
+
+    pub fn room_voice(&self, store: kuvo_agents::session_store::SessionStore) -> voice::RoomVoice {
+        voice::RoomVoice::new(self.clone(), self.list.engine().clone(), store)
+    }
+
+    pub(crate) async fn room_conversation(&self, member: &MemberId) -> Reply<String> {
+        let missing = || {
+            RoomError::Unavailable(
+                "That conversation is no longer available on this computer.".into(),
+            )
+        };
+        let session = match member {
+            MemberId::Bot(id) => {
+                let bot = crate::bots::here::BotHere::read(&self.bots, id).ok_or_else(missing)?;
+                if bot.moving() || bot.unfinished {
+                    return Err(missing());
+                }
+                bot.session
+            }
+            MemberId::Session(id) => {
+                if self.bot_of_conversation(id).is_some() {
+                    return Err(RoomError::Conflict);
+                }
+                id.clone()
+            }
+        };
+        if !super::session_id(&session)
+            || self.peers.view().local.ownership.frozen.contains(&session)
+        {
+            return Err(missing());
+        }
+        let engine = self.list.engine();
+        let data = engine
+            .room_participant(&session)
+            .await
+            .map_err(|_| missing())?;
+        if data["id"] != session
+            || !data["parentID"].is_null()
+            || !data["metadata"]["kuvo"]["engineFor"].is_null()
+            || !data["metadata"]["kuvo"]["sideOf"].is_null()
+            || data["metadata"]["kuvoSubagent"] == true
+            || kuvo_engine::old_seat::is(&data)
+            || crate::work::watch::is_archived(&data)
+        {
+            return Err(missing());
+        }
+        Ok(session)
+    }
+
+    pub(crate) fn room_computer(&self) -> Reply<String> {
+        self.peers
+            .view()
+            .roster
+            .here
+            .map(|key| kuvo_wire::keys::encode(&key))
+            .ok_or_else(|| RoomError::Unavailable("This computer's identity isn't ready.".into()))
+    }
+
+    /// A task reference is a selector, never evidence by itself. Check again
+    /// for each action, before choosing local delivery or peer transport.
+    pub(super) async fn action_source(
+        &self,
+        caller: &Caller,
+        words: &str,
+        target: Option<&str>,
+        item: Option<&Value>,
+        proposal: bool,
+    ) -> Reply<Option<WorkSource>> {
+        let denied = || {
+            RoomError::Refused("Use the exact task from the user, your job or an assigned Work Queue item. A discussion or information-only message can't authorize other work.".into())
+        };
+        match self
+            .list
+            .engine()
+            .check_work(&caller.session, words, target, proposal)
+            .await
+        {
+            Delegation::Ordinary => return Ok(None),
+            Delegation::Verified(source) => return Ok(Some(source)),
+            Delegation::Refused => return Err(denied()),
+            Delegation::NeedsSource => {}
+        }
+        let bot = caller
+            .bot
+            .as_ref()
+            .filter(|b| !b.moving())
+            .ok_or_else(denied)?;
+        if words.trim().is_empty() {
+            return Err(denied());
+        }
+        if let Some(link) = self.links.get() {
+            let reference = match item {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value)) => Some(value.clone()),
+                Some(Value::Number(value)) => Some(value.to_string()),
+                _ => return Err(denied()),
+            };
+            if let Some(id) = link
+                .assigned_task(
+                    &caller.session,
+                    &bot.id,
+                    reference.as_deref(),
+                    words,
+                    target,
+                )
+                .await
+            {
+                return Ok(Some(WorkSource::Task(id)));
+            }
+        }
+        let job = crate::bots::job::job_of(bot, false);
+        let scope = if job.details.trim().is_empty() {
+            &job.line
+        } else {
+            &job.details
+        };
+        if scope.trim() == words.trim() {
+            return Ok(Some(WorkSource::Job(bot.id.clone())));
+        }
+        Err(denied())
+    }
+
+    /// Recheck a proposed assignment on the leader's computer. A discussion
+    /// session has no starter and cannot count as the leader's prior work.
+    pub async fn room_work_source(
+        &self,
+        leader: &str,
+        assignment: &Assignment,
+    ) -> Option<WorkSource> {
+        let bot = crate::bots::here::BotHere::read(&self.bots, leader)?;
+        if bot.moving() {
+            return None;
+        }
+        let engine = self.list.engine();
+        let data = engine.letter_lookup(&bot.session).await.ok()??;
+        let caller = self.caller_of(bot.session, data, true);
+        let target = match &assignment.member {
+            MemberId::Session(id) => {
+                let child = engine.letter_lookup(id).await.ok()??;
+                if kuvo_engine::started_by(&child) != Some(&caller.session) {
+                    return None;
+                }
+                Some(id.as_str())
+            }
+            MemberId::Bot(id) => {
+                let recipient = crate::bots::here::BotHere::read(&self.bots, id)?;
+                if recipient.moving()
+                    || !kuvo_engine::work_source(&self.bots, id, &recipient.session, leader)
+                {
+                    return None;
+                }
+                None
+            }
+        };
+        self.action_source(&caller, &assignment.task, target, None, true)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub(super) async fn room_tool(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        session: Option<&str>,
+    ) -> Said {
+        let result = self.room_call(name, args, session).await;
+        match result {
+            Ok(receipt) => match &receipt.outcome {
+                ToolOutcome::Refused { reason, .. } => refused(reason),
+                _ => said(json!(receipt).to_string()),
+            },
+            Err(error) => refused(error.to_string()),
+        }
+    }
+
+    async fn room_call(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        session: Option<&str>,
+    ) -> Reply<ToolReceipt> {
+        let service = self
+            .rooms
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(RoomError::Unsupported)?;
+        let mut call = self.bind_room_call(name, args, session).await?;
+        let picks = match &mut call.tool {
+            RoomTool::RoomOpen(open) => open.members.iter_mut().collect::<Vec<_>>(),
+            RoomTool::RoomAdd(add) => add
+                .additions
+                .iter_mut()
+                .chain(&mut add.floor.add)
+                .map(|addition| &mut addition.member)
+                .collect(),
+            RoomTool::RoomFloor(floor) => floor
+                .add
+                .iter_mut()
+                .map(|addition| &mut addition.member)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if picks
+            .iter()
+            .any(|spec| !matches!(spec, MemberSpec::Fresh(_)))
+        {
+            let directory = service.candidates().await?;
+            for spec in picks {
+                resolve(spec, &directory)?;
+            }
+        }
+        if let RoomTool::RoomOpen(open) = &mut call.tool {
+            let mut seen = std::collections::HashSet::from([call.member.clone()]);
+            open.members.retain(|spec| match spec {
+                MemberSpec::Bot(id) => seen.insert(MemberId::Bot(id.clone())),
+                MemberSpec::Session(id) => seen.insert(MemberId::Session(id.clone())),
+                MemberSpec::Fresh(_) => true,
+            });
+        }
+        let conversation = call.conversation.clone();
+        let prompt = call.prompt.clone();
+        let receipt = service.tool(call).await?;
+        if let ToolOutcome::Said { sequence } = receipt.outcome
+            && let Some(source) = self.list.engine().agent_source()
+        {
+            let _ = source
+                .mark_row(
+                    &conversation,
+                    &prompt,
+                    "roomPosted",
+                    json!({"room":receipt.room,"sequence":sequence}),
+                )
+                .await;
+        }
+        Ok(receipt)
+    }
+
+    pub(crate) async fn bind_room_call(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        session: Option<&str>,
+    ) -> Reply<ToolCall> {
+        let denied =
+            || RoomError::Refused("This call needs the conversation's current turn.".into());
+        let session = session.ok_or_else(denied)?;
+        let engine = self.list.engine();
+        let input = Value::Object(args.clone());
+        let tool: RoomTool = serde_json::from_value(json!({"name": name, "arguments":input}))?;
+        let active = engine
+            .active_tool(session, name, &input)
+            .await
+            .ok_or_else(denied)?;
+        let (row, step) = active.call.ok_or_else(denied)?;
+        if active.seat || active.session != session {
+            return Err(denied());
+        }
+        if active.root != session {
+            let wrapper = engine
+                .letter_lookup(session)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(denied)?;
+            if !wrapper["parentID"].is_null()
+                || wrapper["metadata"]["kuvo"]["engineFor"] != active.root
+            {
+                return Err(denied());
+            }
+        }
+        let conversation = active.root;
+        let member = match self.bot_of_conversation(&conversation) {
+            Some(bot) => MemberId::Bot(bot.id),
+            None => MemberId::Session(conversation.clone()),
+        };
+        if self.room_conversation(&member).await? != conversation {
+            return Err(denied());
+        }
+        let computer = self.room_computer()?;
+        let prompts = engine
+            .turn_prompts(&conversation)
+            .await
+            .ok_or_else(denied)?;
+        let first = prompts.last().ok_or_else(denied)?;
+        let prompt = first["id"].as_str().ok_or_else(denied)?.to_owned();
+        let mut work_source = None;
+        let grant = match &tool {
+            RoomTool::RoomOpen(open) => {
+                let MemberId::Bot(_) = &member else {
+                    return Err(denied());
+                };
+                if open.name.trim().is_empty() || open.purpose.trim().is_empty() {
+                    return Err(RoomError::Refused(
+                        "Give the room a name and a purpose.".into(),
+                    ));
+                }
+                if first["metadata"]["kuvo"]["roomGrant"].is_object()
+                    || engine.turn_group(&conversation).await.is_some()
+                {
+                    return Err(RoomError::Refused(
+                        "Open a room from the bot's own conversation.".into(),
+                    ));
+                }
+                None
+            }
+            RoomTool::RoomRead(_) | RoomTool::RoomRequestFloor(_) => None,
+            _ => {
+                let key: GrantKey =
+                    serde_json::from_value(first["metadata"]["kuvo"]["roomGrant"].clone())
+                        .map_err(|_| denied())?;
+                if key.member != member
+                    || key.conversation != conversation
+                    || key.prompt != prompt
+                    || key.computer != computer
+                    || prompts.len() != 1
+                {
+                    return Err(denied());
+                }
+                if !matches!(tool, RoomTool::RoomSay(_) | RoomTool::RoomPass {})
+                    && !matches!(member, MemberId::Bot(_))
+                {
+                    return Err(denied());
+                }
+                if let (RoomTool::RoomFinish(finish), MemberId::Bot(leader)) = (&tool, &member)
+                    && finish.go
+                {
+                    for assignment in &finish.assignments {
+                        let source = self.room_work_source(leader, assignment).await;
+                        if source.is_none() || work_source.is_some() && work_source != source {
+                            work_source = None;
+                            break;
+                        }
+                        work_source = source;
+                    }
+                }
+                Some(key)
+            }
+        };
+        Ok(ToolCall {
+            operation: kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!([
+                session, row, step
+            ]))),
+            computer,
+            conversation,
+            member,
+            prompt,
+            grant,
+            work_source,
+            tool,
+        })
+    }
+}
+
+/// Pin names and aliases before the actor reserves a member. The destination
+/// still rechecks availability, identity and ownership at admission.
+fn resolve(spec: &mut MemberSpec, directory: &Candidates) -> Reply<()> {
+    let (name, bot) = match spec {
+        MemberSpec::Bot(name) => (name.trim(), true),
+        MemberSpec::Session(name) => (name.trim(), false),
+        MemberSpec::Fresh(_) => return Ok(()),
+    };
+    let mut found = Vec::new();
+    for candidate in &directory.candidates {
+        let person = &candidate.person;
+        let id: MemberId = serde_json::from_value(json!(person.member))?;
+        let matches = match &id {
+            MemberId::Bot(id) => {
+                bot && (name == id
+                    || kuvo_engine::folded(name) == kuvo_engine::folded(&person.name))
+                    || person.conversation.as_deref() == Some(name)
+            }
+            MemberId::Session(id) => {
+                !bot && (name == id
+                    || kuvo_engine::folded(name) == kuvo_engine::folded(&person.name))
+            }
+        };
+        if matches {
+            found.push((candidate, id));
+        }
+    }
+    match found.as_slice() {
+        [(_, id)] => {
+            *spec = match id {
+                MemberId::Bot(id) => MemberSpec::Bot(id.clone()),
+                MemberId::Session(id) => MemberSpec::Session(id.clone()),
+            };
+            Ok(())
+        }
+        [] => Err(RoomError::Refused(format!("Couldn't find {name}."))),
+        _ => Err(RoomError::Refused(format!(
+            "Choose an address for {name}. {}",
+            found
+                .iter()
+                .map(|(c, _)| format!("{} on {}", c.person.name, c.person.computer.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}

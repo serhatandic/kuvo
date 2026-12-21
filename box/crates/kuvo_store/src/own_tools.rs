@@ -24,6 +24,21 @@ pub const BOT_ONLY: &[&str] = &[
     "make_project",
 ];
 
+/// Kept apart from the live catalog until the resident enables Rooms.
+pub const ROOM_CATALOG: &str = include_str!("../../../resources/browser/rooms.json");
+pub const ROOM_BOT_ONLY: &[&str] = &[
+    "room_open",
+    "room_add",
+    "room_plan",
+    "room_floor",
+    "room_wait",
+    "room_finish",
+];
+pub const ROOM_TOOLS: &[&str] = &[
+    "room_open", "room_add", "room_plan", "room_floor", "room_wait",
+    "room_finish", "room_say", "room_pass", "room_read", "room_request_floor",
+];
+
 /// The tools every conversation is always listed: those agents call in many conversations (in
 /// two weeks on one Mac, Dec 2026: queue_show in 354 sessions, queue_update 226, queue_add 59,
 /// send_message 38, queue_list 20, plan_limits 14, read_conversation 9; no other in more than 6).

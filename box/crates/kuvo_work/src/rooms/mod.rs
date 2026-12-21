@@ -2,6 +2,7 @@
 //! tools belong to the resident integration. No legacy group or seat fallback.
 pub mod store;
 pub mod types;
+pub mod voice;
 pub use types::*;
 
 use futures_util::future::BoxFuture;

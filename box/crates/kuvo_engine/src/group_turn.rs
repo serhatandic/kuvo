@@ -4,6 +4,7 @@
 //! is the group's; what the bot asks in its other work never is.
 
 use serde_json::Value;
+use kuvo_protocol::rooms::WorkSource;
 
 use crate::Engine;
 
@@ -100,7 +101,132 @@ fn restricts_work(row: &Value) -> bool {
         || (group_of_row(row).is_some() && marks["groupWork"] != true))
 }
 
+/// A decision for one start or letter. Only a separately verified assignment
+/// or standing job can supply missing evidence. Never cache a turn verdict.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delegation {
+    Ordinary,
+    Verified(WorkSource),
+    NeedsSource,
+    Refused,
+}
+
+fn from_user(row: &Value) -> bool {
+    let marks = &row["metadata"]["kuvo"];
+    row["type"] == "user" && row["delivery"] != "queue"
+        && !marks["informationOnly"].is_boolean()
+        && ["news", "roomGrant", "groupCard", "note", "wake", "nativeCompletion"]
+            .iter().all(|field| marks[*field].is_null())
+        && marks["parts"]["mail"].is_null()
+        && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))
+}
+
 impl Engine {
+    pub async fn room_participant(&self, session: &str) -> Result<Value, kuvo_server::Refusal> {
+        let fence = crate::session_move::action_state(self, session).await?;
+        crate::session_move::check_action(&fence)?;
+        self.agent_session(session).await?.map(|(_, header)| Value::Object(header))
+            .ok_or_else(|| kuvo_server::Refusal::new(http::StatusCode::NOT_FOUND, "Conversation unavailable."))
+    }
+
+    /// Delivered prompts in this turn, newest first. An assistant step can
+    /// outlive many pages. Fail closed if we lose the beginning of the turn.
+    pub async fn turn_prompts(&self, session: &str) -> Option<Vec<Value>> {
+        let source = self.agent_source()?;
+        let mut rows = source.recent(session, READ).await.ok()?;
+        let mut prompts = Vec::new();
+        loop {
+            let more = rows.len() == READ as usize;
+            let before = rows.last().and_then(|row| row["id"].as_str()).map(str::to_owned);
+            for row in rows {
+                if row["type"] == "idle" {
+                    return Some(prompts);
+                }
+                if row["type"] == "user" && (row["delivery"] != "queue" || group_of_row(&row).is_some()) {
+                    prompts.push(row);
+                }
+            }
+            if !more {
+                return Some(prompts);
+            }
+            let before = before?;
+            rows = source.before(session, &before, READ).await.ok()??;
+            if rows.last().is_some_and(|row| row["id"] == before) {
+                return None;
+            }
+        }
+    }
+
+    /// A matching, successful start is proof of the particular task given to
+    /// that conversation, including a session started on another computer.
+    async fn own_assignment(&self, session: &str, target: &str, task: &str) -> Option<WorkSource> {
+        let source = self.agent_source()?;
+        let mut rows = source.recent(session, READ).await.ok()?;
+        loop {
+            for row in &rows {
+                let Some(starts) = row["metadata"]["kuvo"]["startedSessions"].as_object() else { continue };
+                for step in row["content"].as_array().into_iter().flatten() {
+                    let Some(start) = step["id"].as_str().and_then(|id| starts.get(id)) else { continue };
+                    if start["session"] == target && step["type"] == "tool"
+                        && step["name"].as_str().is_some_and(|name| kuvo_store::own_tools::calls(name, "start_session"))
+                        && step["state"]["input"]["task"].as_str().map(str::trim) == Some(task)
+                    {
+                        return Some(WorkSource::SessionLineage(target.to_owned()));
+                    }
+                }
+            }
+            if rows.len() < READ as usize { return None }
+            let cursor = rows.last()?["id"].as_str()?.to_owned();
+            rows = source.before(session, &cursor, READ).await.ok()??;
+            if rows.last().is_some_and(|row| row["id"] == cursor) { return None }
+        }
+    }
+
+    /// When information and instructions share a turn, match the entire
+    /// requested action. A substring, quoted claim or earlier approval of
+    /// another task is insufficient. Group discussions retain their veto.
+    pub async fn delegation(&self, session: &str, words: &str, target: Option<&str>) -> Delegation {
+        self.check_work(session, words, target, false).await
+    }
+
+    /// A proposal must still be independently supported when dispatch runs,
+    /// even when the leader is now idle or on an entirely different turn.
+    pub async fn check_work(&self, session: &str, words: &str, target: Option<&str>, proposal: bool) -> Delegation {
+        let Some(prompts) = self.turn_prompts(session).await else { return Delegation::Refused };
+        let restricted = prompts.iter().any(restricts_work);
+        if prompts.iter().any(|row| group_of_row(row).is_some()) {
+            return if restricted || proposal { Delegation::Refused } else { Delegation::Ordinary };
+        }
+        if !proposal && !restricted && !prompts.iter().any(|row| {
+            let marks = &row["metadata"]["kuvo"];
+            marks["roomGrant"].is_object() || marks["note"]["from"] == crate::SESSION_NEWS_FROM
+        }) {
+            return Delegation::Ordinary;
+        }
+        let words = words.trim();
+        if words.is_empty() {
+            return Delegation::NeedsSource;
+        }
+        for row in &prompts {
+            let Some(id) = row["id"].as_str() else { continue };
+            let marks = &row["metadata"]["kuvo"];
+            if from_user(row) && row["text"].as_str().map(str::trim) == Some(words) {
+                return Delegation::Verified(WorkSource::UserMessage(id.to_owned()));
+            }
+            if marks["informationOnly"] == false && marks["parts"]["mail"]["session"].is_string()
+                && marks["parts"]["words"].as_str().map(str::trim) == Some(words)
+            {
+                return Delegation::Verified(WorkSource::Delegation(id.to_owned()));
+            }
+        }
+        if let Some(target) = target
+            && let Some(source) = self.own_assignment(session, target, words).await
+        {
+            return Delegation::Verified(source);
+        }
+        Delegation::NeedsSource
+    }
+
     /// Check all prompts in the bot's active turn, including a message that
     /// arrived during the turn. If we cannot check it, do not delegate.
     pub async fn bot_can_delegate(&self, session: &str) -> bool {
