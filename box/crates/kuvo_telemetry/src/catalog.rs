@@ -93,12 +93,12 @@ words! {
         MessageQueued = "message_queued", MessageSteered = "message_steered",
         MarketplaceInstalled = "marketplace_installed", AskAside = "ask_aside",
     }
-    RoomOpener { User = "user", Bot = "bot" }
-    RoomMemberKind { Bot = "bot", ExistingSession = "existing_session", FreshSession = "fresh_session" }
-    RoomWaitKind { Work = "work", Unavailable = "unavailable" }
-    RoomEnd { Decided = "decided", Open = "open", Stopped = "stopped", Incomplete = "incomplete" }
-    RoomNoteStatus { Saved = "saved", Pending = "pending", Failed = "failed" }
-    RoomWorkStatus { Proposed = "proposed", Started = "started", Refused = "refused" }
+    GroupChatOpener { User = "user", Bot = "bot" }
+    GroupChatMemberKind { Bot = "bot", ExistingSession = "existing_session", FreshSession = "fresh_session" }
+    GroupChatWaitKind { Work = "work", Unavailable = "unavailable" }
+    GroupChatEnd { Decided = "decided", Open = "open", Stopped = "stopped", Incomplete = "incomplete" }
+    GroupChatNoteStatus { Saved = "saved", Pending = "pending", Failed = "failed" }
+    GroupChatWorkStatus { Proposed = "proposed", Started = "started", Refused = "refused" }
     RoutineKind { OneOff = "one_off", Repeating = "repeating", Watch = "watch" }
     RoutineStatus { Completed = "completed", Failed = "failed" }
     Outcome { Succeeded = "succeeded", Failed = "failed" }
@@ -300,14 +300,14 @@ events! {
     Box FeatureUsed "feature_used" "When you use one of Kuvo's features." {
         feature: Feature,
     }
-    // Only the room host records committed changes. No identifiers or free text.
-    Box RoomOpened "room_opened" "When a room is created." { opener: RoomOpener }
-    Box RoomStarted "room_started" "When a room receives its purpose." {}
-    Box RoomMemberAdded "room_member_added" "When a member joins a room." { kind: RoomMemberKind }
-    Box RoomWaited "room_waited" "When a room waits for evidence or a missing participant." { kind: RoomWaitKind }
-    Box RoomClosed "room_closed" "When a room ends." { end: RoomEnd }
-    Box RoomResultNote "room_result_note" "When saving the result to the Work Queue changes status." { status: RoomNoteStatus }
-    Box RoomWork "room_work" "When work proposed in a room changes status." { status: RoomWorkStatus }
+    // Only the group chat host records committed changes. No identifiers or free text.
+    Box GroupChatOpened "group_chat_opened" "When a group chat is created." { opener: GroupChatOpener }
+    Box GroupChatStarted "group_chat_started" "When a group chat receives its purpose." {}
+    Box GroupChatMemberAdded "group_chat_member_added" "When a member joins a group chat." { kind: GroupChatMemberKind }
+    Box GroupChatWaited "group_chat_waited" "When a group chat waits for evidence or a missing participant." { kind: GroupChatWaitKind }
+    Box GroupChatClosed "group_chat_closed" "When a group chat ends." { end: GroupChatEnd }
+    Box GroupChatResultNote "group_chat_result_note" "When saving the result to the Work Queue changes status." { status: GroupChatNoteStatus }
+    Box GroupChatWork "group_chat_work" "When work proposed in a group chat changes status." { status: GroupChatWorkStatus }
     Box RoutineStarted "routine_started" "When a bot's wake-up or scheduled run starts." {
         kind: RoutineKind, late_ms: Ms,
     }

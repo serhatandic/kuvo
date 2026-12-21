@@ -31,7 +31,7 @@ use crate::area::Area;
 use crate::bot_face::SidebarMark;
 use crate::bots::{BotsEvent, BotsView, There};
 use crate::computers::{ComputersEvent, ComputersView};
-use crate::rooms::{self, Rooms};
+use crate::group_chats::{self, GroupChats};
 use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
 use crate::queue::marks::{label_dot, no_label_dot};
@@ -196,7 +196,7 @@ pub struct AreaView {
     page: Option<gpui::Entity<BotsView>>,
     _page: Vec<gpui::Subscription>,
     /// The group chats' main view, in Bots: a chat and its editor.
-    rooms: Option<gpui::Entity<Rooms>>,
+    group_chats: Option<gpui::Entity<GroupChats>>,
     groups: Option<gpui::Entity<GroupsView>>,
     _groups: Vec<gpui::Subscription>,
     /// The Work Queue's main view: the queue and an item's page.
@@ -381,18 +381,18 @@ impl AreaView {
             });
             (follow, task)
         });
-        let rooms = (area == Area::Bots).then(|| cx.new(|cx| Rooms::new(client.clone(), live, cx)));
+        let group_chats = (area == Area::Bots).then(|| cx.new(|cx| GroupChats::new(client.clone(), live, cx)));
         let mut groups_subscriptions: Vec<_> = groups_subscriptions;
-        if let Some(view) = &rooms {
+        if let Some(view) = &group_chats {
             groups_subscriptions.push(cx.observe(view, |_, _, cx| cx.notify()));
-            groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &rooms::Event, cx| match event {
-                rooms::Event::Pick(key) => this.pick(key.clone(), cx),
-                rooms::Event::Back => cx.emit(Go::Back),
-                rooms::Event::Answer(bot, session) => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: None }),
-                rooms::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
+            groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &group_chats::Event, cx| match event {
+                group_chats::Event::Pick(key) => this.pick(key.clone(), cx),
+                group_chats::Event::Back => cx.emit(Go::Back),
+                group_chats::Event::Answer(bot, session) => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: None }),
+                group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
             }));
         }
-        AreaView { rooms, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -432,7 +432,7 @@ impl AreaView {
     }
 
     /// The group chats' main view, in the Bots area.
-    pub(crate) fn rooms(&self) -> Option<&gpui::Entity<Rooms>> { self.rooms.as_ref() }
+    pub(crate) fn group_chats(&self) -> Option<&gpui::Entity<GroupChats>> { self.group_chats.as_ref() }
 
     pub fn groups(&self) -> Option<&gpui::Entity<GroupsView>> {
         self.groups.as_ref()
@@ -629,8 +629,8 @@ impl AreaView {
     /// Whether Bots' main view is on screen (Bots shown, no bot's conversation over it): a group
     /// chat is followed and marked read only then.
     pub fn set_on_screen(&mut self, on: bool, cx: &mut Context<Self>) {
-        if let Some(rooms) = &self.rooms {
-            rooms.update(cx, |rooms, cx| rooms.on_screen(on, cx));
+        if let Some(group_chats) = &self.group_chats {
+            group_chats.update(cx, |group_chats, cx| group_chats.on_screen(on, cx));
         }
         if let Some(groups) = &self.groups {
             groups.update(cx, |groups, cx| groups.set_on_screen(on, cx));
@@ -653,8 +653,8 @@ impl AreaView {
         if let Some(page) = &self.queue_page {
             return Some(page.clone().into());
         }
-        if self.selected.as_deref().is_some_and(rooms::is_room) {
-            return self.rooms.clone().map(Into::into);
+        if self.selected.as_deref().is_some_and(group_chats::is_group_chat) {
+            return self.group_chats.clone().map(Into::into);
         }
         if self.selected.as_deref().is_some_and(is_group_key)
             && let Some(groups) = &self.groups
@@ -873,8 +873,8 @@ impl AreaView {
                     let (chats, all) = (bots.groups.clone(), bots.bots.clone());
                     groups.update(cx, |groups, cx| groups.set_listed(chats, all, &bots.elsewhere, cx));
                 }
-                if let Some(view) = &self.rooms {
-                    view.update(cx, |rooms, cx| rooms.refresh(self.selected(), self.has_fresh_bots(), cx));
+                if let Some(view) = &self.group_chats {
+                    view.update(cx, |group_chats, cx| group_chats.refresh(self.selected(), self.has_fresh_bots(), cx));
                 }
                 if let Some(key) = rehomed {
                     self.select(Some(key), cx);
@@ -1023,11 +1023,11 @@ impl AreaView {
             self.selected = Some(settings.read(cx).place());
         }
         if let Some(page) = &self.page {
-            let key = self.selected.clone().filter(|key| !is_group_key(key) && !rooms::is_room(key));
+            let key = self.selected.clone().filter(|key| !is_group_key(key) && !group_chats::is_group_chat(key));
             page.update(cx, |page, cx| page.show(key.as_deref(), cx));
         }
-        if let Some(view) = &self.rooms {
-            view.update(cx, |rooms, cx| rooms.show(self.selected(), cx));
+        if let Some(view) = &self.group_chats {
+            view.update(cx, |group_chats, cx| group_chats.show(self.selected(), cx));
         }
         if let Some(groups) = &self.groups {
             let key = self.selected.clone();
@@ -1051,8 +1051,8 @@ impl AreaView {
             "elsewhere" => ready(&self.bots).and_then(|bots| bots.there().into_iter().find(|there| there.id == id).map(|there| there.name)),
             _ if key == "new" => Some("New Bot".into()),
             _ if key == crate::workspace::IMPORT_PAGE => Some("Bring Your Bots Over".into()),
-            rooms::NEW => Some("Create Group Chat".into()),
-            "room" => self.rooms.as_ref().and_then(|v| v.read(cx).title(cx)).or_else(|| Some("Group Chat".into())),
+            group_chats::NEW => Some("Create Group Chat".into()),
+            "group_chat" => self.group_chats.as_ref().and_then(|v| v.read(cx).title(cx)).or_else(|| Some("Group Chat".into())),
             "edit-group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| format!("Edit {}", group.name))),
             _ if key == "add" => Some("Add a Computer".into()),
             "group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| group.name.clone())),
@@ -1149,6 +1149,12 @@ impl Render for AreaView {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ChatRow<'a> {
+    Led(&'a kuvo_box::group_chats::GroupChatSummary),
+    Existing(&'a Group),
+}
+
 impl AreaView {
     pub(crate) fn set_sidebar_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         if self.sidebar_mode != mode {
@@ -1200,13 +1206,7 @@ impl AreaView {
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             rows.push(self.avatar_row(format!("elsewhere:{}", there.id), &there.id, tooltip, face, gutter, RemoteSource::of(listed), cx));
         }
-        rows.extend(self.group_chat_rows(true, cx));
-        for group in &bots.groups {
-            let key = format!("group:{}", group.id);
-            let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
-            rows.push(Button::icon_only(SharedString::from(format!("group-{}", group.id)), kuvo_ui::IconName::Message, group.name.clone())
-                .tooltip(group.name.clone()).ghost().selected(selected).on_click(self.row_click(key, cx)).into_any_element());
-        }
+        rows.extend(self.group_chat_rows(bots, true, cx));
         rows
     }
 
@@ -1281,21 +1281,21 @@ impl AreaView {
             .into_any_element()
     }
 
-    fn group_chat_rows(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn group_chat_rows(&self, bots: &Bots, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use kuvo_ui::IconName as I;
         let mut rows = vec![];
         let mut header = SectionHeader::new("groups", "Group Chats");
-        let enabled = self.client.advertises(kuvo_box::rooms::FEATURE);
+        let enabled = self.client.advertises(kuvo_box::group_chats::FEATURE);
         if enabled {
-            let mut create = Button::icon_only("new-room", I::Plus, "Create Group Chat")
+            let mut create = Button::icon_only("new-group-chat", I::Plus, "Create Group Chat")
                 .tooltip("Create Group Chat").ghost()
-                .selected(self.is_selected(rooms::NEW))
+                .selected(self.is_selected(group_chats::NEW))
                 .disabled(!self.has_fresh_bots() || self.client.gate().is_held())
-                .on_click(self.row_click(rooms::NEW.into(), cx));
+                .on_click(self.row_click(group_chats::NEW.into(), cx));
             if !compact {
                 create = create.size(ButtonSize::Small).icon_size(IconSize::Medium);
             }
-            let action = div().debug_selector(|| "new-room".into()).child(create);
+            let action = div().debug_selector(|| "new-group-chat".into()).child(create);
             if compact {
                 rows.push(action.into_any_element());
             } else {
@@ -1305,46 +1305,81 @@ impl AreaView {
         if !compact {
             rows.push(header.into_any_element());
         }
-        let Some(view) = self.rooms.as_ref().filter(|_| enabled) else { return rows };
-        let rooms = view.read(cx);
-        if !compact {
-            if let Some(why) = &rooms.problem {
-                rows.push(self.failed_list("rooms-error", "Couldn’t refresh group chats.", why, cx));
-            } else if let Some(list) = &rooms.list {
-                rows.extend(list.computers.iter().filter_map(rooms::computer_notice).map(|text|
+        let chats = self.group_chats.as_ref().filter(|_| enabled).map(|view| view.read(cx));
+        if !compact && let Some(group_chats) = chats {
+            if let Some(why) = &group_chats.problem {
+                rows.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats.", why, cx));
+            } else if let Some(list) = &group_chats.list {
+                rows.extend(list.computers.iter().filter_map(group_chats::computer_notice).map(|text|
                     div().px(space::S2).text_role(TextRole::RowDetail).text_color(cx.theme().colors.text_muted).child(text).into_any_element()));
             } else {
-                rows.push(loading("rooms-loading", "Loading group chats…"));
+                rows.push(loading("group-chats-loading", "Loading group chats…"));
             }
         }
-        let Some(list) = &rooms.list else { return rows };
-        for summary in &list.rooms {
-            let key = rooms::key(&summary.room);
-            let selected = self.is_selected(&key);
-            let selector = format!("room-{}", summary.room.id);
-            if compact {
-                let text = format!("{} · {}", summary.name, summary.host_name);
-                rows.push(Button::icon_only(SharedString::from(selector), I::Message, text.clone()).tooltip(text).ghost()
-                    .selected(selected).on_click(self.row_click(key, cx)).into_any_element());
-                continue;
-            }
-            let fresh = rooms.problem.is_none() && summary.freshness == kuvo_box::rooms::Freshness::Fresh;
-            let mut row = NavRow::new(SharedString::from(selector.clone()), summary.name.clone())
-                .icon(I::Message).selected(selected).on_click(self.row_click(key, cx));
-            let detail = if fresh {
-                summary.attention.as_ref().map_or_else(|| summary.host_name.clone(), |a| format!("{} · {a}", summary.host_name))
-            } else {
-                format!("Last seen on {}", summary.host_name)
-            };
-            row = row.detail(detail, 1);
-            if summary.unread {
-                row = row.trailing(div().text_role(TextRole::RowDetail).text_color(cx.theme().colors.accent_text).child("Unread"));
-            } else if fresh {
-                row = row.trailing(div().text_role(TextRole::Meta).child(summary.time_words.clone()));
-            }
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element());
+        if !compact && bots.groups.is_empty() && let Some(why) = &bots.groups_failed {
+            rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
+        }
+        let led = chats.and_then(|chats| chats.list.as_ref()).into_iter()
+            .flat_map(|list| list.group_chats.iter()).map(ChatRow::Led);
+        for chat in led.chain(bots.groups.iter().map(ChatRow::Existing)) {
+            rows.push(self.group_chat_row(chat, bots, compact, cx));
         }
         rows
+    }
+
+    fn group_chat_row(&self, chat: ChatRow<'_>, bots: &Bots, compact: bool, cx: &Context<Self>) -> AnyElement {
+        use crate::groups::avatars;
+        let (id, key, name, when, unread, asking, target) = match chat {
+            ChatRow::Led(chat) => (
+                &chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name,
+                chat.time_words.clone(), chat.unread, false, None,
+            ),
+            ChatRow::Existing(group) => (
+                &group.id, format!("group:{}", group.id), &group.name,
+                group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default(),
+                group.unread, group.asking, Some(MoveTarget::new(MoveKind::Group, &group.id)),
+            ),
+        };
+        let selected = self.is_selected(&key) || (target.is_some() && self.is_selected(&format!("edit-group:{id}")));
+        let selector = format!("group-{id}");
+        if compact {
+            return Button::icon_only(SharedString::from(selector), kuvo_ui::IconName::Message, name.clone())
+                .tooltip(name.clone()).ghost().selected(selected).on_click(self.row_click(key, cx)).into_any_element();
+        }
+        let c = cx.theme().colors.clone();
+        let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+        let places = match chat {
+            ChatRow::Led(chat) => avatars::participants(chat, bots),
+            ChatRow::Existing(group) => avatars::places(&group.members, bots),
+        };
+        let faces = avatars::faces(id, places, row_bg, cx);
+        let when_color = if selected { ensure_minimum_contrast(c.text_faint, row_bg, APCA_FAINT) } else { c.text_faint };
+        let detail = target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
+        let asking = (asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::needs_you().trailing(&selector, &c, Some(row_bg), cx));
+        let trailing = asking.or(detail).unwrap_or_else(|| {
+            let unread = unread.then(|| {
+                let dot = if selected {
+                    let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
+                    kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
+                } else {
+                    crate::dots::Dot::New.row(cx)
+                };
+                let mark = format!("{selector}-unread");
+                div().id(SharedString::from(format!("{mark}-mark"))).debug_selector(move || mark)
+                    .tooltip(|_, cx| Tooltip::new("New reply").build(cx)).child(dot)
+            });
+            let when_selector = format!("{selector}-when-{when}");
+            div().flex().items_center().gap(space::S1_5)
+                .child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(when_color).child(when))
+                .children(unread).into_any_element()
+        });
+        let row = NavRow::new(SharedString::from(selector.clone()), name.clone())
+            .leading(faces).trailing(trailing).selected(selected).on_click(self.row_click(key.clone(), cx));
+        let row = match target {
+            Some(target) => self.move_menu(&key, row, target, None),
+            None => row.into_any_element(),
+        };
+        div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element()
     }
 
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1509,49 +1544,7 @@ impl AreaView {
                 rows.push(row);
             }
         }
-        rows.extend(self.group_chat_rows(false, cx));
-        // Existing group chats still open their original conversation and editor.
-        if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
-            rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
-        }
-        for group in &bots.groups {
-            let key = format!("group:{}", group.id);
-            let when = group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default();
-            let selector = format!("group-{}", group.id);
-            let when_selector = format!("group-{}-when-{when}", group.id);
-            let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
-            let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
-            let faces = crate::groups::avatars::faces(group, bots, row_bg, cx);
-            let when_color = if selected {
-                ensure_minimum_contrast(c.text_faint, row_bg, APCA_FAINT)
-            } else {
-                c.text_faint
-            };
-            let target = MoveTarget::new(MoveKind::Group, &group.id);
-            let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
-            // (Waiting on you, as the box says it, with a bot's mark: before what's unread.)
-            let asking = (group.asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::needs_you().trailing(&format!("group-{}", group.id), &c, Some(row_bg), cx));
-            let trailing = asking.or(detail).unwrap_or_else(|| {
-                let unread = group.unread.then(|| {
-                    let dot = if selected {
-                        let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
-                        kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
-                    } else {
-                        crate::dots::Dot::New.row(cx)
-                    };
-                    div().id(SharedString::from(format!("group-{}-unread-mark", group.id))).debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") })
-                        .tooltip(|_, cx| Tooltip::new("New reply").build(cx))
-                        .child(dot)
-                });
-                div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(when_color).child(when)).children(unread).into_any_element()
-            });
-            let row = NavRow::new(SharedString::from(selector.clone()), group.name.clone())
-                .leading(faces)
-                .trailing(trailing)
-                .selected(selected)
-                .on_click(self.row_click(key.clone(), cx));
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(self.move_menu(&key, row, target, None)).into_any_element());
-        }
+        rows.extend(self.group_chat_rows(bots, false, cx));
         rows
     }
 

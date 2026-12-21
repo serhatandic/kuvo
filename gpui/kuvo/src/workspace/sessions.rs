@@ -251,14 +251,14 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn open_room(&mut self, room: &kuvo_box::rooms::Reference, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_group_chat(&mut self, group_chat: &kuvo_box::group_chats::Reference, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.area_view(Area::Bots).cloned() else { return };
         self.restoring.bot = None;
         self.in_bot_chat = false;
-        view.update(cx, |view, cx| view.select(Some(crate::rooms::key(room)), cx));
+        view.update(cx, |view, cx| view.select(Some(crate::group_chats::key(group_chat)), cx));
         self.show_area(Area::Bots, window, cx);
-        if let Some(rooms) = view.read(cx).rooms() {
-            window.focus(&rooms.focus_handle(cx), cx);
+        if let Some(group_chats) = view.read(cx).group_chats() {
+            window.focus(&group_chats.focus_handle(cx), cx);
         }
     }
 

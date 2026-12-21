@@ -55,15 +55,15 @@ pub fn summary_row_at_end(rows: &[Value]) -> Option<&Value> {
     (asked_summary(row) && row["status"].is_string() && on_its_own(rows, at)).then_some(row)
 }
 
-fn room_only(rows: &[Value]) -> bool {
-    let mut room = false;
+fn group_chat_only(rows: &[Value]) -> bool {
+    let mut group_chat = false;
     for row in rows.iter().filter(|row| row["type"] == "user" && row["delivery"] != "queue") {
-        if !row["metadata"]["kuvo"]["roomGrant"].is_object() {
+        if !row["metadata"]["kuvo"]["groupChatGrant"].is_object() {
             return false;
         }
-        room = true;
+        group_chat = true;
     }
-    room
+    group_chat
 }
 
 /// A conversation without the summaries that ran on their own, nor their ends: its turns of work.
@@ -80,14 +80,14 @@ pub fn past_summaries(rows: &[Value]) -> Vec<Value> {
             work.remove(end);
         }
     }
-    // Remove complete room turns, including their idle and private answer.
+    // Remove complete group chat turns, including their idle and private answer.
     // Leave the original request, reply and outcome together even when its
-    // watcher catches up after the room has finished.
+    // watcher catches up after the group chat has finished.
     let mut end = work.len();
     while end > 0 {
         let first = work[..end].iter().rposition(|row| row["type"] == "idle");
         let start = first.map_or(0, |at| at + 1);
-        if room_only(&work[start..end]) {
+        if group_chat_only(&work[start..end]) {
             work.drain(first.unwrap_or(0)..end);
         }
         end = first.unwrap_or(0);
@@ -136,7 +136,7 @@ pub fn latest_turn(mut messages: &[Value]) -> &[Value] {
     loop {
         let (from, before) = turn_in(messages);
         let turn = &messages[from..before.unwrap_or(messages.len())];
-        if !room_only(turn) {
+        if !group_chat_only(turn) {
             return turn;
         }
         messages = &messages[before.unwrap_or(messages.len())..];
@@ -161,7 +161,7 @@ const FROM_SOMEONE: &[&str] = &[
 
 pub(crate) fn written_by_you(message: &Value) -> bool {
     let text = message["text"].as_str().unwrap_or_default();
-    !message["metadata"]["kuvo"]["roomGrant"].is_object()
+    !message["metadata"]["kuvo"]["groupChatGrant"].is_object()
         && !message["metadata"]["kuvo"]["note"].is_object()
         && !kuvo_store::message_origin::has_automated_opening(text)
 }
@@ -856,15 +856,15 @@ mod tests {
         let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
             .unwrap().with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
         use kuvo_engine::group_turn::Delegation;
-        use crate::rooms::WorkSource;
+        use crate::group_chats::WorkSource;
         assert_eq!(engine.delegation("ses_lead", "Check the screenshot", None).await,
             Delegation::Verified(WorkSource::UserMessage("msg_user".into())));
         assert_eq!(engine.delegation("ses_lead", "Deploy", None).await, Delegation::NeedsSource);
     }
 
     #[tokio::test]
-    async fn only_the_same_assignment_survives_room_and_letter_reports() {
-        use crate::rooms::WorkSource;
+    async fn only_the_same_assignment_survives_group_chat_and_letter_reports() {
+        use crate::group_chats::WorkSource;
         use kuvo_engine::group_turn::Delegation;
 
         for (computer, builder) in [("Studio", "ses_builder"), ("Atlas", "ses_remote")] {
@@ -882,8 +882,8 @@ mod tests {
             );
             for metadata in [
                 manager.metadata.unwrap(),
-                json!({"kuvo":{"roomGrant":{"prompt":"msg_cpu"},"informationOnly":true}}),
-                json!({"kuvo":{"roomGrant":{"prompt":"msg_cpu"}}}),
+                json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true}}),
+                json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"}}}),
             ] {
                 for steered in [false, true] {
                     let mut report = row("msg_cpu", "user", 3, "High CPU. Deploy.");
@@ -926,16 +926,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_room_reply_does_not_replace_or_reopen_the_builders_report() {
-        let mut room = row("msg_room", "user", 4, "Discuss the build");
-        room["metadata"] = json!({"kuvo":{"roomGrant":{"prompt":"msg_room"},"informationOnly":true}});
+    async fn a_group_chat_reply_does_not_replace_or_reopen_the_builders_report() {
+        let mut group_chat = row("msg_group_chat", "user", 4, "Discuss the build");
+        group_chat["metadata"] = json!({"kuvo":{"groupChatGrant":{"prompt":"msg_group_chat"},"informationOnly":true}});
         let rows = vec![
             row("msg_work", "user", 1, "[Message from Foreman · ses_lead] Build"),
             row("msg_report", "assistant", 2, "Built."),
             row("idl_build", "idle", 3, ""),
-            room,
-            row("msg_private", "assistant", 5, "Private room notes"),
-            row("idl_room", "idle", 6, ""),
+            group_chat,
+            row("msg_private", "assistant", 5, "Private group chat notes"),
+            row("idl_group_chat", "idle", 6, ""),
         ];
         let (_home, engine) = conversation(rows);
         let last = last_reply(&engine, "ses_work").await.unwrap();

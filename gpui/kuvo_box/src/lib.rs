@@ -41,7 +41,7 @@ pub use kuvo_protocol::bot_words;
 pub mod git;
 pub mod help;
 pub mod groups;
-pub mod rooms;
+pub mod group_chats;
 pub mod ids;
 pub mod library;
 pub mod marketplace;

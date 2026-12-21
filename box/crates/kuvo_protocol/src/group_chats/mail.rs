@@ -1,0 +1,189 @@
+//! Authenticated peer mail. Both ends must advertise group_chats.v1. The receiver
+//! derives the sender from transport and rechecks ownership and membership.
+//! Never put private turns, logs, transcripts or session starter tasks here.
+use super::*;
+use serde::{Deserialize, Serialize};
+
+/// The engine supplies call identity, exact prompt and any independently
+/// verified work reference. The recipient must resolve it before each action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolCall {
+    pub operation: String,
+    pub computer: String,
+    pub conversation: String,
+    pub member: MemberId,
+    pub prompt: String,
+    pub grant: Option<GrantKey>,
+    pub work_source: Option<WorkSource>,
+    pub tool: GroupChatTool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkSource {
+    UserMessage(String),
+    Task(String),
+    SessionLineage(String),
+    Job(String),
+    Delegation(String),
+}
+
+/// The host reserves the member identity and admission operation. The
+/// directory pins the destination and the leader's current bot identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invitation {
+    pub group_chat: GroupChatRef,
+    pub operation: String,
+    pub leader: String,
+    pub member: MemberId,
+    pub computer: String,
+    pub answer_by: u64,
+    pub work_source: Option<WorkSource>,
+}
+
+/// Produced by the voice follower or the host deadline check. Public words
+/// travel only via GroupChatSay. Completion alone never publishes an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Settlement {
+    Finished,
+    NoReply,
+    Failed,
+    Stalled,
+    Cancelled,
+    Unavailable,
+    Expired,
+}
+
+fn version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error> {
+    match u32::deserialize(reader)? {
+        1 => Ok(1),
+        _ => Err(serde::de::Error::custom("unsupported GroupChats mail version")),
+    }
+}
+
+/// Only the group chat host sends these after a user starts an exact saved split.
+/// The recipient checks its own permissions again before queueing the task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupChatAssignment {
+    pub group_chat: GroupChatRef,
+    pub leader: String,
+    pub result: String,
+    pub task: String,
+    pub conversation: String,
+    pub assignment: Assignment,
+}
+
+/// Sender mints a durable delivery ID, reused across retries. This envelope
+/// lives inside authenticated peer mail v1. Reject unknown versions before
+/// dispatch. Only the destination produces acks, tied to the original ID.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupChatMail {
+    #[serde(deserialize_with = "version")]
+    pub kuvo: u32,
+    pub delivery: String,
+    pub body: MailKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MailKind {
+    // Host sends its own directory. Serving computer requests a public page.
+    Directory {
+        list: GroupChatList,
+        candidates: Candidates,
+    },
+    // One page of closed group chats after a row in the host directory.
+    Older {
+        before: GroupChatId,
+    },
+    Read {
+        group_chat: GroupChatRef,
+        after: u64,
+    },
+    Detail {
+        request: String,
+        detail: GroupChatDetail,
+    },
+    // Serving computer forwards an authenticated user command.
+    Client {
+        command: ClientCommand,
+    },
+    ClientReceipt {
+        request: String,
+        receipt: ClientReceipt,
+    },
+    // Host requests admission, destination supplies the receipt.
+    Invite {
+        invitation: Invitation,
+    },
+    Start {
+        invitation: Invitation,
+        fresh: FreshSession,
+    },
+    Admitted {
+        group_chat: GroupChatRef,
+        receipt: AdmissionReceipt,
+    },
+    // Host grants or cancels. Member owner forwards the verified tool call,
+    // acknowledges actual prompt delivery and settles that exact prompt.
+    Grant {
+        grant: Grant,
+        page: ReadPage,
+    },
+    Action {
+        call: ToolCall,
+    },
+    Receipt {
+        request: String,
+        receipt: ToolReceipt,
+    },
+    // The receiving computer has sealed the request. Only the separate
+    // final reply can advance a read cursor or authorize an assignment.
+    Queued {
+        delivery: String,
+    },
+    Delivered {
+        key: GrantKey,
+        through: u64,
+    },
+    Cancel {
+        key: GrantKey,
+    },
+    Settle {
+        key: GrantKey,
+        outcome: Settlement,
+    },
+    // Host sends the immutable informational result to each member owner.
+    Result {
+        group_chat: GroupChatRef,
+        member: MemberId,
+        result: GroupChatResult,
+    },
+    CheckTask {
+        part: GroupChatAssignment,
+    },
+    StartTask {
+        part: GroupChatAssignment,
+    },
+    TaskReport {
+        group_chat: GroupChatRef,
+        task: String,
+        status: TaskStatus,
+    },
+    Ack {
+        delivery: String,
+    },
+    Refused {
+        delivery: String,
+        reason: String,
+    },
+}

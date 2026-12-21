@@ -4,7 +4,8 @@
 //! at the same x. Faces are drawn at rest, never animated.
 
 use gpui::{AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, canvas, div, px};
-use kuvo_box::areas::{Group, Look};
+use kuvo_box::areas::Look;
+use kuvo_box::group_chats::{GroupChatSummary, Member};
 use kuvo_box::groups::GroupMember;
 use kuvo_ui::bot::paint::paint_profile_bot_cutout;
 use kuvo_ui::bot::{Motion, Shape, State, seed_of};
@@ -29,36 +30,48 @@ pub enum Place {
     Face { id: String, look: Look },
     /// How many bots more than the faces shown.
     More(usize),
+    Session(String),
 }
 
 /// A chat's places, in its member order: every member's face up to three; past that, two faces
 /// and "+N" for the rest.
 pub fn places(members: &[GroupMember], bots: &Bots) -> Vec<Place> {
-    let face = |member: &GroupMember| Place::Face { id: member.id.clone(), look: look_of(member, bots) };
-    if members.len() <= PLACES {
-        return members.iter().map(face).collect();
+    stack(members.iter().map(|member| bot(&member.id, member.look.as_ref(), bots)))
+}
+
+pub fn participants(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
+    let leader = bot(&chat.leader, None, bots);
+    let others = chat.other_members.iter().flatten().map(|member| match member {
+        Member::Bot(m) => bot(&m.bot, None, bots),
+        Member::Session(m) => Place::Session(m.session.clone()),
+    });
+    stack(std::iter::once(leader).chain(others))
+}
+
+fn stack(places: impl Iterator<Item = Place>) -> Vec<Place> {
+    let mut places: Vec<_> = places.collect();
+    if places.len() > PLACES {
+        let shown = PLACES - 1;
+        let more = places.len() - shown;
+        places.truncate(shown);
+        places.push(Place::More(more));
     }
-    let shown = PLACES - 1;
-    members.iter().take(shown).map(face).chain([Place::More(members.len() - shown)]).collect()
+    places
 }
 
-/// How a member looks: as the chat lists it, else as the bots list has that bot (here or on
-/// another computer), else a neutral face.
-fn look_of(member: &GroupMember, bots: &Bots) -> Look {
-    member
-        .look
-        .clone()
-        .or_else(|| bots.bots.iter().find(|bot| bot.id == member.id).map(|bot| bot.look.clone()))
-        .or_else(|| bots.elsewhere.iter().find(|bot| bot.id == member.id).and_then(|bot| bot.look.clone()))
-        .unwrap_or_else(unknown_bot_look)
+fn bot(id: &str, look: Option<&Look>, bots: &Bots) -> Place {
+    let look = look.cloned()
+        .or_else(|| bots.bots.iter().find(|bot| bot.id == id).map(|bot| bot.look.clone()))
+        .or_else(|| bots.elsewhere.iter().find(|bot| bot.id == id).and_then(|bot| bot.look.clone()))
+        .unwrap_or_else(unknown_bot_look);
+    Place::Face {id: id.to_owned(), look}
 }
 
-/// The faces of `group`'s bots, `WIDTH` wide, ringed in `row` (the row's colour) where they overlap.
-pub fn faces(group: &Group, bots: &Bots, row: Hsla, cx: &App) -> AnyElement {
+/// Sidebar and title bar share the same stack, ringed in the surface behind it.
+pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let id = group.id.clone();
+    let id = group.to_owned();
     let slot = div().debug_selector(move || format!("group-{id}-faces")).relative().flex_none().w(WIDTH).h(px(FACE));
-    let places = places(&group.members, bots);
     if places.is_empty() {
         return slot.flex().items_center().child(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)).into_any_element();
     }
@@ -66,8 +79,12 @@ pub fn faces(group: &Group, bots: &Bots, row: Hsla, cx: &App) -> AnyElement {
     // Drawn right to left, so each face lies over the one after it.
     let children = places.into_iter().enumerate().rev().map(|(ix, place)| {
         let at = div().absolute().top_0().size(px(FACE));
-        let group = group.id.clone();
+        let group = group.to_owned();
         match place {
+            Place::Session(id) => at.left(px(ix as f32 * STEP))
+                .debug_selector(move || format!("group-{group}-face-{id}"))
+                .child(kuvo_ui::AvatarFrame::new(px(FACE)).disc().child(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)))
+                .into_any_element(),
             Place::More(more) => at
                 .left(px(MORE_AT))
                 .pl(px(2.))
@@ -119,7 +136,7 @@ mod tests {
         places
             .iter()
             .map(|place| match place {
-                Place::Face { id, .. } => id.clone(),
+                Place::Face { id, .. } | Place::Session(id) => id.clone(),
                 Place::More(more) => format!("+{more}"),
             })
             .collect()

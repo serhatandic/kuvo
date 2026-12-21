@@ -51,5 +51,5 @@ pub const GROUPS_TAKEN: &str = "groups.seats";
 /// ones made each a separate seat).
 pub const GROUPS_OWN_TURNS: &str = "groups.own";
 pub const GROUPS_DURABLE_TURNS: &str = "groups.durable-turns";
-/// Peer-only capability. A resident announces it only while serving Rooms.
-pub const ROOMS_V1: &str = kuvo_protocol::rooms::PEER_FEATURE;
+/// Peer-only capability. A resident announces it only while serving Group chats.
+pub const GROUP_CHATS_V1: &str = kuvo_protocol::group_chats::PEER_FEATURE;

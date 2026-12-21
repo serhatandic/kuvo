@@ -97,8 +97,8 @@ impl Workspace {
             self.update_reads.wake != wake
                 || t.elapsed().map_or(true, |d| d > Duration::from_secs(5))
         });
-        if woke && let Some(rooms) = self.area_view(Area::Bots).and_then(|view| view.read(cx).rooms()).cloned() {
-            rooms.update(cx, |rooms, cx| rooms.woke(cx));
+        if woke && let Some(group_chats) = self.area_view(Area::Bots).and_then(|view| view.read(cx).group_chats()).cloned() {
+            group_chats.update(cx, |group_chats, cx| group_chats.woke(cx));
         }
         if woke && let Some(app) = crate::updates::Updates::get(cx) {
             app.update(cx, |app, cx| app.woke(cx));

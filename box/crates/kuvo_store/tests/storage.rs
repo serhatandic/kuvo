@@ -554,8 +554,8 @@ fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched()
 /// Kinds declared here alone: what came after the TypeScript box was frozen (its released
 /// versions never stored them).
 const RUST_ONLY_KINDS: &[(&str, &str)] = &[
-    ("rooms", "a room stays on the computer where its leader opened it"),
-    ("roomPeerJournals", "each computer owns its Rooms delivery and acknowledgement records"),
+    ("group_chats", "a group chat stays on the computer where its leader opened it"),
+    ("groupChatPeerJournals", "each computer owns its group chat delivery and acknowledgement records"),
     ("primaryBotReceipt", "the native fresh-setup primary bot receipt is local link state"),
     ("setupSubagents", "the shared subagent library came after the TypeScript box was frozen"),
     ("setupQueueUse", "the setup-wide default for Work Queue use came after the TypeScript box was frozen"),
@@ -610,9 +610,9 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
     assert_eq!(families, inventory);
     assert_eq!(families.len(), 65);
 
-    for kind in ["rooms", "roomPeerJournals"] {
+    for kind in ["group_chats", "groupChatPeerJournals"] {
         let row = data(kind).unwrap();
-        assert_eq!(row.families, &["Rooms"]);
+        assert_eq!(row.families, &["Group chats"]);
         assert_eq!(row.owner.owner(None), Some(Owner::LocalComputer));
         assert_eq!(row.conflict, Conflict::OwnerOrder);
         assert_eq!(row.restore, Restore::NeedsFreshApproval);

@@ -711,14 +711,14 @@ fn interrupted_message(record: &Record) -> String {
 }
 
 impl super::Work {
-    pub fn room_checks(&self) -> BackgroundCommands {
+    pub fn group_chat_checks(&self) -> BackgroundCommands {
         self.background_commands.clone()
     }
 }
 
 impl BackgroundCommands {
     /// Require the live command and its owning conversation at binding.
-    pub fn room_running(&self, session: &str, event: &str) -> bool {
+    pub fn group_chat_running(&self, session: &str, event: &str) -> bool {
         self.inner.running.lock().unwrap_or_else(|e| e.into_inner())
             .get(event).is_some_and(|running| running.session == session && !*running.finished.borrow())
     }
@@ -726,8 +726,8 @@ impl BackgroundCommands {
     /// Subscribe before rereading the record. A completion between validation
     /// and observation, including across restart, is still visible. No command
     /// text, paths or log output can cross this boundary.
-    pub async fn room_outcome(&self, session: &str, event: &str) -> crate::rooms::CheckOutcome {
-        use crate::rooms::CheckOutcome;
+    pub async fn group_chat_outcome(&self, session: &str, event: &str) -> crate::group_chats::CheckOutcome {
+        use crate::group_chats::CheckOutcome;
         if !event.strip_prefix("bg_").is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
             return CheckOutcome::Lost;
         }
@@ -755,12 +755,12 @@ impl BackgroundCommands {
 }
 
 #[cfg(test)]
-mod room_tests {
+mod group_chat_tests {
     use super::*;
-    use crate::rooms::CheckOutcome;
+    use crate::group_chats::CheckOutcome;
 
     #[tokio::test]
-    async fn room_check_replays_only_the_owners_exit_status_after_a_restart() {
+    async fn group_chat_check_replays_only_the_owners_exit_status_after_a_restart() {
         let home = tempfile::tempdir().unwrap();
         let commands = BackgroundCommands::new(home.path());
         let event = "bg_1234567890abcdef";
@@ -778,8 +778,8 @@ mod room_tests {
             session: command.session.clone(), finished, cancel: CancellationToken::new(),
             suppress: Arc::new(AtomicBool::new(false)),
         });
-        assert!(commands.room_running("ses_builder", event));
-        let waiting = commands.room_outcome("ses_builder", event);
+        assert!(commands.group_chat_running("ses_builder", event));
+        let waiting = commands.group_chat_outcome("ses_builder", event);
         tokio::pin!(waiting);
         assert!(futures_util::poll!(waiting.as_mut()).is_pending());
         command.state = State::Done;
@@ -789,8 +789,8 @@ mod room_tests {
         let result = waiting.await;
         assert!(matches!(&result, CheckOutcome::Failed(words) if words.contains('9') && !words.contains("private")));
         let recovered = BackgroundCommands::new(home.path());
-        assert_eq!(recovered.room_outcome("ses_builder", event).await, result);
-        assert_eq!(recovered.room_outcome("ses_guest", event).await, CheckOutcome::Lost);
-        assert!(!recovered.room_running("ses_builder", event));
+        assert_eq!(recovered.group_chat_outcome("ses_builder", event).await, result);
+        assert_eq!(recovered.group_chat_outcome("ses_guest", event).await, CheckOutcome::Lost);
+        assert!(!recovered.group_chat_running("ses_builder", event));
     }
 }

@@ -1,0 +1,182 @@
+//! Group chats v1. All times are Unix milliseconds. Sequences start at one and
+//! after=0 reads from the beginning. Names are display data, never authority.
+//! The client routes are generated from group_chats.rs. Reuse the same enums in
+//! agent calls, peer mail and the durable host record.
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+mod mail;
+mod tools;
+pub use mail::*;
+pub use tools::*;
+
+pub use crate::routes::{
+    get_kuvo_group_chats::Status200 as GroupChatList,
+    get_kuvo_group_chats_candidates::Status200 as Candidates,
+    get_kuvo_group_chats_id::Status200 as GroupChatDetail,
+    post_kuvo_group_chats::Status200 as ClientReceipt,
+    types::{
+        GetKuvoGroupChatsIdStatus200MembersItemAdmission as Admission,
+        GetKuvoGroupChatsIdStatus200PageMessagesItemKind as MessageKind,
+        GetKuvoGroupChatsIdStatus200ResultTasksItemStatus as TaskStatus,
+        GetKuvoGroupChatsIdStatus200Stage as Stage, GetKuvoGroupChatsStatus200GroupChatsItem as GroupChatSummary,
+        GetKuvoGroupChatsStatus200GroupChatsItemEnd as EndKind,
+        GetKuvoGroupChatsStatus200GroupChatsItemState as GroupChatState,
+        PostKuvoGroupChatsStatus200Status as DeliveryStatus,
+    },
+};
+
+pub const FEATURE: &str = "group_chats";
+pub const PEER_FEATURE: &str = "group_chats.v1";
+
+/// Host-generated opaque component. Never accept paths or the peer spool.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct GroupChatId(String);
+
+impl TryFrom<String> for GroupChatId {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let suffix = value.strip_prefix("group_chat_").ok_or("expected group_chat_ ID")?;
+        if suffix.is_empty()
+            || value.len() > 128
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err("invalid group chat ID");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl GroupChatId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for GroupChatId {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.to_owned().try_into()
+    }
+}
+
+impl fmt::Display for GroupChatId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Opening host supplies both fields. Host is its stable computer key, even
+/// after a leader moves. Routes must validate path ID against this pair.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupChatRef {
+    pub host: String,
+    pub id: GroupChatId,
+}
+
+/// The directory pins a pick to one identity, collapsing bot root aliases.
+/// A fresh admission gets a reserved Session identity before dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemberId {
+    Bot(String),
+    Session(String),
+}
+
+/// The host stamps ID, sequence, time, kind and attribution. Authors supply
+/// public words, reply targets and attachment references. Only users route
+/// mentions. System rows and the sole result reference come from the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub sequence: u64,
+    pub at: u64,
+    pub kind: MessageKind,
+    pub author: Option<MemberId>,
+    pub text: String,
+    pub reply_to: Option<u64>,
+    pub mentions: Vec<MemberId>,
+    pub attachments: Vec<String>,
+    pub result_id: Option<String>,
+}
+
+/// Host binds the decision revision and selected voice. Destination owner
+/// resolves conversation, computer and prompt before a grant is dispatched.
+/// A reply must match every field, including the authenticated origin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrantKey {
+    pub group_chat: GroupChatRef,
+    pub revision: u64,
+    pub grant: String,
+    pub member: MemberId,
+    pub computer: String,
+    pub conversation: String,
+    pub prompt: String,
+}
+
+/// The actor chooses purpose, need, question and deadline. Only public
+/// context is forwarded, with eligible choices computed by the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grant {
+    pub key: GrantKey,
+    pub kind: GrantKind,
+    pub question: String,
+    pub needs: Vec<Need>,
+    pub answer_by: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GrantKind {
+    Plan,
+    Choose,
+    Speak,
+    Mention,
+    Record,
+}
+
+/// Stable key allocated by the host from the frozen plan. Resolve binds a
+/// frozen objection to one answer and at most one rebuttal by its author.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Need {
+    pub point: String,
+    pub stage: Stage,
+    pub source: String,
+    pub objection: Option<String>,
+    #[serde(default)]
+    pub rebuttal: bool,
+}
+
+/// The leader supplies findings. The actor validates and freezes them,
+/// stamps the ID and outcome and fills in any partial record on stop/loss.
+/// Task IDs and delivery progress live separately from the immutable result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupChatResult {
+    pub id: String,
+    pub end: EndKind,
+    pub fallback: bool,
+    pub summary: String,
+    pub decided: Vec<Decision>,
+    pub open: Vec<OpenPoint>,
+    pub assignments: Vec<Assignment>,
+}
+
+/// The serving computer forwards only validated route bodies. Use the same
+/// generated request types for local delivery and authenticated forwarding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "action", content = "body")]
+pub enum ClientCommand {
+    Create(crate::routes::post_kuvo_group_chats::Request),
+    Send(crate::routes::post_kuvo_group_chats_id_send::Request),
+    Stop(crate::routes::post_kuvo_group_chats_id_stop::Request),
+    Viewed(crate::routes::post_kuvo_group_chats_id_viewed::Request),
+    StartWork(crate::routes::post_kuvo_group_chats_id_start_work::Request),
+}

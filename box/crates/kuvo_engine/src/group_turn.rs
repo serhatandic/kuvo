@@ -4,7 +4,7 @@
 //! is the group's; what the bot asks in its other work never is.
 
 use serde_json::Value;
-use kuvo_protocol::rooms::WorkSource;
+use kuvo_protocol::group_chats::WorkSource;
 
 use crate::Engine;
 
@@ -97,7 +97,7 @@ pub trait GroupAnswers: Send + Sync {
 // delegate. Keep informational letters from becoming work via another tool.
 fn restricts_work(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && (marks["informationOnly"] == true || marks["roomGrant"].is_object()
+    row["type"] == "user" && (marks["informationOnly"] == true || marks["groupChatGrant"].is_object()
         || (group_of_row(row).is_some() && marks["groupWork"] != true))
 }
 
@@ -115,14 +115,14 @@ fn from_user(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
     row["type"] == "user" && row["delivery"] != "queue"
         && !marks["informationOnly"].is_boolean()
-        && ["news", "roomGrant", "groupCard", "note", "wake", "nativeCompletion"]
+        && ["news", "groupChatGrant", "groupCard", "note", "wake", "nativeCompletion"]
             .iter().all(|field| marks[*field].is_null())
         && marks["parts"]["mail"].is_null()
         && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))
 }
 
 impl Engine {
-    pub async fn room_participant(&self, session: &str) -> Result<Value, kuvo_server::Refusal> {
+    pub async fn group_chat_participant(&self, session: &str) -> Result<Value, kuvo_server::Refusal> {
         let fence = crate::session_move::action_state(self, session).await?;
         crate::session_move::check_action(&fence)?;
         self.agent_session(session).await?.map(|(_, header)| Value::Object(header))
@@ -191,7 +191,7 @@ impl Engine {
             return if restricted || proposal { Delegation::Refused } else { Delegation::Ordinary };
         }
         // News from our own sessions neither restricts work nor authorizes
-        // an assignment alongside a room prompt or informational letter.
+        // an assignment alongside a group chat prompt or informational letter.
         if !proposal && !restricted {
             return Delegation::Ordinary;
         }
