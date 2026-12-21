@@ -176,6 +176,25 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         self.ok("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                 "commit", "-qm", "Release fixture")
 
+    def test_resume_after_wsl_check_fix(self):
+        self.ok("git", "init", "-q")
+        self.ok("git", "add", "scripts")
+        commit = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam"]
+        self.ok(*commit, "Build input")
+        built = self.ok("git", "rev-parse", "HEAD").strip()
+        (self.home/"bridge").mkdir()
+        (self.home/"bridge/boxes.json").write_text("{}")
+        resume = ["bash", "-c", f'source scripts/release.sh status {VERSION}; start; echo "$COMMIT"']
+        self.assertEqual(self.ok(*resume).splitlines()[-1], built)
+        with (self.repo/"scripts/desktop-pc/check-wsl.sh").open("a") as check:
+            check.write("\n# Revised installation check\n")
+        self.ok(*commit, "Fix WSL check")
+        self.assertEqual(self.ok(*resume).splitlines()[-1], built)
+        with (self.repo/"scripts/build-desktop-pc.sh").open("a") as build:
+            build.write("\n# Different build inputs\n")
+        self.ok(*commit, "Change PC build")
+        self.assertNotEqual(self.call(*resume).returncode, 0)
+
     def test_stable(self):
         home = self.home
         self.serve()
