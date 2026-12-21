@@ -12,7 +12,7 @@ fn a_settings_file_that_cant_be_read_names_the_reason_by_its_code() {
     let SettingsRead::Problem(problem) = read_settings_file(&file) else {
         panic!("a folder isn't a settings file");
     };
-    assert_eq!(problem, "It couldn't be read, so Kuvo Code leaves it alone (EISDIR).");
+    assert_eq!(problem, "It couldn't be read, so Kuvo leaves it alone (EISDIR).");
 }
 
 #[test]
@@ -23,5 +23,5 @@ fn invalid_utf8_in_engine_settings_is_reported_in_plain_words() {
     let SettingsRead::Problem(problem) = read_settings_file(&file) else {
         panic!("invalid settings");
     };
-    assert_eq!(problem, "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)");
+    assert_eq!(problem, "It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)");
 }

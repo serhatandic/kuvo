@@ -48,6 +48,10 @@ test("corrupt legacy computer settings are refused until repaired", async t => {
   write(legacy,"{bad");
   const ask=box.connect(await box.start().ready());
   assert.equal((await ask("GET","kuvo/config")).status,409);
+  const models = await ask("GET", "kuvo/settings/models");
+  assert.equal(models.status, 200, models.text);
+  assert.deepEqual(models.json.groups, []);
+  assert.equal(models.json.notes[0].tone, "warning");
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["branch_prefix"],value:"lost/"}]})).status,409);
   assert.equal(readFileSync(legacy,"utf8"),"{bad");
   assert.equal(existsSync(path.join(box.home,settingsFile)),false);
@@ -197,6 +201,23 @@ async function joined(t, options) {
   await until(async () => ((await member("GET", "kuvo/setup")).json.computers ?? []).length === 2, "Lab never joined Studio's setup.", 30000);
   return { studio, lab, main, member };
 }
+
+test("a newly joined computer can read and change its own model defaults", { timeout: 60000 }, async t => {
+  const { lab, main, member } = await joined(t);
+  const tab = await member("GET", "kuvo/settings/tabs/agents");
+  assert.equal(tab.status, 200, tab.text);
+  const models = tab.json.sections.find(section => section.id === "models");
+  assert.deepEqual(models.groups.flatMap(group => group.rows.map(item => item.id)),
+    ["new-model", "title-model", "subagent-model"]);
+  assert.equal(row(models, "new-model").value, "automatic");
+  assert.equal(existsSync(path.join(lab.home, settingsFile)), false);
+  const changed = await member("PATCH", "kuvo/config", {
+    changes: [{ path: ["model"], value: "test/example" }]
+  });
+  assert.equal(changed.status, 200, changed.text);
+  assert.equal(row((await member("GET", "kuvo/settings/models")).json, "new-model").value, "test/example");
+  assert.equal(row((await main("GET", "kuvo/settings/models")).json, "new-model").value, "automatic");
+});
 
 test("another computer's Permissions and Accounts remain its own; subagents are shared", { timeout: 120000 }, async t => {
   const { studio, lab, main, member } = await joined(t);
@@ -3025,7 +3046,7 @@ test("unreadable worktree settings never show a raw Rust error", async t => {
   write(path.join(box.home, "box/work.json"), Buffer.from([0xff]));
   const page = await ask("GET", "kuvo/settings/worktrees");
   assert.equal(page.status, 200, page.text);
-  assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
+  assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
 });
 
 test("Kuvo imports its subagents once without starting OpenCode, and shares them with every computer", {timeout: 120000}, async t => {

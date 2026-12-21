@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 pub const SERVERS: &[&str] = &["mcp", "servers"];
 pub const CHANGED_SINCE: &str = "It changed since you read it.";
-pub(crate) const UNOWNED_SETTINGS: &str = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
+pub(crate) const UNOWNED_SETTINGS: &str = "Kuvo couldn’t load this computer’s settings. Try again in a moment.";
 const BAD_CHANGES: &str = r#"Send {"changes": [{"path": [keys…], "value": …}]}."#;
 
 fn shared_agents(home: &Path, settings: &mut Map<String, Value>) -> io::Result<()> {
@@ -91,8 +91,16 @@ impl ConfigPaths {
         Self { home: home.to_owned(), is_mac, config_file, lock_file: home.join("run").join(".config.lock"), keys_named }
     }
 
-    // COMPAT(2027-03-11): Recognize legacy settings before their one-time adoption. Goes when supported upgrades, restores and rollbacks no longer need the old records.
-    pub fn owns_settings(&self) -> bool { self.is_mac || self.config_file.symlink_metadata().is_ok() || (!self.home.join(kuvo_store::settings::MIGRATED).is_file() && kuvo_store::settings::legacy_exists(&self.home)) }
+    // initialize records a completed migration even when there was nothing to import.
+    // Those defaults belong here. Leave the file absent until an edit or an SSH seed.
+    pub fn owns_settings(&self) -> bool {
+        self.is_mac
+            || self.home.join(kuvo_store::settings::MIGRATED).is_file()
+            || self.config_file.symlink_metadata().is_ok()
+            // COMPAT(2027-03-11): Recognize older settings before their first resident start.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
+            || kuvo_store::settings::legacy_exists(&self.home)
+    }
     pub fn read_settings(&self) -> SettingsRead {
         match kuvo_store::settings::load(&self.home, self.is_mac) {
             Ok(settings) => SettingsRead::Ok(settings.unwrap_or_default()),
@@ -150,13 +158,13 @@ pub fn read_settings_file(file: &Path) -> SettingsRead {
             let is_link = fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink());
             if err.kind() == io::ErrorKind::NotFound && !is_link { return SettingsRead::Ok(Map::new()); }
             return SettingsRead::Problem(if is_link && err.kind() == io::ErrorKind::NotFound {
-                "It's a link to a file that isn't there, so Kuvo Code leaves it alone.".into()
+                "It's a link to a file that isn't there, so Kuvo leaves it alone.".into()
             } else {
                 // (The reason by the code Node names it, as the TypeScript box said it.)
                 match kuvo_os::files::node_error_code(&err) {
-                    Some(code) => format!("It couldn't be read, so Kuvo Code leaves it alone ({code})."),
-                    None if err.kind() == io::ErrorKind::InvalidData => "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)".into(),
-                    None => "It couldn't be read, so Kuvo Code leaves it alone.".into(),
+                    Some(code) => format!("It couldn't be read, so Kuvo leaves it alone ({code})."),
+                    None if err.kind() == io::ErrorKind::InvalidData => "It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)".into(),
+                    None => "It couldn't be read, so Kuvo leaves it alone.".into(),
                 }
             });
         }
@@ -164,7 +172,7 @@ pub fn read_settings_file(file: &Path) -> SettingsRead {
     if text.trim().is_empty() { return SettingsRead::Ok(Map::new()); }
     match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(map)) => SettingsRead::Ok(map),
-        _ => SettingsRead::Problem("It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)".into()),
+        _ => SettingsRead::Problem("It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)".into()),
     }
 }
 
