@@ -4196,3 +4196,140 @@ fn vault_access_list_changes_groups_and_project_separately(cx: &mut TestAppConte
         assert_eq!(saved["bot-bot_2"], "no");
     });
 }
+
+fn sandbox_reach(stand_in: &StandIn, reach: &str) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
+    sandbox.key = Some("key_devbox".into());
+    sandbox.row = json!({"reach":reach});
+    if reach == "away" {
+        sandbox.said = json!({"standby":{"words":"Standby"}, "botStatus":{"asleep":true,"words":"Asleep on devbox"}});
+    }
+    stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+}
+
+const WAKE: &str = "kuvo/computers/key_devbox/connect";
+
+#[gpui::test]
+fn sleeping_sandbox_keeps_the_tab_and_wakes_only_on_edit(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW);
+    let peer = home.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    pick(&workspace, cx, "This Mac");
+    sandbox_reach(&home, "away");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    pick(&workspace, cx, "devbox");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
+    assert!(home.seen_at("POST", WAKE).is_empty());
+    click(cx, "row-tidies-switch");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    assert!(peer.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    assert!(shown(cx, "row-tidies-busy-label"));
+    sandbox_reach(&home, "connected");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    let edits = bodies(&peer, "PATCH", "kuvo/settings/browser");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["value"], false);
+    assert!(edits[0]["was"].is_string());
+    assert!(home.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+}
+
+#[gpui::test]
+fn sleeping_sandbox_keeps_a_change_when_waking_fails(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW);
+    let peer = home.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    sandbox_reach(&home, "away");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    let view = settings(&workspace, cx);
+    let before = view.read_with(cx, |view, _| view.row_detail("row-tidies"));
+    click(cx, "row-tidies-switch");
+    let pending = view.read_with(cx, |view, _| view.row_detail("row-tidies"));
+    assert_ne!(pending, before);
+    cx.executor().advance_clock(std::time::Duration::from_secs(130));
+    park(cx);
+    assert!(peer.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-tidies")), pending);
+    home.manage_refused("Couldn’t wake devbox");
+    click(cx, "settings-stale-retry");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-tidies")), pending);
+    assert!(peer.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    click(cx, "settings-stale-retry");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 3);
+    sandbox_reach(&home, "connected");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    let edits = bodies(&peer, "PATCH", "kuvo/settings/browser");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["value"], false);
+}
+
+#[gpui::test]
+fn sleeping_sandbox_wakes_to_read_a_missing_tab(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW);
+    sandbox_reach(&home, "away");
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    assert!(shown(cx, "page-loading"));
+    sandbox_reach(&home, "connected");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    assert!(shown(cx, "row-tidies-switch"));
+}
+
+#[gpui::test]
+fn sleeping_sandbox_edit_follows_its_computer_when_the_user_moves_on(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW);
+    let peer = home.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Browser");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-browser");
+    sandbox_reach(&home, "away");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    click(cx, "row-tidies-switch");
+    pick(&workspace, cx, "This Mac");
+    sandbox_reach(&home, "connected");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    pick(&workspace, cx, "devbox");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    assert_eq!(peer.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
+    assert!(home.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+}
+
+#[gpui::test]
+fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, "row-state"));
+    pick(&workspace, cx, "This Mac");
+    sandbox_reach(&home, "away");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, "row-state") && shown(cx, "settings-tabs") && shown(cx, "settings-stale"));
+    assert!(home.seen_at("POST", WAKE).is_empty());
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "page-loading"));
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    sandbox_reach(&home, "connected");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    assert!(shown(cx, "row-tidies-switch"));
+}

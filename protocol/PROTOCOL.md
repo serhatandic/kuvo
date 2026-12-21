@@ -857,6 +857,12 @@ refused by the row's revision with the page as it is now (from another computer'
 `message` says where it was updated from). A box without the route: the client keeps its older
 words.
 
+For a named sandbox, a Settings line in state `standby` allows editing the last copy.
+State `wake` asks for the missing tab when opened. Use `POST kuvo/computers/:key/connect`
+for that read or a pending edit. Show `retrying` while waiting for that computer to connect,
+then submit the edit once with its original revision. On failure keep the input and ask for
+the line with `tried=1` to show `retry`. The general offline list still omits standby.
+
 ### Session lists
 
 - A session's `kind` is the first of these that matches: `subagent` (it has a parent), `seat`,

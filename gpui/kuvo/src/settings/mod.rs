@@ -166,6 +166,40 @@ pub(crate) enum Standing {
     Reading(String),
 }
 
+struct Draft {
+    tab: String,
+    row: Option<String>,
+    act: Act,
+}
+
+impl Draft {
+    /// Show the proposed value separately from what the computer has confirmed.
+    fn draw(&self, mut row: Row, line: &crate::stale::Line, retrying: bool) -> Row {
+        if let Act::Change { value, at, .. } = &self.act {
+            let proposed = match (&row.control, value) {
+                // Only an explicitly visible text field may echo input. A secret
+                // can be back to its Replace button when returning to the tab.
+                (Control::Field { masked: false, .. }, Value::String(text)) => Some(text.clone()),
+                (_, Value::Bool(on)) => Some(if *on { "On" } else { "Off" }.to_owned()),
+                (Control::Menu { choices, .. }, _) => choices.iter().find_map(|(title, _, _, act, _)| (act.as_ref() == Some(&self.act)).then(|| title.clone())),
+                (Control::Segments(choices), _) => choices.iter().find_map(|(title, act, _)| (act.as_ref() == Some(&self.act)).then(|| title.clone())),
+                (Control::ModelChoice { choices, .. }, Value::String(id)) => choices.iter().find(|choice| choice.id == *id).map(|choice| choice.title.clone()),
+                (_, Value::Number(n)) => Some(at.unit.as_ref().zip(n.as_f64()).map_or_else(|| n.to_string(), |(unit, n)| unit.display(n))),
+                _ => None,
+            };
+            if let Some(value) = proposed {
+                row.detail = format!("Pending change to {value}");
+            }
+        }
+        row.control = if retrying {
+            Control::Busy(line.retrying.clone().unwrap_or_else(|| line.words.clone()))
+        } else {
+            Control::Text("Not saved".into())
+        };
+        row
+    }
+}
+
 /// What a confirm asks before it does it.
 #[derive(Clone, Debug, PartialEq)]
 struct Confirm {
@@ -236,6 +270,9 @@ pub struct SettingsView {
     /// Try Again asked the window's box to reach the computer shown again: whether it's been listed
     /// as being reached since (it's tried once it's listed away again).
     reaching: Option<bool>,
+    /// The control the user changed while its computer was asleep. Keep the exact
+    /// input (including the revision) separate from each computer's last answer.
+    drafts: HashMap<String, Draft>,
     /// What makes sure it's you (Touch ID, or the computer's password) before what lets something
     /// use what's yours from now on (`verified`); none where this app can't ask.
     confirm_you: Option<crate::confirm_you::ConfirmYou>,
@@ -528,6 +565,7 @@ impl SettingsView {
             waiting_since: None,
             pending: Default::default(),
             reaching: None,
+            drafts: HashMap::new(),
             confirm_you: crate::confirm_you::ConfirmYou::of(cx),
             theme: cx.theme().id,
             follow: HashMap::new(),
@@ -735,7 +773,14 @@ impl SettingsView {
         if self.computers == computers {
             return;
         }
+        if let Reading::Ready(rows) = &computers {
+            self.drafts.retain(|key, _| rows.iter().any(|row| row.key == *key && !row.here));
+        }
+        // Standby and an ended plan can both have the same reach. A change to
+        // the rental must also refresh what the box allows on the retained page.
+        let before = self.shown_computer().and_then(|row| row.sandbox.clone());
         self.computers = computers;
+        let rental_changed = before.as_ref() != self.shown_computer().and_then(|row| row.sandbox.as_ref());
         // One that's no longer among them (removed), or the window's own picked by its key: the
         // window's, read afresh (nothing of the one that left stays under the window's name).
         let gone = self.forget_missing_computer();
@@ -760,7 +805,7 @@ impl SettingsView {
                 self.client = client;
                 self.follow.clear();
                 self.stop_tab();
-                self.tasks.retain(|name, _| name == "plan-save");
+                self.tasks.retain(|name, _| name == "plan-save" || name.starts_with("draft-"));
                 // Canceling the read must leave Show Logs usable on reconnect.
                 self.done(&described::key("logs-folder"));
                 self.pending.clear();
@@ -783,7 +828,8 @@ impl SettingsView {
                 _ => {}
             }
             // (Away now: what was read stays, with the box's line.)
-            if self.elsewhere() && self.away() && !self.fresh.needs_again() {
+            if self.elsewhere() && self.away() && (rental_changed || !self.fresh.needs_again()) {
+                self.fresh.ask_again();
                 self.fresh.failed(self.open_has_data());
                 self.ask_line(cx);
             }
@@ -791,6 +837,7 @@ impl SettingsView {
                 self.read_open(cx);
             }
         }
+        self.resume_drafts(cx);
         self.computers_changed(cx);
         self.rebuild(cx);
     }
@@ -907,7 +954,7 @@ impl SettingsView {
         self.reaching = None;
         self.busy.clear();
         self.replacing.clear();
-        self.tasks.retain(|name, _| name == "plan-save");
+        self.tasks.retain(|name, _| name == "plan-save" || name.starts_with("draft-"));
         self.follow.clear();
         self.stop_tab();
         self.problem = None;
@@ -1043,10 +1090,15 @@ impl SettingsView {
         // (Another computer's tab while it's away: the line for what this tab has to show.)
         if self.elsewhere() && self.away() {
             self.fresh.ask_again();
-            self.fresh.failed(self.open_has_data());
+            if !self.fresh.is_retrying() && self.computer.as_ref().is_some_and(|key| self.drafts.contains_key(key)) {
+                self.fresh.tried(self.open_has_data());
+            } else {
+                self.fresh.failed(self.open_has_data());
+            }
             self.ask_line(cx);
         }
         self.read_open(cx);
+        self.resume_drafts(cx);
         self.show_on_computers_page(cx);
         self.rebuild(cx);
     }
@@ -1064,6 +1116,7 @@ impl SettingsView {
     /// The area came on screen: the page open is read again, and the editors on this Mac.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.visible = true;
+        self.wake_unread_tab(cx);
         self.shortcuts = shortcuts::read(cx);
         self.rebuild(cx);
         if self.live && !std::mem::replace(&mut self.editors_asked, true) {
@@ -1371,13 +1424,14 @@ impl SettingsView {
         let unreached = line.clone().filter(crate::stale::Line::unreached);
         // (Its Overview is its page, whatever it stands: its head is always there.)
         let embed = self.embeds_computer_page() && !searching;
-        let head = (self.side == Side::Computer && (self.shows_page() || embed) && !searching).then(|| Head {
+        let wake = line.as_ref().filter(|line| self.away() && !self.open_has_data() && line.state == "wake");
+        let head = (self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
             name: name.clone(),
             // (What it runs, beside its name; a computer from Kuvo says nothing more.)
             kind: if self.shown_computer().is_some_and(|computer| computer.sandbox.is_some()) { String::new() } else { self.computer_kind().to_owned() },
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
             open: open.clone(),
-            line: line.clone().filter(|line| !line.unreached()).map(|line| (line, self.fresh.is_retrying())),
+            line: line.clone().filter(|line| !line.unreached() && (wake.is_none() || line.retry.is_some())).map(|line| (line, self.fresh.is_retrying())),
         });
         if head != self.head {
             self.head = head;
@@ -1397,6 +1451,11 @@ impl SettingsView {
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
+            _ if let Some(line) = wake => {
+                if line.retry.is_none() {
+                    items.push(Item::Note { key: "settings-waking".into(), words: line.words.clone(), busy: true, warning: false });
+                }
+            }
             // A computer's Overview says how it stands on its page: its own rows only once read.
             (standing, _) if embed && (unreached.is_some() || *standing != Standing::Reached && !self.shows_page()) => {}
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
@@ -1424,8 +1483,8 @@ impl SettingsView {
                     items.push(Item::Note { key: "page-line".into(), words: line, busy: false, warning: false });
                 }
                 // (Agents: your instructions first, then what sessions work from.)
-                // (Nothing reaches it from here now: its changes are off too, whatever's said.)
-                let writes = !self.elsewhere() || self.fresh.writes() && self.client.is_some();
+                let draft = self.computer.as_ref().filter(|_| self.elsewhere()).and_then(|key| self.drafts.get(key));
+                let writes = !self.elsewhere() || draft.is_none() && self.fresh.writes() && (self.client.is_some() || self.on_standby());
                 let (own, shared) = (self.blocks(&entry), self.shared_blocks(&entry));
                 let blocks = if entry.id == "agents" { [shared, own] } else { [own, shared] };
                 for blocks in blocks {
@@ -1453,7 +1512,15 @@ impl SettingsView {
                                     items.push(Item::Group { label, words });
                                 }
                                 // (Offline: its changes are off, quietly; the line says why.)
-                                let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(Row::without_changes).collect() };
+                                let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(|row| {
+                                    if let Some(draft) = draft
+                                        && draft.tab == open && draft.row.as_ref() == Some(&row.key)
+                                        && let Some(line) = line.as_ref()
+                                    {
+                                        return draft.draw(row, line, self.fresh.is_retrying());
+                                    }
+                                    row.without_changes()
+                                }).collect() };
                                 // (A card's edges are its card rows': a heading, what's over the card
                                 // and a card of its own aren't in it.)
                                 let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare);
@@ -1690,6 +1757,53 @@ impl SettingsView {
         self.side == Side::Computer && self.computer.is_some()
     }
 
+    fn on_standby(&self) -> bool {
+        self.elsewhere() && self.away() && self.fresh.line().is_some_and(|line| line.state == "standby" && line.writes)
+    }
+
+    /// The box asks for a wake only for a page without a copy. Searches and background
+    /// updates of the computer list aren't opens.
+    fn wake_unread_tab(&mut self, cx: &mut Context<Self>) {
+        if self.visible && !self.is_searching() && self.elsewhere() && self.away() && !self.open_has_data()
+            && self.fresh.line().is_some_and(|line| line.state == "wake" && line.retry.is_none())
+        {
+            self.try_again(cx);
+        }
+    }
+
+    /// The connect acknowledgement only accepts the wake. The computers list tells us
+    /// when the original computer can take its edit. Never send it to the current selection.
+    fn resume_drafts(&mut self, cx: &mut Context<Self>) {
+        if self.drafts.is_empty() { return }
+        let Reading::Ready(computers) = &self.computers else { return };
+        let ready: Vec<_> = computers.iter().filter(|row| self.drafts.contains_key(&row.key)
+            && row.reach == "connected" && !row.is_older()).map(|row| row.key.clone()).collect();
+        for key in ready {
+            if self.computer.as_ref() == Some(&key) && self.client.is_some() && self.side == Side::Computer {
+                if let Some(draft) = self.drafts.remove(&key) {
+                    self.act(draft.act, cx);
+                }
+            } else if let Some(Draft { act: Act::Change { .. }, .. }) = self.drafts.get(&key)
+                && let Some((client, _)) = self.computer_client(&key)
+                && let Some(Draft { act: Act::Change { at, value, asked }, .. }) = self.drafts.remove(&key)
+            {
+                // A value edit needs no open sheet. Let it finish even if another
+                // computer's page is now selected. The next open re-reads that tab.
+                let confirmed = asked && at.below(&value);
+                let name = format!("draft-{key}");
+                self.run_on(client, name, move |client| client.change_setting_confirmed_at(
+                    &at.section, &at.row, &at.revision, value, confirmed
+                ), move |this, result, _| {
+                    match result {
+                        Ok(Changed::Done(_)) => {}
+                        Ok(Changed::Stale { message, .. }) => this.problem = Some(message),
+                        Err(error) => this.problem = Some(said(&error)),
+                    }
+                }, cx);
+            }
+        }
+    }
+
     /// The computer shown is away or being reached: what was read from it before is still shown.
     fn away(&self) -> bool {
         matches!(self.standing, Standing::Not { away: true, .. })
@@ -1750,7 +1864,19 @@ impl SettingsView {
         let home = self.home.clone();
         let zone = crate::stale::zone();
         let asked = ask.clone();
-        self.run_on(home, "stale-line", move |client| client.stale_line(&key, asked.seen, asked.since, asked.tried, &zone), move |this, read, _| this.fresh.take(&ask, read.ok().flatten()), cx);
+        self.run_on(home, "stale-line", move |client| client.stale_line(&key, asked.seen, asked.since, asked.tried, &zone), move |this, read, cx| {
+            let line = match read {
+                Ok(line) => line,
+                Err(error) if ask.tried && this.fresh.line().is_some_and(|line| matches!(line.state.as_str(), "wake" | "standby")) => this.fresh.line().cloned().map(|mut line| {
+                    line.words = said(&error);
+                    line.retry = Some("Retry".into());
+                    line
+                }),
+                Err(_) => None,
+            };
+            this.fresh.take(&ask, line);
+            this.wake_unread_tab(cx);
+        }, cx);
     }
 
     /// A read on its way past [`crate::stale::SLOW`], with something shown: it says it's updating.
@@ -1823,7 +1949,7 @@ impl SettingsView {
                 }
                 // (Being reached: Refreshing… until it's listed back, or away again.)
                 if done.is_ok() {
-                    this.reaching = Some(false);
+                    this.reaching = Some(this.shown_computer().is_some_and(|row| row.reach == "connecting"));
                     this.give_up_reaching(cx);
                 } else {
                     this.tried_reaching(cx);
@@ -1840,18 +1966,20 @@ impl SettingsView {
         self.tasks.remove("stale-reaching");
         if self.fresh.is_retrying() {
             self.fresh.tried(self.open_has_data());
+            self.fresh.ask_again();
             self.ask_line(cx);
         }
     }
 
-    /// The box reaches a computer again for 20 seconds: past that and a moment, it's tried, even
-    /// where the list never said it was being reached.
+    /// Give the box its reconnect window (20 seconds) or its rental wake window
+    /// (two minutes), plus a moment for a late computer list.
     fn give_up_reaching(&mut self, cx: &mut Context<Self>) {
-        if !self.live {
+        let rental = self.fresh.line().is_some_and(|line| matches!(line.state.as_str(), "wake" | "standby"));
+        if !self.live && !rental {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(25)).await;
+            cx.background_executor().timer(Duration::from_secs(if rental { 125 } else { 25 })).await;
             this.update(cx, |this, cx| {
                 if this.reaching.is_some() {
                     this.tried_reaching(cx);
@@ -2519,6 +2647,26 @@ impl SettingsView {
     /// What a row's control asked for.
     pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         self.problem = None;
+        if self.on_standby() && act.changes_computer() && !matches!(&act, Act::Save { .. }) {
+            // Resolve confirmations and field input first, just as for a connected page.
+            let asks = match &act {
+                Act::Change { at, value, asked: false } => at.asks_for(value).is_some(),
+                Act::Do { confirm: Some(_), asked: false, .. } => true,
+                _ => false,
+            };
+            if !asks {
+                let row = match &act {
+                    Act::Change { at, .. } | Act::Do { at, .. } | Act::Folder { at, .. } | Act::Form { at, .. } | Act::Code { at, .. } => Some(described::key(&at.row)),
+                    Act::SignIn { account, .. } | Act::AddAgent { account, .. } => Some(described::key(&format!("account-{account}"))),
+                    _ => None,
+                };
+                if let Some(key) = &self.computer {
+                    self.drafts.entry(key.clone()).or_insert(Draft { tab: self.section.clone(), row, act });
+                    self.try_again(cx);
+                }
+                return;
+            }
+        }
         match act {
             Act::Change { at, value, asked } => {
                 if let (false, Some(asks)) = (asked, at.asks_for(&value)) {

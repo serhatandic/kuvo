@@ -176,8 +176,14 @@ pub fn register(
             let follows = reach_again.clone();
             async move {
                 let key = call.param("key").unwrap_or_default();
-                if let Some(target) = kuvo_wire::keys::decode_exact::<32>(key) && follows.request_wake(target, true).await {
-                    return Ok(RouteReply::json::<202>(serde_json::from_value(json!({})).expect("an empty answer fits the route")));
+                if let Some(target) = kuvo_wire::keys::decode_exact::<32>(key) {
+                    if follows.request_wake(target, true).await {
+                        return Ok(RouteReply::json::<202>(serde_json::from_value(json!({})).expect("an empty answer fits the route")));
+                    }
+                    // A refused wake can't be retried by a relay reconnect.
+                    if let Some(crate::ownership::WakeStatus::Retry) = follows.wake_status(target) {
+                        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Couldn’t wake the sandbox."));
+                    }
                 }
                 connect(&state.view(), state.now(), key, follows.reach_again()).await
             }
@@ -302,6 +308,29 @@ fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now:
             let seen = query(path, "seen").as_deref().and_then(Seen::parse).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say what was seen: failed, slow or never."))?;
             let since = query(path, "since").and_then(|since| since.parse::<f64>().ok()).filter(|since| since.is_finite() && *since > 0.).map(|since| since as i64);
             let tried = query(path, "tried").as_deref() == Some("1");
+            // A named page can edit the last copy. Only a missing page needs a wake on
+            // open. Never put a sleeping computer in the general list of offline ones.
+            let status = row.sandbox.as_ref().and_then(|r| r.bot_status.as_ref());
+            if on_standby(row) || row.reach == Reach::Connecting && status.is_some() {
+                use crate::ownership::WakeStatus;
+                let missing = seen == Seen::Never;
+                let waking = WakeStatus::Starting.words(&row.name).1;
+                let words = if tried {
+                    WakeStatus::Retry.words(&row.name).1
+                } else if missing {
+                    waking.clone()
+                } else if let Some(status) = status {
+                    if status.asleep { "Asleep · Showing last known settings".into() } else { status.words.clone() }
+                } else {
+                    "On standby · Showing last known settings".into()
+                };
+                let mut line = json!({
+                    "computer": key, "name": row.name, "words": words, "writes": !missing,
+                    "state": if missing { "wake" } else { "standby" }, "retrying": waking,
+                });
+                if tried { line["retry"] = json!("Retry"); }
+                return Ok(json!({"lines": [line]}));
+            }
             if says_itself(row) {
                 return Ok(json!({"lines": []}));
             }
@@ -1560,15 +1589,18 @@ mod stale_tests {
         let status = row.sandbox.as_ref().unwrap().bot_status.as_ref().unwrap();
         assert!(!status.asleep);
         assert_eq!(status.words, "Waking Other…");
+        let path = format!("?computer={id}&seen=failed");
+        let line = stale_lines(&path, &list.computers, now + 1).ok().unwrap();
+        assert_eq!(line["lines"][0]["state"], "standby");
+        assert_eq!(line["lines"][0]["retrying"], status.words);
 
         view.rental_plans = Some(Arc::default());
         assert!(!view.wakes_by_itself(&key));
     }
 
-    /// A rented computer on standby is available, and one whose plan ended says so with its own line
-    /// and banner ("Deletes in 2 days"): neither is said not to answer, listed or asked for.
+    /// Standby is omitted from the offline list. Settings can use a retained tab or ask to wake.
     #[test]
-    fn a_rented_computer_on_standby_or_ended_has_no_line() {
+    fn sleeping_sandbox_settings_wake_only_for_a_missing_page_or_change() {
         let now = 1_796_547_600_000;
         let rented = |key: &str, state: &str, says: serde_json::Value| {
             let mut row = computer_row(key.into(), "Sandbox".into(), Reach::Away, false, "Studio");
@@ -1589,7 +1621,13 @@ mod stale_tests {
             .as_array().unwrap().iter().map(|line| line["computer"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(lines(""), ["k_away", "k_failed"]);
         for seen in ["failed", "slow", "never"] {
-            assert!(lines(&format!("&computer=k_standby&seen={seen}")).is_empty(), "on standby, {seen}");
+            let answer = stale_lines(&format!("?computer=k_standby&seen={seen}"), &rows, now).ok().unwrap();
+            let line = &answer["lines"][0];
+            assert_eq!(line["state"], if seen == "never" { "wake" } else { "standby" });
+            assert_eq!(line["writes"], seen != "never");
+            assert!(line["retry"].is_null());
+            let failed = stale_lines(&format!("?computer=k_standby&seen={seen}&tried=1"), &rows, now).ok().unwrap();
+            assert!(failed["lines"][0]["retry"].is_string());
             assert!(lines(&format!("&computer=k_ended&seen={seen}")).is_empty(), "ended, {seen}");
             assert_eq!(lines(&format!("&computer=k_failed&seen={seen}")), ["k_failed"]);
         }
