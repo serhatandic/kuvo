@@ -2,9 +2,14 @@
 use super::*;
 
 impl AskCard {
-    // Never fold a permission or a private input along with questions.
+    // Item requests can sit beside questions. Commands, sign-ins and
+    // permissions must remain visible until answered.
+    pub(super) fn foldable(ask: &Ask) -> bool {
+        matches!(ask, Ask::Question(_)) || matches!(ask, Ask::Vault(v) if v.need == "item")
+    }
+
     pub(super) fn can_fold(&self) -> bool {
-        self.is_asking() && self.asks.iter().all(|ask| matches!(ask, Ask::Question(_)))
+        self.is_asking() && self.asks.iter().all(Self::foldable)
     }
 
     pub(super) fn collapsed(&self) -> bool {
@@ -23,7 +28,14 @@ impl AskCard {
             Ask::Question(form) => form.questions.len(),
             _ => 0,
         }).sum();
-        let label = if count == 1 { "1 question".to_owned() } else { format!("{count} questions") };
+        let vaults = self.asks.iter().filter(|ask| matches!(ask, Ask::Vault(_))).count();
+        let label = match (count, vaults) {
+            (1, 0) => "1 question".to_owned(),
+            (_, 0) => format!("{count} questions"),
+            (0, 1) => "1 Vault request".to_owned(),
+            (0, _) => format!("{vaults} Vault requests"),
+            _ => format!("{} requests", count + vaults),
+        };
         div().flex().child(
             Button::new(SharedString::from(self.named("ask-stack")), label)
                 .size(ButtonSize::Small)
@@ -41,7 +53,7 @@ impl AskCard {
     }
 
     pub(super) fn collapse(&self, cx: &mut Context<Self>) -> AnyElement {
-        Button::icon_only(SharedString::from(self.named("ask-collapse")), IconName::ChevronUp, "Collapse Questions")
+        Button::icon_only(SharedString::from(self.named("ask-collapse")), IconName::ChevronUp, "Collapse")
             .size(ButtonSize::Small)
             .on_click(cx.listener(|this, _, _, cx| this.fold_questions(cx)))
             .into_any_element()

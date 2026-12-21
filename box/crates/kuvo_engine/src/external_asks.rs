@@ -60,6 +60,7 @@ pub enum ExternalAskKind {
 
 #[derive(Clone)]
 pub struct ExternalWaiting {
+    pub posted: bool,
     pub id: String,
     pub session: String,
     pub at: u64,

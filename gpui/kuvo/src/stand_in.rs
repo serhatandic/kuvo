@@ -3039,7 +3039,7 @@ pub fn redis_permission() -> Value {
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {
     json!({
-        "id": "q_redis", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
+        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
         "message": "To run the load test against staging.", "site": "redis.staging.example.com", "note": null,
         "choices": [
             { "answer": "once", "title": "Give", "named": "Staging Redis", "placeholder": null, "help": "Gives it “Staging Redis” this once", "spoken": "Give Staging Redis, this once", "item": "itm_redis" },

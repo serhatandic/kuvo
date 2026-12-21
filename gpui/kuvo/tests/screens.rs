@@ -1284,7 +1284,70 @@ fn a_click_on_a_choice_answers_the_question(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn what_the_box_asks_itself_holds_the_conversation_up_and_return_answers_nothing_while_escape_says_no(cx: &mut TestAppContext) {
+fn a_large_vault_fits_above_the_composer_and_folds_like_a_question(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut ask = kuvo::stand_in::vault_ask_for_key(false);
+    ask["note"] = json!(null);
+    let choices = ask["choices"].as_array_mut().unwrap();
+    for n in 0..25 {
+        for mut choice in kuvo::stand_in::vault_ask()["choices"].as_array().unwrap()[..2].iter().cloned() {
+            choice["item"] = json!(format!("itm_{n}"));
+            choice["named"] = json!(format!("Service {n}"));
+            choices.insert(choices.len() - 1, choice);
+        }
+    }
+    stand_in.set_asks("ses_limits", vec![ask]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    cx.simulate_resize(size(px(1000.), px(540.)));
+    let scroll = |cx: &mut VisualTestContext, at: Bounds<Pixels>| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1200.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|_, cx| Theme::set_appearance(appearance, cx));
+        cx.run_until_parked();
+        let card = bounds(cx, "ask-card").unwrap();
+        assert!(card.top() >= px(0.), "{card:?}");
+        assert!(card.bottom() <= bounds(cx, "composer-card").unwrap().top());
+        let saved = bounds(cx, "ask-saved").unwrap();
+        scroll(cx, saved);
+        assert_eq!(bounds(cx, "ask-saved"), Some(saved), "a short form stays still");
+        assert!(bounds(cx, "ask-key-value").is_some());
+        click(cx, "ask-collapse");
+        assert!(bounds(cx, "ask-card").is_none());
+        assert!(bounds(cx, "composer-card").is_some());
+        click(cx, "ask-stack");
+        click(cx, "ask-saved");
+        let card = bounds(cx, "ask-card").unwrap();
+        let composer = bounds(cx, "composer-card").unwrap();
+        assert!(card.top() >= px(0.) && card.bottom() <= composer.top() && composer.bottom() <= px(540.), "{card:?} {composer:?}");
+        let header = bounds(cx, "ask-collapse").unwrap();
+        let last = bounds(cx, "ask-item-itm_24").unwrap();
+        let first = bounds(cx, "ask-item-itm_0").unwrap();
+        scroll(cx, first);
+        let scrolled = bounds(cx, "ask-item-itm_24").unwrap();
+        assert!(scrolled.top() < last.top() && scrolled.bottom() <= card.bottom(), "{card:?} {first:?} {last:?} {scrolled:?}");
+        assert_eq!(bounds(cx, "ask-collapse"), Some(header));
+        if appearance == Appearance::Light { click(cx, "ask-cancel"); }
+    }
+    cx.simulate_input("Service 24");
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-item-itm_0").is_none());
+    click(cx, "ask-item-itm_24");
+    assert!(bounds(cx, "ask-choice-always-itm_24").is_some());
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai").is_empty());
+    click(cx, "ask-choice-once-itm_24");
+    let replies = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai");
+    assert_eq!(replies[0].body, Some(json!({"answer":"once","item":"itm_24"})));
+}
+
+#[gpui::test]
+fn vault_requests_share_the_question_stack_and_only_take_keys_when_opened(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut second = kuvo::stand_in::vault_ask();
     second["id"] = json!("q_again");
@@ -1292,9 +1355,14 @@ fn what_the_box_asks_itself_holds_the_conversation_up_and_return_answers_nothing
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_limits", cx);
 
-    // In the composer's place, as a permission is.
-    assert!(bounds(cx, "ask-card").is_some());
-    assert!(bounds(cx, "composer-card").is_none(), "it holds the conversation up, as a permission does");
+    assert!(bounds(cx, "ask-card").is_none());
+    assert!(bounds(cx, "composer-card").is_some());
+    assert!(!card_has_keys(&card, cx));
+    cx.simulate_input("continue");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").len(), 1);
+    click(cx, "ask-stack");
     assert!(card_has_keys(&card, cx));
 
     // Return answers nothing here: only its number, or a click.
@@ -1333,9 +1401,11 @@ fn an_item_the_vault_is_asked_for_is_given_by_name_and_always_given_once_its_you
     let (workspace, cx) = open(cx, stand_in.clone());
     let _ = open_asking(&workspace, "ses_limits", cx);
 
-    // Give and Always Give for each item, and no word of another device.
+    // Only the suggested item is actionable before opening the picker.
+    click(cx, "ask-collapse");
+    click(cx, "ask-stack");
     assert!(bounds(cx, "ask-choice-once-itm_redis").is_some());
-    assert!(bounds(cx, "ask-choice-once-itm_cloud").is_some());
+    assert!(bounds(cx, "ask-choice-once-itm_cloud").is_none());
     assert!(bounds(cx, "ask-choice-always-itm_redis").is_some());
     assert!(bounds(cx, "ask-grants-elsewhere").is_none());
     let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").last().and_then(|seen| seen.body.clone());
@@ -1361,9 +1431,10 @@ fn an_item_given_once_is_given_without_making_sure_its_you(cx: &mut TestAppConte
     let (workspace, cx) = open(cx, stand_in.clone());
     let _ = open_asking(&workspace, "ses_limits", cx);
 
-    // The second item, by its number among those shown: given with its item.
+    click(cx, "ask-saved");
+    click(cx, "ask-item-itm_cloud");
     quiet(cx);
-    cx.simulate_keystrokes("3");
+    cx.simulate_keystrokes("1");
     cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once", "item": "itm_cloud" })));
@@ -2761,6 +2832,7 @@ fn vault_entry_saves_each_kind_and_sends_only_the_new_receipt(cx: &mut TestAppCo
     let (workspace, cx) = open(cx, stand_in.clone());
     open_asking(&workspace, "ses_limits", cx);
     for (at, (kind, stored, field)) in cases.into_iter().enumerate() {
+        if bounds(cx, "ask-stack").is_some() { click(cx, "ask-stack"); }
         quiet(cx);
         if kind == "sign-in" {
             click(cx, "ask-item-site");
@@ -2789,6 +2861,25 @@ fn vault_entry_saves_each_kind_and_sends_only_the_new_receipt(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_matching_vault_item_offers_consent_before_new_entry(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut ask = kuvo::stand_in::vault_ask_for_key(true);
+    ask["suggestedItem"] = json!("itm_openai");
+    ask["suggestedTitle"] = json!("Let Scout use OPENAI_API_KEY?");
+    stand_in.set_asks("ses_limits", vec![ask]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    for id in ["ask-choice-once-itm_openai", "ask-choice-always-itm_openai", "ask-choice-reject"] {
+        assert!(bounds(cx, id).is_some());
+    }
+    assert!(bounds(cx, "ask-key-value").is_none());
+    click(cx, "ask-saved");
+    assert!(bounds(cx, "ask-key-value").is_some());
+    assert!(bounds(cx, "ask-choice-once-itm_openai").is_none());
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_openai").is_empty());
+}
+
+#[gpui::test]
 fn vault_entry_can_be_left_unused_to_pick_an_existing_id(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(true)]);
@@ -2799,6 +2890,8 @@ fn vault_entry_can_be_left_unused_to_pick_an_existing_id(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     assert!(replies().is_empty());
     assert!(bounds(cx, "ask-key-value").is_some());
+    click(cx, "ask-saved");
+    click(cx, "ask-item-itm_openai");
     click(cx, "ask-choice-once-itm_openai");
     assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"itm_openai"})));
     assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
@@ -2813,7 +2906,7 @@ fn vault_entry_beside_existing_choices_never_gives_the_first_item_on_decline(cx:
     let (workspace, cx) = open(cx, stand_in.clone());
     open_asking(&workspace, "ses_limits", cx);
     quiet(cx);
-    assert!(bounds(cx, "ask-choice-once-itm_openai").is_some());
+    assert!(bounds(cx, "ask-saved").is_some());
     assert!(bounds(cx, "ask-key-value").is_some());
     click(cx, "ask-key-value");
     cx.simulate_input("1");
@@ -2872,7 +2965,7 @@ fn missing_api_key_needs_a_current_offer_and_the_local_vault(cx: &mut TestAppCon
     assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
     refresh(cx);
     assert!(bounds(cx, "ask-key-value").is_none());
-    assert!(bounds(cx, "ask-choice-once-itm_openai").is_some());
+    assert!(bounds(cx, "ask-saved").is_some());
     stand_in.set_elsewhere(true);
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(false)]);
     refresh(cx);
@@ -2953,6 +3046,11 @@ fn a_number_for_a_vault_item_cannot_give_a_replacement_at_the_same_position(cx: 
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, _) = open_asking(&workspace, "ses_limits", cx);
     quiet(cx);
+    click(cx, "ask-collapse");
+    click(cx, "ask-stack");
+    quiet(cx);
+    ask["suggestedItem"] = json!("itm_cloud");
+    ask["suggestedTitle"] = json!("Let Scout use Redis Cloud?");
     ask["choices"].as_array_mut().unwrap().drain(..2);
     stand_in.set_asks("ses_limits", vec![ask]);
     let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
@@ -3072,6 +3170,9 @@ fn a_bots_question_does_not_label_its_running_command_as_waiting(cx: &mut TestAp
     };
     show(cx, kuvo::stand_in::redis_permission());
     assert!(bounds(cx, "waits-for-you").is_some());
+    show(cx, kuvo::stand_in::vault_ask());
+    assert!(bounds(cx, "ask-card").is_some());
+    assert!(bounds(cx, "waits-for-you").is_none());
     show(cx, kuvo::stand_in::cms_question());
     assert!(bounds(cx, "ask-option-0").is_some());
     assert!(bounds(cx, "waits-for-you").is_none());

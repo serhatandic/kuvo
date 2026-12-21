@@ -22,6 +22,7 @@ pub fn dock(id: &'static str, list: &ChatListState, over: Vec<AnyElement>, compo
         .left_0()
         .right_0()
         .bottom_0()
+        .max_h_full()
         .flex()
         .flex_col()
         .items_center()
@@ -33,21 +34,23 @@ pub fn dock(id: &'static str, list: &ChatListState, over: Vec<AnyElement>, compo
         .child(
             div()
                 .id(id)
+                .min_h_0()
                 .occlude()
                 .w_full()
                 .max_w(px(COLUMN))
                 .flex()
                 .flex_col()
-                .items_center()
-                .children(over.into_iter().map(|each| div().w_full().max_w(px(COLUMN)).child(each)))
-                .child(div().w_full().max_w(px(COLUMN)).child(composer)),
+                // Keep the queue and composer at their natural heights. A card
+                // can shrink to the remaining room and scroll its own body.
+                .children(over)
+                .child(composer),
         )
         .into_any_element()
 }
 
 /// The composer `composer` with `row` under it, as a docked composer is drawn.
 pub(crate) fn with_row(composer: impl IntoElement, row: AnyElement) -> AnyElement {
-    div().w_full().flex().flex_col().child(composer).child(row).into_any_element()
+    div().w_full().flex_none().flex().flex_col().child(composer).child(row).into_any_element()
 }
 
 /// A view whose transcript is selected in and copied from.

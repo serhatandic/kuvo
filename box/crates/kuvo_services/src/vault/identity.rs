@@ -534,7 +534,7 @@ impl super::Resident {
                 metadata: ask.group.as_ref().map(|group| serde_json::json!({"kuvo":{"groupCard":group}})),
                 from: "Vault",
                 words: &text,
-                steer: false,
+                steer: ask.kind == super::asks::AskKind::Item,
             }).await.is_ok() {
                 let _ = book.remove(&ask.id, None);
             }

@@ -279,7 +279,11 @@ impl Default for Book {
 }
 
 impl Question {
-    fn durable(&self) -> bool {
+    pub(super) fn posted(&self) -> bool {
+        self.kind == AskKind::Item && self.detached
+    }
+
+    pub(super) fn durable(&self) -> bool {
         self.bot.is_some() && self.session.is_some()
     }
 
@@ -437,16 +441,16 @@ impl Book {
         self.waiting.subscribe()
     }
 
-    pub async fn ask(
-        self: &Arc<Self>,
-        mut question: Question,
-        cancel: &CancellationToken,
-    ) -> Result<Answer> {
-        // Only a person's answer is ever an answer: a call that stops before one says so, and
-        // never that they gave nothing or said no.
-        if cancel.is_cancelled() {
+    /// Publish directly into the durable, detached reply path. A bot gets
+    /// the request ID now and the existing Vault delivery when answered.
+    pub(super) fn post_item(&self, question: Question, cancel: &CancellationToken) -> Result<String> {
+        if cancel.is_cancelled() || !question.durable() || question.kind != AskKind::Item {
             return Err(unanswered());
         }
+        self.open_request(Self::prepare(question)?, None)
+    }
+
+    fn prepare(mut question: Question) -> Result<Question> {
         question.id = new_id("q_")?;
         question.at = millis();
         for value in [&mut question.why, &mut question.need]
@@ -455,6 +459,59 @@ impl Book {
         {
             *value = one_line(value, 300);
         }
+
+        Ok(question)
+    }
+
+    fn open_request(&self, question: Question, sender: Option<oneshot::Sender<Answer>>) -> Result<String> {
+        let durable = question.durable();
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        if let Some((id, entry)) = open.iter_mut().find(|(_, entry)| {
+            entry.sender.is_none()
+                && !entry.answering
+                && entry.told.is_none()
+                && entry.question.same_request(&question)
+        }) {
+            entry.sender = sender;
+            let id = id.clone();
+            self.publish(&open);
+            Ok(id)
+        } else {
+            let id = question.id.clone();
+            if open.contains_key(&id) || (durable && !question.valid_record()) {
+                return Err(Error::refused(503, "Couldn't keep the vault's requests."));
+            }
+            open.insert(
+                id.clone(),
+                Open {
+                    question,
+                    sender,
+                    answering: false,
+                    live_receipt: false,
+                    saving: None,
+                    told: None,
+                },
+            );
+            if durable && let Err(error) = self.save(&open) {
+                open.remove(&id);
+                return Err(error);
+            }
+            self.publish(&open);
+            Ok(id)
+        }
+    }
+
+    pub async fn ask(
+        self: &Arc<Self>,
+        question: Question,
+        cancel: &CancellationToken,
+    ) -> Result<Answer> {
+        // Only a person's answer is ever an answer: a call that stops before one says so, and
+        // never that they gave nothing or said no.
+        if cancel.is_cancelled() {
+            return Err(unanswered());
+        }
+        let question = Self::prepare(question)?;
         let durable = question.durable();
         if let Ok(mut approved) = self.approved.lock()
             && let Some(index) = approved
@@ -464,42 +521,7 @@ impl Book {
             return Ok(approved.swap_remove(index).1);
         }
         let (sender, receiver) = oneshot::channel();
-        let id = {
-            let mut open = self.open.lock().map_err(|_| stopped())?;
-            if let Some((id, entry)) = open.iter_mut().find(|(_, entry)| {
-                entry.sender.is_none()
-                    && !entry.answering
-                    && entry.told.is_none()
-                    && entry.question.same_request(&question)
-            }) {
-                entry.sender = Some(sender);
-                let id = id.clone();
-                self.publish(&open);
-                id
-            } else {
-                let id = question.id.clone();
-                if open.contains_key(&id) || (durable && !question.valid_record()) {
-                    return Err(Error::refused(503, "Couldn't keep the vault's requests."));
-                }
-                open.insert(
-                    id.clone(),
-                    Open {
-                        question,
-                        sender: Some(sender),
-                        answering: false,
-                        live_receipt: false,
-                        saving: None,
-                        told: None,
-                    },
-                );
-                if durable && let Err(error) = self.save(&open) {
-                    open.remove(&id);
-                    return Err(error);
-                }
-                self.publish(&open);
-                id
-            }
-        };
+        let id = self.open_request(question, Some(sender))?;
         let mut waiting = Waiting {
             book: self.clone(),
             id: id.clone(),
@@ -780,6 +802,7 @@ impl Book {
                         id: ask.id.clone(),
                         session: ask.session.clone()?,
                         at: ask.at,
+                        posted: ask.posted(),
                         need: match ask.kind {
                             AskKind::Use => VaultNeed::Use,
                             AskKind::Item => VaultNeed::Item,

@@ -287,6 +287,7 @@ impl GroupChatView {
                 div()
                     .debug_selector(move || selector)
                     .pb(space::S2)
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .gap(space::S1)

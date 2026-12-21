@@ -732,6 +732,9 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
+A Vault item request with `posted: true` leaves the agent working like a posted question.
+If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
+Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys
 or `addItem.form` for the kind in `addItem.kind`. For a sign-in, use the displayed site or ask
 for it when supplied a `siteLabel`. Never infer a choice from the name, site or row position.

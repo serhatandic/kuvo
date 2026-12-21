@@ -93,7 +93,7 @@ impl BrowserAsks {
                 ExternalCard::SignIn(card) => (card.id, card.session),
                 _ => return None,
             };
-            Some(ExternalWaiting { at: ask.at, id, session, kind: ExternalAskKind::Browser })
+            Some(ExternalWaiting { posted: false, at: ask.at, id, session, kind: ExternalAskKind::Browser })
         }).collect()
     }
 

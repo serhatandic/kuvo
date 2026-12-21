@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bots keep working while you answer a Vault request. Kuvo shows a matching saved item first. You can search for another, add a new one or fold the request above your message.
+
 - Bots now show when their sandbox is asleep or waking up.
 - Library items from another computer now appear even if it was still starting when Kuvo first asked for them. Kuvo skips sending a second copy when nothing changed.
 - Computers use less data when they reconnect. They check their saved copies and catch up on changes to shared settings, archived sessions, notifications and the Library.

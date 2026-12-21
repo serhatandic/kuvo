@@ -88,6 +88,7 @@ impl ResetAsks {
                     session: p.row["session"].as_str().unwrap_or_default().into(),
                     at: p.row["at"].as_u64().unwrap_or_default(),
                     kind: ExternalAskKind::Reset,
+                    posted: false,
                 })
                 .collect(),
         ));

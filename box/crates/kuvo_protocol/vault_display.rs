@@ -75,6 +75,9 @@ fn extend_vault_cards(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
         Shape::Compound(Compound::Object(fields)) => {
             if ["need", "choices", "note", "site"].iter().all(|name| fields.0.iter().any(|f| f.name == *name)) && !fields.0.iter().any(|f| f.name == "command") {
                 fields.0.to_mut().push(Field { name: "command".into(), optional: true, shape: serde_json::from_value(serde_json::json!("string"))? });
+                for (name, kind) in [("posted", "bool"), ("suggestedItem", "string"), ("suggestedTitle", "string")] {
+                    fields.0.to_mut().push(Field { name: name.into(), optional: true, shape: serde_json::from_value(serde_json::json!(kind))? });
+                }
                 // Never send a different kind through addApiKey. Older apps would save it as a key.
                 let form = serde_json::json!({"object": {
                     "name": "string", "title": "string", "placeholder": "string", "saveAs": "string",
