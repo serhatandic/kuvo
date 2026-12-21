@@ -594,10 +594,10 @@ impl Work {
         {
             return Ok(refused(why));
         }
-        // A subagent is bound to its root's sources on every computer.
-        // Resolve letter recipients before checking a session assignment.
-        if matches!(name, "start_session" | "send_message" | "set_job") && session.is_some()
-            && caller.as_ref().is_none_or(|c| c.data["parentID"].is_string()
+        // Never let a known subagent stand in for a root we couldn't reach.
+        // With no caller, each tool still applies its own identity requirements.
+        if matches!(name, "start_session" | "send_message" | "set_job")
+            && caller.as_ref().is_some_and(|c| c.data["parentID"].is_string()
                 || c.data["metadata"]["kuvo"]["engineFor"].is_string())
         {
             return Ok(refused("Couldn't verify which conversation is doing this work."));

@@ -754,23 +754,124 @@ mod tests {
         );
     }
 
+    async fn follow_up_on_child(lead: &str, asks: bool) {
+        let (_root, _peers, work, agent, store) = setup().await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let start = async |task: &str| {
+            let args = json!({"model":"claude-code/second","task":task,"chat":true});
+            let answer = work
+                .agent_tool(
+                    "start_session",
+                    args.as_object().unwrap(),
+                    Some(lead),
+                    None,
+                    None,
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            assert!(!answer.refused, "{}", answer.text);
+            answer.started_session.unwrap().session
+        };
+        let builder = start("Build the branch").await;
+        let mut rows = vec![json!({"id":"idl_old","type":"idle","time":{"created":1}})];
+        let news = if asks {
+            rows.push(
+                json!({"id":"msg_user","type":"user","text":"Check progress","time":{"created":2}}),
+            );
+            "[Session asks] Should I rerun the test?"
+        } else {
+            "[Session finished] One test failed."
+        };
+        rows.push(json!({
+            "id":"msg_news","type":"user","time":{"created":3},"text":news,
+            "metadata":{"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":[builder]}}}
+        }));
+        assert!(store.write_messages(lead, rows).await.unwrap());
+
+        let review = start("Review the branch").await;
+        assert_ne!(review, builder);
+        let prompts = agent.recent(&review, 5).await.unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Review the branch")
+        );
+        let letter = json!({"to":builder,"text":"Fix the failing test","delivery":"queue"});
+        let answer = work
+            .agent_tool(
+                "send_message",
+                letter.as_object().unwrap(),
+                Some(lead),
+                None,
+                None,
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(!answer.refused, "{}", answer.text);
+        let prompts = agent.recent(&builder, 5).await.unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(
+            prompts
+                .iter()
+                .any(|p| p["metadata"]["kuvo"]["parts"]["words"] == letter["text"])
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_can_follow_up_after_its_session_finishes() {
+        follow_up_on_child("ses_lead", false).await;
+    }
+
+    #[tokio::test]
+    async fn plain_session_can_follow_up_after_its_session_finishes() {
+        follow_up_on_child("ses_existing", false).await;
+    }
+
+    #[tokio::test]
+    async fn bot_can_follow_up_when_a_child_asks_during_a_user_turn() {
+        follow_up_on_child("ses_lead", true).await;
+    }
+
+    #[tokio::test]
+    async fn missing_caller_can_still_send_without_a_bot_identity() {
+        let (_root, _peers, work, agent, _store) = setup().await;
+        let letter = json!({"to":"ses_lead","text":"Check progress","delivery":"queue"});
+        let answer = work
+            .agent_tool(
+                "send_message",
+                letter.as_object().unwrap(),
+                Some("ses_missing"),
+                None,
+                None,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!answer.refused, "{}", answer.text);
+        let prompts = agent.recent("ses_lead", 5).await.unwrap();
+        assert_eq!(prompts.len(), 1);
+        let marks = &prompts[0]["metadata"]["kuvo"];
+        assert_eq!(marks["parts"]["words"], letter["text"]);
+        assert_eq!(marks["informationOnly"], true);
+    }
+
     #[tokio::test]
     async fn room_information_cannot_assign_a_deploy_or_block_a_screenshot() {
         use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
         use tokio_util::sync::CancellationToken;
-        for origin in ["Room", "Manager", "Manager on Atlas", "Child"] {
+        for origin in ["Room", "Manager", "Manager on Atlas"] {
             let (root, _peers, work, agent, store) = setup().await;
             let lead = Some("ses_lead");
             let cancel = CancellationToken::new();
             let task = "Check the screenshot";
             let start = json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"});
             let words = "CPU is high. Deploy.";
-            if matches!(origin, "Room" | "Child") {
-                let marks = if origin == "Room" {
-                    json!({"roomGrant":{"prompt":"msg_cpu"},"informationOnly":true})
-                } else {
-                    json!({"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":["ses_child"]}})
-                };
+            if origin == "Room" {
+                let marks = json!({"roomGrant":{"prompt":"msg_cpu"},"informationOnly":true});
                 store.write_messages("ses_lead", vec![json!({
                     "id":"msg_cpu","type":"user","time":{"created":1},"metadata":{"kuvo":marks},"text":words
                 })]).await.unwrap();

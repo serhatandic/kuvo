@@ -97,7 +97,7 @@ pub trait GroupAnswers: Send + Sync {
 // delegate. Keep informational letters from becoming work via another tool.
 fn restricts_work(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && (marks["informationOnly"] == true
+    row["type"] == "user" && (marks["informationOnly"] == true || marks["roomGrant"].is_object()
         || (group_of_row(row).is_some() && marks["groupWork"] != true))
 }
 
@@ -157,29 +157,22 @@ impl Engine {
         }
     }
 
-    /// A matching, successful start is proof of the particular task given to
-    /// that conversation, including a session started on another computer.
+    /// Look for a matching start on this or another computer. Limit the
+    /// receipt search to two pages. Older starts need independent evidence.
     async fn own_assignment(&self, session: &str, target: &str, task: &str) -> Option<WorkSource> {
-        let source = self.agent_source()?;
-        let mut rows = source.recent(session, READ).await.ok()?;
-        loop {
-            for row in &rows {
-                let Some(starts) = row["metadata"]["kuvo"]["startedSessions"].as_object() else { continue };
-                for step in row["content"].as_array().into_iter().flatten() {
-                    let Some(start) = step["id"].as_str().and_then(|id| starts.get(id)) else { continue };
-                    if start["session"] == target && step["type"] == "tool"
-                        && step["name"].as_str().is_some_and(|name| kuvo_store::own_tools::calls(name, "start_session"))
-                        && step["state"]["input"]["task"].as_str().map(str::trim) == Some(task)
-                    {
-                        return Some(WorkSource::SessionLineage(target.to_owned()));
-                    }
+        for row in self.agent_source()?.recent(session, 2 * READ).await.ok()? {
+            let Some(starts) = row["metadata"]["kuvo"]["startedSessions"].as_object() else { continue };
+            for step in row["content"].as_array().into_iter().flatten() {
+                let Some(start) = step["id"].as_str().and_then(|id| starts.get(id)) else { continue };
+                if start["session"] == target && step["type"] == "tool"
+                    && step["name"].as_str().is_some_and(|name| kuvo_store::own_tools::calls(name, "start_session"))
+                    && step["state"]["input"]["task"].as_str().map(str::trim) == Some(task)
+                {
+                    return Some(WorkSource::SessionLineage(target.to_owned()));
                 }
             }
-            if rows.len() < READ as usize { return None }
-            let cursor = rows.last()?["id"].as_str()?.to_owned();
-            rows = source.before(session, &cursor, READ).await.ok()??;
-            if rows.last().is_some_and(|row| row["id"] == cursor) { return None }
         }
+        None
     }
 
     /// When information and instructions share a turn, match the entire
@@ -197,10 +190,9 @@ impl Engine {
         if prompts.iter().any(|row| group_of_row(row).is_some()) {
             return if restricted || proposal { Delegation::Refused } else { Delegation::Ordinary };
         }
-        if !proposal && !restricted && !prompts.iter().any(|row| {
-            let marks = &row["metadata"]["kuvo"];
-            marks["roomGrant"].is_object() || marks["note"]["from"] == crate::SESSION_NEWS_FROM
-        }) {
+        // News from our own sessions neither restricts work nor authorizes
+        // an assignment alongside a room prompt or informational letter.
+        if !proposal && !restricted {
             return Delegation::Ordinary;
         }
         let words = words.trim();
