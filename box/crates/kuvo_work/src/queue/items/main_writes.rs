@@ -1071,6 +1071,8 @@ impl StartLink {
     /// committed the note finds the same tool receipt under the writer lock.
     pub async fn room_note(&self, room: &crate::rooms::Room) -> crate::rooms::Reply<()> {
         use crate::rooms::{RoomError, result};
+        // The resident mounts room routes before the cold queue read finishes.
+        self.0.store.wait_ready().await.map_err(|_| RoomError::Unavailable("The Work Queue isn’t ready yet.".into()))?;
         let link = room.item.as_ref().ok_or(RoomError::Missing)?;
         let result = room.result.as_ref().ok_or(RoomError::Missing)?;
         let leader = room.member(&room.leader_id()).ok_or(RoomError::Missing)?;

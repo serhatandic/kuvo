@@ -8,6 +8,7 @@ type RoomFactory = for<'a> fn(
     &'a kuvo_work::work::Work,
     &'a kuvo_work::queue::Runtime,
     kuvo_agents::session_store::SessionStore,
+    kuvo_engine::Engine,
 ) -> kuvo_work::rooms::Pending<'a, std::sync::Arc<dyn kuvo_work::rooms::RoomService>>;
 pub(super) const ROOMS: Option<RoomFactory> = None;
 

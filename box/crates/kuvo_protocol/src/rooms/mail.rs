@@ -64,6 +64,19 @@ fn version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error>
     }
 }
 
+/// Only the room host sends these after a user starts an exact saved split.
+/// The recipient checks its own permissions again before queueing the task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoomAssignment {
+    pub room: RoomRef,
+    pub leader: String,
+    pub result: String,
+    pub task: String,
+    pub conversation: String,
+    pub assignment: Assignment,
+}
+
 /// Sender mints a durable delivery ID, reused across retries. This envelope
 /// lives inside authenticated peer mail v1. Reject unknown versions before
 /// dispatch. Only the destination produces acks, tied to the original ID.
@@ -145,6 +158,17 @@ pub enum MailKind {
         room: RoomRef,
         member: MemberId,
         result: RoomResult,
+    },
+    CheckTask {
+        part: RoomAssignment,
+    },
+    StartTask {
+        part: RoomAssignment,
+    },
+    TaskReport {
+        room: RoomRef,
+        task: String,
+        status: TaskStatus,
     },
     Ack {
         delivery: String,

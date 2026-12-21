@@ -1,6 +1,8 @@
 //! Two real resident directories, relay sockets, encrypted mail, Rooms services
 //! and route dispatchers. The relay forwards sealed frames. Both services
 //! use their own on-disk Store. The actor and voices are scripted.
+#[path = "rooms/native.rs"]
+mod native;
 #[path = "../../kuvo_peers/tests/support/relay.rs"]
 mod relay;
 
@@ -39,44 +41,7 @@ struct Side {
 impl Side {
     async fn start(key: [u8; 32], other: [u8; 32], enabled: bool) -> (Self, TestRelay) {
         let home = tempfile::tempdir().unwrap();
-        let here = public(key);
-        let name = |k| if k == STUDIO { "Studio" } else { "Atlas" };
-        let (relay, wire, _) = TestRelay::welcome(|c| {
-            c.key = key;
-            c.secret = key;
-            c.grants.clear();
-            c.peers = vec![Host {
-                key: public(other),
-                address: address_of(&other),
-            }];
-        })
-        .await;
-        // The main is away. Neither direction goes through it.
-        let roster = Roster {
-            here: Some(here),
-            name: name(key).into(),
-            main: Some(public([13; 32])),
-            members: vec![Computer {
-                id: None,
-                key: public(other),
-                name: name(other).into(),
-                kind: ComputerKind::Machine,
-                address: Some(address_of(&other)),
-            }],
-        };
-        let resident = ResidentPeers::start_with_bridge(
-            home.path(),
-            roster,
-            Some(relay),
-            None,
-            Arc::new(|| NOW),
-            None,
-            if enabled { &[FEATURE] } else { &[] },
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        let (resident, wire) = connect(home.path(), key, other, enabled, Arc::new(|| NOW)).await;
         let mut local = Local {
             list: Some(Default::default()),
             bots: Some(Default::default()),
@@ -157,56 +122,110 @@ impl Side {
     }
 
     async fn route(&self, path: &str, body: Option<Value>, status: u16) -> Value {
-        let mut routes = Registry::new();
-        routes::register(&mut routes, Arc::new(self.rooms.clone()), self.rooms.here());
-        let method = if body.is_some() { "POST" } else { "GET" };
-        let request = DispatchRequest {
-            path: path.into(),
-            method: method.parse().unwrap(),
-            headers: Default::default(),
-            body: body
-                .map(|v| serde_json::to_vec(&v).unwrap())
-                .unwrap_or_default()
-                .into(),
-            caller: Caller::Local(Transport::Http {
-                origin: LocalOrigin::App,
-                internal: false,
-            }),
-        };
-        let reply = routes
-            .build(Default::default())
-            .dispatch(request, Default::default())
-            .await;
-        let actual = reply.status.as_u16();
-        let bytes = if path == "kuvo/rooms/stream" || path.contains("/events?") {
-            let mut stream = reply.body;
-            stream.frame().await.unwrap().unwrap().into_data().unwrap()
-        } else {
-            reply.body.collect().await.unwrap().to_bytes()
-        };
-        assert_eq!(actual, status, "{path} {}", String::from_utf8_lossy(&bytes));
-        if actual == 200 {
-            kuvo_protocol::check_answer(method, path, actual, "application/json", &bytes).unwrap()
-        }
-        serde_json::from_slice(&bytes).unwrap()
+        request(
+            Arc::new(self.rooms.clone()),
+            self.rooms.here(),
+            path,
+            body,
+            status,
+        )
+        .await
     }
 }
 
+async fn request(
+    service: Arc<dyn RoomService>,
+    here: String,
+    path: &str,
+    body: Option<Value>,
+    status: u16,
+) -> Value {
+    let mut routes = Registry::new();
+    routes::register(&mut routes, service, here);
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let request = DispatchRequest {
+        path: path.into(),
+        method: method.parse().unwrap(),
+        headers: Default::default(),
+        body: body
+            .map(|v| serde_json::to_vec(&v).unwrap())
+            .unwrap_or_default()
+            .into(),
+        caller: Caller::Local(Transport::Http {
+            origin: LocalOrigin::App,
+            internal: false,
+        }),
+    };
+    let reply = routes
+        .build(Default::default())
+        .dispatch(request, Default::default())
+        .await;
+    let actual = reply.status.as_u16();
+    let bytes = if path == "kuvo/rooms/stream" || path.contains("/events?") {
+        let mut stream = reply.body;
+        stream.frame().await.unwrap().unwrap().into_data().unwrap()
+    } else {
+        reply.body.collect().await.unwrap().to_bytes()
+    };
+    assert_eq!(actual, status, "{path} {}", String::from_utf8_lossy(&bytes));
+    if actual == 200 {
+        kuvo_protocol::check_answer(method, path, actual, "application/json", &bytes).unwrap()
+    }
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn connect(
+    home: &std::path::Path,
+    key: [u8; 32],
+    other: [u8; 32],
+    enabled: bool,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> (ResidentPeers, TestRelay) {
+    let here = public(key);
+    let name = |k| if k == STUDIO { "Studio" } else { "Atlas" };
+    let (relay, wire, _) = TestRelay::welcome(|c| {
+        c.key = key;
+        c.secret = key;
+        c.grants.clear();
+        c.peers = vec![Host {
+            key: public(other),
+            address: address_of(&other),
+        }];
+    })
+    .await;
+    // The main is away. Neither direction goes through it.
+    let roster = Roster {
+        here: Some(here),
+        name: name(key).into(),
+        main: Some(public([13; 32])),
+        members: vec![Computer {
+            id: None,
+            key: public(other),
+            name: name(other).into(),
+            kind: ComputerKind::Machine,
+            address: Some(address_of(&other)),
+        }],
+    };
+    let resident = ResidentPeers::start_with_bridge(
+        home,
+        roster,
+        Some(relay),
+        None,
+        clock,
+        None,
+        if enabled { &[FEATURE] } else { &[] },
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    (resident, wire)
+}
+
 async fn pair(enabled: bool) -> (Side, Side, tokio::task::JoinHandle<()>) {
-    let (a, mut one) = Side::start(STUDIO, ATLAS, true).await;
-    let (b, mut two) = Side::start(ATLAS, STUDIO, enabled).await;
-    let task = tokio::spawn(async move {
-        loop {
-            let (frame, from, to) = tokio::select! {
-                frame=one.binary()=>(frame,STUDIO,&mut two),
-                frame=two.binary()=>(frame,ATLAS,&mut one),
-            };
-            if frame.first() == Some(&2) {
-                to.send(frames::relay_send(&address_of(&from), &frame[17..]))
-                    .await;
-            }
-        }
-    });
+    let (a, one) = Side::start(STUDIO, ATLAS, true).await;
+    let (b, two) = Side::start(ATLAS, STUDIO, enabled).await;
+    let task = forward(one, two);
     tokio::join!(a.ready(), b.ready());
     (a, b, task)
 }
@@ -757,4 +776,20 @@ async fn reopening_both_stores_recovers_the_question_and_the_original_send_recei
     })
     .await
     .unwrap();
+}
+
+fn forward(mut one: TestRelay, mut two: TestRelay) -> tokio::task::JoinHandle<()> {
+    let task = tokio::spawn(async move {
+        loop {
+            let (frame, from, to) = tokio::select! {
+                frame=one.binary()=>(frame,STUDIO,&mut two),
+                frame=two.binary()=>(frame,ATLAS,&mut one),
+            };
+            if frame.first() == Some(&2) {
+                to.send(frames::relay_send(&address_of(&from), &frame[17..]))
+                    .await;
+            }
+        }
+    });
+    task
 }
