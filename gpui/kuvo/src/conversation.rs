@@ -120,6 +120,8 @@ pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
     read: bool,
+    /// The visible page still needs confirmation from its computer.
+    cached: bool,
     /// The way back to messages before those shown, while there may be some.
     earlier: Option<String>,
     /// How often its box's models were heard to change, as last seen: the composer reads the
@@ -328,6 +330,7 @@ impl ConversationView {
         let mut view = ConversationView {
             session: session.clone(),
             read: false,
+            cached: false,
             earlier: None,
             // (From the box's first word: a change heard before the first update counts too.)
             models_changed: Some(0),
@@ -429,10 +432,7 @@ impl ConversationView {
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
-            let follow = Rc::new(nearest.follow_conversation_on(&session, computer, Timing::default()));
-            let updates = follow.updates().clone();
-            view.follow = Some(follow);
-            view.take_from(updates, cx);
+            view.follow_messages(cx);
             // What it asks, as the box words it, now and as it changes.
             let asks = computer.map_or_else(|| client.follow_asks(&session), |computer| nearest.follow_peer_asks(&session, computer));
             let updates = asks.updates().clone();
@@ -1595,6 +1595,27 @@ impl ConversationView {
         cx.notify();
     }
 
+    fn follow_messages(&mut self, cx: &mut Context<Self>) {
+        let follow = self.nearest.follow_conversation_on(&self.session, self.edit_computer.as_deref(), Timing::default());
+        self.take_from(follow.updates().clone(), cx);
+        self.follow = Some(Rc::new(follow));
+    }
+
+    fn retry_button(&self, cx: &Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        div().debug_selector(|| "conversation-retry".into()).flex_none()
+            .child(Button::new("conversation-retry", "Retry").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.problem = None;
+                    view.cached = true;
+                    view.away = None;
+                    view.show_away_line(cx);
+                    view.follow_messages(cx);
+                    cx.notify();
+                }).ok();
+            })).into_any_element()
+    }
+
     /// Shows what a follow of it says, as it says it (`updates` keeps only its newest).
     fn take_from(&mut self, updates: async_channel::Receiver<ConversationUpdate>, cx: &mut Context<Self>) {
         self._follow_task = Some(cx.spawn(async move |this, cx| {
@@ -1624,9 +1645,13 @@ impl ConversationView {
     pub fn take(&mut self, update: ConversationUpdate, cx: &mut Context<Self>) {
         match update {
             ConversationUpdate::Conversation(conversation) => {
-                let first = !self.read && conversation.away.is_none();
-                let returned = conversation.away.is_none() && (self.away.is_some() || self.problem.is_some());
-                self.problem = None;
+                let current = !conversation.cached && conversation.away.is_none();
+                let first = !self.read && current;
+                let returned = current && (self.cached || self.problem.is_some());
+                self.cached = !current;
+                if current || conversation.away.is_some() {
+                    self.problem = None;
+                }
                 self.away = conversation.away.clone();
                 self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
                 let (computer, wake) = (self.away.as_ref().map(|away| away.computer.id.clone()), self.wake.clone());
@@ -1641,7 +1666,9 @@ impl ConversationView {
                 }
                 let (running, turn, place) = (conversation.running, conversation.turn.clone(), conversation.place);
                 let told = conversation.messages.len();
-                self.bars.update(cx, |bars, cx| bars.conversation_changed(place, running, told, cx));
+                if current {
+                    self.bars.update(cx, |bars, cx| bars.conversation_changed(place, running, told, cx));
+                }
                 // The box's models (or this conversation's model) changed since: read again.
                 let models_changed = conversation.models_changed;
                 let read_models = self.models_changed.is_some_and(|seen| seen != models_changed);
@@ -1698,20 +1725,23 @@ impl ConversationView {
                 self.find_shown_files();
                 self.read_shown_files(cx);
                 self.open_panel_shows(cx);
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_running(running, cx);
-                    composer.set_turn(turn);
-                    composer.set_place(place, cx);
-                    if read_models || returned || first && composer.reads() {
-                        composer.read_models(cx);
-                    }
-                    if returned || composer.reads() && (first || read_models) {
-                        composer.read_approval(cx);
-                        composer.read_context(cx);
-                    }
-                });
+                if current {
+                    self.composer.update(cx, |composer, cx| {
+                        composer.set_running(running, cx);
+                        composer.set_turn(turn);
+                        composer.set_place(place, cx);
+                        if read_models || returned || first && composer.reads() {
+                            composer.read_models(cx);
+                        }
+                        if returned || composer.reads() && (first || read_models) {
+                            composer.read_approval(cx);
+                            composer.read_context(cx);
+                        }
+                    });
+                }
             }
             ConversationUpdate::Failed(error) => {
+                self.cached = self.read;
                 match error.refusal() {
                     // Its coding agents restarting: not an error. What's shown stays (and a line
                     // about them goes), as it's read again.
@@ -1723,6 +1753,7 @@ impl ConversationView {
                     }
                     // Else the box's words as they are, with what it offers to do about it.
                     Some(refusal) => self.problem = Some(Problem::Failed(refusal.message.clone(), refusal.action.clone())),
+                    None if self.cached => self.problem = Some(Problem::Failed("Couldn’t check for new messages.".into(), None)),
                     None => self.problem = Some(Problem::Failed(error.to_string(), None)),
                 }
                 // (Where it runs not found yet: the picker says why, not that it's being found.)
@@ -2670,7 +2701,7 @@ impl Render for ConversationView {
         self.give_back_keys(window, cx);
         let find = self.find_bar(cx);
         let view = cx.entity();
-        let body: AnyElement = if !self.read {
+        let body: AnyElement = if !self.read || self.cached && self.entries.is_empty() && self.away.is_none() {
             match &self.problem {
                 Some(Problem::Gone(why)) => kuvo_ui::Empty::new("conversation-gone", why.clone()).quiet().into_any_element(),
                 // (Not read yet, as its computer or this one restarts: it's read again, and why it
@@ -2958,11 +2989,15 @@ impl ConversationView {
         let mut notices: Vec<kuvo_ui::Said> = Vec::new();
         // What's wrong with it, said once; it goes as soon as it's read again.
         if let Some((why, tone)) = banner {
+            let why = if self.cached && !self.entries.is_empty() && !gone { format!("Showing a saved copy · {why}") } else { why };
             let said = kuvo_ui::Said::new("conversation-problem", tone, why);
             notices.push(match self.action_button(cx) {
                 Some(button) => said.trailing(button),
+                None if self.cached && !gone => said.trailing(self.retry_button(cx)),
                 None => said,
             });
+        } else if self.cached && self.away.is_none() && !self.entries.is_empty() {
+            notices.push(kuvo_ui::Said::new("conversation-checking", Tone::Info, "Showing a saved copy · Checking for new messages…"));
         }
         // BOX-NEEDED: plain words for asks that couldn't be read (the box's raw error is shown).
         if let Some(why) = self.asks_failed.clone().filter(|_| !gone) {
@@ -2978,7 +3013,8 @@ impl ConversationView {
         // card over the composer where there's something to decide or fix.
         let (project_lines, project_cards) = if gone { Default::default() } else { crate::project_place::said(&self.project_place, cx) };
         notices.extend(project_lines);
-        notices.extend(self.composer.read(cx).notices());
+        let retry = (self.problem.is_none() && self.away.is_some()).then(|| self.retry_button(cx));
+        notices.extend(self.composer.read(cx).notices_with_retry(retry, !self.entries.is_empty()));
         let mut over: Vec<AnyElement> = project_cards;
         let composer = if gone {
             // (No composer: the notices alone, on the row's line.)

@@ -531,6 +531,7 @@ impl ShownLately {
             kept.remove(0);
         }
         let mut copy = conversation.clone();
+        copy.cached = true;
         copy.running = false;
         copy.turn = None;
         copy.away = None;
@@ -593,52 +594,65 @@ fn earlier_page(client: &BoxClient, location: &messages::Location, place: Where,
     Ok((page.data, earlier))
 }
 
-/// On a reconnect, bridge a gap wider than one page of an already visible running turn. Stop
-/// paging at the old transcript's time range if there is no shared message (such as after Undo).
-fn reconnect_page(client: &BoxClient, location: &messages::Location, place: Where, session: &str, page: Page, known: Option<&ReconnectAnchor>) -> crate::Result<(Vec<Message>, Option<String>)> {
-    let earlier = page.earlier(READ);
-    let mut newest = page.data;
-    let Some(ReconnectAnchor { ids, oldest }) = known else { return Ok((newest, earlier)) };
-    if newest.iter().any(|message| ids.contains(message.id())) {
-        return Ok((newest, earlier));
-    }
-
-    let mut previous = earlier.clone();
+/// Fill in older history only after publishing the newest page. A broken
+/// cursor leaves that page usable, with the ordinary earlier-page retry.
+fn read_gap(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, known: ReconnectAnchor, before: Vec<Message>, earlier: Option<String>) {
+    let (session, place, mut previous, mut created) = {
+        let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let chat = &now.conversation;
+        (chat.session.clone(), chat.place, chat.earlier.clone(), chat.messages.first().map_or(0.0, Message::created))
+    };
     let mut gap = Vec::new();
     let mut seen = HashSet::new();
-    let mut created = newest.last().map_or(0.0, Message::created);
-    while created >= *oldest && let Some(cursor) = previous.take().filter(|cursor| seen.insert(cursor.clone())) {
-        let (older, next) = earlier_page(client, location, place, session, &cursor).map_err(|error| {
-            // An old cursor failing is not the conversation itself disappearing.
-            Error::Unreachable(format!("The earlier messages couldn’t be recovered: {error}"))
-        })?;
-        let reaches = older.iter().any(|message| ids.contains(message.id()));
+    while created >= known.oldest && let Some(cursor) = previous.take().filter(|cursor| seen.insert(cursor.clone())) {
+        let (older, next) = match earlier_page(client, location, place, &session, &cursor) {
+            Ok(page) => page,
+            Err(error) => {
+                latest.put(ConversationUpdate::EarlierFailed(error));
+                return;
+            }
+        };
+        let reaches = older.iter().any(|message| known.ids.contains(message.id()));
         created = older.last().map_or(f64::NEG_INFINITY, Message::created);
         gap.extend(older);
         if reaches {
-            newest.extend(gap);
-            return Ok((newest, next));
+            // Keep previously loaded pages before the overlap, never the old
+            // tail (an edit may have replaced it).
+            let prefix = if next.is_some() {
+                let read: HashSet<_> = gap.iter().map(Message::id).collect();
+                before.iter().take_while(|old| !read.contains(old.id())).count()
+            } else {
+                0
+            };
+            let cursor = if prefix > 0 { earlier } else { next };
+            gap.extend(before.into_iter().take(prefix).rev());
+            show_earlier(client, location, shown, latest, gap, cursor);
+            return;
         }
         previous = next;
     }
-    Ok((newest, earlier))
 }
 
-/// The last copy the nearest box kept of another computer's conversation, while that computer
-/// can't say where it runs: none where it's this box's own, or the box keeps none.
-fn last_copy(client: &BoxClient, session: &str) -> Option<Conversation> {
-    let location = client.where_is(session).ok()?;
+/// A combined open can fail on the runtime lookup even though the peer
+/// can already supply its page. Keep both kinds of answer from that read.
+fn peer_page(client: &BoxClient, session: &str, computer: Option<&str>) -> Option<(messages::Location, Page)> {
+    let location = client.where_is_on(session, computer).ok()?;
     if !matches!(location, messages::Location::Peer { .. }) {
         return None;
     }
-    // (The owner picks the runtime of a page read through another box: the place is a stand-in.)
-    let page = client.conversation_page(session, &location, Where::Engine, READ).ok().filter(|page| page.away.is_some())?;
-    Some(away_copy(session, page))
+    // The owner picks the runtime for a peer page.
+    let page = client.conversation_page(session, &location, Where::Engine, READ).ok()?;
+    Some((location, page))
+}
+
+fn unavailable(error: &Error) -> bool {
+    matches!(error, Error::Unreachable(_) | Error::NotRunning(_)) || error.status() == Some(503)
 }
 
 /// What `page`, the last copy kept of another computer's conversation while it's away, shows.
 fn away_copy(session: &str, page: Page) -> Conversation {
     let mut conversation = Conversation::new(session, Where::Engine);
+    conversation.cached = true;
     conversation.away = page.away.clone();
     conversation.wake = page.wake.clone();
     conversation.project = page.project.clone();
@@ -652,13 +666,19 @@ pub fn read_at_once(client: &BoxClient, session: &str) -> crate::Result<Conversa
     let location = client.where_is(session)?;
     let runtime = match client.conversation_runtime(session, &location) {
         Ok(runtime) => runtime,
-        Err(error) => return last_copy(client, session).ok_or(error),
+        Err(error) => {
+            return peer_page(client, session, None)
+                .filter(|(_, page)| page.away.is_some())
+                .map(|(_, page)| away_copy(session, page))
+                .ok_or(error);
+        }
     };
     let place = runtime.place;
     let page = client.conversation_page(session, &location, place, READ)?;
     let mut conversation = Conversation::new(session, place);
     conversation.project = page.project.clone();
     if page.away.is_some() {
+        conversation.cached = true;
         conversation.away = page.away.clone();
         conversation.wake = page.wake.clone();
         conversation.catch_up(page.data, None, &[], Some(false));
@@ -690,8 +710,13 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
     read_with(client, location, shown, latest, None)
 }
 
+enum Opening {
+    Together(messages::Opened),
+    Separate(Page, messages::Run),
+}
+
 /// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
-fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<messages::Opened>) -> Read {
+fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>) -> Read {
     let (session, place, known, moved) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
@@ -710,14 +735,19 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
             }
-            opened => Some(opened),
+            Err(error) if computer.is_some() && unavailable(&error) => None,
+            opened => Some(opened.map(Opening::Together)),
         },
         None => None,
     };
     let mut told = None;
     let mut working = None;
     let page = match opened {
-        Some(Ok(mut opened)) => {
+        Some(Ok(Opening::Separate(page, run))) => {
+            told = Some((Some(run), Vec::new()));
+            Ok(page)
+        }
+        Some(Ok(Opening::Together(mut opened))) => {
             told = Some((opened.run(), opened.take_parts()));
             working = Some(opened.working_title);
             Ok(opened.page)
@@ -733,6 +763,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
                 now.reconnecting = known;
             }
             // (What its computer last said stays as it is: only that it's away now is added.)
+            now.conversation.cached = true;
             now.conversation.wake = page.wake.clone();
             now.conversation.project = page.project.clone();
             if now.live {
@@ -748,10 +779,12 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         page => page,
     };
     let project = page.as_ref().ok().and_then(|page| page.project.clone());
-    let read = page.and_then(|page| reconnect_page(client, location, place, &session, page, known.as_ref()));
+    let read = page.map(|page| {
+        let earlier = page.earlier(READ);
+        (page.data, earlier)
+    });
     let (parts, running) = match (&read, told) {
-        // Said with its page: the parts of any messages before it bridged on a reconnect are read
-        // still.
+        // Read only the parts the open did not supply.
         (Ok((messages, _)), Some((running, parts))) => {
             shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).parts.take(parts);
             let owner = client.conversation_owner(location);
@@ -775,7 +808,10 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     match read {
         Ok((messages, earlier)) => {
             now.parts.take(parts);
+            let gap = known.filter(|anchor| earlier.is_some() && !messages.iter().any(|row| anchor.ids.contains(row.id())))
+                .map(|anchor| (anchor, std::mem::take(&mut now.conversation.messages), now.conversation.earlier.take()));
             now.conversation.catch_up(messages, earlier, &during, running);
+            now.conversation.cached = false;
             if working.is_some() {
                 now.conversation.working_title = working;
             }
@@ -787,6 +823,10 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             conversation.take_parts(parts);
             client.shown.keep(&now.conversation);
             latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
+            drop(now);
+            if let Some((anchor, before, earlier)) = gap {
+                read_gap(client, location, shown, latest, anchor, before, earlier);
+            }
             Read::Shown
         }
         Err(error) => {
@@ -798,7 +838,11 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
             if known.is_some() {
                 now.reconnecting = known;
             }
-            Read::Failed(if missing { checking_location() } else { error })
+            now.conversation.cached = true;
+            if missing && now.live {
+                latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
+            }
+            Read::Failed(error)
         }
     }
 }
@@ -811,18 +855,20 @@ fn read_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex
         (now.conversation.session.clone(), now.conversation.place, cursor)
     };
     match earlier_page(client, location, place, &session, &cursor) {
-        Ok((older, earlier)) => {
-            let parts = client.conversation_owner(location).map_or_else(Vec::new, |owner| read_parts(&owner, shown, &older));
-            let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            now.parts.take(parts);
-            now.conversation.take_earlier(older, earlier);
-            let Shown { conversation, parts, .. } = &mut *now;
-            conversation.take_parts(parts);
-            client.shown.keep(&now.conversation);
-            latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
-        }
+        Ok((older, earlier)) => show_earlier(client, location, shown, latest, older, earlier),
         Err(error) => latest.put(ConversationUpdate::EarlierFailed(error)),
     }
+}
+
+fn show_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, older: Vec<Message>, earlier: Option<String>) {
+    let parts = client.conversation_owner(location).map_or_else(Vec::new, |owner| read_parts(&owner, shown, &older));
+    let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    now.parts.take(parts);
+    now.conversation.take_earlier(older, earlier);
+    let Shown { conversation, parts, .. } = &mut *now;
+    conversation.take_parts(parts);
+    client.shown.keep(&now.conversation);
+    latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
 }
 
 /// The parts of those of `messages` from before, as their box reads them; none where it couldn't
@@ -898,7 +944,10 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
                 return;
             }
             Read::Failed(error) => {
-                if patience.says(&error) {
+                // An unconfirmed 404 can be the local list catching up to a new session.
+                let checking = error.status() == Some(404);
+                let error = if checking { checking_location() } else { error };
+                if (!checking && matches!(location, messages::Location::Peer { .. })) || patience.says(&error) {
                     latest.put(ConversationUpdate::Failed(error));
                 }
                 if backoff.wait(stop) {
@@ -940,7 +989,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         let found = if opens {
             match client.open_conversation_on(&session, READ, computer) {
                 Ok(opened) => match opened.found() {
-                    Some((location, place)) => Ok((location, place, Some(opened))),
+                    Some((location, place)) => Ok((location, place, Some(Opening::Together(opened)))),
                     // Its computer not answering: the last copy its nearest box kept, meanwhile.
                     None if opened.page.away.is_some() => {
                         latest.put(ConversationUpdate::Conversation(away_copy(&session, opened.page)));
@@ -978,11 +1027,15 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         match found {
             Ok(found) => break found,
             Err(error) => {
-                // Its computer not answering: the last copy its nearest box kept, meanwhile.
-                if let Some(conversation) = last_copy(&client, &session) {
-                    latest.put(ConversationUpdate::Conversation(conversation));
-                } else if patience.says(&error) {
-                    latest.put(ConversationUpdate::Failed(error));
+                if kept.is_some() || patience.says(&error) {
+                    latest.put(ConversationUpdate::Failed(error.clone()));
+                }
+                if unavailable(&error) && let Some((location, page)) = peer_page(&client, &session, computer) {
+                    if page.away.is_some() {
+                        latest.put(ConversationUpdate::Conversation(away_copy(&session, page)));
+                    } else if let Ok(runtime) = client.conversation_runtime(&session, &location) {
+                        break (location, runtime.place, Some(Opening::Separate(page, runtime.run)));
+                    }
                 }
                 if backoff.wait(stop) {
                     return;
@@ -1040,6 +1093,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
             Said::Refused(refusal) if refusal.status >= 500 => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 now.unheard |= elsewhere;
+                now.conversation.cached |= elsewhere;
                 now.conversation.models_changed += 1;
                 if now.live {
                     told.put(ConversationUpdate::Conversation(now.conversation.clone()));
@@ -1049,8 +1103,12 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
             Said::Gap | Said::Fresh => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 now.unheard = false;
+                now.conversation.cached = true;
                 now.disconnected();
                 now.conversation.models_changed += 1;
+                if now.live {
+                    told.put(ConversationUpdate::Conversation(now.conversation.clone()));
+                }
                 true
             }
             Said::Refused(refusal) => {

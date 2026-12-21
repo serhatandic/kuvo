@@ -3086,3 +3086,34 @@ fn a_bots_question_does_not_label_its_running_command_as_waiting(cx: &mut TestAp
     assert!(bounds(cx, "composer-card").is_some());
     assert!(bounds(cx, "waits-for-you").is_none());
 }
+
+#[gpui::test]
+fn a_saved_conversation_offers_retry_until_the_latest_page_arrives(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let client = BoxClient::new(stand_in.clone());
+    let (workspace, cx) = open(cx, stand_in);
+    open_session(&workspace, "ses_signup", cx);
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let fresh = read_now(&client, "ses_signup").unwrap();
+    let mut saved = fresh.clone();
+    saved.cached = true;
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(saved.clone()), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "conversation-checking").is_some());
+    assert!(!view.read_with(cx, |view, _| view.entries().is_empty()));
+
+    saved.away = Some(serde_json::from_value(json!({"computer":{"id":"mini","name":"Mini"}})).unwrap());
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(saved), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "conversation-retry").is_some());
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(fresh), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "conversation-retry").is_none() && bounds(cx, "conversation-checking").is_none());
+
+    view.update(cx, |view, cx| view.take(ConversationUpdate::Failed(kuvo_box::Error::Unreachable("Disconnected".into())), cx));
+    cx.run_until_parked();
+    let retry = bounds(cx, "conversation-retry").expect("a failed refresh offers Retry");
+    cx.simulate_click(retry.center(), Modifiers::default());
+    until(cx, &view, |cx| bounds(cx, "conversation-retry").is_none() && bounds(cx, "conversation-checking").is_none());
+    assert!(!view.read_with(cx, |view, _| view.entries().is_empty()));
+}

@@ -643,7 +643,7 @@ fn a_running_conversation_keeps_delivery_and_live_steps_across_reconnect() {
                 check_queue(3);
                 loop {
                     let shown = next_chat();
-                    if shown.messages.last().unwrap().id() == missed.last().unwrap() {
+                    if shown.messages.last().unwrap().id() == missed.last().unwrap() && shown.messages.first().unwrap().id() == "msg_start" {
                         assert_eq!(shown.messages.len(), 5 + missed_steps);
                         let Message::Assistant(current) = &shown.messages[4] else { panic!("the last reply before reconnect") };
                         assert_eq!(current.id, step);
@@ -1301,4 +1301,113 @@ fn a_late_missing_answer_cannot_end_a_new_remote_conversation() {
         assert!(matches!(update, ConversationUpdate::Conversation(_)), "{update:?}");
         if last_words(&update).as_deref() == Some("Hello from B.") { break; }
     }
+}
+
+/// B's event stream drops after the next turn starts. The newest page is
+/// available on reconnect even when the older page across the gap isn't.
+#[test]
+fn a_remote_conversation_gets_new_turns_even_when_earlier_history_fails() {
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc};
+    let _guard = guard("a failed earlier page hid the newest remote messages");
+    let computer = "a".repeat(43);
+    let peer = format!("kuvo/peer-session/{computer}/ses_history");
+    let (first, old) = mpsc::channel();
+    let (second, new) = mpsc::channel();
+    let feeds = Mutex::new([old, new].into_iter());
+    let changed = Arc::new(AtomicBool::new(false));
+    let later = changed.clone();
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+        "kuvo/sessions/ses_history/open" => {
+            let mut page = json!({
+                "workingTitle": "Working…", "place": "agents", "running": false,
+                "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open"] },
+                "parts": [], "data": [{"id":"msg_failed", "type":"idle", "outcome":"failed", "time":{"created":1}}],
+            });
+            if later.load(Ordering::SeqCst) {
+                page["data"] = Value::Array((2..102).rev().map(|n| assistant(&format!("msg_{n}"), "done", n as f64)).collect());
+                page["cursor"] = json!({"next":"older"});
+            }
+            Answer::json(200, page)
+        }
+        path if path == format!("{peer}/events") => Answer::Stream {
+            content_type: "text/event-stream", lines: feeds.lock().unwrap().next().unwrap(),
+        },
+        path if path == format!("{peer}/messages") && seen.path.contains("cursor=older") =>
+            Answer::json(503, json!({"message":"Earlier history unavailable."})),
+        _ => Answer::json(404, json!({"message":"Not found."})),
+    });
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let follow = client.follow_conversation("ses_history", Timing { silent_after: Duration::ZERO, ..Timing::default() });
+    // The first open and the read after subscribing both end at the failed turn.
+    for _ in 0..2 {
+        let ConversationUpdate::Conversation(shown) = follow.next_blocking().unwrap() else { panic!("expected the failed turn") };
+        assert!(matches!(shown.messages.last(), Some(Message::Idle { outcome, .. }) if outcome == "failed"));
+    }
+    first.send(event("session.execution.started", "ses_history", json!({}))).unwrap();
+    assert!(matches!(follow.next_blocking(), Some(ConversationUpdate::Conversation(shown)) if shown.running));
+    changed.store(true, Ordering::SeqCst);
+    drop(first);
+    loop {
+        match follow.next_blocking().unwrap() {
+            ConversationUpdate::Conversation(shown) if !shown.running => {
+                assert_eq!(shown.messages.last().unwrap().id(), "msg_101");
+                assert_eq!(shown.earlier.as_deref(), Some("older"));
+                break;
+            }
+            ConversationUpdate::Conversation(_) => {}
+            other => panic!("the latest page should be shown before earlier history: {other:?}"),
+        }
+    }
+    assert!(matches!(follow.next_blocking(), Some(ConversationUpdate::EarlierFailed(_))));
+    second.send(event("session.execution.started", "ses_history", json!({}))).unwrap();
+    assert!(matches!(follow.next_blocking(), Some(ConversationUpdate::Conversation(shown)) if shown.running));
+}
+
+/// The combined open can fail while the owner's separate page and
+/// runtime routes still work. Keep the live result of the fallback read.
+#[test]
+fn a_remote_conversation_replaces_the_failed_turn_when_the_combined_open_fails() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let _guard = guard("the latest page from the owner was dropped");
+    let computer = "a".repeat(43);
+    let peer = format!("kuvo/peer-session/{computer}/ses_reopen");
+    let events = format!("{peer}/events");
+    let changed = Arc::new(AtomicBool::new(false));
+    let newer = changed.clone();
+    let on = json!({"id":computer, "name":"Mini", "away":false, "actions":["open"]});
+    let failed = json!({"id":"msg_failed","type":"idle","time":{"created":1},"outcome":"failed"});
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+        "kuvo/sessions/ses_reopen/open" if newer.load(Ordering::SeqCst) =>
+            Answer::json(503, json!({"message":"Couldn’t check whether this conversation is working."})),
+        "kuvo/sessions/ses_reopen/open" => Answer::json(200, json!({
+            "workingTitle":"Working…", "on":on, "place":"agents", "running":false, "data":[failed], "parts":[],
+        })),
+        "kuvo/sessions/ses_reopen/location" => Answer::json(200, json!({"on":on})),
+        path if path == format!("{peer}/location") => Answer::json(200, json!({"place":"agents","running":false})),
+        path if path == format!("{peer}/messages") => Answer::json(200, json!({"data":[assistant("msg_new", "Done", 2.0), failed]})),
+        _ => Answer::json(404, json!({"message":"Not found."})),
+    });
+    let _events = stand_in.stream_for(&events);
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let open = || client.follow_conversation_on("ses_reopen", Some(&computer), Timing { retry_after: Duration::from_secs(60), ..Timing::default() });
+    let first = open();
+    for _ in 0..2 {
+        assert!(matches!(first.next_blocking(), Some(ConversationUpdate::Conversation(shown)) if shown.messages.last().unwrap().id() == "msg_failed"));
+    }
+    drop(first);
+    changed.store(true, Ordering::SeqCst);
+    let _next = stand_in.stream_for(&events);
+    let follow = open();
+    assert!(matches!(follow.next_blocking(), Some(ConversationUpdate::Conversation(shown)) if shown.cached));
+    let fresh = loop {
+        match follow.next_blocking().unwrap() {
+            ConversationUpdate::Failed(_) => continue,
+            ConversationUpdate::Conversation(shown) => break shown,
+            other => panic!("expected the latest page: {other:?}"),
+        }
+    };
+    assert!(!fresh.cached);
+    assert_eq!(fresh.messages.iter().map(Message::id).collect::<Vec<_>>(), ["msg_failed", "msg_new"]);
 }
